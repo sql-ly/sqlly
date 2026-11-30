@@ -415,7 +415,7 @@ impl Render for InlineResultView {
             .gap(px(s(4.0)))
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .p(px(s(6.0)));
 
         if self.is_running() {

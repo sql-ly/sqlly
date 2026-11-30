@@ -87,6 +87,17 @@ fn connection_select_cluster(
         )
 }
 
+/// A quiet outlined trigger for the connection pickers: hairline border, no
+/// fill of its own, the same corner radius as the icon buttons beside it. The
+/// Select applies these over its defaults and still swaps in its focus ring.
+fn select_trigger_style<E: Styled>(select: E) -> E {
+    select
+        .bg(gpui::transparent_black())
+        .border_color(Theme::border())
+        .rounded(px(Theme::scaled(6.0)))
+        .text_color(Theme::text())
+}
+
 /// Identifies each square toggle in the query toggle bar (parity with the
 /// Swift `makeQueryToggleBar`). Order matches the Swift toggle ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,6 +379,7 @@ impl AppView {
                 crate::localization::text("toolbar.run.default_tooltip").into(),
             )
         };
+        let run_hint: SharedString = crate::keybindings::shortcut_hint("query.execute").into();
         div()
             .id("qbar-run")
             .h(px(Theme::control_height()))
@@ -378,7 +390,7 @@ impl AppView {
             .items_center()
             .justify_center()
             .gap(px(Theme::scaled(2.0)))
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .cursor_pointer()
             .text_size(px(Theme::font_size()))
             .border_1()
@@ -398,7 +410,7 @@ impl AppView {
             .when(!running, |d| {
                 d.bg(Theme::accent())
                     .border_color(Theme::accent())
-                    .text_color(Theme::bg())
+                    .text_color(Theme::ink_on(Theme::accent()))
             })
             .when(running, |d| {
                 d.bg(Theme::panel_bg())
@@ -406,6 +418,24 @@ impl AppView {
                     .text_color(Theme::error())
             })
             .child(text)
+            // The run shortcut as a small kbd hint inside the button, so the
+            // primary action teaches its key. Hidden while it reads Cancel.
+            .when(!running && !run_hint.is_empty(), |d| {
+                // A keycap, not loose text: a tint of the button's own ink
+                // behind the key, so it reads as a key in every theme.
+                let ink = Theme::ink_on(Theme::accent());
+                d.child(
+                    div()
+                        .ml(px(Theme::scaled(6.0)))
+                        .px(px(Theme::scaled(4.0)))
+                        .rounded(px(Theme::scaled(4.0)))
+                        .bg(ink.opacity(0.2))
+                        .text_size(px(Theme::font_size_ratio(0.74)))
+                        .line_height(px(Theme::font_size_ratio(0.74) * 1.5))
+                        .text_color(ink)
+                        .child(run_hint.clone()),
+                )
+            })
             .app_tooltip({
                 let tip = tip.clone();
                 move |_window, cx| tooltip_view(tip.clone(), cx)
@@ -460,7 +490,7 @@ impl AppView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .when(unavailable.is_none(), |d| {
                         d.cursor_pointer()
                             .when(manual_on, crate::theme::accent_pill_style)
@@ -502,7 +532,7 @@ impl AppView {
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .rounded(px(Theme::scaled(4.0)))
+                        .rounded(px(Theme::scaled(6.0)))
                         .cursor_pointer()
                         .border_1()
                         .border_color(Theme::border())
@@ -533,7 +563,7 @@ impl AppView {
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .rounded(px(Theme::scaled(4.0)))
+                        .rounded(px(Theme::scaled(6.0)))
                         .cursor_pointer()
                         .border_1()
                         .border_color(Theme::border())
@@ -586,11 +616,11 @@ impl AppView {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .when(profile_id.is_some(), |d| {
                 d.cursor_pointer()
                     .text_color(Theme::text_dim())
-                    .hover(|s| s.bg(Theme::border()))
+                    .hover(|s| s.bg(Theme::row_hover()))
             })
             .when(profile_id.is_none(), |d| {
                 d.text_color(Theme::text_dim()).opacity(0.4)
@@ -681,11 +711,11 @@ impl AppView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .when(unavailable.is_none(), |d| {
                         d.cursor_pointer()
                             .text_color(Theme::text_dim())
-                            .hover(|s| s.bg(Theme::border()))
+                            .hover(|s| s.bg(Theme::row_hover()))
                     })
                     .when(unavailable.is_some(), |d| {
                         d.text_color(Theme::text_dim()).opacity(0.4)
@@ -774,20 +804,20 @@ impl AppView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .when(!is_disabled, |d| d.cursor_pointer())
             .when(is_disabled, |d| d.cursor_default())
             .child(t.icon().render(icon_size))
             .when(on && !is_disabled, crate::theme::accent_pill_style)
             .when(!on && !is_disabled && !proc_detected, |d| {
                 d.text_color(Theme::text_dim())
-                    .hover(|s| s.bg(Theme::border()))
+                    .hover(|s| s.bg(Theme::row_hover()))
             })
             .when(proc_detected && !is_disabled, |d| {
                 d.border_1()
                     .border_color(Theme::accent())
                     .text_color(Theme::accent())
-                    .hover(|s| s.bg(Theme::border()))
+                    .hover(|s| s.bg(Theme::row_hover()))
             })
             .when(is_disabled, |d| {
                 d.text_color(Theme::text_dim()).opacity(0.4)
@@ -868,7 +898,8 @@ impl AppView {
             ))
             .small()
             .h(px(Theme::control_height()))
-            .w_full();
+            .w_full()
+            .map(select_trigger_style);
         let database_select = Select::new(&self.qbar_database_select)
             .placeholder(if connected && !has_database {
                 crate::localization::text("toolbar.connection.choose_database_placeholder")
@@ -878,6 +909,7 @@ impl AppView {
             .small()
             .h(px(Theme::control_height()))
             .w_full()
+            .map(select_trigger_style)
             .disabled(!connected)
             .empty(|_, _| {
                 div()
@@ -1098,7 +1130,7 @@ impl AppView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .rounded(px(Theme::scaled(4.0)))
+                                        .rounded(px(Theme::scaled(6.0)))
                                         .cursor_pointer()
                                         .child(
                                             ToolbarIcon(AppIcon::History)
@@ -1107,7 +1139,7 @@ impl AppView {
                                         .when(on, crate::theme::accent_pill_style)
                                         .when(!on, |d| {
                                             d.text_color(Theme::text_dim())
-                                                .hover(|s| s.bg(Theme::border()))
+                                                .hover(|s| s.bg(Theme::row_hover()))
                                         })
                                         .app_tooltip(move |_window, cx| {
                                             tooltip_view(
@@ -1147,10 +1179,10 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(Theme::scaled(4.0)))
+                                    .rounded(px(Theme::scaled(6.0)))
                                     .cursor_pointer()
                                     .text_color(Theme::text_dim())
-                                    .hover(|s| s.bg(Theme::border()))
+                                    .hover(|s| s.bg(Theme::row_hover()))
                                     .child(
                                         ToolbarIcon(AppIcon::RefreshSchema)
                                             .render(Theme::toolbar_icon_size()),
@@ -1204,12 +1236,12 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(Theme::scaled(4.0)))
+                                    .rounded(px(Theme::scaled(6.0)))
                                     .cursor_pointer()
                                     .when(layout_on, crate::theme::accent_pill_style)
                                     .when(!layout_on, |d| {
                                         d.text_color(Theme::text_dim())
-                                            .hover(|s| s.bg(Theme::border()))
+                                            .hover(|s| s.bg(Theme::row_hover()))
                                     })
                                     .child(
                                         // Both layout glyphs read small against the

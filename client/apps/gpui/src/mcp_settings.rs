@@ -1678,7 +1678,7 @@ impl McpSettingsView {
                                     .id(label.clone())
                                     .px(px(s(10.0)))
                                     .py(px(s(3.0)))
-                                    .rounded(px(s(4.0)))
+                                    .rounded(px(s(6.0)))
                                     .cursor_pointer()
                                     .bg(if selected {
                                         Theme::selection()
@@ -2370,7 +2370,7 @@ impl Render for McpSettingsView {
                                 .id(label)
                                 .px(px(s(10.0)))
                                 .py(px(s(3.0)))
-                                .rounded(px(s(4.0)))
+                                .rounded(px(s(6.0)))
                                 .cursor_pointer()
                                 .bg(if selected {
                                     Theme::selection()

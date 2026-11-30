@@ -506,7 +506,7 @@ impl SnapshotStore {
         let sealed = self
             .cipher
             .encrypt(
-                XNonce::from_slice(&header.nonce),
+                &XNonce::from(header.nonce),
                 Payload {
                     msg: &payload,
                     aad: &Self::aad(&head, scope, entry),
@@ -558,7 +558,7 @@ impl SnapshotStore {
             return Ok(GetOutcome::Expired);
         }
         let opened = self.cipher.decrypt(
-            XNonce::from_slice(&header.nonce),
+            &XNonce::from(header.nonce),
             Payload {
                 msg: &bytes[HEADER_LEN..],
                 aad: &Self::aad(&bytes[..HEADER_LEN], scope, entry),

@@ -635,7 +635,7 @@ impl RedisAclPane {
             .p(px(s(10.0)))
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .child(
                 div()
                     .text_size(px(Theme::font_size_ratio(0.9)))
@@ -772,7 +772,7 @@ impl RedisAclPane {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(body),
             )
             .into_any_element()

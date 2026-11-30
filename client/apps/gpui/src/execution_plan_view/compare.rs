@@ -36,7 +36,7 @@ pub(super) fn effect_tag(effect: PlanChangeEffect) -> impl IntoElement {
         .flex_shrink_0()
         .min_w(px(s(52.0)))
         .px(px(s(5.0)))
-        .rounded(px(s(3.0)))
+        .rounded(px(s(5.0)))
         .border_1()
         .border_color(color)
         .text_center()
@@ -161,7 +161,7 @@ impl ExecutionPlanView {
                                 .gap(px(s(8.0)))
                                 .px(px(s(4.0)))
                                 .py(px(s(2.0)))
-                                .rounded(px(s(3.0)))
+                                .rounded(px(s(5.0)))
                                 .when(clickable, |row| {
                                     row.cursor_pointer()
                                         .hover(|style| style.bg(Theme::row_hover()))

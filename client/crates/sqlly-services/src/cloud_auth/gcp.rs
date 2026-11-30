@@ -12,7 +12,7 @@ pub async fn mint_cloud_sql_token() -> Result<CloudToken, CloudAuthError> {
         .await
         .map_err(|error| CloudAuthError::GcpToken(error.to_string()))?;
     let expires_at =
-        std::time::UNIX_EPOCH + Duration::from_secs(token.expires_at().timestamp().max(0) as u64);
+        std::time::UNIX_EPOCH + Duration::from_secs(token.expires_at().as_second().max(0) as u64);
     Ok(CloudToken {
         value: token.as_str().to_string(),
         expires_at,

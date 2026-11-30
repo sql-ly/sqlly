@@ -613,7 +613,7 @@ impl Render for AiPlayground {
                     .h(px(Theme::scaled(78.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .text_color(Theme::text())
                     .child(Textarea::new(&self.system_input)),
             )
@@ -639,7 +639,7 @@ impl Render for AiPlayground {
                     .h(px(Theme::scaled(108.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .text_color(Theme::text())
                     .child(Textarea::new(&self.prompt_input)),
             )
@@ -713,7 +713,7 @@ impl Render for AiPlayground {
                     .p(px(Theme::scaled(10.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .bg(Theme::bg())
                     .text_color(if self.output.is_empty() {
                         Theme::text_dim()

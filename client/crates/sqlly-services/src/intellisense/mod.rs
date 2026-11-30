@@ -37,6 +37,7 @@ pub use context::TableRef;
 pub use context::ValueContext;
 pub use context::ValueOperator;
 pub use context::should_auto_trigger;
+pub use context::{AutoTriggerBlock, auto_trigger_block};
 pub use hints::complete_hints;
 pub use joins::join_candidates;
 pub use model_build::build_catalog_from_metadata;
@@ -330,10 +331,34 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         };
     }
 
+    // Built-in functions follow the connection's dialect (core completion
+    // offers SQL Server's), and an argument slot that takes fixed words
+    // (`DATEADD(|` → year, month, day, …) offers them first.
+    let dialect = req
+        .database_type
+        .map(|t| t.family())
+        .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
+
     // Auto-trigger gate: suppress popup for automatic triggers that
     // don't make sense (line start, after *, completed keywords).
-    if !req.manual && !should_auto_trigger(req.sql, req.cursor, req.trigger) {
-        return CompletionResponse::closed("auto trigger suppressed");
+    if !req.manual
+        && let Some(block) = auto_trigger_block(req.sql, req.cursor, req.trigger)
+    {
+        // In a DDL slot a word that is also a keyword is the start of a
+        // type or a name (`Id in▏` → INT, INTEGER): the popup stays open as
+        // long as the slot offers more than the word itself. `CREATE TABLE▏`
+        // offers only TABLE, so it closes as before.
+        let keyword_starts_a_ddl_word = block == AutoTriggerBlock::CompletedKeyword
+            && sqlly_intel::intellisense::ddl_items(dialect, req.sql, req.cursor, req.catalog)
+                .is_some_and(|items| {
+                    let typed = current_prefix(req.sql, req.cursor);
+                    items
+                        .iter()
+                        .any(|item| !item.label.eq_ignore_ascii_case(typed))
+                });
+        if !keyword_starts_a_ddl_word {
+            return CompletionResponse::closed("auto trigger suppressed");
+        }
     }
 
     // Evaluate policy (default decision by intent + user rule merging).
@@ -358,13 +383,6 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
     // Core completion from sqlly-intellisense.
     let mut items = svc.complete(req.sql, req.cursor, req.catalog);
 
-    // Built-in functions follow the connection's dialect (core completion
-    // offers SQL Server's), and an argument slot that takes fixed words
-    // (`DATEADD(|` → year, month, day, …) offers them first.
-    let dialect = req
-        .database_type
-        .map(|t| t.family())
-        .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
     if let Some(model) = req.model {
         partitions::hide_child_partitions(
             &mut items,
@@ -390,6 +408,16 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         // (feedback ifb_0fbc).
         items = settings;
         decision.allowed_kinds = [CompletionKind::Keyword].into_iter().collect();
+    } else if let Some(returned) =
+        sqlly_intel::intellisense::return_items(dialect, req.sql, req.cursor)
+    {
+        // After `RETURN ▏` in a routine body: the variables and parameters
+        // in scope, then the few words RETURN takes on this engine — not
+        // the clause keywords of a query.
+        items = returned;
+        decision.allowed_kinds = [CompletionKind::Parameter, CompletionKind::Keyword]
+            .into_iter()
+            .collect();
     } else if let Some(ddl) =
         sqlly_intel::intellisense::ddl_items(dialect, req.sql, req.cursor, req.catalog)
     {

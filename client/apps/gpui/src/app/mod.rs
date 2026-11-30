@@ -9,7 +9,7 @@ use gpui::{
     KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PathPromptOptions, Pixels, Point, PromptButton, PromptLevel, Render, ScrollHandle,
     SharedString, Styled, Task, Window, WindowAppearance, WindowBounds, WindowOptions, actions,
-    anchored, deferred, div, img, point, prelude::*, px, size,
+    anchored, deferred, div, point, prelude::*, px, size,
 };
 use gpui_component::animation::cubic_bezier;
 use std::time::Duration;
@@ -363,6 +363,81 @@ actions!(
 );
 
 actions!(sqlly_edit, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
+
+/// Corner radius of the floating shell cards (query pane, results, log).
+fn shell_card_radius() -> f32 {
+    Theme::scaled(10.0)
+}
+
+/// A floating card on the window shell (the shadcn "inset" layout): main
+/// background, 1px border, rounded corners, children stacked in a column.
+/// The caller sizes the returned wrapper (`flex_1`, `h`, …).
+///
+/// gpui clips to rectangles, so `overflow_hidden` alone leaves a child's
+/// square corner painted over the rounded border. Two overlays on top of the
+/// content repair that: a shell-colored ring just outside the card whose
+/// inner edge is the card's outer arc, then the border redrawn over it.
+/// Neither has listeners, so they never take a hit.
+fn shell_card(children: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
+    const MASK: f32 = 2.0;
+    let radius = shell_card_radius();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .min_w_0()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .bg(Theme::bg())
+                .border_1()
+                .border_color(Theme::border())
+                .rounded(px(radius))
+                .overflow_hidden()
+                .children(children),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(-MASK))
+                .left(px(-MASK))
+                .right(px(-MASK))
+                .bottom(px(-MASK))
+                .border_2()
+                .border_color(Theme::sidebar_bg())
+                .rounded(px(radius + MASK)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .border_1()
+                .border_color(Theme::border())
+                .rounded(px(radius)),
+        )
+}
+
+/// The tab-switch fade for a pane's content. Keyed by tab index: it replays
+/// on a tab switch (and when the welcome canvas hands over the workbench),
+/// never on the steady-state frames in between.
+fn tab_fade(content: gpui::Div, name: &'static str, tab: usize) -> AnyElement {
+    content
+        .with_animation(
+            ElementId::NamedInteger(name.into(), tab as u64),
+            Animation::new(Duration::from_millis(140))
+                .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
+            |this, delta| this.opacity(0.55 + 0.45 * delta),
+        )
+        .into_any_element()
+}
 
 /// Find the current index of a tab by its stable id. Extracted from
 /// [`AppView::tab_index_by_id`] so the retargeting invariant — never trust an
@@ -997,7 +1072,7 @@ impl Render for TooltipView {
         let mut chip = div()
             .px(px(Theme::scaled(6.0)))
             .py(px(Theme::scaled(3.0)))
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             // A tooltip floats over content, so it takes the popup surface +
             // popup border — the same "above" cue as every other floating
             // surface (menus, dropdowns, the command palette).
@@ -5324,61 +5399,25 @@ impl AppView {
     }
 
     /// The placeholder shown in the query area when every tab is closed: the
-    /// SQLLY logo, centered, over a nudge on how to open a new query window.
+    /// shared empty-state block with a nudge on how to open a new query.
     fn render_empty_query_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let logo = crate::icons::sqlly_icon_large().map(|icon| {
-            img(icon)
-                .w(px(Theme::scaled(72.0)))
-                .h(px(Theme::scaled(72.0)))
-                .into_any_element()
-        });
         #[cfg(target_os = "macos")]
         let shortcut = "\u{2318}N"; // ⌘N
         #[cfg(not(target_os = "macos"))]
         let shortcut = "Ctrl+N";
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(Theme::scaled(14.0)))
-            .children(logo)
-            .child(
-                div()
-                    .text_size(px(Theme::font_size_ratio(1.3)))
-                    .text_color(Theme::text())
-                    .child(crate::localization::text("shell.empty.no_query")),
-            )
-            .child(
-                div()
-                    .text_size(px(Theme::font_size()))
-                    .text_color(Theme::text_dim())
-                    .child(crate::localization::format(
-                        "shell.empty.new_query_shortcut",
-                        &[("shortcut", shortcut)],
-                    )),
-            )
-            .child(
-                div()
-                    .id("empty-new-query")
-                    .mt(px(Theme::scaled(4.0)))
-                    .px(px(Theme::scaled(14.0)))
-                    .py(px(Theme::scaled(7.0)))
-                    .rounded(px(Theme::scaled(6.0)))
-                    .border_1()
-                    .border_color(Theme::border())
-                    .text_color(Theme::text())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Theme::popup_bg()))
-                    .child(crate::localization::text("shell.empty.new_query_button"))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.new_query_tab(cx);
-                        }),
-                    ),
-            )
+        crate::empty_state::render(
+            crate::icon_catalog::AppIcon::Add,
+            crate::localization::text("shell.empty.no_query"),
+            crate::localization::format(
+                "shell.empty.new_query_shortcut",
+                &[("shortcut", shortcut)],
+            ),
+            Button::new("empty-new-query")
+                .label(crate::localization::text("shell.empty.new_query_button"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.new_query_tab(cx);
+                })),
+        )
     }
 
     fn render_tab_bar(
@@ -5512,7 +5551,9 @@ impl AppView {
                     .id(("query-tab", i))
                     .px(px(Theme::scaled(8.0)))
                     .py(px(Theme::scaled(3.0)))
-                    .rounded(px(Theme::scaled(3.0)))
+                    .group("query-tab")
+                    .rounded(px(Theme::scaled(6.0)))
+                    .border_1()
                     .max_w(px(Theme::scaled(220.0)))
                     .min_w(px(Theme::scaled(72.0)))
                     .flex()
@@ -5527,16 +5568,25 @@ impl AppView {
                     } else {
                         Theme::text()
                     })
+                    // Browser-style: the active tab is a raised surface with a
+                    // hairline border; inactive tabs are plain text that pick
+                    // up a soft fill on hover.
                     .bg(if chrome.filled {
                         Theme::panel_bg()
                     } else {
                         gpui::transparent_black()
                     })
+                    .border_color(if chrome.filled {
+                        Theme::border()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(chrome.filled, |d| d.shadow_xs())
                     .hover(|s| {
                         if chrome.filled {
                             s
                         } else {
-                            s.text_color(Theme::text())
+                            s.bg(Theme::row_hover()).text_color(Theme::text())
                         }
                     })
                     .when(!is_renaming, |d| {
@@ -5674,19 +5724,28 @@ impl AppView {
                             .child(glyph)
                     }))
                     .when(!is_renaming, |d| {
+                        // Close shows on the active tab and on hover only;
+                        // it keeps its slot so tabs don't jump on hover.
                         d.child(
-                            Button::new(("tab-close", i))
-                                .icon(Icon::empty().path(AppIcon::Close.path()))
-                                .ghost()
-                                .xsmall()
-                                .app_tooltip_text(close_tip)
-                                .on_click(move |_, window, app| {
-                                    // Closing must not also select the tab underneath.
-                                    app.stop_propagation();
-                                    close_this.update(app, |this, cx| {
-                                        this.request_close_tab(i, window, cx);
-                                    });
-                                }),
+                            div()
+                                .flex_none()
+                                .when(!chrome.filled, |d| {
+                                    d.opacity(0.0).group_hover("query-tab", |s| s.opacity(1.0))
+                                })
+                                .child(
+                                    Button::new(("tab-close", i))
+                                        .icon(Icon::empty().path(AppIcon::Close.path()))
+                                        .ghost()
+                                        .xsmall()
+                                        .app_tooltip_text(close_tip)
+                                        .on_click(move |_, window, app| {
+                                            // Closing must not also select the tab underneath.
+                                            app.stop_propagation();
+                                            close_this.update(app, |this, cx| {
+                                                this.request_close_tab(i, window, cx);
+                                            });
+                                        }),
+                                ),
                         )
                     })
                     .into_any_element()
@@ -6112,7 +6171,7 @@ impl AppView {
                     div()
                         .w(px(s(6.0)))
                         .h(px(s(6.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .bg(Theme::warning()),
                 )
                 .child(banner_text)
@@ -7003,11 +7062,6 @@ impl AppView {
 }
 
 impl AppView {
-    /// One pane's full stack for `tab_idx`: the editor (with its per-tab DDL
-    /// and history side panels), the procedure strip, the AI summary bar, and
-    /// the results pane behind its divider. DDL viewer tabs render the viewer
-    /// instead. Shared by the single-pane layout and both split panes;
-    /// `pane_tag` keeps per-pane element ids distinct.
     /// The frame-cached region for `kind`, created on first use, marked as
     /// shown by the current frame (see `chrome_region.rs`).
     fn chrome_region(
@@ -7118,9 +7172,9 @@ impl AppView {
             .flex()
             .flex_row()
             .h(px(crate::status_bar::strip_height()))
-            .bg(Theme::bg())
-            .border_t_1()
-            .border_color(Theme::border())
+            // Surface shift instead of a top hairline: the strip sits on the
+            // sidebar tone, the results canvas above it on the main bg.
+            .bg(Theme::sidebar_bg())
             .px(px(Theme::scaled(12.0)))
             .items_center()
             .gap(px(Theme::scaled(12.0)))
@@ -7188,16 +7242,37 @@ impl AppView {
             .into_any_element()
     }
 
+    /// One pane's full stack for `tab_idx`: the editor (with its per-tab DDL
+    /// and history side panels), the procedure strip, the AI summary bar, and
+    /// the results pane behind its divider. DDL viewer tabs render the viewer
+    /// instead. Shared by the single-pane layout and both split panes;
+    /// `pane_tag` keeps per-pane element ids distinct.
+    ///
+    /// `header` picks the chrome. `Some` is the single-pane shell layout: the
+    /// header (tab strip + command bar) and the editor form one floating
+    /// card, the results a second, with the results divider in the gap
+    /// between them. `None` is a split pane: a flat stack inside the split's
+    /// shared card, with hairline dividers.
     fn render_pane_stack(
         &mut self,
         tab_idx: usize,
         pane_tag: &'static str,
+        header: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = Theme::scaled;
+        let carded = header.is_some();
+        // A pane that is one surface (DDL viewer, notebook): the whole card
+        // in the shell layout, the bare body in a split.
+        let single = |header: Option<AnyElement>, body: gpui::Div| match header {
+            Some(header) => shell_card([header, tab_fade(body, "query-tab-content", tab_idx)])
+                .flex_1()
+                .into_any_element(),
+            None => body.into_any_element(),
+        };
         let Some(tab) = self.tabs.get(tab_idx) else {
-            return div().flex_1().into_any_element();
+            return single(header, div().flex_1());
         };
         let editor = tab.editor.clone();
         let results = tab.results.clone();
@@ -7222,33 +7297,31 @@ impl AppView {
 
         if let Some(ddl_view) = ddl_view {
             // Read-only DDL tab: the viewer replaces the editor+results stack.
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(div().flex_1().min_h_0().child(ddl_view))
-                .into_any_element();
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_h_0().child(ddl_view)),
+            );
         }
 
         if let Some(notebook) = notebook {
             self.sync_notebook_view(tab_idx, cx);
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(
+            return single(
+                header,
+                div().flex().flex_col().flex_1().min_h_0().min_w_0().child(
                     div()
                         .id("notebook-scroll")
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
                         .child(notebook),
-                )
-                .into_any_element();
+                ),
+            );
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -7291,6 +7364,12 @@ impl AppView {
                 });
             }
         });
+        // Between two cards the divider is the gap itself.
+        let results_handle = if carded {
+            results_handle.in_gap()
+        } else {
+            results_handle
+        };
 
         // AI summary strip: rendered only when summaries are enabled. The zoom
         // control that used to share this band moved to the status bar, so when
@@ -7361,7 +7440,7 @@ impl AppView {
                             .flex()
                             .items_center()
                             .cursor(gpui::CursorStyle::PointingHand)
-                            .rounded(px(s(3.0)))
+                            .rounded(px(s(5.0)))
                             .text_size(px(Theme::font_size()))
                             .text_color(Theme::text_dim())
                             .hover(|s| s.bg(Theme::border()))
@@ -7389,6 +7468,17 @@ impl AppView {
         };
         let results_pane = if !self.results_visible() {
             None
+        } else if carded {
+            let card = shell_card([tab_fade(
+                div().flex_1().min_h_0().child(results_body),
+                "query-tab-results",
+                tab_idx,
+            )]);
+            Some(if maximized {
+                card.flex_1()
+            } else {
+                card.h(px(self.results_height))
+            })
         } else if maximized {
             Some(div().flex_1().min_h_0().child(results_body))
         } else {
@@ -7511,8 +7601,8 @@ impl AppView {
                 .min_h_0()
                 .px(px(s(8.0)))
                 .gap(px(s(8.0)))
-                .border_b_1()
-                .border_color(Theme::border())
+                // In the shell layout the strip is the bottom of its card.
+                .when(!carded, |d| d.border_b_1().border_color(Theme::border()))
                 .child(
                     div()
                         .flex_1()
@@ -7542,8 +7632,6 @@ impl AppView {
                 .flex()
                 .flex_row()
                 .min_h_0()
-                .border_b_1()
-                .border_color(Theme::border())
                 .child(div().flex_1().min_w_0().min_h_0().child(Self::frame_cached(
                     editor.clone(),
                     editor.read(cx).needs_live_frames(),
@@ -7570,16 +7658,43 @@ impl AppView {
             self.render_query_params_strip(tab_idx, window, cx)
         };
 
+        let Some(header) = header else {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(editor_area)
+                .children(proc_strip)
+                .children(params_strip)
+                .children(ai_summary_bar)
+                .child(results_handle)
+                .children(results_pane)
+                .into_any_element();
+        };
+        // Shell layout: query card, the divider in the gap, results card.
+        // Maximized, the query card shrinks to its header + preview strip
+        // and the results card takes the rest.
+        let query_body = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .map(|d| if maximized { d.flex_none() } else { d.flex_1() })
+            .child(editor_area)
+            .children(proc_strip)
+            .children(params_strip)
+            .children(ai_summary_bar);
+        let query_card = shell_card([header, tab_fade(query_body, "query-tab-content", tab_idx)])
+            .map(|d| if maximized { d.flex_none() } else { d.flex_1() });
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(editor_area)
-            .children(proc_strip)
-            .children(params_strip)
-            .children(ai_summary_bar)
+            .child(query_card)
             .child(results_handle)
             .children(results_pane)
             .into_any_element()
@@ -7598,8 +7713,6 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .border_b_1()
-            .border_color(Theme::border())
             .child(div().flex_1().min_w_0().min_h_0().child(view))
             .into_any_element()
     }
@@ -7961,44 +8074,68 @@ impl Render for AppView {
 
         let sidebar_width = clamp_sidebar_width(self.sidebar_width);
 
-        let tab_bar = self.tab_bar_region_element(cx);
+        // --- Card header: tab bar (two chrome rows) + the production banner.
+        // It tops the query card in every layout below.
+        let header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(self.tab_bar_region_element(cx))
+            .children(self.render_production_banner(cx))
+            .into_any_element();
 
-        // --- Query tab area: options bar + the editor+results stack. The
-        // stack itself is built per pane by `render_pane_stack`, shared by
-        // the single-pane and split layouts.
+        // --- Query tab area: floating cards on the window shell. The
+        // editor+results stack is built per pane by `render_pane_stack`,
+        // shared by the single-pane and split layouts; every other surface
+        // is a single card under the header.
         let query_tab_area = if self.active_tab().is_none() {
             // Every query tab is closed while connected: the centered logo and
             // new-query nudge take the editor+results stack's place, while the
             // explorer, tab bar, and status bar stay where they were.
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(self.render_empty_query_area(cx))
-                .into_any_element()
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_empty_query_area(cx))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
         } else if let Some(ddl_view) = ddl_view.filter(|_| self.split.is_none()) {
             // Read-only DDL tab: the viewer replaces the editor+results stack.
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(div().flex_1().min_h_0().child(ddl_view))
-                .into_any_element()
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(ddl_view))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
         } else if show_welcome {
             let model = self.build_welcome_model(cx);
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(crate::welcome::render_welcome(&model, cx))
-                .into_any_element()
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(crate::welcome::render_welcome(&model, cx))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
         } else if let Some(split) = self.split.clone() {
             let first_tab = split.first_tab(self.active_tab);
             let second_tab = split.second_tab(self.active_tab);
-            let first_stack = self.render_pane_stack(first_tab, "first", window, cx);
+            let first_stack = self.render_pane_stack(first_tab, "first", None, window, cx);
             // Same-buffer split: the trailing pane is the second VIEW of the
             // active tab's document — a bare editor, since the results grid,
             // panels, and bars already render once in the leading pane (a
@@ -8006,7 +8143,7 @@ impl Render for AppView {
             let second_stack = if split.is_same_buffer() {
                 self.render_same_buffer_view_pane()
             } else {
-                self.render_pane_stack(second_tab, "second", window, cx)
+                self.render_pane_stack(second_tab, "second", None, window, cx)
             };
             let this = cx.entity();
             let split_divider = match split.axis {
@@ -8079,48 +8216,35 @@ impl Render for AppView {
                     .child(split_divider)
                     .child(second_pane),
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(split_row)
-                // Keyed by tab index: the fade replays on a tab switch (and
-                // when the welcome canvas hands over the workbench), never on
-                // the steady-state frames in between.
-                .with_animation(
-                    ElementId::NamedInteger("query-tab-content".into(), self.active_tab as u64),
-                    Animation::new(Duration::from_millis(140))
-                        .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-                    |this, delta| this.opacity(0.55 + 0.45 * delta),
-                )
-                .into_any_element()
+            // Both panes share one card; each keeps its own flat stack.
+            shell_card([
+                header,
+                tab_fade(
+                    div().flex().flex_col().flex_1().min_h_0().child(split_row),
+                    "query-tab-content",
+                    self.active_tab,
+                ),
+            ])
+            .flex_1()
+            .into_any_element()
         } else {
-            let stack = self.render_pane_stack(self.active_tab, "main", window, cx);
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(stack)
-                .with_animation(
-                    ElementId::NamedInteger("query-tab-content".into(), self.active_tab as u64),
-                    Animation::new(Duration::from_millis(140))
-                        .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-                    |this, delta| this.opacity(0.55 + 0.45 * delta),
-                )
-                .into_any_element()
+            self.render_pane_stack(self.active_tab, "main", Some(header), window, cx)
         };
 
-        // --- Right side: tab bar (55px) + query tab area ---
+        // --- Right side: the cards, inset from the shell. A visible sidebar,
+        // AI drawer, or log console brings its own gap (its divider), so the
+        // margin is added only on the edges that face the window or the
+        // status bar directly.
+        let shell_gap = px(PaneDivider::gap_px());
         let right_side = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(tab_bar)
-            .children(self.render_production_banner(cx))
+            .when(!self.sidebar_visible, |d| d.pl(shell_gap))
+            .when(!ai_visible, |d| d.pr(shell_gap))
+            .when(!log_visible, |d| d.pb(shell_gap))
             .child(query_tab_area);
 
         // --- Sidebar + PaneDivider. Hidden from the title bar = gone, no strip. ---
@@ -8128,6 +8252,9 @@ impl Render for AppView {
         let mut row = div().flex().flex_row().flex_1().min_h_0();
         if self.sidebar_visible {
             let sidebar_divider = PaneDivider::vertical("sidebar-divider", CollapseDirection::Left)
+                // The sidebar sits flat on the shell; the divider is the gap
+                // between it and the cards, with a grip on hover.
+                .in_gap()
                 .on_drag_start({
                     let this = this.clone();
                     move |pos: f32, _window, app| {
@@ -8170,6 +8297,7 @@ impl Render for AppView {
             let this = cx.entity();
             let ai_width = clamp_ai_width(self.ai_panel_width);
             let ai_divider = PaneDivider::vertical("ai-drawer-divider", CollapseDirection::Right)
+                .in_gap()
                 .on_drag_start({
                     let this = this.clone();
                     move |pos: f32, _window, app| {
@@ -8205,6 +8333,7 @@ impl Render for AppView {
             crate::workspace_session::MAX_DIAGNOSTICS_HEIGHT,
         );
         let log_divider = PaneDivider::horizontal("log-divider", CollapseDirection::Down)
+            .in_gap()
             .on_drag_start({
                 let this = this.clone();
                 move |pos: f32, _window, app| {
@@ -8221,17 +8350,30 @@ impl Render for AppView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(Theme::bg())
+            // The shell: one tone behind the title bar, sidebar, status bar
+            // and the gaps; the work area floats on it as cards.
+            .bg(Theme::sidebar_bg())
             .text_color(Theme::text())
             .child(self.menu_bar_element())
             .child(row)
             .when(log_visible, |d| {
                 d.child(log_divider).child(
                     div()
+                        .flex()
+                        .flex_col()
                         .h(px(log_height))
                         .min_h_0()
-                        .overflow_hidden()
-                        .child(self.log_console.clone()),
+                        .px(shell_gap)
+                        .pb(shell_gap)
+                        .child(
+                            shell_card([div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(self.log_console.clone())
+                                .into_any_element()])
+                            .flex_1(),
+                        ),
                 )
             })
             .child(self.lsp_debug.clone())
@@ -8819,7 +8961,7 @@ impl Render for AppView {
                         .bg(Theme::panel_bg())
                         .border_1()
                         .border_color(Theme::border())
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .p(px(s(8.0)))
                         .max_h(px(s(200.0)))
                         .overflow_hidden()
@@ -8912,7 +9054,7 @@ impl Render for AppView {
                         .bg(Theme::panel_bg())
                         .border_1()
                         .border_color(Theme::border())
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .p(px(s(8.0)))
                         .max_h(px(s(200.0)))
                         .overflow_hidden()

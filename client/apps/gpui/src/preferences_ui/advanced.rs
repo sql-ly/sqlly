@@ -167,7 +167,7 @@ impl PreferencesWindow {
                 .id("prefs-clear-all-data")
                 .px(px(Theme::scaled(10.0)))
                 .py(px(Theme::scaled(6.0)))
-                .rounded(px(Theme::scaled(4.0)))
+                .rounded(px(Theme::scaled(6.0)))
                 .border_1()
                 .border_color(Theme::error())
                 .text_color(Theme::error())

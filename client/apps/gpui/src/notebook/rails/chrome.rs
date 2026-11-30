@@ -831,7 +831,7 @@ impl NotebookView {
                 .child(
                     div()
                         .px(px(s(5.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .bg(Theme::input_bg())
                         .text_size(px(Theme::font_size_ratio(0.75)))
                         .text_color(if read_only {

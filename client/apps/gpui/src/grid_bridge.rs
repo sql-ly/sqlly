@@ -1253,7 +1253,7 @@ fn bridged_grid_theme() -> GridTheme {
         pivot_chip_bg: Theme::completion_selected(),
         pivot_chip_fg: Theme::text(),
         // Matches the app chrome's own scrollbar thumb (see `theme.rs`).
-        scrollbar_thumb: Theme::text(),
+        scrollbar_thumb: crate::scrollbars::thumb_color(false),
         // No app-chrome equivalent; mirrors the crate's shipped scrims,
         // which go heavier on dark so the dialog still reads as lifted.
         overlay_scrim: gpui::Hsla {

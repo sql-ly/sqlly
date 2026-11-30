@@ -45,8 +45,8 @@ encoded="$(printf '%s' "$crate_version" | cut -d. -f2)"
 version="$((encoded / 10000)).$(((encoded / 100) % 100)).$((encoded % 100))"
 
 case "$version/$arch" in
-  2.0.0/amd64) sha256=2b83169128239de5f45fe21de80f99bf436e53aa4bb24020dd951a1ba8d4b95f ;;
-  2.0.0/arm64) sha256=159ce60eb587112b8c5f290b8beea56af5f13be4d13679de127ad9bfaafb7447 ;;
+  2.0.1/amd64) sha256=d51f23831423b82418ee1d5bae324484f9fbe4a2c2424fa5b6be3392453c62ce ;;
+  2.0.1/arm64) sha256=8b5a2b23f78f96bcf8b22204629f02f6b49e08383717338c6b5f951874d1f09e ;;
   *)
     echo "::error::No pinned SHA-256 for duckdb-shared-libs-windows-$arch.tar.gz v$version (libduckdb-sys $crate_version). Add it to client/apps/gpui/scripts/windows-duckdb.sh."
     exit 1

@@ -1024,7 +1024,7 @@ impl QueryHistoryBrowser {
             .track_scroll(&self.list_scroll)
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .children(children)
     }
 }

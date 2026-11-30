@@ -165,134 +165,18 @@ pub(super) fn chrome_tab_caption(label: impl AsRef<str>, count: usize) -> String
     }
 }
 
-/// One row in the results empty-state shortcut list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct EmptyStateShortcut {
-    pub(super) label: String,
-    pub(super) keycap: String,
-}
-
-pub(super) fn platform_primary_hint(rest: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("Cmd+{rest}")
-    } else {
-        format!("Ctrl+{rest}")
-    }
-}
-
-/// Shortcut rows shown when the results pane has nothing to display.
-/// Bindings come from the live keybinding snapshot so a rebind rewrites the table.
-pub(super) fn empty_state_shortcuts() -> Vec<EmptyStateShortcut> {
-    let run = crate::keybindings::shortcut_hint("query.execute");
-    let new_query = crate::keybindings::shortcut_hint("file.newQuery");
-    let palette = crate::keybindings::shortcut_hint("tools.commandPalette");
-    vec![
-        EmptyStateShortcut {
-            label: crate::localization::text("results.empty_state.run_query_shortcut"),
-            keycap: if run.is_empty() {
-                platform_primary_hint("Enter")
-            } else {
-                run
-            },
-        },
-        EmptyStateShortcut {
-            label: crate::localization::text("results.empty_state.new_query_shortcut"),
-            keycap: if new_query.is_empty() {
-                platform_primary_hint("N")
-            } else {
-                new_query
-            },
-        },
-        EmptyStateShortcut {
-            label: crate::localization::text("results.empty_state.command_palette_shortcut"),
-            keycap: if palette.is_empty() {
-                platform_primary_hint("Shift+P")
-            } else {
-                palette
-            },
-        },
-        EmptyStateShortcut {
-            label: crate::localization::text("results.empty_state.filter_explorer_shortcut"),
-            keycap: platform_primary_hint("Shift+F"),
-        },
-    ]
-}
-
-/// Empty-state shortcuts render as mono keycap chips, matching the welcome screen.
-#[cfg(test)]
-pub(super) fn shortcut_uses_keycap_chrome() -> bool {
-    true
-}
-
-/// Right-aligned keycap chips for one shortcut row: each comma-separated
-/// binding ("Cmd+Enter, F5") becomes its own kit `Kbd` chip, same chrome as
-/// the welcome screen's shortcut table (shared helper).
-pub(super) fn render_shortcut_hint(text: &str) -> gpui::Div {
-    crate::welcome::render_keycap_chips(text)
-}
-
-pub(super) fn render_empty_state_shortcuts() -> gpui::AnyElement {
-    let s = Theme::scaled;
-    div()
-        .w(px(s(240.0)))
-        .flex()
-        .flex_col()
-        .gap(px(s(6.0)))
-        .children(empty_state_shortcuts().into_iter().map(|row| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(s(16.0)))
-                .child(
-                    div()
-                        .font(Theme::ui_font())
-                        .text_size(px(Theme::font_size()))
-                        .text_color(Theme::text_dim())
-                        .child(row.label),
-                )
-                .child(render_shortcut_hint(&row.keycap))
-        }))
-        .into_any_element()
-}
-
-/// Shared chrome for Results / Messages / Diff / Plan / per-set tabs: sans text, amber underline.
+/// Shared chrome for Results / Messages / Diff / Plan / per-set tabs: one
+/// segment of the strip's segmented control (see [`chrome_tab_track`]).
 pub(super) fn chrome_tab_shell(
     id: impl Into<ElementId>,
     is_active: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let s = Theme::scaled;
-    div()
-        .id(id)
-        .px(px(s(12.0)))
-        .h_full()
-        .flex()
-        .flex_col()
-        .justify_end()
-        .cursor_pointer()
-        .font(Theme::ui_font())
-        .text_size(px(Theme::font_size()))
-        .font_weight(if is_active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(if is_active {
-            Theme::text()
-        } else {
-            Theme::text_dim()
-        })
-        .hover(|st| st.text_color(Theme::text()))
+    crate::segmented::segment_shell(id, is_active)
 }
 
-pub(super) fn chrome_tab_underline(is_active: bool) -> gpui::Div {
-    let s = Theme::scaled;
-    div().h(px(s(2.0))).w_full().bg(if is_active {
-        Theme::underline_accent()
-    } else {
-        gpui::transparent_black()
-    })
+/// The muted track the result/output tab segments sit in.
+pub(super) fn chrome_tab_track() -> gpui::Div {
+    crate::segmented::segmented_track()
 }
 
 #[cfg(test)]

@@ -44,6 +44,7 @@ use crate::fk_autocomplete::{FK_SEARCH_LIMIT, FkFieldState, fk_search_request};
 use crate::mutation_review::SafetyFeatures;
 use crate::pane_divider::{CollapseDirection, PaneDivider};
 use crate::pending_changes::CellEdit;
+use crate::picker_dates;
 use crate::row_editor_model::{FieldDraft, FieldKind, RowEditorModel};
 use crate::theme::Theme;
 use crate::tooltip::AppTooltip as _;
@@ -529,6 +530,7 @@ impl RowEditor {
                 let seed = drafts.get(index).and_then(|text| {
                     chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()
                 });
+                let seed = seed.and_then(picker_dates::to_picker_date);
                 let picker = cx.new(|cx| {
                     let mut state = DatePickerState::new(window, cx);
                     if let Some(date) = seed {
@@ -544,7 +546,9 @@ impl RowEditor {
                         // picker never shows a time field, so only the date
                         // part matters.
                         let DatePickerEvent::Change(value) = event;
-                        if let PickerDate::Single(Some(day)) = value.date() {
+                        if let PickerDate::Single(Some(day)) = value.date()
+                            && let Some(day) = picker_dates::from_picker_date(day)
+                        {
                             let text = day.format("%Y-%m-%d").to_string();
                             let unchanged = this
                                 .model
@@ -677,7 +681,10 @@ impl RowEditor {
             let Some(text) = drafts.get(index) else {
                 continue;
             };
-            let Some(date) = chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok() else {
+            let Some(date) = chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+                .ok()
+                .and_then(picker_dates::to_picker_date)
+            else {
                 continue;
             };
             picker.update(cx, |state, cx| {
@@ -2010,7 +2017,7 @@ impl RowEditor {
             .overflow_x_scroll()
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(3.0)))
+            .rounded(px(s(5.0)))
             .child(table)
             .into_any_element()
     }
@@ -2084,7 +2091,7 @@ impl RowEditor {
             .overflow_y_scroll()
             .border_1()
             .border_color(Theme::popup_border())
-            .rounded(px(s(3.0)))
+            .rounded(px(s(5.0)))
             .bg(Theme::popup_bg())
             .flex()
             .flex_col();
@@ -2257,7 +2264,7 @@ impl RowEditor {
                         .flex_1()
                         .px(px(s(8.0)))
                         .py(px(s(4.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .bg(Theme::input_bg())
                         .font_family(Theme::editor_font_family())
                         .text_size(px(Theme::font_size()))
@@ -2292,7 +2299,7 @@ impl RowEditor {
                         .flex_1()
                         .px(px(s(8.0)))
                         .py(px(s(4.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .border_1()
                         .border_color(Theme::border())
                         .bg(Theme::input_bg())
@@ -2307,7 +2314,7 @@ impl RowEditor {
                         .flex_1()
                         .px(px(s(8.0)))
                         .py(px(s(4.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .border_1()
                         .border_color(Theme::border())
                         .bg(Theme::input_bg())

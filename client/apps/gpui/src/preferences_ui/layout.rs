@@ -273,9 +273,8 @@ impl Render for PreferencesWindow {
         let breadcrumb = self.render_breadcrumb();
         let pane_body = self.render_pane_body(&self.selected_pane.clone(), window, cx);
 
-        // Right-pane scrollbar geometry: the track is ALWAYS visible; the
-        // thumb only renders when the content actually overflows (a track
-        // with no thumb reads as a disabled scrollbar).
+        // Right-pane scrollbar geometry: the track is a transparent hit
+        // strip; the thumb only renders when the content actually overflows.
         let scrollbar_w = 15.0_f32;
         let viewport_h = f32::from(self.pane_scroll.bounds().size.height);
         let max_scroll = f32::from(self.pane_scroll.max_offset().y);
@@ -360,19 +359,18 @@ impl Render for PreferencesWindow {
                             .right_0()
                             .w(px(scrollbar_w))
                             .h_full()
-                            .bg(Theme::sidebar_bg().alpha(0.5))
+                            .group("prefs-pane-scrollbar")
                             .when(pane_scrollable, |track| {
                                 track
                                     .scrollbar_track(&self.pane_scroll, gpui::Axis::Vertical)
                                     .child(
-                                        div()
-                                            .absolute()
-                                            .top(px(thumb_y))
-                                            .right_0()
-                                            .w(px(scrollbar_w))
-                                            .h(px(thumb_h))
-                                            .rounded(px(Theme::scaled(4.)))
-                                            .bg(Theme::text_dim().opacity(0.5)),
+                                        crate::scrollbars::overlay_thumb(
+                                            gpui::Axis::Vertical,
+                                            "prefs-pane-scrollbar",
+                                            crate::scrollbars::is_dragging(cx),
+                                        )
+                                        .top(px(thumb_y))
+                                        .h(px(thumb_h)),
                                     )
                             }),
                     ),

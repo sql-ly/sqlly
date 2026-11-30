@@ -1092,7 +1092,7 @@ impl RedisKeyDialog {
             body = body.child(
                 div()
                     .p(px(s(8.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(Theme::sidebar_bg())
                     .font_family(Theme::editor_font_family())
                     .border_1()
@@ -1126,7 +1126,7 @@ impl RedisKeyDialog {
             .flex_col()
             .gap(px(s(6.0)))
             .p(px(s(8.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .border_1()
             .border_color(Theme::border())
             .bg(Theme::sidebar_bg())
@@ -1168,7 +1168,7 @@ impl RedisKeyDialog {
             .flex_col()
             .gap(px(s(2.0)))
             .p(px(s(8.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .bg(Theme::sidebar_bg())
             .border_1()
             .border_color(Theme::border());
@@ -1408,13 +1408,13 @@ impl RedisKeyDialog {
                 div()
                     .h(px(s(6.0)))
                     .w_full()
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .bg(Theme::sidebar_bg())
                     .child(
                         div()
                             .h_full()
                             .w(gpui::relative(fraction.clamp(0.0, 1.0)))
-                            .rounded(px(s(3.0)))
+                            .rounded(px(s(5.0)))
                             .bg(Theme::accent()),
                     ),
             );
@@ -1464,7 +1464,7 @@ impl RedisKeyDialog {
                         .flex_col()
                         .gap(px(s(2.0)))
                         .p(px(s(8.0)))
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .bg(Theme::sidebar_bg())
                         .border_1()
                         .border_color(Theme::border())
@@ -1570,7 +1570,7 @@ impl RedisKeyDialog {
                 .flex_col()
                 .gap(px(s(2.0)))
                 .p(px(s(8.0)))
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .bg(Theme::sidebar_bg())
                 .border_1()
                 .border_color(Theme::border())

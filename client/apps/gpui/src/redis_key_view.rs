@@ -1959,7 +1959,7 @@ impl RedisKeyViewPane {
             .cursor_pointer()
             .px(px(s(8.0)))
             .py(px(s(3.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size_ratio(0.88)))
             .when(active, |d| {
                 d.bg(Theme::accent().opacity(0.2))
@@ -2498,7 +2498,7 @@ impl RedisKeyViewPane {
             .gap(px(s(14.0)))
             .px(px(s(10.0)))
             .py(px(s(6.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .bg(Theme::sidebar_bg())
             .border_1()
             .border_color(Theme::border());
@@ -2610,7 +2610,7 @@ impl RedisKeyViewPane {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(body),
             )
             .into_any_element()
@@ -2624,7 +2624,7 @@ impl RedisKeyViewPane {
             .cursor_pointer()
             .px(px(s(8.0)))
             .py(px(s(3.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size_ratio(0.88)))
             .when(active, |d| {
                 d.bg(Theme::accent().opacity(0.2))
@@ -2815,7 +2815,7 @@ impl RedisKeyViewPane {
                     .max_h(px(s(150.0)))
                     .overflow_y_scroll()
                     .p(px(s(8.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(Theme::sidebar_bg())
                     .border_1()
                     .border_color(Theme::border())
@@ -3029,7 +3029,7 @@ impl RedisKeyViewPane {
             .flex_col()
             .gap(px(s(8.0)))
             .p(px(s(10.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .border_1()
             .border_color(Theme::border())
             .child(
@@ -3118,7 +3118,7 @@ impl RedisKeyViewPane {
                         .max_h(px(s(90.0)))
                         .overflow_y_scroll()
                         .p(px(s(8.0)))
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .bg(Theme::sidebar_bg())
                         .font_family(Theme::editor_font_family())
                         .border_1()

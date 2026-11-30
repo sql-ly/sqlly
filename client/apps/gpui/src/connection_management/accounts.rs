@@ -679,7 +679,7 @@ impl ConnectionManagement {
                     .my(px(s(2.0)))
                     .px(px(s(8.0)))
                     .py(px(s(4.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .bg(if is_selected {
                         Theme::accent().opacity(0.3)
@@ -734,7 +734,7 @@ impl ConnectionManagement {
                     .id(("cm-sql-account-choice", index))
                     .px(px(s(8.0)))
                     .py(px(s(4.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .border_1()
                     .border_color(if selected == Some(id) {
                         Theme::accent()

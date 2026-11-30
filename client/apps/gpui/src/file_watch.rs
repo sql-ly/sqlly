@@ -19,7 +19,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use notify::{RecommendedWatcher, RecursiveMode};
 #[cfg(not(target_arch = "wasm32"))]
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DiskState {
@@ -111,7 +111,8 @@ pub fn classify(recorded: &WatchSnapshot, current: &WatchSnapshot) -> DiskState 
 #[cfg(not(target_arch = "wasm32"))]
 pub struct FileWatchHub {
     debouncer: Debouncer<RecommendedWatcher>,
-    rx: Receiver<PathBuf>,
+    /// `None` means the backend missed events and every file needs a re-check.
+    rx: Receiver<Option<PathBuf>>,
     watched: HashSet<PathBuf>,
     watched_dirs: HashSet<PathBuf>,
 }
@@ -123,10 +124,18 @@ impl FileWatchHub {
         let debouncer = new_debouncer(
             Duration::from_millis(300),
             move |res: DebounceEventResult| {
-                if let Ok(events) = res {
-                    for event in events {
-                        let _ = tx.send(event.path);
+                match res {
+                    Ok(DebouncedEventBatch::Events(events)) => {
+                        for event in events {
+                            let _ = tx.send(Some(event.path));
+                        }
                     }
+                    // The backend dropped events: `drain` re-reports every
+                    // watched file so none misses an external change.
+                    Ok(DebouncedEventBatch::Rescan) => {
+                        let _ = tx.send(None);
+                    }
+                    Ok(_) | Err(_) => {}
                 }
             },
         )?;
@@ -162,11 +171,12 @@ impl FileWatchHub {
         let mut out = Vec::new();
         loop {
             match self.rx.try_recv() {
-                Ok(path) => {
+                Ok(Some(path)) => {
                     if self.event_matches_watched(&path) {
                         out.push(canonicalize_or_owned(&path));
                     }
                 }
+                Ok(None) => out.extend(self.watched.iter().map(|p| canonicalize_or_owned(p))),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }

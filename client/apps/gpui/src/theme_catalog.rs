@@ -36,7 +36,6 @@ pub struct ThemePreview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ColorTheme {
-    #[default]
     Light,
     AmberLight,
     CobaltLight,
@@ -48,6 +47,8 @@ pub enum ColorTheme {
     SepiaLight,
     HarborLight,
     SolarizedLight,
+    #[default]
+    ZincLight,
     HighContrastLight,
     Dark,
     AmberDark,
@@ -60,11 +61,13 @@ pub enum ColorTheme {
     SepiaDark,
     HarborDark,
     SolarizedDark,
+    ZincDark,
     HighContrastDark,
 }
 
 impl ColorTheme {
-    pub const LIGHT: [Self; 12] = [
+    pub const LIGHT: [Self; 13] = [
+        Self::ZincLight,
         Self::Light,
         Self::AmberLight,
         Self::CobaltLight,
@@ -79,7 +82,8 @@ impl ColorTheme {
         Self::HighContrastLight,
     ];
 
-    pub const DARK: [Self; 12] = [
+    pub const DARK: [Self; 13] = [
+        Self::ZincDark,
         Self::Dark,
         Self::AmberDark,
         Self::CobaltDark,
@@ -95,7 +99,8 @@ impl ColorTheme {
     ];
 
     #[allow(dead_code)]
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
+        Self::ZincLight,
         Self::Light,
         Self::AmberLight,
         Self::CobaltLight,
@@ -108,6 +113,7 @@ impl ColorTheme {
         Self::HarborLight,
         Self::SolarizedLight,
         Self::HighContrastLight,
+        Self::ZincDark,
         Self::Dark,
         Self::AmberDark,
         Self::CobaltDark,
@@ -136,6 +142,7 @@ impl ColorTheme {
                 | Self::SepiaDark
                 | Self::HarborDark
                 | Self::SolarizedDark
+                | Self::ZincDark
                 | Self::HighContrastDark
         )
     }
@@ -173,6 +180,9 @@ impl ColorTheme {
             Self::SolarizedLight => {
                 crate::localization::text("settings.appearance.themes.palette.solarized_light")
             }
+            Self::ZincLight => {
+                crate::localization::text("settings.appearance.themes.palette.zinc_light")
+            }
             Self::HighContrastLight => {
                 crate::localization::text("settings.appearance.themes.palette.high_contrast_light")
             }
@@ -207,6 +217,9 @@ impl ColorTheme {
             Self::SolarizedDark => {
                 crate::localization::text("settings.appearance.themes.palette.solarized_dark")
             }
+            Self::ZincDark => {
+                crate::localization::text("settings.appearance.themes.palette.zinc_dark")
+            }
             Self::HighContrastDark => {
                 crate::localization::text("settings.appearance.themes.palette.high_contrast_dark")
             }
@@ -238,6 +251,8 @@ impl ColorTheme {
             Self::HarborDark => Self::HarborLight,
             Self::SolarizedLight => Self::SolarizedDark,
             Self::SolarizedDark => Self::SolarizedLight,
+            Self::ZincLight => Self::ZincDark,
+            Self::ZincDark => Self::ZincLight,
             Self::HighContrastLight => Self::HighContrastDark,
             Self::HighContrastDark => Self::HighContrastLight,
         }
@@ -269,11 +284,14 @@ impl ColorTheme {
             Self::HarborDark => 21,
             Self::SolarizedDark => 22,
             Self::HighContrastDark => 23,
+            Self::ZincLight => 24,
+            Self::ZincDark => 25,
         }
     }
 
     pub fn from_u8(v: u8) -> Self {
         match v {
+            0 => Self::Light,
             1 => Self::AmberLight,
             2 => Self::CobaltLight,
             3 => Self::GraphiteLight,
@@ -297,17 +315,23 @@ impl ColorTheme {
             21 => Self::HarborDark,
             22 => Self::SolarizedDark,
             23 => Self::HighContrastDark,
-            _ => Self::Light,
+            24 => Self::ZincLight,
+            25 => Self::ZincDark,
+            _ => Self::ZincLight,
         }
     }
 
     /// Clamp a stored id onto the gallery it belongs to.
     pub fn sanitize_light(self) -> Self {
-        if self.is_dark() { Self::Light } else { self }
+        if self.is_dark() {
+            Self::ZincLight
+        } else {
+            self
+        }
     }
 
     pub fn sanitize_dark(self) -> Self {
-        if self.is_dark() { self } else { Self::Dark }
+        if self.is_dark() { self } else { Self::ZincDark }
     }
 
     pub fn preview(self) -> ThemePreview {
@@ -333,6 +357,8 @@ impl ColorTheme {
         match self {
             Self::Dark => fitted!(DARK),
             Self::Light => fitted!(LIGHT),
+            Self::ZincDark => fitted!(zinc_dark()),
+            Self::ZincLight => fitted!(zinc_light()),
             Self::HighContrastDark => fitted!(HIGH_CONTRAST),
             Self::HighContrastLight => fitted!(HIGH_CONTRAST_LIGHT),
             Self::AmberDark => fitted!(amber_dark()),
@@ -357,6 +383,56 @@ impl ColorTheme {
             Self::SepiaDark => fitted!(sepia_dark()),
         }
     }
+}
+
+/// Zinc Light (the default) — shadcn/ui "zinc": white canvas, zinc-50 rails, hairline
+/// zinc-200 borders and a near-black primary. Syntax inks stay from `LIGHT`.
+fn zinc_light() -> Palette {
+    let mut p = paint_surfaces(
+        LIGHT,
+        hx("#FFFFFF"),
+        hx("#FAFAFA"),
+        hx("#E4E4E7"),
+        hx("#F4F4F5"),
+        hx("#FAFAFA"),
+        hx("#09090B"),
+        hx("#52525B"),
+        hx("#A1A1AA"),
+    );
+    p.input_bg = hx("#FFFFFF");
+    p.popover_bg = hx("#FFFFFF");
+    p.accent = hx("#18181B");
+    p.underline_accent = hx("#18181B");
+    let mut p = select(p, hx("#18181B"), false);
+    p.selection = with_alpha(hx("#2563EB"), 0.14);
+    p.completion_selected = hx("#F4F4F5");
+    p.scrim = with_alpha(hx("#000000"), 0.5);
+    p
+}
+
+/// Zinc Dark (the default) — shadcn/ui "zinc" dark: zinc-950 canvas, zinc-900 rails,
+/// zinc-800 borders and a near-white primary.
+fn zinc_dark() -> Palette {
+    let mut p = paint_surfaces(
+        DARK,
+        hx("#09090B"),
+        hx("#111113"),
+        hx("#27272A"),
+        hx("#1C1C1F"),
+        hx("#0E0E10"),
+        hx("#FAFAFA"),
+        hx("#A1A1AA"),
+        hx("#71717A"),
+    );
+    p.input_bg = hx("#09090B");
+    p.popover_bg = hx("#09090B");
+    p.accent = hx("#FAFAFA");
+    p.underline_accent = hx("#FAFAFA");
+    let mut p = select(p, hx("#FAFAFA"), true);
+    p.selection = with_alpha(hx("#3B82F6"), 0.22);
+    p.completion_selected = hx("#27272A");
+    p.scrim = with_alpha(hx("#000000"), 0.6);
+    p
 }
 
 fn amber_dark() -> Palette {
@@ -834,18 +910,23 @@ mod tests {
         let mut all = ColorTheme::ALL;
         all.sort_by_key(|t| t.to_u8());
         assert_eq!(seen, all);
-        assert_eq!(ColorTheme::LIGHT.len(), 12);
-        assert_eq!(ColorTheme::DARK.len(), 12);
+        assert_eq!(ColorTheme::LIGHT.len(), 13);
+        assert_eq!(ColorTheme::DARK.len(), 13);
         assert!(ColorTheme::LIGHT.iter().all(|t| !t.is_dark()));
         assert!(ColorTheme::DARK.iter().all(|t| t.is_dark()));
     }
 
     #[test]
-    fn brand_leads_each_gallery() {
-        assert_eq!(ColorTheme::DARK[0], ColorTheme::Dark);
+    fn zinc_leads_each_gallery_and_brand_follows() {
+        assert_eq!(ColorTheme::DARK[0], ColorTheme::ZincDark);
+        assert_eq!(ColorTheme::ZincDark.label(), "Zinc Dark");
+        assert_eq!(ColorTheme::LIGHT[0], ColorTheme::ZincLight);
+        assert_eq!(ColorTheme::ZincLight.label(), "Zinc Light");
+        assert_eq!(ColorTheme::default(), ColorTheme::ZincLight);
+        assert_eq!(ColorTheme::DARK[1], ColorTheme::Dark);
         assert!(ColorTheme::Dark.is_dark());
         assert_eq!(ColorTheme::Dark.label(), "Dark");
-        assert_eq!(ColorTheme::LIGHT[0], ColorTheme::Light);
+        assert_eq!(ColorTheme::LIGHT[1], ColorTheme::Light);
         assert!(!ColorTheme::Light.is_dark());
         assert_eq!(ColorTheme::Light.label(), "Light");
     }
@@ -887,13 +968,13 @@ mod tests {
         for t in ColorTheme::ALL {
             assert_eq!(ColorTheme::from_u8(t.to_u8()), t);
         }
-        assert_eq!(ColorTheme::from_u8(255), ColorTheme::Light);
+        assert_eq!(ColorTheme::from_u8(255), ColorTheme::ZincLight);
     }
 
     #[test]
     fn sanitize_rejects_cross_gallery_ids() {
-        assert_eq!(ColorTheme::Dark.sanitize_light(), ColorTheme::Light);
-        assert_eq!(ColorTheme::Light.sanitize_dark(), ColorTheme::Dark);
+        assert_eq!(ColorTheme::Dark.sanitize_light(), ColorTheme::ZincLight);
+        assert_eq!(ColorTheme::Light.sanitize_dark(), ColorTheme::ZincDark);
         assert_eq!(
             ColorTheme::NordicDark.sanitize_dark(),
             ColorTheme::NordicDark

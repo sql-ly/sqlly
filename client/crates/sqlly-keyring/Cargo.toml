@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-keyring"
-version = "1.2.0"
+version = "1.3.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -10,10 +10,10 @@ description = "The OS credential store behind the small keyring API SQLly uses: 
 workspace = true
 
 [dependencies]
-keyring-core = "1.0.1"
+keyring-core = "1.1.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1.1.0"

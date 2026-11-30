@@ -161,6 +161,9 @@ pub fn register_keybindings(cx: &mut App) {
 mod bars;
 mod date_helper;
 mod dialogs;
+mod drag_select;
+#[cfg(test)]
+mod drag_select_tests;
 mod element;
 pub(crate) mod group_by_lint;
 mod identity_lint;
@@ -288,6 +291,16 @@ pub struct SqlEditor {
     #[allow(dead_code)]
     is_focused: bool,
     is_selecting: bool,
+    /// What the active drag is anchored on: the pressed caret (an empty
+    /// range), or the word / line a double / triple click selected.
+    drag_origin: Option<(usize, usize)>,
+    drag_granularity: drag_select::DragGranularity,
+    /// Window-space pointer position of the active drag's last move. It may
+    /// be far outside the editor, or outside the window.
+    drag_pointer: Option<Point<Pixels>>,
+    /// The one auto-scroll timer of a drag held outside the viewport.
+    /// Dropping it cancels it.
+    drag_autoscroll: Option<gpui::Task<()>>,
     /// Option/Alt drag origin for a rectangular selection, expressed in
     /// visible display-line and tab-expanded column coordinates.
     rectangular_anchor: Option<(usize, usize)>,
@@ -665,6 +678,10 @@ impl SqlEditor {
             occurrence_cache: std::cell::RefCell::new(None),
             is_focused: false,
             is_selecting: false,
+            drag_origin: None,
+            drag_granularity: drag_select::DragGranularity::Char,
+            drag_pointer: None,
+            drag_autoscroll: None,
             rectangular_anchor: None,
             rectangular_target: None,
             zoom_wheel_accumulator: 0.0,
@@ -793,9 +810,10 @@ impl SqlEditor {
         }
         let digits =
             (line_count.max(1).ilog10() as usize + 1).clamp(GUTTER_MIN_DIGITS, GUTTER_MAX_DIGITS);
-        // Play column, 8px before the number, and 14px after it for the
-        // diagnostic dot / fold chevron slot.
-        px(statements::PLAY_COLUMN_WIDTH + 8.0 + 14.0) + digit_width * digits as f32
+        // Play column, 8px before the number, and 20px after it: the
+        // diagnostic dot / fold chevron slot plus air before the code (the
+        // gutter has no band of its own to set it apart).
+        px(statements::PLAY_COLUMN_WIDTH + 8.0 + 20.0) + digit_width * digits as f32
     }
 
     /// Bump `content_revision` and invalidate the cached `LineIndex`. Call
@@ -5886,10 +5904,14 @@ impl SqlEditor {
         cx.emit(SqlEditorEvent::Execute);
     }
     fn handle_cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        // Escape mid-drag also stops the drag, or the next mouse move would
+        // bring the selection straight back.
+        self.end_drag(cx);
         self.dismiss_transient_ui(cx);
     }
 
     fn handle_dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_drag(cx);
         self.dismiss_transient_ui(cx);
     }
 
@@ -8229,7 +8251,7 @@ impl SqlEditor {
         if self.is_ddl_navigation_click(event.click_count, &event.modifiers)
             && let Some(offset) = self.byte_offset_for_position(event.position)
         {
-            self.is_selecting = false;
+            self.end_drag(cx);
             cx.emit(SqlEditorEvent::DdlNavigationRequested {
                 offset,
                 sql: self.content.clone(),
@@ -8248,7 +8270,7 @@ impl SqlEditor {
                 self.rectangular_target = Some((display, column));
                 self.cursor = offset;
                 self.selection_anchor = Some(offset);
-                self.is_selecting = true;
+                self.begin_drag((offset, offset), drag_select::DragGranularity::Char);
                 self.update_rectangular_selection(offset, cx);
                 return;
             }
@@ -8261,11 +8283,9 @@ impl SqlEditor {
             // selection anchor) to the click point — the universal text-field
             // convention on every platform.
             if event.modifiers.shift && event.click_count == 1 {
-                if self.selection_anchor.is_none() {
-                    self.selection_anchor = Some(self.cursor);
-                }
+                let anchor = *self.selection_anchor.get_or_insert(self.cursor);
                 self.cursor = offset;
-                self.is_selecting = true;
+                self.begin_drag((anchor, anchor), drag_select::DragGranularity::Char);
                 cx.notify();
                 return;
             }
@@ -8275,6 +8295,8 @@ impl SqlEditor {
             // Click-count selection: single = place caret + start drag-select,
             // double = select the token (word/punct/whitespace run) under the
             // click, triple = select the whole line including its newline.
+            // Each starts a drag anchored on what it selected, so holding
+            // the button and moving extends by character, word or line.
             let click = event.click_count;
             if click >= 3 {
                 let (clicked_line, _) = self.line_col_for_offset(self.cursor);
@@ -8286,15 +8308,15 @@ impl SqlEditor {
                 };
                 self.selection_anchor = Some(start);
                 self.cursor = end;
-                self.is_selecting = false;
+                self.begin_drag((start, end), drag_select::DragGranularity::Line);
             } else if click == 2 {
                 let (s, e) = token_range_at(&self.content, self.cursor);
                 self.selection_anchor = Some(s);
                 self.cursor = e;
-                self.is_selecting = false;
+                self.begin_drag((s, e), drag_select::DragGranularity::Word);
             } else {
                 self.selection_anchor = None;
-                self.is_selecting = true;
+                self.begin_drag((offset, offset), drag_select::DragGranularity::Char);
             }
             self.refresh_signature_help(cx);
             cx.notify();
@@ -8304,7 +8326,7 @@ impl SqlEditor {
     fn handle_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.last_mouse_position = Some(event.position);
@@ -8321,19 +8343,9 @@ impl SqlEditor {
         if self.is_selecting && self.hovered_play_line.is_some() {
             self.hovered_play_line = None;
         }
-        if self.is_selecting
-            && self.rectangular_anchor.is_some()
-            && let Some(offset) = self.byte_offset_for_position(event.position)
-        {
-            self.update_rectangular_selection(offset, cx);
-        } else if self.is_selecting
-            && let Some(offset) = self.byte_offset_for_position(event.position)
-        {
-            self.cursor = offset;
-            if self.selection_anchor.is_none() {
-                self.selection_anchor = Some(self.cursor);
-            }
-            cx.notify();
+        // An active drag owns the pointer: no hover UI until it ends. (The
+        // window-level listener has normally handled this move already.)
+        if self.track_drag_move(event, window, cx) {
         } else if let Some(bounds) = self.last_bounds {
             // bounds.origin is already scroll-shifted, so these are content
             // coordinates (see `byte_offset_for_position`).
@@ -8468,17 +8480,7 @@ impl SqlEditor {
     }
 
     fn handle_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.is_selecting = false;
-        self.rectangular_anchor = None;
-        self.rectangular_target = None;
-        // X11/Wayland convention: completing a mouse selection places it in
-        // the primary selection for middle-click paste. The primary-selection
-        // APIs only exist in gpui on Linux, so this must be a compile-time
-        // gate, not a runtime `cfg!`.
-        #[cfg(target_os = "linux")]
-        if let Some(text) = self.selected_text() {
-            cx.write_to_primary(gpui::ClipboardItem::new_string(text));
-        }
+        self.finish_drag(cx);
         cx.notify();
     }
 

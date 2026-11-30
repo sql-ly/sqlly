@@ -33020,25 +33020,17 @@
       }
     },
     "empty_state": {
-      "command_palette_shortcut": {
-        "value": "명령 팔레트",
-        "location": "Results → Empty state → Shortcut list: third row name, shown next to its keyboard shortcut chip, for the command that opens the Command Palette."
-      },
-      "filter_explorer_shortcut": {
-        "value": "탐색기 필터",
-        "location": "Results → Empty state → Shortcut list: fourth row name, shown next to its keyboard shortcut chip, for focusing the Explorer filter box."
-      },
-      "new_query_shortcut": {
-        "value": "새 쿼리",
-        "location": "Results → Empty state → Shortcut list: second row name, shown next to its keyboard shortcut chip, for opening a new query tab."
+      "run_button": {
+        "value": "쿼리 실행",
+        "location": "Results → Empty state: outline button under the description that runs the query in the editor."
       },
       "run_query_prompt": {
         "value": "쿼리를 실행하면 결과가 여기에 표시됩니다",
-        "location": "Results → Empty state: centered dimmed message under a table icon in the results area before any query has run, above the list of keyboard shortcuts."
+        "location": "Results → Empty state: one dimmed line under the title in the results area before any query has run, above the Run Query button."
       },
-      "run_query_shortcut": {
-        "value": "쿼리 실행",
-        "location": "Results → Empty state → Shortcut list: first row name, shown next to its keyboard shortcut chip, for running the query in the editor."
+      "title": {
+        "value": "아직 결과가 없습니다",
+        "location": "Results → Empty state: semibold title under the table icon in the results area before any query has run."
       }
     },
     "excel_export": {
@@ -51785,6 +51777,14 @@
           "high_contrast_light": {
             "value": "고대비 라이트",
             "location": "Settings → Appearance → Themes → Light Theme gallery: name under a palette thumbnail card for the light variant of the High Contrast (maximum-contrast accessibility palette) color theme; clicking the card selects it."
+          },
+          "zinc_dark": {
+            "value": "징크 다크",
+            "location": "Settings → Appearance → Themes → Dark Theme gallery: name under a palette thumbnail card for the default dark theme (Zinc: neutral near-black surfaces in the shadcn/ui style); clicking the card selects it."
+          },
+          "zinc_light": {
+            "value": "징크 라이트",
+            "location": "Settings → Appearance → Themes → Light Theme gallery: name under a palette thumbnail card for the default light theme (Zinc: white and neutral gray surfaces in the shadcn/ui style); clicking the card selects it."
           },
           "lavender_dark": {
             "value": "라벤더 다크",

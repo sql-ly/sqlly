@@ -241,7 +241,7 @@ impl ExecutionPlanView {
                     .gap(px(s(6.0)))
                     .px(px(s(4.0)))
                     .py(px(s(2.0)))
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .when(selected, |row| row.bg(Theme::selection()))
                     .when(target.is_some(), |row| {
                         row.cursor_pointer()

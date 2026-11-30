@@ -548,7 +548,7 @@ impl ProjectFilePicker {
             .id(id)
             .px(px(s(10.0)))
             .py(px(s(4.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size_ratio(0.92)))
             .whitespace_nowrap();
         button = if !enabled {
@@ -631,7 +631,7 @@ impl ProjectFilePicker {
                     .flex_row()
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .overflow_hidden()
                     .child(self.mode_segment(
                         "picker-mode-folder",
@@ -693,7 +693,7 @@ impl ProjectFilePicker {
                     .cursor_pointer()
                     .px(px(s(8.0)))
                     .py(px(s(4.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_size(px(Theme::font_size_ratio(0.92)))
                     .bg(if self.include_hidden {
                         Theme::selection()
@@ -716,7 +716,7 @@ impl ProjectFilePicker {
                     .cursor_pointer()
                     .px(px(s(8.0)))
                     .py(px(s(4.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_size(px(Theme::font_size_ratio(0.92)))
                     .bg(if self.include_ddl {
                         Theme::selection()
@@ -1064,7 +1064,7 @@ impl ProjectFilePicker {
                     .flex_1()
                     .overflow_scroll()
                     .track_scroll(&self.preview_scroll)
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(Theme::bg())
                     .border_1()
                     .border_color(Theme::border())

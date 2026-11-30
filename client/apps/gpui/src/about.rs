@@ -181,7 +181,7 @@ pub static GROUPS: &[Group] = &[
             },
             Credit {
                 name: "parking_lot",
-                version: "0.12",
+                version: "0.13",
                 license: "MIT OR Apache-2.0",
                 url: "https://github.com/Amanieu/parking_lot",
                 purpose: "Fast, compact synchronization primitives.",
@@ -200,7 +200,7 @@ pub static GROUPS: &[Group] = &[
         credits: &[
             Credit {
                 name: "tiberius",
-                version: "0.12",
+                version: "0.13",
                 license: "MIT OR Apache-2.0",
                 url: "https://github.com/prisma/tiberius",
                 purpose: "Native TDS client for talking to Microsoft SQL Server.",
@@ -221,14 +221,14 @@ pub static GROUPS: &[Group] = &[
             },
             Credit {
                 name: "rusqlite",
-                version: "0.40",
+                version: "0.43",
                 license: "MIT",
                 url: "https://github.com/rusqlite/rusqlite",
                 purpose: "Bundled SQLite bindings for SQLite connections and the local model engine.",
             },
             Credit {
                 name: "duckdb",
-                version: "1.10505 (DuckDB 1.5.5)",
+                version: "1.20001 (DuckDB 2.0.1)",
                 license: "MIT",
                 url: "https://github.com/duckdb/duckdb-rs",
                 purpose: "Bundled DuckDB bindings for in-process DuckDB connections.",
@@ -249,7 +249,7 @@ pub static GROUPS: &[Group] = &[
             },
             Credit {
                 name: "redis",
-                version: "1.7",
+                version: "1.8",
                 license: "BSD-3-Clause",
                 url: "https://github.com/redis-rs/redis-rs",
                 purpose: "RESP client for Redis, Valkey, KeyDB, DragonflyDB, Amazon ElastiCache and MemoryDB connections.",
@@ -374,7 +374,7 @@ pub static GROUPS: &[Group] = &[
         credits: &[
             Credit {
                 name: "Rust",
-                version: "1.85+",
+                version: "1.96+",
                 license: "MIT OR Apache-2.0",
                 url: "https://www.rust-lang.org",
                 purpose: "Systems language the SQLLY engine and CLI are written in.",
@@ -388,7 +388,7 @@ pub static GROUPS: &[Group] = &[
             },
             Credit {
                 name: "DuckDB",
-                version: "1.5.5 (bundled)",
+                version: "2.0.1",
                 license: "MIT",
                 url: "https://duckdb.org",
                 purpose: "Embedded analytical database engine bundled via the duckdb crate.",
@@ -409,7 +409,7 @@ pub static GROUPS: &[Group] = &[
             },
             Credit {
                 name: "gpui-component",
-                version: "0.9",
+                version: "0.11",
                 license: "Apache-2.0",
                 url: "https://github.com/longbridge/gpui-component",
                 purpose: "Longbridge's widget library for GPUI: inputs, menus, dialogs, tables and the editor surface.",

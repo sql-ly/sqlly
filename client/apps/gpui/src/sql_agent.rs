@@ -1078,7 +1078,7 @@ impl SqlAgentPane {
                 .bg(Theme::sidebar_bg())
                 .border_1()
                 .border_color(Theme::border())
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .text_size(px(Theme::font_size_ratio(0.82)))
                 .whitespace_normal()
                 .child(match preview {
@@ -1169,7 +1169,7 @@ impl Render for SqlAgentPane {
                 div()
                     .px(px(s(10.0)))
                     .py(px(s(4.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .cursor_pointer()
                     .bg(if is_active {
                         Theme::selection()
@@ -1344,7 +1344,7 @@ impl Render for SqlAgentPane {
                     .mt(px(s(8.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(content),
             )
             .child(

@@ -25,8 +25,10 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
                 continue;
             }
             source_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs")
-            && !SKIP_FILES.contains(&path.file_name().unwrap().to_str().unwrap())
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.ends_with(".rs")
+            && !SKIP_FILES.contains(&name)
+            && !name.ends_with("_tests.rs")
         {
             out.push(path);
         }

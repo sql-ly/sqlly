@@ -27,6 +27,7 @@ use sqlly_services::notebook::cells::parameter::{MASK, OptionItem, display_value
 use sqlly_services::notebook::params::{DatePreset, ParamType, ParamValue, ParameterDef};
 
 use crate::icon_catalog::AppIcon;
+use crate::picker_dates;
 use crate::theme::Theme;
 
 /// Suggestions and lookup results shown at once.
@@ -278,18 +279,28 @@ impl ParamWidget {
                         let DatePickerEvent::Change(value) = event;
                         let edit = match (&this.def.ty, value.date()) {
                             (ParamType::DateRange, PickerDate::Range(Some(start), Some(end))) => {
-                                Some(Edit::Value(ParamValue::DateRange { start, end }))
+                                match (
+                                    picker_dates::from_picker_date(start),
+                                    picker_dates::from_picker_date(end),
+                                ) {
+                                    (Some(start), Some(end)) => {
+                                        Some(Edit::Value(ParamValue::DateRange { start, end }))
+                                    }
+                                    _ => None,
+                                }
                             }
                             (ParamType::DateRange, PickerDate::Range(None, None)) => {
                                 Some(Edit::Clear)
                             }
                             (ParamType::DateRange, _) => None,
-                            (ParamType::Datetime { .. }, _) => Some(match value.start() {
-                                Some(dt) => Edit::Value(ParamValue::DateTime(dt)),
-                                None => Edit::Clear,
-                            }),
+                            (ParamType::Datetime { .. }, _) => match value.start() {
+                                Some(dt) => picker_dates::from_picker_date_time(dt)
+                                    .map(|dt| Edit::Value(ParamValue::DateTime(dt))),
+                                None => Some(Edit::Clear),
+                            },
                             (_, PickerDate::Single(Some(day))) => {
-                                Some(Edit::Value(ParamValue::Date(day)))
+                                picker_dates::from_picker_date(day)
+                                    .map(|day| Edit::Value(ParamValue::Date(day)))
                             }
                             _ => Some(Edit::Clear),
                         };
@@ -567,13 +578,17 @@ impl ParamWidget {
             }
             Control::Date(picker) => {
                 let date = match &value {
-                    Some(ParamValue::Date(d)) => Some(PickerDate::Single(Some(*d))),
-                    Some(ParamValue::DateRange { start, end }) => {
-                        Some(PickerDate::Range(Some(*start), Some(*end)))
+                    Some(ParamValue::Date(d)) => {
+                        Some(PickerDate::Single(picker_dates::to_picker_date(*d)))
                     }
+                    Some(ParamValue::DateRange { start, end }) => Some(PickerDate::Range(
+                        picker_dates::to_picker_date(*start),
+                        picker_dates::to_picker_date(*end),
+                    )),
                     Some(ParamValue::DateTime(dt)) => {
-                        let dt = *dt;
-                        picker.update(cx, |s, cx| s.set_date_time(dt, window, cx));
+                        if let Some(dt) = picker_dates::to_picker_date_time(*dt) {
+                            picker.update(cx, |s, cx| s.set_date_time(dt, window, cx));
+                        }
                         None
                     }
                     _ => Some(match self.def.ty {
@@ -974,7 +989,7 @@ impl ParamWidget {
                             div()
                                 .flex()
                                 .flex_col()
-                                .rounded(px(s(4.0)))
+                                .rounded(px(s(6.0)))
                                 .border_1()
                                 .border_color(Theme::popup_border())
                                 .bg(Theme::popup_bg())

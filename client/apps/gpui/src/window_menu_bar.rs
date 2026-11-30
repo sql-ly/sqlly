@@ -367,7 +367,7 @@ impl WindowMenuBar {
                             .gap(px(s(24.0)))
                             .h(px(Theme::line_height() + Theme::scaled(4.5)))
                             .px(px(s(10.0)))
-                            .rounded(px(s(3.0)))
+                            .rounded(px(s(5.0)))
                             .text_size(px(Theme::font_size()))
                             .text_color(Theme::text_dim())
                             .child(name.to_string())
@@ -412,7 +412,7 @@ impl WindowMenuBar {
                         // freezing at `s(24.0)` and clipping at a larger font.
                         .h(px(Theme::line_height() + Theme::scaled(4.5)))
                         .px(px(s(10.0)))
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .cursor(gpui::CursorStyle::PointingHand)
                         .text_size(px(Theme::font_size()))
                         .text_color(Theme::text())
@@ -652,9 +652,9 @@ impl Render for WindowMenuBar {
             .w_full()
             .h(px(bar_h))
             .flex_none()
-            .bg(Theme::bg())
-            .border_b_1()
-            .border_color(Theme::border())
+            // Flat on the window shell: same tone as the sidebar and status
+            // bar, no rule under it.
+            .bg(Theme::sidebar_bg())
             .text_size(px(Theme::font_size()))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_menu_key(event, window, cx);
@@ -752,7 +752,7 @@ impl Render for WindowMenuBar {
                         .items_center()
                         .h(px(item_h))
                         .px(px(s(9.0)))
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .cursor(gpui::CursorStyle::PointingHand)
                         .text_color(Theme::text())
                         .when(is_open, |d| d.bg(Theme::border()))

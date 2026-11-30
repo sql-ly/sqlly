@@ -297,13 +297,6 @@ pub(super) struct HoverCardLayer {
     pub(super) editor: Entity<SqlEditor>,
 }
 
-impl IntoElement for HoverCardLayer {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for HoverCardLayer {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -427,13 +420,6 @@ impl Element for HoverCardLayer {
             .read(cx)
             .hover_card_bounds
             .set(Some(popup_bounds));
-    }
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -720,11 +706,17 @@ impl Element for EditorElement {
             });
         }
 
-        self.editor.update(cx, |editor, _| {
+        self.editor.update(cx, |editor, cx| {
+            let scrolled = editor.last_bounds.map(|last| last.origin) != Some(bounds.origin);
             editor.last_layout = layouts;
             editor.last_layout_first_line = vrange.start;
             editor.last_tab_maps = std::rc::Rc::new(tab_maps);
             editor.last_bounds = Some(bounds);
+            // The content moved under a drag's stationary pointer
+            // (auto-scroll, mouse wheel): what it selects to changed.
+            if scrolled {
+                editor.apply_drag(cx);
+            }
         });
         // The thumbs were sized in `render` from the previous layout. The
         // editor is drawn from the frame cache, so nothing else would
@@ -758,6 +750,24 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // A selection drag is tracked at the window level, in the capture
+        // phase: element listeners only fire while the pointer is over the
+        // editor, which froze the selection at its edge and lost a release
+        // that landed anywhere else.
+        let drag_editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == gpui::DispatchPhase::Capture {
+                drag_editor.update(cx, |editor, cx| {
+                    editor.track_drag_move(event, window, cx);
+                });
+            }
+        });
+        let drag_editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if phase == gpui::DispatchPhase::Capture && event.button == gpui::MouseButton::Left {
+                drag_editor.update(cx, |editor, cx| editor.finish_drag(cx));
+            }
+        });
         let (
             line_height,
             line_number_width,
@@ -922,27 +932,18 @@ impl Element for EditorElement {
             x >= px(0.0) && x < line_number_width && y >= px(0.0) && y < bounds.size.height
         });
 
-        // Paint line number background (only when the gutter is visible)
-        if show_line_numbers {
-            window.paint_quad(gpui::fill(
-                Bounds {
-                    origin: bounds.origin,
-                    size: gpui::size(line_number_width, bounds.size.height),
-                },
-                Theme::sidebar_bg(),
-            ));
-        }
+        // The gutter shares the editor background: no band, no divider.
 
-        // Current-line wash in the text area (behind selection + glyphs).
-        if is_focused {
-            let (cursor_line, _) = line_index.line_col_for_offset(cursor);
+        // Current-line wash, gutter included (behind selection + glyphs).
+        let current_line = is_focused.then(|| line_index.line_col_for_offset(cursor).0);
+        if let Some(cursor_line) = current_line {
             let y = bounds.origin.y + line_height * cursor_line as f32;
             window.paint_quad(gpui::fill(
                 Bounds {
-                    origin: Point::new(bounds.origin.x + line_number_width, y),
-                    size: gpui::size(bounds.size.width - line_number_width, line_height),
+                    origin: Point::new(bounds.origin.x, y),
+                    size: gpui::size(bounds.size.width, line_height),
                 },
-                Theme::row_alt(),
+                Theme::row_hover().opacity(0.5),
             ));
         }
 
@@ -965,17 +966,21 @@ impl Element for EditorElement {
                     f32::from(line_number_width),
                     f32::from(bounds.size.width - line_number_width),
                 );
-                window.paint_quad(gpui::quad(
-                    Bounds {
-                        origin: Point::new(bounds.origin.x + px(fr.x), bounds.origin.y + px(fr.y)),
-                        size: gpui::size(px(fr.width), px(fr.height)),
-                    },
-                    gpui::Corners::all(px(4.0)),
-                    gpui::transparent_black(),
-                    gpui::Edges::all(px(1.0)),
-                    Theme::border(),
-                    gpui::BorderStyle::Solid,
-                ));
+                // A quiet rail down the statement's left edge, not a box. It
+                // sits in the gutter's last pixels so it never touches text.
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds {
+                            origin: Point::new(
+                                bounds.origin.x + px(fr.x - 5.0),
+                                bounds.origin.y + px(fr.y),
+                            ),
+                            size: gpui::size(px(2.0), px(fr.height)),
+                        },
+                        Theme::border(),
+                    )
+                    .corner_radii(px(1.0)),
+                );
             }
         }
 
@@ -990,7 +995,23 @@ impl Element for EditorElement {
             if show_line_numbers {
                 let line_num_str = self.editor.read(cx).line_number_label(line_idx + 1);
                 let line_num_len = line_num_str.len();
-                let line_num = if let Some(shaped) = self
+                // The cursor's line number reads in full ink; it is shaped
+                // on its own so the cache keeps holding the dim one.
+                let line_num = if current_line == Some(line_idx) {
+                    window.text_system().shape_line(
+                        line_num_str.clone(),
+                        font_size,
+                        &[TextRun {
+                            len: line_num_len,
+                            font: font.clone(),
+                            color: Theme::text(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                } else if let Some(shaped) = self
                     .editor
                     .read(cx)
                     .shape_cache

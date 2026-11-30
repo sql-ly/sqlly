@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.44.0"
+version = "1.45.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -53,7 +53,7 @@ aws-credential-types = "1"
 aws-sigv4 = "1"
 aws-types = "1"
 aws-runtime = "1"
-gcp_auth = { version = "0.12", default-features = false, features = ["webpki-roots"] }
+gcp_auth = { version = "0.13", default-features = false, features = ["webpki-roots"] }
 # RDS IAM tokens must be signed for the real *.rds.amazonaws.com endpoint, so a
 # CNAME the user typed is followed one hop at a time (the system resolver only
 # reports the last name in the chain, which is an internal EC2 host).

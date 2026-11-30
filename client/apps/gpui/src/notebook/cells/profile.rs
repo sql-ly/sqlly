@@ -716,7 +716,7 @@ impl ProfileView {
             .flex_col()
             .gap(px(s(2.0)))
             .p(px(s(8.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .border_1()
             .border_color(Theme::border())
             .child(

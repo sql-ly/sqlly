@@ -587,7 +587,7 @@ impl ResultsView {
                                 .bg(Theme::popup_bg())
                                 .border_1()
                                 .border_color(Theme::popup_border())
-                                .rounded(px(s(4.0)))
+                                .rounded(px(s(6.0)))
                                 .p(px(s(4.0)))
                                 .child(
                                     div()

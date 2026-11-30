@@ -812,6 +812,7 @@ impl Sidebar {
     /// A compact toolbar button for the second header row.
     ///
     /// Mirrors the AI panel's session bar so both side panels read the same.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn action_button(id: &'static str, icon: AppIcon, label: &'static str) -> Button {
         Button::new(id)
             .xsmall()
@@ -825,7 +826,47 @@ impl Sidebar {
             .label(crate::localization::text(label))
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The bordered box of the Explorer filter field, shared by its resting
+    /// (click-to-open) and live (input) states so opening it moves nothing.
+    fn filter_field_frame() -> gpui::Div {
+        let s = Theme::scaled;
+        div()
+            .flex_1()
+            .min_w_0()
+            .h(px(Theme::control_height()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(s(6.0)))
+            .pl(px(s(8.0)))
+            .pr(px(s(6.0)))
+            .rounded(px(s(6.0)))
+            .border_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg())
+            .text_size(px(Theme::font_size_ratio(0.92)))
+    }
+
+    fn filter_field_icon() -> Icon {
+        Icon::empty()
+            .path(AppIcon::Search.path())
+            .size(px(Theme::inline_icon_size()))
+            .text_color(Theme::text_dim())
+    }
+
+    /// The key bound to [`FocusExplorerFilter`], as the platform spells it
+    /// (`⇧⌘F`), or `None` when nothing is bound.
+    fn filter_shortcut_hint(window: &Window) -> Option<String> {
+        let binding = window.highest_precedence_binding_for_action(&FocusExplorerFilter)?;
+        let key = binding.keystrokes().first()?;
+        Some(gpui_component::kbd::Kbd::format(&gpui::Keystroke {
+            modifiers: *key.modifiers(),
+            key: key.key().into(),
+            key_char: None,
+        }))
+    }
+
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let s = Theme::scaled;
         let has_connections = self.has_content(cx);
 
@@ -936,36 +977,82 @@ impl Sidebar {
         if !library_active {
             if filter_open {
                 filter_field = Some(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.filter_input).cleanable(true).small())
+                    Self::filter_field_frame()
+                        .child(Self::filter_field_icon())
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.filter_input)
+                                    .appearance(false)
+                                    .cleanable(true)
+                                    .small(),
+                            ),
+                        )
                         .into_any_element(),
                 );
             } else {
                 if has_connections {
+                    // The same field at rest: clicking it (or the shortcut it
+                    // advertises) swaps in the live input and focuses it.
+                    let shortcut = Self::filter_shortcut_hint(window);
                     actions = actions.child(
-                        Self::action_button(
-                            "sidebar-filter",
-                            AppIcon::Search,
-                            "sidebar.explorer.filter_button",
-                        )
-                        .selected(filter_open)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_filter(window, cx);
-                        })),
+                        Self::filter_field_frame()
+                            .id("sidebar-filter")
+                            .cursor(gpui::CursorStyle::IBeam)
+                            .hover(|s| s.border_color(Theme::border_hover()))
+                            .child(Self::filter_field_icon())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(Theme::text_dim())
+                                    .child(format!(
+                                        "{}…",
+                                        crate::localization::text("sidebar.explorer.filter_button")
+                                    )),
+                            )
+                            .children(shortcut.map(|hint| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(Theme::font_size_ratio(0.74)))
+                                    .text_color(Theme::text_dim().opacity(0.8))
+                                    .child(hint)
+                            }))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_filter(window, cx);
+                            })),
                     );
+                } else {
+                    actions = actions.child(div().flex_1());
                 }
                 if cfg!(not(target_arch = "wasm32")) {
                     actions = actions.child(
-                        Self::action_button(
-                            "sidebar-add-connection",
-                            AppIcon::Add,
-                            "sidebar.explorer.add_server_button",
-                        )
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.request_add_connection(cx);
-                        })),
+                        div()
+                            .id("sidebar-add-connection")
+                            .flex_shrink_0()
+                            .w(px(Theme::control_height()))
+                            .h(px(Theme::control_height()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(s(6.0)))
+                            .cursor(gpui::CursorStyle::PointingHand)
+                            .text_color(Theme::text_dim())
+                            .hover(|s| s.bg(Theme::row_hover()).text_color(Theme::text()))
+                            .app_tooltip(|_window, cx| {
+                                crate::app::tooltip_view(
+                                    crate::localization::text("sidebar.explorer.add_server_button"),
+                                    cx,
+                                )
+                            })
+                            .child(
+                                Icon::empty()
+                                    .path(AppIcon::Add.path())
+                                    .size(px(Theme::toolbar_icon_size())),
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.request_add_connection(cx);
+                            })),
                     );
                 }
             }
@@ -1025,7 +1112,7 @@ impl Sidebar {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let this = cx.entity();
-                    d.child(crate::chrome_tabs::chrome_tabs(
+                    d.child(crate::segmented::segmented_control(
                         "sidebar-panel-tabs",
                         [
                             (
@@ -1140,7 +1227,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_connections = self.has_content(cx);
 
         let body = match self.panel {
@@ -1189,7 +1276,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &FocusExplorerFilter, window, cx| {
                 this.focus_filter(window, cx);
             }))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .child(body);
 
         if let (Some(menu), Some(position)) = (self.overflow_menu.clone(), self.overflow_position) {

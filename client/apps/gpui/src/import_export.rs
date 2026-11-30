@@ -2396,7 +2396,7 @@ impl ImportExportDialog {
         div()
             .px(px(Theme::scaled(10.0)))
             .py(px(Theme::scaled(3.0)))
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .cursor_pointer()
             .bg(if active {
                 Theme::selection()
@@ -3057,7 +3057,7 @@ impl Render for ImportExportDialog {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(preview),
             );
 

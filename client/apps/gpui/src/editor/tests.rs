@@ -1799,7 +1799,7 @@ fn gutter_width_visible_reserves_space() {
 #[test]
 fn gutter_fits_four_to_seven_digit_line_numbers() {
     let digit = px(14.0);
-    let width = |digits: f32| px(14.0 + 8.0 + 14.0) + digit * digits;
+    let width = |digits: f32| px(14.0 + 8.0 + 20.0) + digit * digits;
     // Short scripts still reserve four digits, so the gutter is steady.
     assert_eq!(SqlEditor::fitted_gutter_width(true, 1, digit), width(4.0));
     assert_eq!(

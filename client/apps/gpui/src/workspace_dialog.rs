@@ -161,7 +161,7 @@ impl Render for WorkspaceDialog {
                     .gap(px(s(8.0)))
                     .px(px(s(10.0)))
                     .py(px(s(7.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(if is_selected {
                         Theme::selection()
                     } else {

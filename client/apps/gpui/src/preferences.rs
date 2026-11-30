@@ -1588,8 +1588,8 @@ impl Default for AppearancePreferences {
             results_font: RESULTS_FONT_DEFAULT.to_string(),
             results_font_size: None,
             theme_mode: ThemeModePreference::System,
-            light_theme: crate::theme::ColorTheme::Light,
-            dark_theme: crate::theme::ColorTheme::Dark,
+            light_theme: crate::theme::ColorTheme::ZincLight,
+            dark_theme: crate::theme::ColorTheme::ZincDark,
             keep_supporter_message: false,
         }
     }
@@ -1660,10 +1660,10 @@ impl AppearancePreferences {
             ThemeModePreference::System => (true, true),
         };
         if light && self.light_theme == crate::theme::ColorTheme::HighContrastLight {
-            self.light_theme = crate::theme::ColorTheme::Light;
+            self.light_theme = crate::theme::ColorTheme::ZincLight;
         }
         if dark && self.dark_theme == crate::theme::ColorTheme::HighContrastDark {
-            self.dark_theme = crate::theme::ColorTheme::Dark;
+            self.dark_theme = crate::theme::ColorTheme::ZincDark;
         }
     }
 
@@ -5560,7 +5560,7 @@ mod tests {
         prefs.migrate_high_contrast_mode();
         assert_eq!(prefs.theme_mode, ThemeModePreference::Dark);
         assert_eq!(prefs.dark_theme, crate::theme::ColorTheme::HighContrastDark);
-        assert_eq!(prefs.light_theme, crate::theme::ColorTheme::Light);
+        assert_eq!(prefs.light_theme, crate::theme::ColorTheme::ZincLight);
     }
 
     #[test]
@@ -5569,8 +5569,8 @@ mod tests {
         system.apply_high_contrast_shortcut();
         system.clear_high_contrast();
         assert_eq!(system.theme_mode, ThemeModePreference::System);
-        assert_eq!(system.light_theme, crate::theme::ColorTheme::Light);
-        assert_eq!(system.dark_theme, crate::theme::ColorTheme::Dark);
+        assert_eq!(system.light_theme, crate::theme::ColorTheme::ZincLight);
+        assert_eq!(system.dark_theme, crate::theme::ColorTheme::ZincDark);
 
         let mut dark = AppearancePreferences {
             theme_mode: ThemeModePreference::Dark,
@@ -5579,7 +5579,7 @@ mod tests {
             ..Default::default()
         };
         dark.clear_high_contrast();
-        assert_eq!(dark.dark_theme, crate::theme::ColorTheme::Dark);
+        assert_eq!(dark.dark_theme, crate::theme::ColorTheme::ZincDark);
         assert_eq!(dark.light_theme, crate::theme::ColorTheme::SepiaLight);
 
         // Toggling on and off in Light keeps a Dark High Contrast palette
@@ -5595,7 +5595,7 @@ mod tests {
             crate::theme::ColorTheme::HighContrastLight
         );
         light.clear_high_contrast();
-        assert_eq!(light.light_theme, crate::theme::ColorTheme::Light);
+        assert_eq!(light.light_theme, crate::theme::ColorTheme::ZincLight);
         assert_eq!(light.dark_theme, crate::theme::ColorTheme::HighContrastDark);
 
         // Legacy High Contrast mode migrates to Dark, then clears.
@@ -5605,7 +5605,7 @@ mod tests {
         };
         legacy.clear_high_contrast();
         assert_eq!(legacy.theme_mode, ThemeModePreference::Dark);
-        assert_eq!(legacy.dark_theme, crate::theme::ColorTheme::Dark);
+        assert_eq!(legacy.dark_theme, crate::theme::ColorTheme::ZincDark);
     }
 
     #[test]
@@ -5620,7 +5620,7 @@ mod tests {
             light.light_theme,
             crate::theme::ColorTheme::HighContrastLight
         );
-        assert_eq!(light.dark_theme, crate::theme::ColorTheme::Dark);
+        assert_eq!(light.dark_theme, crate::theme::ColorTheme::ZincDark);
 
         let mut dark = AppearancePreferences {
             theme_mode: ThemeModePreference::Dark,

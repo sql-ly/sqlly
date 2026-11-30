@@ -181,7 +181,7 @@ impl Render for OpenSourceLicensesPanel {
                 .border_color(Theme::border())
                 .text_color(Theme::text())
                 .text_size(px(Theme::font_size_ratio(0.74)))
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .cursor(CursorStyle::PointingHand)
                 .child(crate::localization::text("open_source.copy_license_button"))
                 .on_mouse_down(

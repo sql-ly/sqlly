@@ -35,7 +35,7 @@ pub fn chrome_tabs<T: Copy + PartialEq + 'static, L: Into<String>>(
             div()
                 .px(px(s(8.0)))
                 .py(px(s(3.0)))
-                .rounded(px(s(3.0)))
+                .rounded(px(s(5.0)))
                 .text_size(px(Theme::font_size_ratio(0.85)))
                 .text_color(if is_active {
                     Theme::text()

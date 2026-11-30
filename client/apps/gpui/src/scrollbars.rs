@@ -2,8 +2,9 @@
 //!
 //! Several surfaces (SQL editor, preferences, connection management, entity
 //! management, connection editor, IntelliSense feedback preview) paint their
-//! own track + thumb instead of using gpui-component's `Scrollbar`. This
-//! module gives them one shared interaction model: pressing anywhere on a
+//! own thumb instead of using gpui-component's `Scrollbar`. This module
+//! gives them one shared look (`overlay_thumb`: a thin rounded pill over a
+//! transparent track) and one interaction model: pressing anywhere on a
 //! track jumps to that position, and holding the button drags the thumb.
 //!
 //! The drag target lives in a `Global` so the *view-agnostic* container
@@ -12,9 +13,47 @@
 //! plays with its `scrollbar_dragging` bool, minus the per-view field.
 
 use gpui::{
-    App, Axis, Global, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollHandle, point, px,
+    App, Axis, Div, Global, Hsla, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Styled, div, point, px,
 };
+
+use crate::theme::Theme;
+
+/// Width of the visible thumb. The track around it is transparent and stays
+/// wider than this, so the pointer target is more forgiving than the paint.
+pub fn thumb_width() -> f32 {
+    Theme::scaled(6.0)
+}
+
+/// Gap between the thumb and the edge its track hugs.
+pub const THUMB_INSET: f32 = 2.0;
+
+/// Thumb ink: quiet at rest, stronger while hovered or dragged.
+pub fn thumb_color(active: bool) -> Hsla {
+    Theme::text_dim().opacity(if active { 0.55 } else { 0.35 })
+}
+
+/// The one thumb every custom scrollbar paints: a thin, fully rounded pill
+/// inset from the track's outer edge, with no track behind it. The caller
+/// positions and sizes it along `axis` (`top`/`h` or `left`/`w`), and names
+/// the track's `group` so hovering anywhere on the hit strip brightens it.
+pub fn overlay_thumb(axis: Axis, group: impl Into<SharedString>, dragging: bool) -> Div {
+    let thumb = div()
+        .absolute()
+        .rounded_full()
+        .bg(thumb_color(dragging))
+        .group_hover(group, |style| style.bg(thumb_color(true)));
+    match axis {
+        Axis::Vertical => thumb.right(px(THUMB_INSET)).w(px(thumb_width())),
+        Axis::Horizontal => thumb.bottom(px(THUMB_INSET)).h(px(thumb_width())),
+    }
+}
+
+/// Whether a `scrollbar_track` drag is live (thumbs stay bright meanwhile).
+pub fn is_dragging(cx: &App) -> bool {
+    cx.try_global::<ScrollbarDrag>()
+        .is_some_and(|drag| drag.target.is_some())
+}
 
 /// The scrollbar currently being dragged, if any. One drag can be live at a
 /// time — a mouse can only hold one thumb.

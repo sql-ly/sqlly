@@ -7549,46 +7549,6 @@ fn chrome_tab_labels_are_results_messages_plan_history_ddl() {
     assert_eq!(with_ddl.last().copied(), Some(OutputPanelTab::Ddl));
 }
 
-#[test]
-fn empty_state_shortcut_labels_and_keycaps() {
-    let rows = empty_state_shortcuts();
-    let labels: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Run Query",
-            "New Query",
-            "Command Palette",
-            "Filter Explorer"
-        ]
-    );
-    assert!(rows.iter().all(|row| !row.keycap.is_empty()));
-    let run = rows.iter().find(|row| row.label == "Run Query").unwrap();
-    let expected_run = crate::keybindings::shortcut_hint("query.execute");
-    if expected_run.is_empty() {
-        assert_eq!(run.keycap, platform_primary_hint("Enter"));
-    } else {
-        assert_eq!(run.keycap, expected_run);
-    }
-    let expected_new = crate::keybindings::shortcut_hint("file.newQuery");
-    if expected_new.is_empty() {
-        assert_eq!(rows[1].keycap, platform_primary_hint("N"));
-    } else {
-        assert_eq!(rows[1].keycap, expected_new);
-    }
-    let expected_palette = crate::keybindings::shortcut_hint("tools.commandPalette");
-    if expected_palette.is_empty() {
-        assert_eq!(rows[2].keycap, platform_primary_hint("Shift+P"));
-    } else {
-        assert_eq!(rows[2].keycap, expected_palette);
-    }
-    assert_eq!(rows[3].keycap, platform_primary_hint("Shift+F"));
-    assert!(
-        shortcut_uses_keycap_chrome(),
-        "empty-state shortcuts draw keycap chips, matching the welcome screen"
-    );
-}
-
 #[gpui::test]
 fn pristine_results_hide_chrome_until_first_run(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);

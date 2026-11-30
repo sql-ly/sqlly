@@ -605,7 +605,7 @@ impl QueryBuilderView {
                                 .px(px(s(6.0)))
                                 .flex()
                                 .items_center()
-                                .rounded(px(s(4.0)))
+                                .rounded(px(s(6.0)))
                                 .cursor_pointer()
                                 .hover(|d| d.bg(Theme::row_hover()))
                                 .when(already, |d| d.bg(Theme::selection_fill()))
@@ -1299,7 +1299,7 @@ impl QueryBuilderView {
             .child(
                 div()
                     .p(px(s(8.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .border_1()
                     .border_color(Theme::border())
                     .bg(Theme::panel_bg())

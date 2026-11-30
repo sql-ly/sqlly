@@ -631,7 +631,7 @@ impl MapView {
             .child(
                 div()
                     .p(px(s(6.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(Theme::input_bg())
                     .font_family(Theme::editor_font_family())
                     .text_size(px(Theme::font_size_ratio(0.82)))

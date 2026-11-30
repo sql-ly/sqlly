@@ -500,7 +500,7 @@ impl ResultExportDialog {
             .gap(px(Theme::scaled(8.0)))
             .px(px(Theme::scaled(8.0)))
             .py(px(Theme::scaled(3.0)))
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .cursor_pointer()
             .when(selected, |row| row.bg(Theme::selection_fill()))
             .hover(|row| row.bg(Theme::selection_hover_fill()))
@@ -553,7 +553,7 @@ impl ResultExportDialog {
             .gap(px(Theme::scaled(8.0)))
             .px(px(Theme::scaled(8.0)))
             .py(px(Theme::scaled(3.0)))
-            .rounded(px(Theme::scaled(4.0)))
+            .rounded(px(Theme::scaled(6.0)))
             .when(enabled, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(Theme::selection_hover_fill()))

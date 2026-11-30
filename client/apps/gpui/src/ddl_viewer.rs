@@ -528,7 +528,7 @@ impl DdlViewerView {
                     .cursor_pointer()
                     .px(px(s(8.0)))
                     .py(px(s(3.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_color(Theme::text_dim())
                     .text_size(px(Theme::font_size()))
                     .child("✕")

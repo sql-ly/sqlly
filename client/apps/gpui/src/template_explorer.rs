@@ -197,7 +197,7 @@ pub(crate) fn start_user_template_cache() {
 #[cfg(not(target_arch = "wasm32"))]
 fn watch_user_templates() {
     use notify::RecursiveMode;
-    use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
+    use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_debouncer};
 
     let key = user_catalog_key();
     if let Err(error) = USER_TEMPLATE_CACHE.get_or_load(&key, read_user_templates) {
@@ -234,7 +234,15 @@ fn watch_user_templates() {
     }
     for result in rx {
         match result {
-            Ok(events) if events.iter().any(|e| is_user_catalog_event(&e.path, &path)) => {
+            // A rescan means the backend missed events, so reload regardless.
+            Ok(DebouncedEventBatch::Rescan) => {
+                if let Err(error) = USER_TEMPLATE_CACHE.refresh(&key, read_user_templates) {
+                    tracing::warn!(%error, "user template catalog changed on disk");
+                }
+            }
+            Ok(DebouncedEventBatch::Events(events))
+                if events.iter().any(|e| is_user_catalog_event(&e.path, &path)) =>
+            {
                 if let Err(error) = USER_TEMPLATE_CACHE.refresh(&key, read_user_templates) {
                     tracing::warn!(%error, "user template catalog changed on disk");
                 }
@@ -406,7 +414,7 @@ impl RenderOnce for TemplateRow {
         let mut row = div()
             .px(px(s(6.0)))
             .py(px(s(3.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .cursor_pointer()
             .flex()
             .flex_row()
@@ -1106,7 +1114,7 @@ impl Render for TemplateExplorerDialog {
                     .bg(Theme::sidebar_bg())
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_size(px(Theme::font_size_ratio(0.87)))
                     .text_color(Theme::kind_string())
                     .whitespace_normal()

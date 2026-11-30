@@ -398,7 +398,7 @@ impl Render for HistoryPanelView {
                             .cursor_pointer()
                             .px(px(s(8.0)))
                             .py(px(s(3.0)))
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .text_color(Theme::text_dim())
                             .text_size(px(Theme::font_size()))
                             .child("✕")
@@ -453,7 +453,7 @@ impl Render for HistoryPanelView {
                             .id("history-restore")
                             .px(px(s(10.0)))
                             .py(px(s(3.0)))
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .text_size(px(Theme::font_size_ratio(0.92)))
                             .when(has_selection, |d| {
                                 crate::theme::accent_pill_style(d.cursor_pointer()).on_click(
@@ -474,7 +474,7 @@ impl Render for HistoryPanelView {
                             .id("history-compare")
                             .px(px(s(10.0)))
                             .py(px(s(3.0)))
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .text_size(px(Theme::font_size_ratio(0.92)))
                             .when(has_selection, |d| {
                                 d.cursor_pointer()
@@ -496,7 +496,7 @@ impl Render for HistoryPanelView {
                             .id("history-delete")
                             .px(px(s(10.0)))
                             .py(px(s(3.0)))
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .text_size(px(Theme::font_size_ratio(0.92)))
                             .when(has_selection, |d| {
                                 d.cursor_pointer()

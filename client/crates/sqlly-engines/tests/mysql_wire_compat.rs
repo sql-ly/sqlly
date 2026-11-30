@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
-use rsa::{Oaep, RsaPrivateKey};
+use rsa::{Oaep, PrivateKey};
 use sqlly_core::{CellValue, ConnectionProfile, DatabaseType, SecretProvider, SecretRef};
 use sqlly_engines::driver::SqlTransport;
 use sqlly_engines::mysql::{MySqlTransport, execute_on_client, open_client};
@@ -90,7 +90,7 @@ impl FakeServer {
         let recorded = Arc::new(Mutex::new(Recorded::default()));
         // 1024-bit keeps key generation quick in debug builds; the client's
         // OAEP padding fits the short password with room to spare.
-        let key = Arc::new(RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap());
+        let key = Arc::new(PrivateKey::new(&mut rand::rng(), 1024).unwrap());
         let shared = recorded.clone();
         tokio::spawn(async move {
             let mut connection_id = 1u32;
@@ -222,7 +222,7 @@ async fn serve(
     socket: TcpStream,
     connection_id: u32,
     config: ServerConfig,
-    key: Arc<RsaPrivateKey>,
+    key: Arc<PrivateKey>,
     recorded: Arc<Mutex<Recorded>>,
 ) -> std::io::Result<()> {
     let mut wire = Wire { socket, seq: 0 };
@@ -266,7 +266,7 @@ async fn serve(
         packet.extend_from_slice(pem.as_bytes());
         wire.write(&packet).await?;
         let encrypted = wire.read().await?;
-        let Ok(mut xored) = key.decrypt(Oaep::new::<sha1::Sha1>(), &encrypted) else {
+        let Ok(mut xored) = key.decrypt(Oaep::<sha1::Sha1>::new(), &encrypted) else {
             return wire
                 .error(1045, "28000", "Access denied (bad RSA payload)")
                 .await;

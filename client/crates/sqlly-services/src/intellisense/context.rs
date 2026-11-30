@@ -300,7 +300,11 @@ fn detect_clause(statement_prefix: &str) -> IntelliSenseClause {
             "HAVING" => return IntelliSenseClause::Having,
             "SET" => return IntelliSenseClause::Set,
             "VALUES" => return IntelliSenseClause::Values,
-            "EXEC" | "EXECUTE" => return IntelliSenseClause::Exec,
+            // `WITH EXECUTE AS OWNER` names a routine's security context,
+            // not a procedure to run.
+            "EXEC" | "EXECUTE" if words.get(idx + 1) != Some(&"AS") => {
+                return IntelliSenseClause::Exec;
+            }
             "INSERT" => return IntelliSenseClause::Insert,
             "UPDATE" => return IntelliSenseClause::Update,
             "DELETE" => return IntelliSenseClause::Delete,
@@ -751,12 +755,39 @@ fn extract_parameters(sql: &str, cursor: usize) -> Vec<String> {
 // Auto-trigger gate — decides whether to auto-popup on typing
 // ---------------------------------------------------------------------------
 
+/// Why an automatic popup stays shut at a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoTriggerBlock {
+    /// Nothing typed yet.
+    Empty,
+    /// A numeric literal is being typed.
+    NumberLiteral,
+    /// Only whitespace before the caret on this line.
+    LineStart,
+    /// The caret follows `*`.
+    AfterStar,
+    /// The caret touches a comma.
+    AfterComma,
+    /// The word at the caret is a whole SQL keyword (`SELECT`, `FROM`, `IN`).
+    CompletedKeyword,
+}
+
 /// Whether the completion popup should auto-trigger at the given position.
 /// Manual triggers (Ctrl+Space) always bypass this gate.
 pub fn should_auto_trigger(sql: &str, cursor: usize, trigger: IntelliSenseTriggerKind) -> bool {
+    auto_trigger_block(sql, cursor, trigger).is_none()
+}
+
+/// What keeps an automatic popup shut at the given position, or `None` when
+/// it may open. Manual triggers (Ctrl+Space) are never blocked.
+pub fn auto_trigger_block(
+    sql: &str,
+    cursor: usize,
+    trigger: IntelliSenseTriggerKind,
+) -> Option<AutoTriggerBlock> {
     use IntelliSenseTriggerKind::*;
     if matches!(trigger, ManualShortcut | ManualValueLookup | Explicit) {
-        return true;
+        return None;
     }
 
     let cursor = cursor.min(sql.len());
@@ -766,28 +797,28 @@ pub fn should_auto_trigger(sql: &str, cursor: usize, trigger: IntelliSenseTrigge
     // `LOG10` that Enter would then accept (feedback ifb_8765). Checked
     // before the Dot trigger so a decimal point doesn't reopen it.
     if typing_number_literal(sql, cursor) {
-        return false;
+        return Some(AutoTriggerBlock::NumberLiteral);
     }
 
     if matches!(trigger, Dot | AtSign) {
-        return true;
+        return None;
     }
 
     let before = &sql[..cursor];
     if before.is_empty() {
-        return false;
+        return Some(AutoTriggerBlock::Empty);
     }
 
     // Suppress at line start (only whitespace before on this line).
     let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
     let line_prefix = &before[line_start..];
     if line_prefix.trim().is_empty() {
-        return false;
+        return Some(AutoTriggerBlock::LineStart);
     }
 
     // Suppress right after `*`.
     if before.trim_end().ends_with('*') {
-        return false;
+        return Some(AutoTriggerBlock::AfterStar);
     }
 
     // Suppress with the caret directly on a comma (`i.Name,|`). The user just
@@ -797,16 +828,16 @@ pub fn should_auto_trigger(sql: &str, cursor: usize, trigger: IntelliSenseTrigge
     // whitespace follows the comma (`i.Name, |`) the next token has started
     // and the popup is welcome again.
     if before.ends_with(',') {
-        return false;
+        return Some(AutoTriggerBlock::AfterComma);
     }
 
     // Suppress when the current word is a completed SQL keyword.
     let prefix = current_prefix(sql, cursor);
     if !prefix.is_empty() && is_completed_keyword(prefix) {
-        return false;
+        return Some(AutoTriggerBlock::CompletedKeyword);
     }
 
-    true
+    None
 }
 
 /// Whether the word ending at `cursor` is a number being typed: the run of

@@ -12,7 +12,7 @@
 //! `project` strings and a non-optional `ConnectionEnvironment` enum; the
 //! color/icon assigned to each of those entities lives in the connection
 //! store's entity lists, keyed by name ([`GroupIdentities`]). A badge picks up
-//! whatever identity its name resolves to and degrades to a plain outlined chip
+//! whatever identity its name resolves to and degrades to a plain neutral badge
 //! when the entity has none. The environment badge is hidden when it is the
 //! `Local` default (mirroring Swift's "omit when unassigned").
 //!
@@ -54,7 +54,7 @@ impl StatusBarBadge {
 
     /// Attach the color/icon the connection store has recorded for this
     /// entity's name. Blank values are dropped so an entity with an empty color
-    /// field renders as the plain outlined chip rather than an unparseable one.
+    /// field renders as the plain neutral badge rather than an unparseable one.
     fn with_identity(mut self, identity: (Option<String>, Option<String>)) -> Self {
         let keep = |value: Option<String>| {
             value
@@ -594,7 +594,7 @@ pub fn render_connection_trail(
         if any {
             row = row.child(divider());
         }
-        row = row.child(badge_chip(badge, true));
+        row = row.child(badge_chip(badge, true, Theme::popup_bg()));
         any = true;
     }
     for text in [
@@ -630,7 +630,75 @@ pub const PREFERRED_HEIGHT: f32 = 50.0;
 
 /// Height of the status strip. Phase 0 token (~26px at default scale).
 pub fn strip_height() -> f32 {
-    Theme::status_bar_height()
+    // A touch shorter than the shared token: the calmer strip carries plain
+    // text and small pills, no bordered chips.
+    (Theme::status_bar_height() - Theme::scaled(2.0)).max(Theme::scaled(18.0))
+}
+
+/// A plain status value — server, database — as dim text behind a small
+/// leading icon. No fill and no border: neighbours are told apart by the icon
+/// and the gap between them.
+fn status_item(icon: crate::icon_catalog::AppIcon) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(Theme::scaled(4.0)))
+        .text_size(px(bar_font_size()))
+        .text_color(Theme::text_dim())
+        .child(
+            Icon::empty()
+                .path(icon.path())
+                .size(px(Theme::inline_icon_size())),
+        )
+}
+
+/// Height of a status-strip badge: one line of badge text plus a hair of
+/// padding, so it floats in the strip with margin above and below instead of
+/// filling it edge to edge.
+pub fn badge_height() -> f32 {
+    (badge_font_size() * 1.5).min(strip_height() - Theme::scaled(6.0))
+}
+
+/// Badge text runs a step under the strip's own size.
+pub fn badge_font_size() -> f32 {
+    Theme::font_size_ratio(0.85)
+}
+
+/// Share of an identity color that goes into its badge fill.
+pub const BADGE_TINT: f32 = 0.15;
+
+/// Fill and ink for a tinted badge of `color` sitting on `surface`.
+///
+/// The fill is the color at [`BADGE_TINT`]. The ink is the same color walked
+/// toward the theme's body text — lighter in dark themes, darker in light ones
+/// — only as far as it takes to read at AA (4.5:1) on that fill, so a badge
+/// keeps as much of its identity hue as legibility allows.
+pub fn badge_colors(color: Hsla, surface: Hsla) -> (Hsla, Hsla) {
+    let fill = color.opacity(BADGE_TINT);
+    let painted = surface.blend(fill);
+    let color = color.opacity(1.0);
+    let ink = (0..=10)
+        .map(|step| color.blend(Theme::text().opacity(step as f32 / 10.0)))
+        .find(|ink| crate::theme::contrast_ratio(*ink, painted) >= 4.5)
+        .unwrap_or_else(|| Theme::ink_on(painted));
+    (fill, ink)
+}
+
+/// The shared badge shape: a small fully rounded pill, vertically centered by
+/// the strip's `items_center`.
+fn badge_frame() -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(Theme::scaled(4.0)))
+        .h(px(badge_height()))
+        .px(px(Theme::scaled(8.0)))
+        .rounded_full()
+        .text_size(px(badge_font_size()))
+        .line_height(px(badge_height()))
 }
 
 /// Left-cluster chrome icons, in display order.
@@ -1162,19 +1230,14 @@ pub fn render_left(
 
     if connected {
         left = left.child(render_status_circle(state, true)).child(
-            div()
+            status_item(crate::icon_catalog::AppIcon::Server)
                 .id("status-connection-label")
-                .text_size(px(bar_font_size()))
-                .text_color(Theme::text_dim())
                 .hover(|s| s.text_color(Theme::text()))
                 .child(connection_label(state, connection_healthy)),
         );
         if !database.is_empty() {
             left = left.child(
-                div()
-                    .text_size(px(bar_font_size()))
-                    .text_color(Theme::text_dim())
-                    .child(format!("› {}", database)),
+                status_item(crate::icon_catalog::AppIcon::Database).child(database.to_string()),
             );
         }
     }
@@ -1221,52 +1284,27 @@ pub fn render_badges(state: &StatusBarState) -> impl IntoElement {
 }
 
 fn render_production_badge(chip: &ProductionChip, _env_name: &str) -> impl IntoElement {
+    // Production and read-only stay solid: they are warnings about what the
+    // next statement can do, not identity tags.
     let fill = Theme::warning();
-    let ink = Theme::ink_on(fill);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Theme::scaled(4.0)))
-        .h(px(Theme::row_height() - Theme::scaled(4.0)))
-        .px(px(Theme::scaled(8.0)))
-        .rounded(px(Theme::scaled(4.0)))
+    badge_frame()
         .bg(fill)
-        .text_size(px(bar_font_size()))
-        .text_color(ink)
+        .text_color(Theme::ink_on(fill))
         .child(chip.label())
 }
 
 fn render_transaction_badge(chip: &TransactionChip) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Theme::scaled(4.0)))
-        .h(px(Theme::row_height() - Theme::scaled(4.0)))
-        .px(px(Theme::scaled(8.0)))
-        .rounded(px(Theme::scaled(4.0)))
-        .border_1()
-        .border_color(Theme::border())
-        .text_size(px(bar_font_size()))
+    badge_frame()
+        .bg(Theme::row_hover())
         .text_color(Theme::text_dim())
         .child(chip.label())
 }
 
 fn render_read_only_badge(chip: &ReadOnlyChip) -> impl IntoElement {
     let fill = Theme::warning();
-    let ink = Theme::ink_on(fill);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Theme::scaled(4.0)))
-        .h(px(Theme::row_height() - Theme::scaled(4.0)))
-        .px(px(Theme::scaled(8.0)))
-        .rounded(px(Theme::scaled(4.0)))
+    badge_frame()
         .bg(fill)
-        .text_size(px(bar_font_size()))
-        .text_color(ink)
+        .text_color(Theme::ink_on(fill))
         .child(chip.label())
 }
 
@@ -1305,48 +1343,41 @@ pub fn render(state: &StatusBarState) -> impl IntoElement {
 }
 
 fn render_badge(badge: &StatusBarBadge) -> impl IntoElement {
-    badge_chip(badge, false)
+    badge_chip(badge, false, Theme::sidebar_bg())
 }
 
-/// An identity chip. `shrink` lets it give up width with an ellipsis on its
-/// name (the tab switcher's single-line trail); the status bar keeps its
-/// chips whole.
-fn badge_chip(badge: &StatusBarBadge, shrink: bool) -> gpui::Div {
+/// An identity badge on `surface`. `shrink` lets it give up width with an
+/// ellipsis on its name (the tab switcher's single-line trail); the status bar
+/// keeps its badges whole.
+fn badge_chip(badge: &StatusBarBadge, shrink: bool, surface: Hsla) -> gpui::Div {
     // The fallback is the caller's call, not the parser's: an unparseable color
-    // means "this badge has no color", which is the same outline treatment as a
+    // means "this badge has no color", which is the same neutral treatment as a
     // badge that never had one. The local parser this replaced answered a bad
     // digit with black, silently painting a black chip.
-    let fill = badge
+    let identity = badge
         .color_hex
         .as_deref()
         .filter(|hex| !hex.is_empty())
         .and_then(crate::theme::parse_hex_color);
 
-    // On a filled chip the label rides the identity color, so it takes whichever
-    // ink that color can carry rather than the theme's body text — a pale
-    // client color would otherwise print white-on-white.
-    let ink = match fill {
-        Some(color) => Theme::ink_on(color),
-        None => Theme::text(),
+    // A tint of the identity color with the color itself as ink, not a solid
+    // block: the hue still says which tenant or environment this is without
+    // the strip shouting it.
+    let (fill, ink) = match identity {
+        Some(color) => badge_colors(color, surface),
+        None => (Theme::row_hover(), Theme::text_dim()),
     };
 
-    let base = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Theme::scaled(4.0)))
-        .px(px(Theme::scaled(6.0)))
-        .py(px(Theme::scaled(1.0)))
-        .rounded(px(Theme::scaled(3.0)))
-        .text_size(px(bar_font_size()))
+    let base = badge_frame()
+        .bg(fill)
         .text_color(ink)
-        // The entity's icon, when it has one. Sized off the interface font like
-        // the explorer's group-header icon so both scale with the user's text.
+        // The entity's icon, when it has one. Sized off the badge text like the
+        // explorer's group-header icon so both scale with the user's font.
         .children(badge.image_path.as_ref().map(|path| {
             img(std::path::PathBuf::from(path))
                 .flex_shrink_0()
-                .w(px(bar_font_size() * 1.1))
-                .h(px(bar_font_size() * 1.1))
+                .w(px(badge_font_size() * 1.1))
+                .h(px(badge_font_size() * 1.1))
         }))
         .child(if shrink {
             div()
@@ -1357,15 +1388,11 @@ fn badge_chip(badge: &StatusBarBadge, shrink: bool) -> gpui::Div {
         } else {
             div().child(badge.name.clone())
         });
-    let base = if shrink {
-        base.min_w_0().overflow_hidden()
+    if shrink {
+        // `badge_frame` refuses to shrink; the trail's badges must.
+        base.flex_shrink(1.0).min_w_0().overflow_hidden()
     } else {
         base
-    };
-
-    match fill {
-        Some(color) => base.bg(color),
-        None => base.border_1().border_color(Theme::border()),
     }
 }
 
@@ -1796,8 +1823,31 @@ mod tests {
     }
 
     #[test]
+    fn tinted_badge_ink_clears_aa_for_any_identity_color() {
+        // Every hue at dark, mid and light values, against both chrome
+        // surfaces a badge is painted on.
+        for surface in [Theme::sidebar_bg(), Theme::popup_bg()] {
+            for hue in 0..36 {
+                for lightness in [0.05, 0.25, 0.5, 0.75, 0.95] {
+                    let color = gpui::hsla(hue as f32 / 36.0, 0.9, lightness, 1.0);
+                    let (fill, ink) = badge_colors(color, surface);
+                    assert_eq!(fill.a, BADGE_TINT, "the fill is a tint, never a block");
+                    let ratio = crate::theme::contrast_ratio(ink, surface.blend(fill));
+                    assert!(ratio >= 4.5, "hue {hue} l {lightness}: {ratio}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn badges_float_inside_the_strip() {
+        assert!(badge_height() < strip_height());
+        assert!(badge_height() >= badge_font_size());
+    }
+
+    #[test]
     fn strip_height_uses_phase_0_status_bar_token() {
-        assert_eq!(strip_height(), Theme::status_bar_height());
+        assert!(strip_height() < Theme::status_bar_height());
         assert!(strip_height() > 0.0);
         assert!(strip_height() < 50.0);
     }

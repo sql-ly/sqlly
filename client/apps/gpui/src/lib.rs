@@ -149,6 +149,7 @@ pub mod editor;
 mod editor_groups;
 mod editor_keybindings;
 mod editor_zoom;
+mod empty_state;
 mod engine_form;
 mod entity_editing;
 mod entity_management;
@@ -361,6 +362,7 @@ mod directive_completion;
 mod json_edit_format;
 mod paste_rows;
 mod pending_changes;
+mod picker_dates;
 mod query_history;
 mod query_history_browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -413,6 +415,7 @@ mod screenshot;
 mod scrollbars;
 mod security_dialog;
 mod security_model;
+mod segmented;
 mod selection_stats;
 mod service_router;
 mod session_stats;
@@ -987,7 +990,7 @@ pub fn init_ui(services: Services, cx: &mut App) {
 /// Family name of the bundled default editor font (see [`register_fonts`]).
 pub const DEFAULT_EDITOR_FONT: &str = "JetBrains Mono";
 
-/// Registers the embedded monospace faces, so the default editor font ships
+/// Registers the embedded monospace faces and the Inter interface face, so the default editor font ships
 /// in the binary and never depends on what the machine has installed.
 /// JetBrains Mono is the default; Fira Code (the previous default) stays
 /// bundled so anyone who picks it again still gets it.
@@ -1020,6 +1023,13 @@ fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-SemiBold.ttf")),
+        // Inter is the "System" interface font on Windows and Linux (see
+        // theme::resolved_interface_font_family); macOS keeps San Francisco
+        // but can still pick Inter by name.
+        Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../resources/fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Bold.ttf")),
     ]
 }
 
@@ -1083,8 +1093,8 @@ mod bundled_asset_tests {
         let fonts = bundled_fonts();
         assert_eq!(
             fonts.len(),
-            10,
-            "six JetBrains Mono and four Fira Code faces"
+            14,
+            "six JetBrains Mono, four Fira Code and four Inter faces"
         );
         for (index, face) in fonts.iter().enumerate() {
             assert!(
@@ -1097,8 +1107,10 @@ mod bundled_asset_tests {
             );
             let family = if index < 6 {
                 "JetBrains Mono"
-            } else {
+            } else if index < 10 {
                 "Fira Code"
+            } else {
+                "Inter"
             };
             assert!(
                 contains_name(face, family),

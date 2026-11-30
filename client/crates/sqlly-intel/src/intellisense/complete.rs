@@ -15,6 +15,7 @@ mod ddl;
 mod dotted;
 mod filesystem;
 mod query_local;
+mod return_statement;
 pub(crate) mod scan;
 mod text;
 
@@ -46,6 +47,7 @@ use query_local::{
     AliasContext, add_columns_from_query_tables, add_cte_source_items, add_join_key_items,
     add_query_local_items, add_script_table_drop_items, alias_context, has_matching_query_refs,
 };
+pub use return_statement::return_items;
 pub use text::current_prefix;
 use text::previous_word;
 
@@ -67,6 +69,10 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // A DDL head (`ALTER TABLE ▏`, a column's type, a key's column list)
     // takes one specific thing per slot — never the query path's functions.
     if let Some(items) = ddl_items(Dialect::SqlServer, sql, cursor, catalog) {
+        return items;
+    }
+    // `RETURN ▏` hands back a variable or a parameter, never a clause.
+    if let Some(items) = return_items(Dialect::SqlServer, sql, cursor) {
         return items;
     }
     let previous = previous_word(sql, cursor).to_ascii_uppercase();
@@ -178,7 +184,13 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     if ctx == context::ClauseContext::JoinOn {
         add_join_key_items(&mut items, sql, cursor, &query_refs, catalog, &prefix);
     }
-    if ctx.is_column_expecting() {
+    // Where a statement certainly starts — after a routine's `AS`, a
+    // `BEGIN`, or with nothing before it — no clause is open: the columns
+    // and expression words a clause would take, and the clause keywords
+    // themselves (FROM, WHERE, JOIN, GROUP BY, ORDER BY), make no sense.
+    let head = statement_head(sql, cursor, &prefix);
+    let certain_start = head == StatementHead::Certain;
+    if ctx.is_column_expecting() && !certain_start {
         add_columns_from_query_tables(&mut items, &query_refs, catalog, &prefix);
         for keyword in EXPR_KEYWORDS {
             push_match(
@@ -194,6 +206,9 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     }
 
     for keyword in KEYWORDS {
+        if certain_start && CLAUSE_KEYWORDS.contains(keyword) {
+            continue;
+        }
         push_match(
             &mut items,
             keyword,
@@ -207,20 +222,48 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // A statement can also open with a block, a transaction, a declaration,
     // a CTE or DDL; offered only where a statement starts, so clauses stay
     // uncluttered (DbGate #1223).
-    if at_statement_head(sql, cursor, &prefix) {
+    if head != StatementHead::No {
+        let routine_as = certain_start && head_follows_routine_as(sql, cursor, &prefix);
         for keyword in STATEMENT_HEAD_KEYWORDS {
+            // Right after a routine's `AS` the body's `BEGIN` leads.
+            let score = if routine_as && *keyword == "BEGIN" {
+                20
+            } else {
+                10
+            };
             push_match(
                 &mut items,
                 keyword,
                 keyword,
                 CompletionKind::Keyword,
                 CompletionSource::Keyword,
-                10,
+                score,
                 &prefix,
             );
         }
+        let in_block = inside_open_block(sql, cursor.min(sql.len()) - prefix.len());
+        if certain_start {
+            // A statement of a routine body or a block: the assignments and
+            // the exit a query never offers.
+            let body_words: &[&str] = if in_block || routine_as {
+                &["SET", "RETURN"]
+            } else {
+                &["SET"]
+            };
+            for keyword in body_words {
+                push_match(
+                    &mut items,
+                    keyword,
+                    keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    10,
+                    &prefix,
+                );
+            }
+        }
         // Inside a `BEGIN … END` block the statement that closes it.
-        if inside_open_block(sql, cursor.min(sql.len()) - prefix.len()) {
+        if in_block {
             push_match(
                 &mut items,
                 "END",
@@ -640,13 +683,27 @@ const STATEMENT_HEAD_KEYWORDS: &[&str] = &[
     "WHILE",
 ];
 
-/// Whether the caret starts a statement: nothing but the word being typed
-/// precedes it in its statement, it follows a block opener, or it opens a
-/// line after one that reads as finished — T-SQL needs no `;` between
-/// statements.
-fn at_statement_head(sql: &str, cursor: usize, prefix: &str) -> bool {
+/// The members of [`KEYWORDS`] that continue a query rather than start a
+/// statement.
+const CLAUSE_KEYWORDS: &[&str] = &["FROM", "WHERE", "JOIN", "GROUP BY", "ORDER BY"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StatementHead {
+    /// The caret is inside a statement.
+    No,
+    /// The caret opens a line after one that reads as finished — T-SQL needs
+    /// no `;` between statements, but the line may also continue the query.
+    Likely,
+    /// A statement starts here and nothing else can: nothing precedes the
+    /// caret in its statement, or it follows a block opener or a routine's
+    /// `AS`.
+    Certain,
+}
+
+/// Whether the caret starts a statement, and how surely.
+fn statement_head(sql: &str, cursor: usize, prefix: &str) -> StatementHead {
     if prefix.contains('.') || prefix.starts_with('@') {
-        return false;
+        return StatementHead::No;
     }
     let words = context::depth_words(sql, cursor, true);
     let before = if prefix.is_empty() {
@@ -655,19 +712,26 @@ fn at_statement_head(sql: &str, cursor: usize, prefix: &str) -> bool {
         &words[..words.len().saturating_sub(1)]
     };
     let Some(last) = before.last() else {
-        return true;
+        // Inside a parenthesis nothing is certain: `IN (▏` takes a value.
+        let (_, depth) = context::statement_tokens(sql, cursor);
+        return if depth == 0 {
+            StatementHead::Certain
+        } else {
+            StatementHead::Likely
+        };
     };
     if ["BEGIN", "ELSE", "TRY", "CATCH"]
         .iter()
         .any(|w| last.eq_ignore_ascii_case(w))
+        || follows_routine_as(before)
     {
-        return true;
+        return StatementHead::Certain;
     }
     let cursor = cursor.min(sql.len());
     let word_start = cursor - prefix.len().min(cursor);
     let line_start = sql[..word_start].rfind('\n').map_or(0, |i| i + 1);
     if !sql[line_start..word_start].trim().is_empty() || line_start == 0 {
-        return false;
+        return StatementHead::No;
     }
     let previous_line = sql[..line_start].trim_end();
     let ends_open = previous_line.ends_with([',', '(', '=', '<', '>', '+', '-', '*', '/', '%']);
@@ -683,7 +747,49 @@ fn at_statement_head(sql: &str, cursor: usize, prefix: &str) -> bool {
     ]
     .iter()
     .any(|w| last_word.eq_ignore_ascii_case(w));
-    !previous_line.is_empty() && !ends_open && !continues
+    if !previous_line.is_empty() && !ends_open && !continues {
+        StatementHead::Likely
+    } else {
+        StatementHead::No
+    }
+}
+
+/// Whether `before` (the words of the statement so far) is the head of a
+/// `CREATE` / `ALTER` procedure, function or trigger ending in the `AS`
+/// that opens its body. `@p AS INT` and `EXECUTE AS OWNER` are parts of the
+/// head, not the body opener.
+fn follows_routine_as(before: &[String]) -> bool {
+    let [first, .., previous, last] = before else {
+        return false;
+    };
+    if !last.eq_ignore_ascii_case("AS")
+        || !(first.eq_ignore_ascii_case("CREATE") || first.eq_ignore_ascii_case("ALTER"))
+    {
+        return false;
+    }
+    if previous.starts_with('@')
+        || ["EXECUTE", "EXEC", "RETURNS"]
+            .iter()
+            .any(|w| previous.eq_ignore_ascii_case(w))
+    {
+        return false;
+    }
+    before.iter().take(8).any(|w| {
+        ["PROCEDURE", "PROC", "FUNCTION", "TRIGGER"]
+            .iter()
+            .any(|k| w.eq_ignore_ascii_case(k))
+    })
+}
+
+/// Whether the caret follows the `AS` that opens a routine's body.
+fn head_follows_routine_as(sql: &str, cursor: usize, prefix: &str) -> bool {
+    let words = context::depth_words(sql, cursor, true);
+    let before = if prefix.is_empty() {
+        &words[..]
+    } else {
+        &words[..words.len().saturating_sub(1)]
+    };
+    follows_routine_as(before)
 }
 
 /// Whether a `CASE` in the statement before `end` is still waiting for its

@@ -3528,7 +3528,7 @@ impl SecurityDialog {
                     .id((id, i))
                     .px(px(Theme::scaled(10.0)))
                     .py(px(Theme::scaled(3.0)))
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .when(is_selected, |d| {
                         d.bg(Theme::bg())
                             .border_1()
@@ -5495,7 +5495,7 @@ fn tag(text: String, color: Hsla) -> Div {
     div()
         .flex_none()
         .px(px(Theme::scaled(6.0)))
-        .rounded(px(Theme::scaled(4.0)))
+        .rounded(px(Theme::scaled(6.0)))
         .border_1()
         .border_color(color.opacity(0.45))
         .bg(color.opacity(0.10))

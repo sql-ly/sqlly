@@ -15,12 +15,13 @@ impl Render for SqlEditor {
             self.focus_handle.focus(window, cx);
             self.needs_focus = false;
         }
+        self.end_drag_if_window_inactive(window, cx);
 
-        // Scrollbar geometry (same indicator style as the schema tree): the
-        // tracks are ALWAYS visible; a thumb renders only when the content
-        // actually overflows on that axis, so an empty track reads as a
-        // disabled scrollbar.
+        // Scrollbar geometry (same overlay style as the schema tree): the
+        // tracks are transparent hit strips; a thumb renders only when the
+        // content actually overflows on that axis.
         let scrollbar_w = 12.0_f32;
+        let scrollbar_dragging = crate::scrollbars::is_dragging(cx);
         self.scrollbar_geometry = (
             self.scroll_handle.bounds().size,
             self.scroll_handle.max_offset(),
@@ -705,8 +706,8 @@ impl Render for SqlEditor {
             // pointer wandering off the narrow track.
             .scrollbar_drag_area()
             .child(scroll_area)
-            // Vertical scrollbar track (always visible) + thumb (only when
-            // the content overflows vertically). Pressing the track jumps
+            // Vertical scrollbar track (transparent) + thumb (only when the
+            // content overflows vertically). Pressing the track jumps
             // there; holding drags.
             .child(
                 div()
@@ -717,26 +718,24 @@ impl Render for SqlEditor {
                     .right_0()
                     .w(px(scrollbar_w))
                     .h_full()
-                    .bg(Theme::border().opacity(if v_scrollable { 0.3 } else { 0.15 }))
+                    .group("sql-editor-vertical-scrollbar")
                     .when(v_scrollable, |track| {
-                        track.scrollbar_track(&self.scroll_handle, gpui::Axis::Vertical)
+                        track
+                            .cursor(gpui::CursorStyle::Arrow)
+                            .scrollbar_track(&self.scroll_handle, gpui::Axis::Vertical)
+                            .child(
+                                crate::scrollbars::overlay_thumb(
+                                    gpui::Axis::Vertical,
+                                    "sql-editor-vertical-scrollbar",
+                                    scrollbar_dragging,
+                                )
+                                .debug_selector(|| "sql-editor-vertical-scrollbar-thumb".into())
+                                .top(px(v_thumb_y))
+                                .h(px(v_thumb_h)),
+                            )
                     }),
             )
-            .when(v_scrollable, |d| {
-                d.child(
-                    div()
-                        .id("sql-editor-vertical-scrollbar-thumb")
-                        .debug_selector(|| "sql-editor-vertical-scrollbar-thumb".into())
-                        .absolute()
-                        .top(px(v_thumb_y))
-                        .right_0()
-                        .w(px(scrollbar_w))
-                        .h(px(v_thumb_h))
-                        .bg(Theme::text_dim().opacity(0.5))
-                        .scrollbar_track(&self.scroll_handle, gpui::Axis::Vertical),
-                )
-            })
-            // Horizontal scrollbar track (always visible) + thumb (only when
+            // Horizontal scrollbar track (transparent) + thumb (only when
             // the content overflows horizontally).
             .child(
                 div()
@@ -747,25 +746,23 @@ impl Render for SqlEditor {
                     .left_0()
                     .right(px(scrollbar_w))
                     .h(px(scrollbar_w))
-                    .bg(Theme::border().opacity(if h_scrollable { 0.3 } else { 0.15 }))
+                    .group("sql-editor-horizontal-scrollbar")
                     .when(h_scrollable, |track| {
-                        track.scrollbar_track(&self.scroll_handle, gpui::Axis::Horizontal)
+                        track
+                            .cursor(gpui::CursorStyle::Arrow)
+                            .scrollbar_track(&self.scroll_handle, gpui::Axis::Horizontal)
+                            .child(
+                                crate::scrollbars::overlay_thumb(
+                                    gpui::Axis::Horizontal,
+                                    "sql-editor-horizontal-scrollbar",
+                                    scrollbar_dragging,
+                                )
+                                .debug_selector(|| "sql-editor-horizontal-scrollbar-thumb".into())
+                                .left(px(h_thumb_x))
+                                .w(px(h_thumb_w)),
+                            )
                     }),
             )
-            .when(h_scrollable, |d| {
-                d.child(
-                    div()
-                        .id("sql-editor-horizontal-scrollbar-thumb")
-                        .debug_selector(|| "sql-editor-horizontal-scrollbar-thumb".into())
-                        .absolute()
-                        .bottom_0()
-                        .left(px(h_thumb_x))
-                        .w(px(h_thumb_w))
-                        .h(px(scrollbar_w))
-                        .bg(Theme::text_dim().opacity(0.5))
-                        .scrollbar_track(&self.scroll_handle, gpui::Axis::Horizontal),
-                )
-            })
             .when_some(find_bar_overlay, |container, overlay| {
                 container.child(overlay)
             })

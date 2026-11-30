@@ -32,13 +32,15 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, Window,
-    canvas, div, point, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, CursorStyle, Div, Entity,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
+    SharedString, Window, canvas, div, point, prelude::*, px,
 };
 use gpui_component::Sizable as _;
+use gpui_component::animation::cubic_bezier;
 use gpui_component::button::{Button, ButtonVariants as _};
 
 use crate::theme::Theme;
@@ -770,11 +772,8 @@ impl<V: 'static> Dialog<V> {
 
         let is_confirm = self.confirm.is_some();
 
-        // Title bar: a themed strip that doubles as the drag handle. The tint
-        // is the theme accent washed over the card background, so it stays
-        // distinctive across every palette without a dedicated token.
-        let mut titlebar_bg = Theme::accent();
-        titlebar_bg.a = 0.09;
+        // Title bar: flush with the card (shadcn-style dialog header) and
+        // doubling as the drag handle.
         let mut titlebar = div()
             .id(SharedString::from(format!("{}-titlebar", self.id)))
             .flex()
@@ -782,17 +781,15 @@ impl<V: 'static> Dialog<V> {
             .items_center()
             .gap(px(s(8.0)))
             .flex_shrink_0()
-            .h(px(s(34.0)))
-            .px(px(s(12.0)))
-            .bg(titlebar_bg)
-            .border_b_1()
-            .border_color(Theme::popup_border())
+            .pt(px(s(14.0)))
+            .pb(px(s(4.0)))
+            .px(px(s(18.0)))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(Theme::font_size()))
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(Theme::font_size_ratio(1.15)))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(Theme::text())
                     .child(self.title.clone()),
             );
@@ -819,8 +816,7 @@ impl<V: 'static> Dialog<V> {
             );
         }
         if self.show_close {
-            let mut close_hover = Theme::error();
-            close_hover.a = 0.15;
+            let close_hover = Theme::row_hover();
             let mut close_x = div()
                 .id(SharedString::from(format!("{}-close", self.id)))
                 .flex()
@@ -828,11 +824,11 @@ impl<V: 'static> Dialog<V> {
                 .justify_center()
                 .w(px(s(20.0)))
                 .h(px(s(20.0)))
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .cursor_pointer()
                 .text_size(px(Theme::font_size_ratio(0.95)))
-                .text_color(Theme::error())
-                .hover(|d| d.bg(close_hover))
+                .text_color(Theme::text_dim())
+                .hover(|d| d.bg(close_hover).text_color(Theme::text()))
                 // Don't let the press reach the title bar and start a drag.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child("✕");
@@ -893,10 +889,9 @@ impl<V: 'static> Dialog<V> {
                 .items_center()
                 .gap(px(s(8.0)))
                 .flex_shrink_0()
-                .px(px(s(16.0)))
-                .py(px(s(12.0)))
-                .border_t_1()
-                .border_color(Theme::popup_border())
+                .px(px(s(18.0)))
+                .pt(px(s(8.0)))
+                .pb(px(s(16.0)))
                 .children(leading_buttons)
                 .child(div().flex_1());
             if default_close && let Some(on_close) = self.on_close.clone() {
@@ -994,7 +989,8 @@ impl<V: 'static> Dialog<V> {
             .bg(Theme::popup_bg())
             .border_1()
             .border_color(Theme::popup_border())
-            .rounded(px(s(8.0)))
+            .rounded(px(s(10.0)))
+            .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1071,6 +1067,21 @@ impl<V: 'static> Dialog<V> {
                     cx.notify();
                 }
             })
+        };
+
+        // Open motion: a short fade plus a 4px rise. The animation is keyed by
+        // the dialog id, so gpui keeps its state across re-renders and it
+        // plays once per open, not on every notify. Reduced motion skips it.
+        let card: AnyElement = if cx.reduce_motion() {
+            card.into_any_element()
+        } else {
+            card.with_animation(
+                SharedString::from(format!("{}-open", self.id)),
+                Animation::new(Duration::from_millis(150))
+                    .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
+                move |this, delta| this.opacity(delta).mt(px(s(4.0) * (1.0 - delta))),
+            )
+            .into_any_element()
         };
 
         let centered = matches!(mode, CardMode::Centered);

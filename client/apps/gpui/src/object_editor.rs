@@ -1046,7 +1046,7 @@ impl ObjectEditorView {
                     .py(px(s(2.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_color(Theme::text_dim())
                     .text_size(px(Theme::font_size_ratio(0.78)))
                     .child(marker),
@@ -1154,7 +1154,7 @@ impl ObjectEditorView {
             div()
                 .h(px(s(10.0)))
                 .w(px(s(width)))
-                .rounded(px(s(3.0)))
+                .rounded(px(s(5.0)))
                 .bg(Theme::text_dim().opacity(0.18))
         };
         let rows: Vec<gpui::Div> = (0..6)

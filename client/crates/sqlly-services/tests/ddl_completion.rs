@@ -684,7 +684,9 @@ fn view_index_trigger_and_sequence_heads_offer_their_next_keyword() {
 #[test]
 fn routine_bodies_complete_like_ordinary_queries() {
     let body = "CREATE PROCEDURE dbo.NewProc\n    @Id INT\nAS\nBEGIN\n    ";
-    assert_offers(TSQL, &format!("{body}S|"), &["SELECT", "INSERT"]);
+    // SET joins SELECT and INSERT here: a body's first statement is as
+    // often SET NOCOUNT ON or an assignment as a query.
+    assert_offers(TSQL, &format!("{body}S|"), &["SELECT", "SET", "INSERT"]);
     assert_leads(
         TSQL,
         &format!("{body}SELECT |"),
@@ -860,4 +862,133 @@ fn the_core_engine_owns_the_same_slots() {
     assert_eq!(labels("SELECT CASE WHEN 1=1 THEN 1 EN|")[0], "END");
     assert!(!labels("SELECT * FROM |").iter().any(|l| l == "ABS"));
     assert!(labels("SELECT * FROM |").iter().any(|l| l == "OPENJSON"));
+}
+
+// ---------------------------------------------------------------------------
+// Routine bodies: statement starts and RETURN
+// ---------------------------------------------------------------------------
+
+/// The labels the automatic popup shows at the caret (empty when it stays
+/// shut).
+fn auto_labels(db: DatabaseType, case: &str) -> Vec<String> {
+    let cursor = case.find('|').expect("case marks the caret with |");
+    let sql = case.replacen('|', "", 1);
+    let cat = catalog();
+    let rules = IntelliSenseRuleConfig::default();
+    let mut req = CompletionRequest::auto(&sql, cursor, &cat, &[], &rules);
+    req.database_type = Some(db);
+    let response = DefaultIntellisense.complete_enriched_response(&req);
+    if !response.should_render {
+        return Vec::new();
+    }
+    response.items.iter().map(|i| i.label.clone()).collect()
+}
+
+/// A column type being typed can spell a whole keyword on the way (`Id in`
+/// for `INT`). The popup used to close on that keystroke and reopen on the
+/// next; in a DDL slot it stays open as long as the slot offers more than
+/// the word itself.
+#[test]
+fn a_type_prefix_that_spells_a_keyword_keeps_the_popup_open() {
+    let got = auto_labels(TSQL, "CREATE TABLE dbo.T (Id in|");
+    assert_eq!(got.first().map(String::as_str), Some("INT"), "{got:?}");
+    assert!(got.iter().any(|l| l == "INTEGER"), "{got:?}");
+    assert_eq!(
+        auto_labels(TSQL, "CREATE TABLE dbo.T (Id INT NOT|"),
+        ["NOT NULL"]
+    );
+    // A whole keyword that the slot offers as itself and nothing more still
+    // closes the popup, so Enter inserts a newline.
+    assert!(auto_labels(TSQL, "CREATE TABLE|").is_empty());
+    // Outside DDL the rule is unchanged.
+    assert!(auto_labels(TSQL, "SELECT 1 FROM dbo.Orders o WHERE o.OrderId in|").is_empty());
+}
+
+/// Right after a routine's `AS`, after `BEGIN`, and after a finished
+/// statement, a statement starts: the clause keywords of a query (FROM,
+/// JOIN, WHERE, GROUP BY, ORDER BY) and expression words make no sense
+/// there, and BEGIN leads after `AS`.
+#[test]
+fn routine_body_starts_offer_statements_not_clauses() {
+    let clauses = [
+        "FROM", "JOIN", "WHERE", "GROUP BY", "ORDER BY", "AND", "ASC", "BETWEEN",
+    ];
+    for case in [
+        "CREATE PROCEDURE dbo.P AS |",
+        "CREATE PROCEDURE dbo.P @a int AS |",
+        "CREATE PROCEDURE dbo.P @a int = 1 AS |",
+        "CREATE PROCEDURE dbo.P WITH EXECUTE AS OWNER AS |",
+        "CREATE FUNCTION dbo.F(@a int) RETURNS int AS |",
+        "CREATE TRIGGER dbo.trg ON dbo.Orders AFTER INSERT AS |",
+        "CREATE PROCEDURE dbo.P @a int AS BEGIN |",
+        "CREATE PROCEDURE dbo.P @a int AS BEGIN SET NOCOUNT ON; |",
+        "IF @x = 1 BEGIN |",
+    ] {
+        let got = complete_at(TSQL, case);
+        for clause in clauses {
+            assert!(
+                !got.labels.iter().any(|l| l == clause),
+                "{case:?} offered {clause}: {:?}",
+                got.labels
+            );
+        }
+        for statement in ["SELECT", "INSERT", "DECLARE", "SET", "RETURN", "IF", "EXEC"] {
+            assert!(
+                got.labels.iter().any(|l| l == statement),
+                "{case:?} lacks {statement}: {:?}",
+                got.labels
+            );
+        }
+    }
+    assert_leads(TSQL, "CREATE PROCEDURE dbo.P @a int AS |", &["BEGIN"]);
+    assert_leads(
+        PG,
+        "CREATE FUNCTION f(a int) RETURNS int LANGUAGE plpgsql AS $$ |",
+        &["BEGIN"],
+    );
+    // A line after an unfinished query still continues it.
+    assert_leads(
+        TSQL,
+        "CREATE PROCEDURE dbo.P @a int AS BEGIN SET NOCOUNT ON;\n    SELECT 1\n|",
+        &["FROM"],
+    );
+    assert_leads(TSQL, "SELECT a\nFROM dbo.Orders\n|", &["WHERE"]);
+}
+
+/// `RETURN ▏` hands back a variable or a parameter: those lead, in order
+/// of appearance, then the words RETURN takes on the engine.
+#[test]
+fn return_offers_the_variables_in_scope() {
+    assert_offers(
+        TSQL,
+        "CREATE PROCEDURE dbo.P @a int AS BEGIN DECLARE @x INT; RETURN |",
+        &["@a", "@x", "NULL"],
+    );
+    assert_offers(
+        TSQL,
+        "CREATE FUNCTION dbo.F(@a int) RETURNS int AS BEGIN DECLARE @r int; RETURN @|",
+        &["@a", "@r"],
+    );
+    assert_offers(
+        PG,
+        "CREATE FUNCTION f(a int) RETURNS int LANGUAGE plpgsql AS $$ DECLARE r int; BEGIN RETURN |",
+        &["a", "r", "QUERY", "NEXT", "NULL"],
+    );
+    assert_offers(
+        MYSQL,
+        "CREATE FUNCTION f(a INT) RETURNS INT BEGIN DECLARE r INT; RETURN |",
+        &["a", "r", "NULL"],
+    );
+    // The return type of a PL/SQL head and the body of an inline table
+    // function are not value returns.
+    assert_leads(
+        DatabaseType::Oracle,
+        "CREATE FUNCTION f(p NUMBER) RETURN |",
+        &["NUMBER"],
+    );
+    assert_only(
+        TSQL,
+        "CREATE FUNCTION dbo.F(@a int) RETURNS TABLE AS RETURN (|",
+        &[CompletionKind::Keyword],
+    );
 }

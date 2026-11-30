@@ -670,44 +670,49 @@ pub(crate) fn context_menu_shadow() -> Vec<gpui::BoxShadow> {
 /// Servers are deliberately *not* accent-colored. The accent means one thing in
 /// this tree — "this row is selected" — and an accent parked permanently on
 /// every server icon meant the selection had to compete with a dozen static
-/// accents to be found. Connection state is carried instead by the icon turning
-/// [`Theme::success`] on the connected server, the same green the status bar's
-/// connection dot uses.
+/// accents to be found. Connection state is carried by the health dot beside
+/// the row, the one fully saturated mark a server row keeps.
+///
+/// Everything structural — servers, databases, folders — is plain muted ink.
+/// Objects keep their kind hue, but only a hint of it ([`calm_kind`]): enough
+/// to tell a table from a view down a long list, not enough to turn the rail
+/// into a column of saturated icons.
 pub(crate) fn kind_color(kind: &NodeKind) -> gpui::Hsla {
     match kind {
-        NodeKind::Server { .. } => Theme::text_dim(),
-        NodeKind::Group { .. } => Theme::text_dim(),
-        NodeKind::Database(_) => Theme::kind_database(),
-        // These three were one appearance for three concepts: all "SYS", all
-        // muted. Each now reads as what it holds — a folder of databases, a
-        // folder of schemas, a folder of *empty* schemas — so the marker, the
-        // color, and the label agree instead of the label doing all the work.
-        NodeKind::SystemDatabasesFolder => Theme::kind_database(),
-        NodeKind::SystemSchemasFolder => Theme::kind_schema(),
-        // Muted on purpose: an empty schema is the one of the three with
-        // nothing in it, and that is worth saying quietly rather than not at all.
-        NodeKind::EmptySchemasFolder => Theme::text_dim(),
-        NodeKind::SchemaFolder { .. } => Theme::kind_schema(),
-        NodeKind::TablesFolder | NodeKind::Table { .. } | NodeKind::PinnedFolder { .. } => {
-            Theme::kind_table()
-        }
-        NodeKind::ViewsFolder | NodeKind::View { .. } => Theme::kind_view(),
-        NodeKind::ProgrammabilityFolder => Theme::kind_procedure(),
-        NodeKind::Procedure { .. } => Theme::kind_procedure(),
-        NodeKind::Function { .. } => Theme::kind_function(),
-        NodeKind::IndexesFolder { .. } | NodeKind::Index { .. } => Theme::kind_column(),
-        NodeKind::StatisticsFolder { .. } | NodeKind::Statistic { .. } => Theme::kind_column(),
-        NodeKind::ForeignKeysFolder { .. } | NodeKind::ForeignKey { .. } => Theme::kind_view(),
-        NodeKind::TypesFolder | NodeKind::Type { .. } => Theme::kind_procedure(),
-        NodeKind::Column => Theme::kind_column(),
-        NodeKind::Parameter { .. } => Theme::kind_column(),
+        NodeKind::Table { .. } | NodeKind::Pinned { .. } => calm_kind(Theme::kind_table()),
+        NodeKind::View { .. } | NodeKind::ForeignKey { .. } => calm_kind(Theme::kind_view()),
+        NodeKind::Procedure { .. } | NodeKind::Type { .. } => calm_kind(Theme::kind_procedure()),
+        NodeKind::Function { .. } => calm_kind(Theme::kind_function()),
+        NodeKind::Index { .. }
+        | NodeKind::Statistic { .. }
+        | NodeKind::Column
+        | NodeKind::Parameter { .. } => calm_kind(Theme::kind_column()),
         NodeKind::Error => Theme::error(),
-        NodeKind::AzureAccount => Theme::text_dim(),
-        NodeKind::AzureSubscription => Theme::text_dim(),
-        NodeKind::AzureSqlServer => Theme::text_dim(),
-        NodeKind::AzureDatabase(_) => Theme::kind_database(),
-        NodeKind::Pinned { .. } => Theme::kind_table(),
         _ => Theme::text_dim(),
+    }
+}
+
+/// A kind hue pulled most of the way (60%) toward muted ink.
+fn calm_kind(hue: gpui::Hsla) -> gpui::Hsla {
+    hue.blend(Theme::text_dim().opacity(0.6))
+}
+
+/// OpenType tabular figures, so digits share one advance width.
+fn tabular_figures() -> gpui::FontFeatures {
+    const TABULAR: &str = "tnum";
+    gpui::FontFeatures(std::sync::Arc::new(vec![(TABULAR.to_string(), 1)]))
+}
+
+/// Ink for the quietest marks in a row: the disclosure chevron at rest and a
+/// folder's child count. [`Theme::text_disabled`] where the theme keeps that
+/// legible on the rail (3:1), muted ink where it does not (High Contrast and
+/// the paler light themes).
+fn quiet_ink() -> gpui::Hsla {
+    let quiet = Theme::text_disabled();
+    if crate::theme::contrast_ratio(quiet, Theme::sidebar_bg()) >= 3.0 {
+        quiet
+    } else {
+        Theme::text_dim()
     }
 }
 struct DragPreview {
@@ -1019,7 +1024,7 @@ impl Render for SchemaTree {
         let context_menu = self.context_menu.clone();
         let selected = self.selected.clone();
 
-        let scrollbar_w = Theme::scaled(15.0);
+        let scrollbar_w = Theme::scaled(12.0);
         let viewport_h = f32::from(self.scroll.bounds().size.height);
         let max_scroll = f32::from(self.scroll.max_offset().y);
         let offset_y = f32::from(self.scroll.offset().y);
@@ -1035,7 +1040,7 @@ impl Render for SchemaTree {
             (false, 0.0, 0.0)
         };
 
-        let row_h = Theme::row_height();
+        let row_h = crate::schema_tree::tree_row_height();
         let (win_start, win_end) = viewport_window(visible.len(), viewport_h, offset_y, row_h);
 
         let scroll_content = div()
@@ -1059,6 +1064,9 @@ impl Render for SchemaTree {
                     // reserve a track for. Reading a long name is the tooltip's
                     // and the filter's job, not a sideways drag's.
                     .w_full()
+                    // Rows float inside the rail with rounded fills rather
+                    // than painting full-bleed bars.
+                    .px(px(Theme::scaled(crate::schema_tree::TREE_ROW_MARGIN)))
                     .when(win_start > 0, |d| {
                         d.child(div().h(px(row_h * win_start as f32)))
                     })
@@ -1099,8 +1107,6 @@ impl Render for SchemaTree {
                         let conn_state = server_id
                             .map(|sid| self.connection_state(sid))
                             .unwrap_or_default();
-                        let is_connected_server =
-                            conn_state == crate::schema_tree::ConnectionState::Connected;
                         // While a multi-selection is active the fill means
                         // "in the set" and the keyboard cursor wears a ring
                         // instead, so toggling the cursor row out (Space or
@@ -1170,7 +1176,8 @@ impl Render for SchemaTree {
                             // out of the rail and reintroduce overflow.
                             .pl(indent)
                             .pr(px(Theme::scaled(2.0)))
-                            .h(px(Theme::row_height()))
+                            .h(px(crate::schema_tree::tree_row_height()))
+                            .rounded(px(Theme::scaled(6.0)))
                             // macOS source lists use the arrow cursor; the
                             // pointing hand is a web affordance.
                             .cursor(gpui::CursorStyle::Arrow)
@@ -1187,6 +1194,18 @@ impl Render for SchemaTree {
                         let fg_dim = Theme::selection_fg(is_selected, Theme::text_dim());
                         let fg_kind = Theme::selection_fg(is_selected, kind_color(&kind));
                         let fg_error = Theme::selection_fg(is_selected, Theme::error());
+                        let fg_quiet = Theme::selection_fg(is_selected, quiet_ink());
+                        // Folder rows are scaffolding; the objects under them
+                        // are what the user came for, so folders sit a step
+                        // back from full ink.
+                        let fg_name = if is_folder_kind(&kind) {
+                            Theme::selection_fg(
+                                is_selected,
+                                Theme::text().blend(Theme::text_dim().opacity(0.5)),
+                            )
+                        } else {
+                            Theme::text()
+                        };
 
                         // What this row's background becomes on hover. The
                         // floating edit/del strip paints itself with the same
@@ -1291,7 +1310,10 @@ impl Render for SchemaTree {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_color(fg_dim)
+                                        .text_color(fg_quiet)
+                                        .group_hover(row_group.clone(), |s| {
+                                            s.text_color(Theme::text())
+                                        })
                                         .child(crate::icons::disclosure_chevron(expanded)),
                                 )
                             })
@@ -1344,23 +1366,15 @@ impl Render for SchemaTree {
                                         )
                                     } else {
                                         // Object-explorer entity kinds draw a real
-                                        // SVG glyph. Its ink follows the gutter's
-                                        // text color, so the active-server green
-                                        // still applies. Folders and schemas have
+                                        // SVG glyph, inked in its calmed kind
+                                        // color. Folders and schemas have
                                         // no glyph and so contribute no gutter
                                         // child, letting the label slide left.
                                         kind.glyph_icon().map(|glyph| {
                                             div()
                                                 .flex_shrink_0()
                                                 .w(px(Theme::font_size() * 1.4))
-                                                .text_color(if is_connected_server {
-                                                    Theme::selection_fg(
-                                                        is_selected,
-                                                        Theme::success(),
-                                                    )
-                                                } else {
-                                                    fg_kind
-                                                })
+                                                .text_color(fg_kind)
                                                 .child(
                                                     Icon::empty()
                                                         .path(glyph)
@@ -1375,7 +1389,7 @@ impl Render for SchemaTree {
                             .child(
                                 div()
                                     .id(gpui::SharedString::from(format!("schema-name-{node_id}")))
-                                    .text_color(Theme::text())
+                                    .text_color(fg_name)
                                     // A group header reads as one from its
                                     // entity tint and position in the rail, not
                                     // a heavier weight — the One Instrument Rule
@@ -1609,7 +1623,10 @@ impl Render for SchemaTree {
                                         // flush against the scroll boundary.
                                         .mr(px(Theme::scaled(4.0)))
                                         .text_size(px(Theme::font_size_ratio(0.74)))
-                                        .text_color(fg_dim)
+                                        .text_color(fg_quiet)
+                                        // Tabular figures, so counts down the
+                                        // rail share one right edge.
+                                        .font_features(tabular_figures())
                                         .child(if child_count == 0 {
                                             crate::localization::text(
                                                 "explorer.schema_render.folder_empty",
@@ -1929,7 +1946,7 @@ impl Render for SchemaTree {
             .child(scroll_content)
             .child(geometry_probe)
             // Track and thumb both appear only when there is something to
-            // scroll. A track painted over an unscrollable list is 15px of a
+            // scroll. A track painted over an unscrollable list is 12px of a
             // ~250px rail spent saying nothing. The horizontal pair is gone
             // entirely: rows ellipsize now, so nothing ever extends past the
             // right edge.
@@ -1945,7 +1962,7 @@ impl Render for SchemaTree {
                         .right_0()
                         .w(px(scrollbar_w))
                         .h_full()
-                        .bg(Theme::border().opacity(0.3))
+                        .group("schema-scrollbar")
                         .cursor(gpui::CursorStyle::Arrow)
                         .on_mouse_down(
                             gpui::MouseButton::Left,
@@ -1957,18 +1974,18 @@ impl Render for SchemaTree {
                             }),
                         )
                         .child(
-                            div()
-                                .absolute()
-                                .top(px(thumb_y))
-                                .left_0()
-                                .w(px(scrollbar_w))
-                                .h(px(thumb_h))
-                                .bg(Theme::text_dim().opacity(0.5)),
+                            crate::scrollbars::overlay_thumb(
+                                gpui::Axis::Vertical,
+                                "schema-scrollbar",
+                                self.scrollbar_dragging,
+                            )
+                            .top(px(thumb_y))
+                            .h(px(thumb_h)),
                         ),
                 )
             })
             // Drag tracking lives on the container so the pointer can wander off
-            // the 15px track mid-drag without the thumb stopping dead.
+            // the 12px track mid-drag without the thumb stopping dead.
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if this.scrollbar_dragging {
                     this.scroll_to_pointer(ev.position.y);
@@ -2014,7 +2031,7 @@ impl Render for SchemaTree {
                     // the popup and paints a deeper, wider drop shadow
                     // underneath it; the popup's own shadow still draws
                     // on top, so the near-edge stays crisp.
-                    .rounded(px(Theme::scaled(4.0)))
+                    .rounded(px(Theme::scaled(6.0)))
                     .shadow(context_menu_shadow())
                     .child(menu_view),
             ))
@@ -2134,8 +2151,8 @@ pub(crate) mod render_tests {
         });
         cx.run_until_parked();
 
-        // 4 rows at Theme::row_height() each, offset by the wrapper's pt(50).
-        let row_h = f32::from(px(Theme::row_height()));
+        // 4 rows at tree_row_height() each, offset by the wrapper's pt(50).
+        let row_h = f32::from(px(crate::schema_tree::tree_row_height()));
         let panel_top = 50.0;
         let click_x = px(110.0);
         let click_y = px(panel_top + row_h * 3.5);
@@ -2316,7 +2333,7 @@ pub(crate) mod render_tests {
 
         // First row (the server) sits at y = 50..50 + row_height, the wrapper's
         // 50px offset plus the tree's own top edge.
-        let click_y = px(50.0 + Theme::row_height() / 2.0);
+        let click_y = px(50.0 + crate::schema_tree::tree_row_height() / 2.0);
         cx.simulate_mouse_down(
             point(px(110.0), click_y),
             gpui::MouseButton::Left,
@@ -2709,7 +2726,7 @@ pub(crate) mod render_tests {
                 rows,
                 f32::from(tree.scroll.bounds().size.height),
                 f32::from(offset),
-                Theme::row_height(),
+                crate::schema_tree::tree_row_height(),
             );
             assert_eq!(end, rows, "a long scroll reaches the last database");
         });

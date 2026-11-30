@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.43.0"
+version = "1.44.3"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -56,12 +56,12 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "r
 # loads user-provided .db files into memory with it; harmless extra API on
 # native. On wasm32 rusqlite's default `ffi-sqlite-wasm-rs` backend compiles
 # SQLite to wasm (see tools/zig-wasm-cc.bat for the C toolchain shim).
-rusqlite = { version = "0.41", features = ["bundled", "serialize"] }
+rusqlite = { version = "0.43", features = ["bundled", "serialize"] }
 # DuckDB, in-process like SQLite. Native-only: only `sqlly-engines` depends on
 # it, and it picks the features per OS there — `bundled` (compile the C++
 # library into the binary) everywhere but Windows, which links DuckDB's
 # official prebuilt duckdb.dll instead.
-duckdb = { version = "~1.20000.1" }
+duckdb = { version = "~1.20001.0" }
 # Oracle Database through ODPI-C. The crate compiles without any Oracle
 # software and dlopens the free Oracle Instant Client (libclntsh / oci.dll)
 # at connect time, so the driver reports a clear "install Instant Client"
@@ -92,30 +92,30 @@ mysql_async = { version = "0.37", default-features = false, features = ["minimal
 keyring = { package = "sqlly-keyring", path = "crates/sqlly-keyring" }
 # Notebook result cache encryption at rest (XChaCha20-Poly1305); already in
 # the graph through snow.
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
-rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io", "macros", "schemars"] }
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "macros", "schemars"] }
 schemars = "1.2"
 # Notebook report exports (`sqlly-services::report`): PDF objects, subsetting
 # of the embedded report fonts, Markdown cells parsed to a safe tree (no raw
 # HTML), chart PNGs rasterized from the report's own SVG, and Flate streams.
 # All pure Rust, MIT/Apache-2.0 (miniz_oxide adds Zlib).
 pdf-writer = "0.15"
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 subsetter = { version = "0.2", default-features = false }
 markdown = "1"
-resvg = { version = "0.46", default-features = false, features = ["text"] }
-miniz_oxide = "0.8"
+resvg = { version = "0.50", default-features = false, features = ["text"] }
+miniz_oxide = "0.9"
 calamine = { version = "0.38", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
 sqlly-core = { path = "crates/sqlly-core", version = "1.27.0" }
 sqlly-ai = { path = "crates/sqlly-ai", version = "1.10.0" }
-sqlly-engines = { path = "crates/sqlly-engines", version = "1.35.0" }
-sqlly-intel = { path = "crates/sqlly-intel", version = "1.32.0" }
-sqlly-lang = { path = "crates/sqlly-lang", version = "1.22.0" }
+sqlly-engines = { path = "crates/sqlly-engines", version = "1.36.0" }
+sqlly-intel = { path = "crates/sqlly-intel", version = "1.33.0" }
+sqlly-lang = { path = "crates/sqlly-lang", version = "1.23.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.1.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.44.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.45.0" }
 sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.11.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.1.0" }
 sqlly-remote = { path = "crates/sqlly-remote", version = "1.8.0" }
@@ -200,9 +200,10 @@ opt-level = "z"
 # produced E0602 warnings in crates inheriting workspace lints.
 
 # GPUI Kit migration (2026-09-19, moved to gpui-component 0.9.0 + gpui-pre
-# 0.3.11 on 2026-11-08): gpui-component 0.9.x uses `gpui-pre` 0.3.x, the
-# registry publication of the current gpui API (consumed under the name `gpui`
-# via a package rename in each app manifest). The core is vendored below for
+# 0.3.11 on 2026-11-08, then 0.11.0 + 0.3.14 on 2026-11-25): gpui-component
+# 0.11.x uses `gpui-pre` 0.3.x, the registry publication of the current gpui
+# API (consumed under the name `gpui` via a package rename in each app
+# manifest). The core is vendored below for
 # the opt-in WASM translator-locator hook. The zed/longbridge git patches that
 # used to live here — including the gpui_web workaround for the browser
 # build — are gone: gpui-pre-platform 0.3.x ships the split platform layer
@@ -218,8 +219,8 @@ gpui-pre = { path = "vendor/gpui-pre" }
 # gpui's macOS backend, vendored so the Mac App Store build can compile out
 # the private AppKit selectors App Review rejects (SQLLY_APP_STORE=1, set by
 # apps/gpui/scripts/app-store/build-app-store.sh). Identical to the registry
-# 0.3.11 release otherwise; see vendor/README.md before bumping gpui-pre.
-# gpui-component 0.9.x pins gpui-pre with an exact `=0.3.x`, so a
+# 0.3.14 release otherwise; see vendor/README.md before bumping gpui-pre.
+# gpui-component 0.11.x pins gpui-pre with an exact `=0.3.x`, so a
 # gpui-component bump always drags a gpui-pre bump and a re-vendor with it.
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # tiberius 0.13.0, vendored so a SQL Server query stream can hand PRINT /
@@ -248,5 +249,5 @@ tokio-postgres = { path = "vendor/tokio-postgres" }
 # v11.0.0 pivots and charts results too large for memory via a row source;
 # v11.1.0 lets a row source load asynchronously (the browser's OPFS spills);
 # v11.2.0 embeds a grid, pivot or chart with no chrome (hidden sidebars, locked views);
-# tag v11.2.0 in sqlly-datatable before releasing the app.
-sqlly-datatable = { git = "https://github.com/sql-ly/sqlly-datatable.git", tag = "v11.2.0" }
+# v12.0.0 moves it to gpui-pre 0.3.14 + gpui-component 0.11.0.
+sqlly-datatable = { git = "https://github.com/sql-ly/sqlly-datatable.git", tag = "v12.0.0" }

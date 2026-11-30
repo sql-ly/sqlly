@@ -296,9 +296,25 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>]) {
             items[k].is_cast_type = true;
             continue;
         }
+        if (head("create") || head("alter")) && !after_dot && is_with_option_word(&toks, p, &lower)
+        {
+            // `WITH (FILLFACTOR = 80, ONLINE = ON)` on an index or a
+            // constraint: the option names and their fixed values.
+            items[k].is_context_keyword = true;
+            continue;
+        }
+        if !after_dot && word_in(TABLE_HINTS, &lower) && inside_with_list(&toks, p) {
+            // `FROM t WITH (NOLOCK)`.
+            items[k].is_context_keyword = true;
+            continue;
+        }
         let hit = match lower.as_str() {
             // DDL words the dialect tables leave out.
             "truncate" => p == start && word(next, "table"),
+            // `ALTER INDEX ix ON t REBUILD WITH (…)`.
+            "rebuild" | "reorganize" | "disable" => {
+                head("alter") && creates("index") && prev.is_some_and(|t| t.is_word())
+            }
             "add" => head("alter") && !after_dot && next.is_some_and(|t| t.is_word()),
             "cascade" | "restrict" => {
                 (word(prev2, "on") && (word(prev, "delete") || word(prev, "update")))
@@ -412,6 +428,98 @@ fn item(tok: Token<'_>, newlines_before: u32, attach: bool) -> Item<'_> {
 
 fn is_operator(t: &Token<'_>, text: &str) -> bool {
     t.kind == TokenKind::Operator && t.text == text
+}
+
+/// The fixed values an index or constraint option takes, and the unit of
+/// `MAX_DURATION = 60 MINUTES`.
+const WITH_OPTION_VALUES: &[&str] = &[
+    "on",
+    "off",
+    "page",
+    "row",
+    "none",
+    "columnstore",
+    "columnstore_archive",
+    "self",
+    "blockers",
+    "minutes",
+];
+
+/// Whether the word at `p` is an option name (`FILLFACTOR = 80`) or a fixed
+/// option value (`ONLINE = ON`) inside a `WITH ( … )` option list — an
+/// index's, a constraint's, or a table's storage options.
+fn is_with_option_word(toks: &[Token<'_>], p: usize, lower: &str) -> bool {
+    let prev = p.checked_sub(1).and_then(|q| toks.get(q));
+    let next = toks.get(p + 1);
+    let is_name = next.is_some_and(|t| is_operator(t, "="))
+        && prev.is_some_and(|t| matches!(t.kind, TokenKind::LParen | TokenKind::Comma));
+    let is_value = prev.is_some_and(|t| is_operator(t, "=")) && word_in(WITH_OPTION_VALUES, lower);
+    let is_unit = lower == "minutes"
+        && prev.is_some_and(|t| matches!(t.kind, TokenKind::Number(_)))
+        && p.checked_sub(2)
+            .and_then(|q| toks.get(q))
+            .is_some_and(|t| is_operator(t, "="));
+    // `ONLINE = ON (WAIT_AT_LOW_PRIORITY ( … ))`: a group of options of its
+    // own, named after a value.
+    let is_group = next.is_some_and(|t| t.kind == TokenKind::LParen)
+        && prev.is_some_and(|t| t.kind == TokenKind::LParen)
+        && p.checked_sub(2).and_then(|q| toks.get(q)).is_some_and(|t| {
+            t.is_word() && word_in(WITH_OPTION_VALUES, &t.text.to_ascii_lowercase())
+        });
+    (is_name || is_value || is_unit || is_group) && inside_with_list(toks, p)
+}
+
+/// T-SQL table hints, `FROM t WITH (NOLOCK, INDEX(ix))`.
+const TABLE_HINTS: &[&str] = &[
+    "nolock",
+    "readuncommitted",
+    "readcommitted",
+    "readcommittedlock",
+    "repeatableread",
+    "serializable",
+    "snapshot",
+    "updlock",
+    "xlock",
+    "holdlock",
+    "rowlock",
+    "paglock",
+    "tablock",
+    "tablockx",
+    "readpast",
+    "nowait",
+    "noexpand",
+    "forceseek",
+    "forcescan",
+    "keepidentity",
+    "keepdefaults",
+    "ignore_constraints",
+    "ignore_triggers",
+];
+
+/// Whether `p` sits inside a `WITH ( … )` list, at any nesting depth.
+fn inside_with_list(toks: &[Token<'_>], p: usize) -> bool {
+    // Walk out through the parentheses that enclose `p`; the list is an
+    // option list when a `WITH` opens one of them (`ONLINE = ON
+    // (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1 MINUTES))` nests twice).
+    let mut depth = 0usize;
+    let mut q = p;
+    while q > 0 {
+        q -= 1;
+        match toks[q].kind {
+            TokenKind::RParen => depth += 1,
+            TokenKind::LParen if depth > 0 => depth -= 1,
+            TokenKind::LParen
+                if q.checked_sub(1)
+                    .and_then(|r| toks.get(r))
+                    .is_some_and(|t| is_word(t, "with")) =>
+            {
+                return true;
+            }
+            TokenKind::Semicolon => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Something an attached suffix can hang off: a name, literal, parameter,
@@ -596,10 +704,13 @@ fn build_tree_inner<'a>(
     out
 }
 
-/// Set `is_function_name` on the trailing word node (the call target).
+/// Set `is_function_name` on the trailing word node (the call target). A
+/// word already read as a keyword of its context (`WAIT_AT_LOW_PRIORITY (`
+/// in an index's options) is not a call.
 fn mark_function_name(out: &mut [Node]) {
     if let Some(Node::Tok(item)) = out.last_mut()
         && matches!(item.tok.kind, TokenKind::Keyword | TokenKind::Ident(_))
+        && !item.is_context_keyword
     {
         item.is_function_name = true;
     }

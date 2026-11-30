@@ -969,7 +969,7 @@ impl StructureEditorDialog {
             .p(px(s(10.0)))
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .bg(Theme::panel_bg())
             .child(
                 div()
@@ -1423,7 +1423,7 @@ impl Render for StructureEditorDialog {
                     .flex_shrink_0()
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(g)
                     .into_any_element()
             })

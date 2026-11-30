@@ -27,24 +27,24 @@ translator-locator = ["sqlly-i18n/translator-locator", "gpui/sqlly-translator-lo
 async-trait = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.20.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.21.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
 sqlly-lsp = { workspace = true }
-sqlly-datatable = "11.2.0"
-gpui-component = "0.9.0"
-gpui-kit-assets = "0.9.0"
+sqlly-datatable = "12.0.0"
+gpui-component = "0.11.0"
+gpui-kit-assets = "0.11.0"
 rust-i18n = "4.2.4"
 # GPUI Kit's gpui line: `gpui-pre` is the registry publication of the current
 # gpui API (the one this source is written against), consumed under the name
 # `gpui` via a package rename so imports stay `gpui::…`.
-gpui = { package = "gpui-pre", version = "0.3.11" }
+gpui = { package = "gpui-pre", version = "0.3.14" }
 # Platform facade (registry publication of the split platform layer):
 # `application()` on native, `single_threaded_web()` on wasm. The
 # x11/wayland/font-kit/runtime_shaders features route to the per-OS backend
 # crates and are no-ops elsewhere.
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.11", features = [
+gpui_platform = { package = "gpui-pre-platform", version = "0.3.14", features = [
     "font-kit",
     "x11",
     "wayland",
@@ -60,6 +60,9 @@ unicode-width = "0.2"
 chrono = { workspace = true }
 # Named display time zones for date/datetime/epoch columns (pure Rust, wasm-safe).
 chrono-tz = { workspace = true }
+# gpui-component 0.11 date pickers speak jiff civil dates; `picker_dates`
+# converts at that boundary so the rest of the app stays on chrono.
+jiff = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
 base64 = "0.23"
 # MessagePack decoding for the value viewer's MessagePack format (pure Rust
@@ -73,7 +76,7 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "saf
 # Value viewer YAML tree (structured_data.rs). Pure Rust with a built-in
 # input budget (no billion-laughs expansion); already in the graph via
 # rust-i18n. Deserialize only.
-serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 # Pure Rust URL parsing (no networking) for MCP endpoint validation, which
 # runs on wasm too even though the reqwest HTTP client itself is native-only.
 url = "2"
@@ -136,8 +139,8 @@ calamine = { version = "0.38", default-features = false, features = ["dates"] }
 chardetng = "1"
 encoding_rs = "0.8"
 tempfile = "3"
-notify = "8"
-notify-debouncer-mini = "0.7"
+notify = "9"
+notify-debouncer-mini = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.56"
@@ -191,7 +194,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 ctor = "1.0"
-gpui = { package = "gpui-pre", version = "0.3.11", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "0.3.14", features = ["test-support"] }
 proptest = { workspace = true }
 sqlly-testkit = { workspace = true }
 tempfile = "3"

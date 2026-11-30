@@ -948,7 +948,7 @@ impl RedisKeyActionDialog {
             body = body.child(
                 div()
                     .p(px(s(8.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(Theme::sidebar_bg())
                     .font_family(Theme::editor_font_family())
                     .border_1()

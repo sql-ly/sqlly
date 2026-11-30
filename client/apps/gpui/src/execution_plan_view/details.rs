@@ -130,7 +130,7 @@ impl ExecutionPlanView {
             tags = tags.child(
                 div()
                     .px(px(s(5.0)))
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .border_1()
                     .border_color(Theme::error())
                     .text_size(px(Theme::font_size_ratio(0.8)))

@@ -237,6 +237,14 @@ const CASES: &[(SqlDialect, &str)] = &[
         O,
         "create table t (id number(10) generated always as identity, name varchar2(100 char) not null, constraint pk primary key (id)) tablespace users",
     ),
+    (
+        T,
+        "create unique nonclustered index ix on dbo.t (a asc, b desc) include (c) where c is not null with (fillfactor = 80, online = on (wait_at_low_priority (max_duration = 1 minutes, abort_after_wait = self)), data_compression = page) on [primary]; alter index ix on dbo.t rebuild with (online = on);",
+    ),
+    (
+        P,
+        "create index concurrently ix on t using btree (a) include (b) with (fillfactor = 80, deduplicate_items = off) where b is not null;",
+    ),
 ];
 
 /// Scripts that stress statement boundaries inside procedural bodies.

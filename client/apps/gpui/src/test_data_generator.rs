@@ -1328,7 +1328,7 @@ impl Render for TestDataGeneratorPane {
                             .min_h(px(0.0))
                             .border_1()
                             .border_color(Theme::border())
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .flex()
                             .flex_col()
                             .child(column_list),

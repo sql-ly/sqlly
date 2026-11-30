@@ -998,7 +998,7 @@ impl ExecutionPlanView {
                         .flex_shrink_0()
                         .mt(px(s(4.0)))
                         .p(px(s(10.0)))
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .border_1()
                         .border_color(Theme::border())
                         .bg(Theme::bg())

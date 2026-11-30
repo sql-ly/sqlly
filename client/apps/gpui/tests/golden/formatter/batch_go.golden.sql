@@ -1,5 +1,3 @@
-SELECT
-    1 AS one;
+SELECT 1 AS one;
 GO
-SELECT
-    2 AS two;
+SELECT 2 AS two;

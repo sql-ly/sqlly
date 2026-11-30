@@ -63,7 +63,7 @@ impl ConnectionManagement {
                     .cursor(gpui::CursorStyle::PointingHand)
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .text_size(px(Theme::font_size()))
                     .bg(if selected {
                         Theme::accent()
@@ -111,7 +111,7 @@ impl ConnectionManagement {
                         .cursor(gpui::CursorStyle::PointingHand)
                         .border_1()
                         .border_color(Theme::border())
-                        .rounded(px(s(3.0)))
+                        .rounded(px(s(5.0)))
                         .text_size(px(Theme::font_size()))
                         .bg(if selected {
                             Theme::accent()
@@ -193,7 +193,7 @@ impl ConnectionManagement {
             })
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(3.0)))
+            .rounded(px(s(5.0)))
             .text_size(px(Theme::font_size()))
             .text_color(if enabled {
                 Theme::ink_on(Theme::accent())
@@ -223,19 +223,14 @@ impl ConnectionManagement {
             .h_full()
             .flex_none()
             .relative()
-            .bg(Theme::panel_bg())
-            .border_l_1()
-            .border_color(Theme::border())
-            .child(
-                div()
-                    .absolute()
-                    .top(relative(thumb_top))
-                    .left(px(s(2.0)))
-                    .right(px(s(2.0)))
-                    .h(relative(thumb_height))
-                    .rounded(px(s(3.0)))
-                    .bg(Theme::text_dim().opacity(if scrollable { 0.5 } else { 0.15 })),
-            );
+            .group(id)
+            .when(scrollable, |track| {
+                track.child(
+                    crate::scrollbars::overlay_thumb(gpui::Axis::Vertical, id, false)
+                        .top(relative(thumb_top))
+                        .h(relative(thumb_height)),
+                )
+            });
         if !scrollable {
             return track.into_any_element();
         }
@@ -259,19 +254,14 @@ impl ConnectionManagement {
             .h(px(s(10.0)))
             .flex_none()
             .relative()
-            .bg(Theme::panel_bg())
-            .border_t_1()
-            .border_color(Theme::border())
-            .child(
-                div()
-                    .absolute()
-                    .left(relative(thumb_left))
-                    .top(px(s(2.0)))
-                    .bottom(px(s(2.0)))
-                    .w(relative(thumb_width))
-                    .rounded(px(s(3.0)))
-                    .bg(Theme::text_dim().opacity(if scrollable { 0.5 } else { 0.15 })),
-            );
+            .group(id)
+            .when(scrollable, |track| {
+                track.child(
+                    crate::scrollbars::overlay_thumb(gpui::Axis::Horizontal, id, false)
+                        .left(relative(thumb_left))
+                        .w(relative(thumb_width)),
+                )
+            });
         if !scrollable {
             return track.into_any_element();
         }
@@ -500,7 +490,7 @@ impl ConnectionManagement {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .border_1()
             .border_color(Theme::border())
             // Fixed glyph: drawn to fit the 24×22 button.

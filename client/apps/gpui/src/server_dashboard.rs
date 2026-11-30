@@ -1378,7 +1378,7 @@ impl ServerDashboardPane {
                 .overflow_y_scroll()
                 .border_1()
                 .border_color(Theme::border())
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .flex()
                 .flex_col();
             if candidates.is_empty() {
@@ -1594,7 +1594,7 @@ impl Render for ServerDashboardPane {
                         .min_h(px(s(SIZES_GRID_MIN_HEIGHT)))
                         .border_1()
                         .border_color(Theme::border())
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .child(if let Some(grid) = &self.sizes_grid {
                             div().size_full().child(grid.clone()).into_any_element()
                         } else {

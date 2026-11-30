@@ -568,7 +568,7 @@ impl Render for ConnectionHealthDashboard {
                     .gap(px(s(10.0)))
                     .px(px(s(8.0)))
                     .py(px(s(6.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .bg(if ix % 2 == 1 {
                         Theme::row_alt()
                     } else {

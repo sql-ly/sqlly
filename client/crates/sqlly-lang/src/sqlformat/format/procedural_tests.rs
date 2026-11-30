@@ -78,7 +78,7 @@ FOR INSERT, UPDATE, DELETE NOT FOR REPLICATION
 AS
 IF UPDATE (col)
 BEGIN
-    raiserror('no', 16, 1)
+    RAISERROR('no', 16, 1)
     ROLLBACK
 END"#,
     );
@@ -91,21 +91,17 @@ fn tsql_if_else_chains_indent_their_branches() {
         "if @a = 1 begin select 1 end else if @a = 2 begin select 2 end else begin select 3 end\nselect 4",
         r#"IF @a = 1
 BEGIN
-    SELECT
-        1
+    SELECT 1
 END
 ELSE IF @a = 2
 BEGIN
-    SELECT
-        2
+    SELECT 2
 END
 ELSE
 BEGIN
-    SELECT
-        3
+    SELECT 3
 END
-SELECT
-    4"#,
+SELECT 4"#,
     );
 }
 
@@ -211,14 +207,11 @@ BEGIN
     WHILE i < n DO
         SET i = i + 1;
         IF i = 3 THEN
-            SELECT
-                'three';
+            SELECT 'three';
         ELSEIF i = 4 THEN
-            SELECT
-                'four';
+            SELECT 'four';
         ELSE
-            SELECT
-                i;
+            SELECT i;
         END IF;
     END WHILE;
     lbl: LOOP
@@ -238,8 +231,7 @@ fn delimiter_line_marks_a_script_as_mysql() {
         r#"delimiter //
 CREATE PROCEDURE p()
 BEGIN
-    SELECT
-        1;
+    SELECT 1;
 END //
 delimiter ;"#,
     );
@@ -284,8 +276,7 @@ BEGIN
     WHERE
         id = new.id;
 END;
-SELECT
-    1;"#,
+SELECT 1;"#,
     );
 }
 
@@ -461,8 +452,7 @@ AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    SELECT
-        1;
+    SELECT 1;
 END"#,
     );
     // No name gives the engine away here: only the `AS BEGIN` block does.
@@ -473,8 +463,7 @@ END"#,
         r#"CREATE PROC p
 AS
 BEGIN
-    SELECT
-        1
+    SELECT 1
 END"#,
     );
     assert_layout(
@@ -545,4 +534,66 @@ fn ddl_words_take_keyword_casing_in_every_dialect() {
     ] {
         assert!(out.contains(name), "{name} was re-cased in {out}");
     }
+}
+
+/// A `SELECT` with nothing after its list is a constant or an assignment,
+/// not a query to lay out: it stays on one line inside a block and in a
+/// script of several statements, as it always did on its own.
+#[test]
+fn clauseless_select_stays_on_one_line_in_blocks_and_scripts() {
+    assert_layout(
+        SqlDialect::Tsql,
+        "create proc p as begin set nocount on; select @x = 1, @y = 2; select count(*) from t; if @x = 1 begin select 1 end end",
+        r#"CREATE PROC p
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT @x = 1, @y = 2;
+    SELECT
+        COUNT(*)
+    FROM
+        t;
+    IF @x = 1
+    BEGIN
+        SELECT 1
+    END
+END"#,
+    );
+    assert_layout(
+        SqlDialect::Tsql,
+        "select 1; select 2;",
+        "SELECT 1;\nSELECT 2;",
+    );
+}
+
+/// The option names inside an index's or a constraint's `WITH ( … )`, their
+/// fixed values, and `ALTER INDEX … REBUILD` follow the keyword casing.
+#[test]
+fn index_with_options_follow_keyword_casing() {
+    assert_layout(
+        SqlDialect::Tsql,
+        "create index ix on dbo.t (a) with (fillfactor = 80, online = on, pad_index = on, data_compression = page)",
+        "CREATE INDEX ix ON dbo.t (a) WITH (FILLFACTOR = 80, ONLINE = ON, PAD_INDEX = ON, DATA_COMPRESSION = PAGE)",
+    );
+    assert_layout(
+        SqlDialect::Tsql,
+        "alter index ix on dbo.t rebuild with (online = on (wait_at_low_priority (max_duration = 1 minutes, abort_after_wait = self)))",
+        "ALTER INDEX ix ON dbo.t REBUILD WITH (ONLINE = ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION = 1 MINUTES, ABORT_AFTER_WAIT = SELF)))",
+    );
+    assert_layout(
+        SqlDialect::Tsql,
+        "create table t (id int primary key with (fillfactor = 90), online bit)",
+        "CREATE TABLE t (id INT PRIMARY KEY WITH (FILLFACTOR = 90), online BIT)",
+    );
+    assert_layout(
+        SqlDialect::Postgresql,
+        "create index ix on t (a) with (fillfactor = 80, deduplicate_items = off)",
+        "CREATE INDEX ix ON t (a) WITH (FILLFACTOR = 80, DEDUPLICATE_ITEMS = OFF)",
+    );
+    // A column that happens to be called `online` keeps its spelling.
+    assert_layout(
+        SqlDialect::Tsql,
+        "select online from t with (nolock) where online = 1",
+        "SELECT online FROM t WITH (NOLOCK) WHERE online = 1",
+    );
 }

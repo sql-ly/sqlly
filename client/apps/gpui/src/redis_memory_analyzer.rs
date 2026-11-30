@@ -643,7 +643,7 @@ impl RedisMemoryPane {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(body),
             )
             .child(
@@ -713,7 +713,7 @@ impl RedisMemoryPane {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .child(body),
             )
             .into_any_element()

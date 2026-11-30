@@ -1098,7 +1098,7 @@ impl RunSqlFileDialog {
                     .bg(Theme::sidebar_bg())
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .max_h(px(s(200.0)))
                     .overflow_hidden()
                     .text_size(px(Theme::font_size_ratio(0.80)))

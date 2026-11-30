@@ -278,8 +278,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         semicolon: bool,
     ) {
         let nodes = build_tree(items);
-        // Whole-statement one-liner shortcuts.
-        let shortcut_limit = if !multi_statement && self.o.p.keep_short_queries_on_one_line {
+        // Whole-statement one-liner shortcuts. A script of several statements
+        // lays each query out in full, except a `SELECT` with no clause after
+        // its list (`SELECT 1;`, `SELECT @n = COUNT(*)`): that is a constant
+        // or an assignment, and breaking it in two reads as a mistake.
+        let short_query = !multi_statement || is_clauseless_select(&nodes);
+        let shortcut_limit = if short_query && self.o.p.keep_short_queries_on_one_line {
             Some(self.o.p.short_query_max_length().max(0) as usize)
         } else if self.o.p.major_clause_placement == MajorClausePlacement::CompactWhenShort {
             Some(self.o.max_line())
@@ -2078,6 +2082,32 @@ const COLUMN_MODIFIERS: &[&str] = &[
     "invisible",
     "visible",
 ];
+
+/// A `SELECT` whose list is the whole statement: no `FROM`, no filter, no
+/// set operator. `SELECT 1`, `SELECT @x = 1, @y = 2`, `SELECT @@ROWCOUNT`.
+fn is_clauseless_select(nodes: &[Node]) -> bool {
+    let mut code = nodes.iter().filter(|n| !n.is_comment());
+    if !code.next().is_some_and(|n| n.is_word("select")) {
+        return false;
+    }
+    !code.any(|n| {
+        [
+            "from",
+            "where",
+            "group",
+            "order",
+            "having",
+            "union",
+            "except",
+            "intersect",
+            "into",
+            "for",
+            "option",
+        ]
+        .iter()
+        .any(|w| n.is_word(w))
+    })
+}
 
 fn is_dml_statement(nodes: &[Node]) -> bool {
     nodes.iter().find(|n| !n.is_comment()).is_some_and(|n| {

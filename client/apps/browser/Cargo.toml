@@ -16,12 +16,12 @@ translator-locator = ["sqlly-gpui/translator-locator"]
 # The real application: every view and service binding the desktop app runs.
 sqlly-gpui = { path = "../gpui" }
 sqlly-services = { workspace = true }
-gpui = { package = "gpui-pre", version = "0.3.11" }
-gpui-component = "0.9.0"
-gpui-kit-assets = "0.9.0"
+gpui = { package = "gpui-pre", version = "0.3.14" }
+gpui-component = "0.11.0"
+gpui-kit-assets = "0.11.0"
 # Same registry facade the native app boots through; on wasm it pulls
 # gpui_web (gpui-pre-web).
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.11" }
+gpui_platform = { package = "gpui-pre-platform", version = "0.3.14" }
 
 # Wasm-only glue: the crate is an empty rlib on native targets so
 # `cargo check`/`cargo test` cover it on every platform.
@@ -43,10 +43,10 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Navigator", "EventTarget", "Location", "Response"] }
 # Fetching the regional interface font when the language needs one (fonts.rs).
 wasm-bindgen-futures = "0.4"
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.20.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.21.0" }
 # The web platform itself, built directly so browser canvas fallback covers
 # CJK as well as emoji (gpui_platform's constructors keep emoji only).
-gpui_web = { package = "gpui-pre-web", version = "=0.3.11", default-features = false }
+gpui_web = { package = "gpui-pre-web", version = "=0.3.14", default-features = false }
 console_error_panic_hook = "0.1"
 console_log = "1"
 log = "0.4"

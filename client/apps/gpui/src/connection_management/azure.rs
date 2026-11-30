@@ -272,7 +272,7 @@ impl ConnectionManagement {
                             .bg(Theme::popup_bg())
                             .border_1()
                             .border_color(Theme::popup_border())
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .on_mouse_down_out(move |_: &MouseDownEvent, _window, app| {
                                 dismiss.update(app, |this, cx| {
                                     this.azure_server_dropdown_open = false;
@@ -304,7 +304,7 @@ impl ConnectionManagement {
                     .cursor(gpui::CursorStyle::PointingHand)
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .text_color(Theme::text_dim())
                     .hover(|style| style.bg(Theme::border()))
                     .child("\u{25be}")
@@ -394,7 +394,7 @@ impl ConnectionManagement {
             .cursor(gpui::CursorStyle::PointingHand)
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size()))
             .text_color(Theme::text_dim())
             .hover(|st| st.bg(Theme::border()))
@@ -486,7 +486,7 @@ impl ConnectionManagement {
                                     .bg(Theme::popup_bg())
                                     .border_1()
                                     .border_color(Theme::popup_border())
-                                    .rounded(px(s(4.0)))
+                                    .rounded(px(s(6.0)))
                                     .p(px(s(4.0)))
                                     .child(body)
                                     .on_mouse_down_out(move |_: &MouseDownEvent, _window, app| {

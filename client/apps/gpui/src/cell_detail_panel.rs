@@ -416,7 +416,7 @@ impl CellDetailPanel {
             .cursor_pointer()
             .px(px(s(10.0)))
             .py(px(s(3.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size_ratio(0.92)))
             .when(active, |d| {
                 d.bg(Theme::accent().opacity(0.2))

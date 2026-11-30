@@ -515,7 +515,7 @@ impl Render for McpActivityView {
                     .min_h(px(s(160.0)))
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .children(self.grid.clone().map(|grid| div().size_full().child(grid))),
             );
         let focus_handle = self.focus_handle.clone();

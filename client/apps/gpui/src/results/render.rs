@@ -482,11 +482,14 @@ impl Render for ResultsView {
                     div()
                         .flex()
                         .flex_row()
-                        .items_stretch()
+                        .items_center()
                         .h(px(s(34.0)))
+                        .px(px(s(6.0)))
+                        .gap(px(s(4.0)))
                         .bg(Theme::bg())
                         .border_b_1()
                         .border_color(Theme::border())
+                        .child(chrome_tab_track()
                         .children((0..tabs_count).map(|i| {
                             let is_active = i == self.active_tab
                                 && self.active_output_tab() == OutputPanelTab::Results
@@ -524,7 +527,6 @@ impl Render for ResultsView {
                                             ),
                                     ),
                             )
-                            .child(chrome_tab_underline(is_active))
                             // Right-click the result's name: Show by Default /
                             // Set Number of Rows / Comment Out Result.
                             .on_mouse_down(
@@ -556,7 +558,7 @@ impl Render for ResultsView {
                                 .filter(|t| *t != OutputPanelTab::Results)
                                 .map(|t| self.render_unified_output_tab(t, cx)),
                         )
-                        .child(self.render_result_profile_tab(cx))
+                        .child(self.render_result_profile_tab(cx)))
                         .children(self.render_staged_edit_controls(cx))
                         // Spacer pushes Export to the right edge.
                         .child(div().flex_1())
@@ -579,17 +581,22 @@ impl Render for ResultsView {
                     div()
                         .flex()
                         .flex_row()
-                        .items_stretch()
+                        .items_center()
                         .h(px(s(34.0)))
+                        .px(px(s(6.0)))
+                        .gap(px(s(4.0)))
                         .bg(Theme::bg())
                         .border_b_1()
                         .border_color(Theme::border())
-                        .children(
-                            self.unified_output_tabs()
-                                .into_iter()
-                                .map(|t| self.render_unified_output_tab(t, cx)),
+                        .child(
+                            chrome_tab_track()
+                                .children(
+                                    self.unified_output_tabs()
+                                        .into_iter()
+                                        .map(|t| self.render_unified_output_tab(t, cx)),
+                                )
+                                .child(self.render_result_profile_tab(cx)),
                         )
-                        .child(self.render_result_profile_tab(cx))
                         .children(self.render_staged_edit_controls(cx))
                         // Spacer pushes the controls to the right edge.
                         .child(div().flex_1())
@@ -736,7 +743,7 @@ impl Render for ResultsView {
                         .bg(Theme::popup_bg())
                         .border_1()
                         .border_color(Theme::popup_border())
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .py(px(s(4.0)))
                         .flex()
                         .flex_col()
@@ -897,32 +904,24 @@ impl Render for ResultsView {
                         // shortcut list.
                         self.render_messages_pane(window, cx)
                     } else {
-                        // Shortcut list: action left, dim shortcut right.
-                        // Run Query uses the user's actual execute binding.
-                        div()
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(s(12.0)))
-                            .child(
-                                Icon::empty()
-                                    .path(crate::icon_catalog::AppIcon::Table.path())
-                                    .size(px(s(40.0)))
-                                    .text_color(Theme::text_dim().opacity(0.45)),
-                            )
-                            .child(
-                                div()
-                                    .font(Theme::ui_font())
-                                    .text_size(px(Theme::font_size_ratio(0.92)))
-                                    .text_color(Theme::text_dim().opacity(0.7))
-                                    .child(crate::localization::text(
-                                        "results.empty_state.run_query_prompt",
-                                    )),
-                            )
-                            .child(render_empty_state_shortcuts())
-                            .into_any_element()
+                        // Pristine pane: icon, title, one dim line and a
+                        // single Run Query action.
+                        crate::empty_state::render(
+                            crate::icon_catalog::AppIcon::Table,
+                            crate::localization::text("results.empty_state.title"),
+                            crate::localization::text("results.empty_state.run_query_prompt"),
+                            Button::new("results-empty-run")
+                                .label(crate::localization::text(
+                                    "results.empty_state.run_button",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::app::ExecuteActiveQuery),
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .into_any_element()
                     }),
             )
             .when(
@@ -1400,7 +1399,7 @@ impl ResultsView {
 
     /// A generic tab-bar button (used for the aux tabs that are the same in
     /// every layout mode: Results, Messages, Diff, Plan). Active tabs get an
-    /// amber underline; inactive tabs stay dim sans text with no boxed fill.
+    /// raised pill; inactive tabs stay dim sans text on the muted track.
     pub(super) fn tab_button(
         &self,
         id: &'static str,
@@ -1412,8 +1411,7 @@ impl ResultsView {
     ) -> gpui::AnyElement {
         let tooltip = tooltip.into();
         chrome_tab_shell(id, is_active)
-            .child(div().flex().flex_1().items_center().child(label.into()))
-            .child(chrome_tab_underline(is_active))
+            .child(label.into())
             .app_tooltip(move |_window, cx| crate::app::tooltip_view(tooltip.clone(), cx))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2904,7 +2902,7 @@ pub(super) fn result_slot_button(
         .justify_center()
         .w(px(Theme::scaled(28.0)))
         .h(px(Theme::scaled(22.0)))
-        .rounded(px(Theme::scaled(4.0)))
+        .rounded(px(Theme::scaled(6.0)))
         .font(Theme::ui_font())
         .text_size(px(Theme::font_size_ratio(0.80)))
         .text_color(Theme::text_dim())
@@ -2943,7 +2941,7 @@ pub(super) fn result_toolbar_chip(
         .justify_center()
         .px(px(Theme::scaled(8.0)))
         .h(px(Theme::scaled(22.0)))
-        .rounded(px(Theme::scaled(4.0)))
+        .rounded(px(Theme::scaled(6.0)))
         .font(Theme::ui_font())
         .text_size(px(Theme::font_size_ratio(0.80)))
         .text_color(Theme::text_dim())
@@ -3160,7 +3158,7 @@ impl ResultsView {
                 .justify_center()
                 .w(px(Theme::scaled(28.0)))
                 .h(px(Theme::scaled(22.0)))
-                .rounded(px(Theme::scaled(4.0)))
+                .rounded(px(Theme::scaled(6.0)))
                 .text_color(Theme::text_dim())
                 .cursor(CursorStyle::PointingHand)
                 .hover(|style| style.bg(Theme::row_hover()).text_color(Theme::text()))

@@ -85,6 +85,7 @@ pub struct PaneDivider {
     on_drag_start: Option<DragStartHandler>,
     thickness: Pixels,
     collapsed_size: Pixels,
+    in_gap: bool,
 }
 
 impl PaneDivider {
@@ -118,7 +119,24 @@ impl PaneDivider {
             // grab target is a 6px overlay centered on that line.
             thickness: px(1.0),
             collapsed_size: px(Theme::scaled(24.0)),
+            in_gap: false,
         }
+    }
+
+    /// Fill the gap between two floating shell cards instead of drawing a
+    /// hairline between flush panels. The divider is the gap itself: its
+    /// whole in-flow band is the grab target, nothing paints at rest, and a
+    /// short grip appears on hover. Collapsed, the strip sits flat on the
+    /// shell with no borders.
+    pub fn in_gap(mut self) -> Self {
+        self.in_gap = true;
+        self.thickness = px(Self::gap_px());
+        self
+    }
+
+    /// Width of the gap between shell cards (and of an `in_gap` divider).
+    pub fn gap_px() -> f32 {
+        Theme::scaled(6.0)
     }
 
     /// Label painted on the collapsed strip (e.g. "Explorer", "Results").
@@ -206,6 +224,51 @@ impl PaneDivider {
         let inset = hit / 2.0;
         let on_toggle = self.on_toggle;
         let on_drag_start = self.on_drag_start;
+        if self.in_gap {
+            // Gap divider: the in-flow band between two cards is the grab
+            // target itself; a short centered grip shows on hover only.
+            let grip = div()
+                .rounded_full()
+                .group_hover(group.clone(), |s| s.bg(Theme::border_hover()));
+            let grip_len = px(Theme::scaled(32.0));
+            let base = div()
+                .id(self.id)
+                .group(group)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .cursor(cursor);
+            let mut base = if is_vertical {
+                base.w(self.thickness)
+                    .h_full()
+                    .child(grip.w(px(2.0)).h(grip_len))
+            } else {
+                base.h(self.thickness)
+                    .w_full()
+                    .child(grip.h(px(2.0)).w(grip_len))
+            };
+            if on_toggle.is_some() || on_drag_start.is_some() {
+                base = base.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.click_count == 2 {
+                        if let Some(toggle) = &on_toggle {
+                            toggle(true, window, cx);
+                        }
+                    } else if event.click_count == 1
+                        && let Some(drag) = &on_drag_start
+                    {
+                        let pos: f32 = if is_vertical {
+                            event.position.x.into()
+                        } else {
+                            event.position.y.into()
+                        };
+                        drag(pos, window, cx);
+                    }
+                });
+            }
+            return base;
+        }
+        let rest = Theme::border();
         let overlay = {
             let mut hit_el = if is_vertical {
                 div()
@@ -249,7 +312,7 @@ impl PaneDivider {
                 .relative()
                 .w(self.thickness)
                 .h_full()
-                .bg(Theme::border())
+                .bg(rest)
                 .group_hover(group, |s| s.bg(Theme::border_hover()))
                 .child(overlay)
         } else {
@@ -259,7 +322,7 @@ impl PaneDivider {
                 .relative()
                 .h(self.thickness)
                 .w_full()
-                .bg(Theme::border())
+                .bg(rest)
                 .group_hover(group, |s| s.bg(Theme::border_hover()))
                 .child(overlay)
         }
@@ -298,9 +361,12 @@ impl PaneDivider {
                 .items_center()
                 .justify_center()
                 .gap(px(Theme::scaled(4.0)))
-                .bg(Theme::sidebar_bg())
-                .border_x_1()
-                .border_color(Theme::border())
+                .when(!self.in_gap, |d| {
+                    d.bg(Theme::sidebar_bg())
+                        .border_x_1()
+                        .border_color(Theme::border())
+                })
+                .when(self.in_gap, |d| d.rounded(px(Theme::scaled(6.0))))
                 .cursor_pointer()
                 .child(arrow_el())
                 .child(
@@ -322,9 +388,12 @@ impl PaneDivider {
                 .items_center()
                 .justify_center()
                 .gap(px(Theme::scaled(8.0)))
-                .bg(Theme::sidebar_bg())
-                .border_y_1()
-                .border_color(Theme::border())
+                .when(!self.in_gap, |d| {
+                    d.bg(Theme::sidebar_bg())
+                        .border_y_1()
+                        .border_color(Theme::border())
+                })
+                .when(self.in_gap, |d| d.rounded(px(Theme::scaled(6.0))))
                 .cursor_pointer()
                 .child(arrow_el())
                 .child(
@@ -403,6 +472,7 @@ mod tests {
     struct SplitHost {
         drags: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
         toggles: std::rc::Rc<std::cell::RefCell<Vec<bool>>>,
+        in_gap: bool,
     }
 
     impl Render for SplitHost {
@@ -413,6 +483,14 @@ mod tests {
         ) -> impl IntoElement {
             let drags = self.drags.clone();
             let toggles = self.toggles.clone();
+            let divider = PaneDivider::horizontal("results-divider", CollapseDirection::Down)
+                .on_drag_start(move |y, _, _| drags.borrow_mut().push(y))
+                .on_toggle(move |collapsed, _, _| toggles.borrow_mut().push(collapsed));
+            let divider = if self.in_gap {
+                divider.in_gap()
+            } else {
+                divider
+            };
             div()
                 .size_full()
                 .flex()
@@ -423,11 +501,7 @@ mod tests {
                         .flex_1()
                         .on_mouse_down(MouseButton::Left, |_, _, _| {}),
                 )
-                .child(
-                    PaneDivider::horizontal("results-divider", CollapseDirection::Down)
-                        .on_drag_start(move |y, _, _| drags.borrow_mut().push(y))
-                        .on_toggle(move |collapsed, _, _| toggles.borrow_mut().push(collapsed)),
-                )
+                .child(divider)
                 .child(
                     div()
                         .id("results")
@@ -448,6 +522,7 @@ mod tests {
         let (_host, cx) = cx.add_window_view(move |_, _| SplitHost {
             drags: host_drags,
             toggles: host_toggles,
+            in_gap: false,
         });
         cx.simulate_resize(gpui::size(px(800.0), px(601.0)));
         cx.run_until_parked();
@@ -472,5 +547,51 @@ mod tests {
         press(cx, 500.0);
         assert_eq!(drags.borrow().len(), 3);
         assert!(toggles.borrow().is_empty(), "single presses never collapse");
+    }
+
+    #[gpui::test]
+    fn gap_divider_drags_from_the_whole_gap_and_collapses_on_double_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let drags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let toggles = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (host_drags, host_toggles) = (drags.clone(), toggles.clone());
+        let (_host, cx) = cx.add_window_view(move |_, _| SplitHost {
+            drags: host_drags,
+            toggles: host_toggles,
+            in_gap: true,
+        });
+        let gap = PaneDivider::gap_px();
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0 + gap)));
+        cx.run_until_parked();
+        // The gap band spans y = 300 .. 300 + gap between the two panes.
+        let at = |y: f32| gpui::point(px(400.0), px(y));
+        for y in [300.5, 300.0 + gap - 0.5] {
+            cx.simulate_mouse_down(at(y), MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at(y), MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            *drags.borrow(),
+            vec![300.5, 300.0 + gap - 0.5],
+            "a press anywhere in the gap starts a drag at the pointer"
+        );
+        // Either pane keeps its own presses.
+        for y in [299.0, 301.0 + gap] {
+            cx.simulate_mouse_down(at(y), MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at(y), MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert_eq!(drags.borrow().len(), 2);
+        assert!(toggles.borrow().is_empty(), "single presses never collapse");
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at(300.0 + gap / 2.0),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(*toggles.borrow(), vec![true], "double-click collapses");
     }
 }

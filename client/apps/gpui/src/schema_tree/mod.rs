@@ -77,6 +77,14 @@ use sqlly_core::{ConnectionEnvironment, ObjectKind};
 
 pub(crate) const TREE_LEVEL_INDENT: f32 = 12.0;
 pub(crate) const TREE_ROW_INSET: f32 = 8.0;
+/// Gap between the sidebar edges and a row's rounded hover/selected fill.
+pub(crate) const TREE_ROW_MARGIN: f32 = 6.0;
+
+/// Explorer row height: roomier than the shared list rows (~28px scaled),
+/// growing with the font when that is taller.
+pub(crate) fn tree_row_height() -> f32 {
+    Theme::row_height().max(Theme::scaled(28.0))
+}
 
 /// Which kind of data-manipulation script to generate from a table's rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1501,7 +1509,7 @@ impl SchemaTree {
     /// bottom of the viewport and the user is left arrowing at a list that
     /// appears not to respond.
     fn scroll_row_into_view(&self, index: usize) {
-        let row_h = Theme::row_height();
+        let row_h = tree_row_height();
         let viewport_h = f32::from(self.scroll.bounds().size.height);
         if viewport_h <= 0.0 || row_h <= 0.0 {
             return;
@@ -1544,7 +1552,7 @@ impl SchemaTree {
     /// How many rows fit on screen — the step for Page Up / Page Down. At least
     /// one, so a viewport shorter than a row still moves.
     fn page_rows(&self) -> isize {
-        let row_h = Theme::row_height();
+        let row_h = tree_row_height();
         let viewport_h = f32::from(self.scroll.bounds().size.height);
         if row_h <= 0.0 || viewport_h <= 0.0 {
             return 1;
@@ -1618,9 +1626,9 @@ impl SchemaTree {
         // where the selection is rather than under the pointer.
         let bounds = self.scroll.bounds();
         let scrolled = -f32::from(self.scroll.offset().y);
-        let y = f32::from(bounds.origin.y) + (index as f32 * Theme::row_height()) - scrolled
-            + Theme::row_height();
-        let x = f32::from(bounds.origin.x) + Theme::scaled(TREE_ROW_INSET);
+        let y = f32::from(bounds.origin.y) + (index as f32 * tree_row_height()) - scrolled
+            + tree_row_height();
+        let x = f32::from(bounds.origin.x) + Theme::scaled(TREE_ROW_MARGIN + TREE_ROW_INSET);
         let (kind, title) = (row.kind.clone(), row.title.to_string());
         self.open_context_menu(id, kind, title, point(px(x), px(y)), window, cx);
     }
@@ -4082,14 +4090,14 @@ mod tests {
 
     #[test]
     fn flatten_zero_viewport_does_not_materialize_every_row() {
-        let (start, end) = viewport_window(5_000, 0.0, 0.0, Theme::row_height());
+        let (start, end) = viewport_window(5_000, 0.0, 0.0, tree_row_height());
         assert_eq!(start, 0);
         assert!(
             end < 5_000,
             "first paint must not build every row, got win_end={end}"
         );
         assert_eq!(end, FIRST_PAINT_ROW_CAP);
-        let (small_start, small_end) = viewport_window(10, 0.0, 0.0, Theme::row_height());
+        let (small_start, small_end) = viewport_window(10, 0.0, 0.0, tree_row_height());
         assert_eq!((small_start, small_end), (0, 10));
     }
 

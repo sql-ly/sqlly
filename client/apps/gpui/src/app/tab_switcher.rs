@@ -448,6 +448,9 @@ impl AppView {
         if self.tab_switcher_session.is_none() {
             if let Some(tab) = self.active_tab() {
                 tab.editor.update(cx, |editor, cx| {
+                    // This context-less Escape wins over the editor's own, so
+                    // a drag selection in progress is cancelled from here.
+                    editor.end_drag(cx);
                     editor.close_completions(cx);
                 });
             }

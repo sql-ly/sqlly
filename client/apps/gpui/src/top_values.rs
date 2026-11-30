@@ -345,7 +345,7 @@ impl TopValuesView {
             .gap(px(s(8.0)))
             .px(px(s(10.0)))
             .h(px(s(26.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .cursor_pointer()
             .hover(|style| style.bg(Theme::row_hover()))
             .child(

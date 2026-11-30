@@ -726,10 +726,10 @@ impl EntityManagement {
             .into_any_element()
     }
 
-    /// An always-visible vertical scrollbar for `handle`'s scroll container.
-    /// When the content fits (nothing to scroll) the bar renders in a
-    /// disabled state: full-height dim thumb, no interaction. Pressing the
-    /// track jumps to the corresponding position; holding drags.
+    /// An overlay-style vertical scrollbar for `handle`'s scroll container:
+    /// a transparent track whose thumb shows only when the content
+    /// overflows. Pressing the track jumps to the corresponding position;
+    /// holding drags.
     fn vertical_scrollbar(id: &'static str, handle: &ScrollHandle) -> AnyElement {
         let s = Theme::scaled;
         let viewport = handle.bounds().size.height;
@@ -751,23 +751,14 @@ impl EntityManagement {
             .h_full()
             .flex_none()
             .relative()
-            .bg(Theme::panel_bg())
-            .border_l_1()
-            .border_color(Theme::border())
-            .child(
-                div()
-                    .absolute()
-                    .top(relative(thumb_top))
-                    .left(px(s(2.0)))
-                    .right(px(s(2.0)))
-                    .h(relative(thumb_height))
-                    .rounded(px(s(3.0)))
-                    .bg(if scrollable {
-                        Theme::text_dim().opacity(0.5)
-                    } else {
-                        Theme::text_dim().opacity(0.15)
-                    }),
-            );
+            .group(id)
+            .when(scrollable, |track| {
+                track.child(
+                    crate::scrollbars::overlay_thumb(gpui::Axis::Vertical, id, false)
+                        .top(relative(thumb_top))
+                        .h(relative(thumb_height)),
+                )
+            });
 
         if !scrollable {
             return track.into_any_element();
@@ -790,7 +781,7 @@ impl EntityManagement {
             .h(px(s(20.0)))
             .border_1()
             .border_color(Theme::border())
-            .rounded(px(s(3.0)))
+            .rounded(px(s(5.0)))
             .bg(rgb_to_hsla(r, g, b))
             .into_any_element()
     }

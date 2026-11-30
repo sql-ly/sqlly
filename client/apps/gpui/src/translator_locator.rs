@@ -222,13 +222,12 @@ fn register_pick_listeners(window: &mut Window) {
         cx.stop_propagation();
     });
     window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
-        if phase != DispatchPhase::Capture || !picking() {
+        // Other buttons pass through so a right-click still opens a
+        // context menu whose items can then be picked.
+        if phase != DispatchPhase::Capture || !picking() || event.button != MouseButton::Left {
             return;
         }
         cx.stop_propagation();
-        if event.button != MouseButton::Left {
-            return;
-        }
         let Some((_, keys)) = region_at(event.position, window) else {
             return;
         };
@@ -245,8 +244,8 @@ fn register_pick_listeners(window: &mut Window) {
         }
         cx.refresh_windows();
     });
-    window.on_mouse_event(|_: &MouseUpEvent, phase, _, cx| {
-        if phase != DispatchPhase::Capture {
+    window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
+        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
             return;
         }
         let swallow = STATE.with(|state| {

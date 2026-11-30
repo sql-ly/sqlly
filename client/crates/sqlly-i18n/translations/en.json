@@ -32846,25 +32846,17 @@
       }
     },
     "empty_state": {
-      "command_palette_shortcut": {
-        "location": "Results → Empty state → Shortcut list: third row name, shown next to its keyboard shortcut chip, for the command that opens the Command Palette.",
-        "value": "Command Palette"
-      },
-      "filter_explorer_shortcut": {
-        "location": "Results → Empty state → Shortcut list: fourth row name, shown next to its keyboard shortcut chip, for focusing the Explorer filter box.",
-        "value": "Filter Explorer"
-      },
-      "new_query_shortcut": {
-        "location": "Results → Empty state → Shortcut list: second row name, shown next to its keyboard shortcut chip, for opening a new query tab.",
-        "value": "New Query"
+      "run_button": {
+        "location": "Results → Empty state: outline button under the description that runs the query in the editor.",
+        "value": "Run Query"
       },
       "run_query_prompt": {
-        "location": "Results → Empty state: centered dimmed message under a table icon in the results area before any query has run, above the list of keyboard shortcuts.",
+        "location": "Results → Empty state: one dimmed line under the title in the results area before any query has run, above the Run Query button.",
         "value": "Run a query to see results here"
       },
-      "run_query_shortcut": {
-        "location": "Results → Empty state → Shortcut list: first row name, shown next to its keyboard shortcut chip, for running the query in the editor.",
-        "value": "Run Query"
+      "title": {
+        "location": "Results → Empty state: semibold title under the table icon in the results area before any query has run.",
+        "value": "No results yet"
       }
     },
     "excel_export": {
@@ -51611,6 +51603,14 @@
           "high_contrast_light": {
             "location": "Settings → Appearance → Themes → Light Theme gallery: name under a palette thumbnail card for the light variant of the High Contrast (maximum-contrast accessibility palette) color theme; clicking the card selects it.",
             "value": "High Contrast Light"
+          },
+          "zinc_dark": {
+            "location": "Settings → Appearance → Themes → Dark Theme gallery: name under a palette thumbnail card for the default dark theme (Zinc: neutral near-black surfaces in the shadcn/ui style); clicking the card selects it.",
+            "value": "Zinc Dark"
+          },
+          "zinc_light": {
+            "location": "Settings → Appearance → Themes → Light Theme gallery: name under a palette thumbnail card for the default light theme (Zinc: white and neutral gray surfaces in the shadcn/ui style); clicking the card selects it.",
+            "value": "Zinc Light"
           },
           "lavender_dark": {
             "location": "Settings → Appearance → Themes → Dark Theme gallery: name under a palette thumbnail card for the dark variant of the Lavender (soft purple) color theme; clicking the card selects it.",

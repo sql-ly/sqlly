@@ -82,26 +82,11 @@ ignore = [
     # were ignored here while tiberius 0.12 pinned tokio-rustls 0.24. tiberius
     # 0.13 (2026-10-14) moved to rustls 0.23, so rustls 0.21 left the graph
     # and the ignores were dropped.
-    # Marvin Attack: RSA timing sidechannel in the pure-Rust `rsa` crate. Pulled
-    # in only transitively by jsonwebtoken 11's `rust_crypto` feature bundle
-    # (relay/bridge), which offers no per-algorithm opt-out. SQLLY mints and
-    # validates HS256 (HMAC) tokens exclusively (in the relay's auth module), so
-    # the RSA signing/verification path the sidechannel affects is never invoked.
-    # Shedding the crate would mean switching jsonwebtoken to the aws_lc_rs
-    # backend, reintroducing the C/CMake toolchain across the arm64/windows/wasm
-    # cross-compile matrix that `rust_crypto` was chosen to avoid. Unpatched
-    # upstream (constant-time rewrite in progress). Re-evaluate by 2026-11-29.
-    { id = "RUSTSEC-2023-0071", reason = "rsa is a transitive dep of jsonwebtoken 11's rust_crypto feature; SQLLY only uses HS256 (HMAC), so the RSA timing sidechannel is unreachable. No patch upstream. Re-evaluate by 2026-11-29." },
-    # crypto-bigint 0.5 timing variability (fixed only in 0.7.6). The 0.5.5 copy
-    # is reached solely through jsonwebtoken 11's p256/p384 0.13 →
-    # elliptic-curve 0.13; jsonwebtoken 11.1.0 (latest) has no release on the
-    # 0.14 curves, and our own p256 dependency is already 0.14 / crypto-bigint
-    # 0.7. The only EC path SQLLY runs through jsonwebtoken is ES384
-    # *verification* of embedded license grants (in the relay)
-    # — public key, public token, public signature — so there is no secret for a
-    # timing sidechannel to leak; grants are signed server-side in .NET. Drop
-    # this once jsonwebtoken moves to elliptic-curve 0.14. Re-evaluate by 2026-11-29.
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 only via jsonwebtoken 11's p256/p384 0.13 (no upgrade upstream); SQLLY only verifies ES384 grants there, which handles no secrets. Re-evaluate by 2026-11-29." },
+    # RUSTSEC-2023-0071 (Marvin Attack, rsa 0.9) and RUSTSEC-2026-0387
+    # (crypto-bigint 0.5 timing) were ignored here while jsonwebtoken 11 pulled
+    # rsa 0.9 and the p256/p384 0.13 curves. jsonwebtoken 12 (2026-11-25) moved
+    # to rsa 0.10 and the 0.14 curves (crypto-bigint 0.7), so neither advisory
+    # matches the lockfile any more and the ignores were dropped.
     # RUSTSEC-2026-0543 / RUSTSEC-2026-0555 (issued 2026-11-17): chrono and
     # chrono-tz are soft-deprecated by their maintainer
     # (chronotope/chrono#1768). Status notices only, no vulnerability, and no
@@ -110,6 +95,15 @@ ignore = [
     # own code plus waiting on those crates. Re-evaluate by 2027-02-28.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (status notice, no vulnerability); no replacement upstream across our deps yet. Re-evaluate by 2027-02-28." },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained (status notice, no vulnerability); tz data goes stale over time, revisit with the chrono migration. Re-evaluate by 2027-02-28." },
+    # RUSTSEC-2026-0620 (issued 2026-11-30): wrong scalar multiplication in
+    # curve25519-dalek's AVX-512 backend. The 5.x copy (russh, ed25519/x25519
+    # 3) is on the fixed 5.1.0. The 4.1.3 copy comes in through snow 0.10
+    # (sqlly-remote), which pins ^4.1.3, and 4.x has no fixed release. 4.x only
+    # selects the AVX-512 backend when compiled with nightly on x86_64; native
+    # builds use the pinned stable toolchain and the nightly wasm build has no
+    # AVX-512, so that copy never runs the affected code. Drop when snow moves
+    # to curve25519-dalek 5.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via snow 0.10 has no fixed 4.x release; the AVX-512 backend is nightly-only on 4.x and our native builds are stable. Drop when snow moves to dalek 5." },
 ]
 
 [sources]

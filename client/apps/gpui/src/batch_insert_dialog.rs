@@ -612,7 +612,7 @@ impl Render for BatchInsertDialog {
                     .overflow_y_scroll()
                     .border_1()
                     .border_color(Theme::border())
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .p(px(s(8.0)))
                     .text_size(px(Theme::font_size_ratio(0.80)))
                     .text_color(Theme::text_dim())

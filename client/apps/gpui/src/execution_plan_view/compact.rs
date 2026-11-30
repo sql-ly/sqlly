@@ -159,7 +159,7 @@ pub(crate) fn operator_row(row: &OperatorTableRow, detail: String) -> Div {
                 div()
                     .flex_shrink_0()
                     .px(px(s(4.0)))
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .border_1()
                     .border_color(Theme::error())
                     .text_size(px(Theme::font_size_ratio(0.78)))

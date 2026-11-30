@@ -223,7 +223,7 @@ impl NotebookView {
                     .gap(px(s(4.0)))
                     .px(px(s(6.0)))
                     .py(px(s(1.0)))
-                    .rounded(px(s(3.0)))
+                    .rounded(px(s(5.0)))
                     .border_1()
                     .border_color(Theme::border())
                     .text_size(px(Theme::font_size_ratio(0.8)))

@@ -1514,7 +1514,7 @@ impl Render for DataTransferPane {
                                     .min_h(px(s(120.0)))
                                     .border_1()
                                     .border_color(Theme::border())
-                                    .rounded(px(s(4.0)))
+                                    .rounded(px(s(6.0)))
                                     .child(table_list),
                             )
                             .child(form_row(
@@ -1550,7 +1550,7 @@ impl Render for DataTransferPane {
                             .bg(Theme::panel_bg())
                             .border_1()
                             .border_color(Theme::border())
-                            .rounded(px(s(4.0)))
+                            .rounded(px(s(6.0)))
                             .text_size(px(Theme::font_size_ratio(0.87)))
                             .whitespace_normal()
                             .child({

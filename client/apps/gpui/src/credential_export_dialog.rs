@@ -205,7 +205,7 @@ impl Render for CredentialExportDialog {
                 .flex_col()
                 .gap(px(s(4.0)))
                 .p(px(s(10.0)))
-                .rounded(px(s(4.0)))
+                .rounded(px(s(6.0)))
                 .border_2()
                 .border_color(Theme::warning())
                 .bg(Theme::warning().opacity(0.12))

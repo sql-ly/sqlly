@@ -43,9 +43,9 @@ impl ThemeKind {
 static THEME_KIND: AtomicU8 = AtomicU8::new(ThemeKind::SYSTEM);
 
 /// Named palette used while the resolved mode is light.
-static LIGHT_THEME: AtomicU8 = AtomicU8::new(0); // ColorTheme::Light
+static LIGHT_THEME: AtomicU8 = AtomicU8::new(24); // ColorTheme::ZincLight
 /// Named palette used while the resolved mode is dark.
-static DARK_THEME: AtomicU8 = AtomicU8::new(12); // ColorTheme::Dark
+static DARK_THEME: AtomicU8 = AtomicU8::new(25); // ColorTheme::ZincDark
 
 /// The last-observed OS appearance. `true` = dark. Defaults to dark so the very
 /// first paint (before the appearance observer fires) is dark rather than a
@@ -637,7 +637,7 @@ impl Theme {
 
     /// Height of a standard control (button, input, select).
     pub fn control_height() -> f32 {
-        (Self::line_height() + Self::scaled(6.0)).max(Self::scaled(26.0))
+        (Self::line_height() + Self::scaled(10.0)).max(Self::scaled(30.0))
     }
 
     /// Glyph size for a toolbar icon button (~16px chrome).
@@ -1122,11 +1122,8 @@ fn resolved_interface_font_family() -> String {
             {
                 return ".SystemUIFont".to_string();
             }
-            #[cfg(target_os = "windows")]
-            {
-                return "Segoe UI".to_string();
-            }
-            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+            // Windows and Linux use the bundled Inter (lib.rs register_fonts).
+            #[cfg(not(target_os = "macos"))]
             {
                 return "Inter".to_string();
             }
@@ -1428,7 +1425,7 @@ pub fn accent_pill_button(
             .cursor_pointer()
             .px(px(s(10.0)))
             .py(px(s(3.0)))
-            .rounded(px(s(4.0)))
+            .rounded(px(s(6.0)))
             .text_size(px(Theme::font_size_ratio(0.92)))
             .font(Theme::ui_font()),
     )
@@ -1506,9 +1503,9 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
 
     theme.font_family = gpui::SharedString::from(Theme::font_family());
     theme.font_size = px(Theme::font_size());
-    theme.radius = px(Theme::scaled(4.0));
-    theme.radius_lg = px(Theme::scaled(6.0));
-    theme.shadow = false;
+    theme.radius = px(Theme::scaled(6.0));
+    theme.radius_lg = px(Theme::scaled(8.0));
+    theme.shadow = true;
 
     let colors = &mut theme.colors;
     colors.background = Theme::bg();
@@ -1602,8 +1599,8 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     colors.title_bar_border = Theme::border();
 
     colors.scrollbar = gpui::transparent_black();
-    colors.scrollbar_thumb = Theme::border();
-    colors.scrollbar_thumb_hover = Theme::text_dim();
+    colors.scrollbar_thumb = Theme::text_dim().opacity(0.35);
+    colors.scrollbar_thumb_hover = Theme::text_dim().opacity(0.55);
 
     colors.slider_bar = Theme::accent();
     colors.slider_thumb = Theme::text();
@@ -1958,9 +1955,7 @@ mod tests {
         Theme::set_font_prefs("System", 13.0, "Fira Code", 13.0);
         #[cfg(target_os = "macos")]
         assert_eq!(Theme::font_family(), ".SystemUIFont");
-        #[cfg(target_os = "windows")]
-        assert_eq!(Theme::font_family(), "Segoe UI");
-        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(Theme::font_family(), "Inter");
         Theme::set_font_prefs("Fira Code", 13.0, "Fira Code", 13.0);
     }

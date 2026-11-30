@@ -395,7 +395,7 @@ impl Render for TenantScopingDialog {
                         .id(option.element_id())
                         .px(px(s(12.0)))
                         .py(px(s(4.0)))
-                        .rounded(px(s(4.0)))
+                        .rounded(px(s(6.0)))
                         .cursor(gpui::CursorStyle::PointingHand)
                         .bg(if selected {
                             Theme::selection()

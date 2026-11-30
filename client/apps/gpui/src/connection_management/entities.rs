@@ -320,7 +320,7 @@ impl ConnectionManagement {
                     .gap(px(s(6.0)))
                     .h(px(s(26.0)))
                     .px(px(s(8.0)))
-                    .rounded(px(s(4.0)))
+                    .rounded(px(s(6.0)))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .bg(if is_selected {
                         Theme::accent().opacity(0.3)
@@ -346,7 +346,7 @@ impl ConnectionManagement {
                                 .h(px(s(8.0)))
                                 .mx(px(s(4.0)))
                                 .flex_none()
-                                .rounded(px(s(4.0)))
+                                .rounded(px(s(6.0)))
                                 .bg(dot_color)
                                 .into_any_element()
                         },
