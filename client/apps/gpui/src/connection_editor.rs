@@ -2851,29 +2851,36 @@ impl ConnectionEditor {
         crate::connection::connections_are_proxied()
     }
 
+    /// Shows a Save/Test failure and scrolls the form so the error line,
+    /// which sits below every field, is in view rather than off-screen.
+    fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn handle_save(&mut self, cx: &mut Context<Self>) {
         if self.read_only_proxied() {
-            self.error = Some(crate::localization::text(
-                "connections.editor.proxy_save_read_only",
-            ));
-            cx.notify();
+            self.show_error(
+                crate::localization::text("connections.editor.proxy_save_read_only"),
+                cx,
+            );
             return;
         }
         if self
             .editing_id
             .is_some_and(crate::connection::connection_is_provisioned)
         {
-            self.error = Some(crate::localization::text(
-                "connections.editor.provisioned_save_read_only",
-            ));
-            cx.notify();
+            self.show_error(
+                crate::localization::text("connections.editor.provisioned_save_read_only"),
+                cx,
+            );
             return;
         }
         let mut profile = match self.build_profile(cx) {
             Ok(profile) => profile,
             Err(e) => {
-                self.error = Some(e);
-                cx.notify();
+                self.show_error(e, cx);
                 return;
             }
         };
@@ -2887,10 +2894,10 @@ impl ConnectionEditor {
             let account_id = match Uuid::parse_str(&secret_ref.key) {
                 Ok(id) => id,
                 Err(_) => {
-                    self.error = Some(crate::localization::text(
-                        "connections.credentials.invalid_sql_account_id",
-                    ));
-                    cx.notify();
+                    self.show_error(
+                        crate::localization::text("connections.credentials.invalid_sql_account_id"),
+                        cx,
+                    );
                     return;
                 }
             };
@@ -2898,15 +2905,13 @@ impl ConnectionEditor {
                 && password != mask
                 && let Err(e) = crate::sql_credentials::store_password(account_id, &password)
             {
-                self.error = Some(e);
-                cx.notify();
+                self.show_error(e, cx);
                 return;
             }
         }
 
         if let Err(e) = self.sentinel.store_password(&profile, cx) {
-            self.error = Some(e);
-            cx.notify();
+            self.show_error(e, cx);
             return;
         }
 
@@ -2916,8 +2921,7 @@ impl ConnectionEditor {
                 self.ssh_secret_input.read(cx).value().as_ref(),
             )
         {
-            self.error = Some(e);
-            cx.notify();
+            self.show_error(e, cx);
             return;
         }
 
@@ -2973,14 +2977,12 @@ impl ConnectionEditor {
         }) {
             Ok(p) => p,
             Err(e) => {
-                self.error = Some(e);
-                cx.notify();
+                self.show_error(e, cx);
                 return;
             }
         };
         if let Err(e) = ConnectionStore::resolve_tunnel_profile(&mut profile) {
-            self.error = Some(e);
-            cx.notify();
+            self.show_error(e, cx);
             return;
         }
 

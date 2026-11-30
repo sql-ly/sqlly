@@ -15452,6 +15452,50 @@
       }
     },
     "tunnels": {
+      "proxy_kind_label": {
+        "value": "Тип прокси",
+        "location": "Tunnel profiles dialog → profile form: Proxy first hop: label above the dropdown choosing the proxy protocol (SOCKS5 or HTTP CONNECT), shown after “Use a proxy first hop” is checked."
+      },
+      "proxy_host_label": {
+        "value": "Прокси-хост",
+        "location": "Tunnel profiles dialog → profile form: Proxy first hop: label above the proxy server host name input, shown after “Use a proxy first hop” is checked."
+      },
+      "proxy_port_label": {
+        "value": "Порт прокси",
+        "location": "Tunnel profiles dialog → profile form: Proxy first hop: label above the proxy port input (defaults to 1080), below Proxy host."
+      },
+      "proxy_user_label": {
+        "value": "Пользователь прокси",
+        "location": "Tunnel profiles dialog → profile form: Proxy first hop: label above the proxy user name input, below Proxy port; optional unless a proxy password is set."
+      },
+      "proxy_password_label": {
+        "value": "Пароль прокси",
+        "location": "Tunnel profiles dialog → profile form: Proxy first hop: label above the masked proxy password input, last field of the proxy settings."
+      },
+      "ssh_host_label": {
+        "value": "Хост",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel: label above the SSH server (bastion) host name input, shown after “Connect through an SSH tunnel” is checked; short space."
+      },
+      "ssh_port_label": {
+        "value": "Порт",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel: label above the narrow SSH server port input (default 22) to the right of the SSH Host field; short space."
+      },
+      "ssh_username_label": {
+        "value": "Имя пользователя",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel fields: label above the input for the user name to log in to the SSH server with; shown after “Connect through an SSH tunnel” is checked, below the SSH host and port."
+      },
+      "ssh_authentication_label": {
+        "value": "Аутентификация",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel: label above the dropdown choosing how to sign in to the SSH server (SSH agent / Private key file / Password), below SSH Username."
+      },
+      "ssh_passphrase_label": {
+        "value": "Парольная фраза",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel: label above the masked input for the passphrase that unlocks the private key file, shown when Authentication is “Private key file”."
+      },
+      "ssh_password_label": {
+        "value": "Пароль",
+        "location": "Tunnel profiles dialog → profile form: SSH tunnel: label above the masked SSH password input, shown when Authentication is “Password”."
+      },
       "delete_button": {
         "value": "Удалить…",
         "location": "Tunnel profiles dialog → Footer: left-side button that starts deleting the profile selected in the list; disabled until a profile is selected and opens a confirmation (the ellipsis signals a follow-up step)."

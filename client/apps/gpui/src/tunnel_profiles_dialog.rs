@@ -819,6 +819,22 @@ impl Render for TunnelProfilesDialog {
         let s = Theme::scaled;
         let profiles = ConnectionStore::global().tunnel_profiles();
         let entity = cx.entity().clone();
+        // Read the auth select live so the key and secret fields follow it
+        // before anything is saved.
+        let ssh_auth = self
+            .ssh_auth_select
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|ix| SshAuthMode::from_select_row(ix.row))
+            .unwrap_or(SshAuthMode::Agent);
+        fn field(key: &str, control: impl IntoElement) -> gpui::Div {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(Theme::scaled(2.0)))
+                .child(crate::localization::text(key))
+                .child(control)
+        }
 
         // `AppView` stacks this entity after the full-size workbench, so it
         // renders through the dialog chrome's overlay; a plain block would
@@ -881,11 +897,26 @@ impl Render for TunnelProfilesDialog {
                                     })),
                             )
                             .when(self.form.proxy_enabled, |d| {
-                                d.child(Select::new(&self.proxy_kind_select))
-                                    .child(Input::new(&self.proxy_host_input))
-                                    .child(Input::new(&self.proxy_port_input))
-                                    .child(Input::new(&self.proxy_user_input))
-                                    .child(Input::new(&self.proxy_secret_input).mask_toggle())
+                                d.child(field(
+                                    "connections.tunnels.proxy_kind_label",
+                                    Select::new(&self.proxy_kind_select),
+                                ))
+                                .child(field(
+                                    "connections.tunnels.proxy_host_label",
+                                    Input::new(&self.proxy_host_input),
+                                ))
+                                .child(field(
+                                    "connections.tunnels.proxy_port_label",
+                                    Input::new(&self.proxy_port_input),
+                                ))
+                                .child(field(
+                                    "connections.tunnels.proxy_user_label",
+                                    Input::new(&self.proxy_user_input),
+                                ))
+                                .child(field(
+                                    "connections.tunnels.proxy_password_label",
+                                    Input::new(&self.proxy_secret_input).mask_toggle(),
+                                ))
                             })
                             .child(
                                 Checkbox::new("tp-ssh")
@@ -899,13 +930,41 @@ impl Render for TunnelProfilesDialog {
                                     })),
                             )
                             .when(self.form.ssh_enabled, |d| {
-                                d.child(Select::new(&self.ssh_config_select))
-                                    .child(Input::new(&self.ssh_host_input))
-                                    .child(Input::new(&self.ssh_port_input))
-                                    .child(Input::new(&self.ssh_user_input))
-                                    .child(Select::new(&self.ssh_auth_select))
-                                    .child(Input::new(&self.ssh_key_input))
-                                    .child(Input::new(&self.ssh_secret_input).mask_toggle())
+                                // `Select` is `size_full`; unwrapped in this column it
+                                // stretches to the column's height and opens a gap.
+                                d.child(div().child(Select::new(&self.ssh_config_select)))
+                                    .child(field(
+                                        "connections.tunnels.ssh_host_label",
+                                        Input::new(&self.ssh_host_input),
+                                    ))
+                                    .child(field(
+                                        "connections.tunnels.ssh_port_label",
+                                        Input::new(&self.ssh_port_input),
+                                    ))
+                                    .child(field(
+                                        "connections.tunnels.ssh_username_label",
+                                        Input::new(&self.ssh_user_input),
+                                    ))
+                                    .child(field(
+                                        "connections.tunnels.ssh_authentication_label",
+                                        Select::new(&self.ssh_auth_select),
+                                    ))
+                                    .when(ssh_auth == SshAuthMode::KeyFile, |d| {
+                                        d.child(field(
+                                            "connections.tunnels.private_key_option",
+                                            Input::new(&self.ssh_key_input),
+                                        ))
+                                    })
+                                    .when(ssh_auth != SshAuthMode::Agent, |d| {
+                                        d.child(field(
+                                            if ssh_auth == SshAuthMode::KeyFile {
+                                                "connections.tunnels.ssh_passphrase_label"
+                                            } else {
+                                                "connections.tunnels.ssh_password_label"
+                                            },
+                                            Input::new(&self.ssh_secret_input).mask_toggle(),
+                                        ))
+                                    })
                             }),
                     ),
             )
