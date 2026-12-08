@@ -4,8 +4,8 @@
 
 use super::casing::word_in;
 use super::tree::{Item, Node, is_word, word_text};
-use crate::sqllex::{NumberShape, TokenKind};
-use crate::sqlmodel::Dialect;
+use crate::sqllex::{CommentShape, NumberShape, Token, TokenKind};
+use crate::sqlmodel::{Dialect, Span};
 
 pub(super) struct Statement<'a> {
     pub(super) items: Vec<Item<'a>>,
@@ -110,6 +110,30 @@ pub(super) fn split_statements_items<'a>(
                 i = end;
                 continue;
             }
+        }
+        // A client-tool line (sqlcmd `:r`, psql `\d`, `COPY` data rows)
+        // between statements stands alone, as written.
+        if depth == 0 && item.tok.kind == TokenKind::Comment(CommentShape::ClientLine) {
+            if !cur.is_empty() {
+                out.push(Statement {
+                    src_start: cur[0].tok.span.start,
+                    src_end: cur[cur.len() - 1].tok.span.end,
+                    items: std::mem::take(&mut cur),
+                    semicolon: None,
+                    separator: None,
+                    verbatim: false,
+                });
+            }
+            out.push(Statement {
+                items: vec![*item],
+                semicolon: None,
+                separator: None,
+                src_start: item.tok.span.start,
+                src_end: item.tok.span.end,
+                verbatim: true,
+            });
+            i += 1;
+            continue;
         }
         if item.tok.kind == TokenKind::Semicolon {
             let src_start = cur
@@ -353,6 +377,69 @@ pub(super) fn control_comment_state(text: &str, prefix: &str) -> Option<bool> {
     }
 }
 
+/// Fold every `formatter:off` … `formatter:on` run of `items` into one
+/// verbatim item spanning the source from the start of the off comment to
+/// the end of the on comment (or to the last token when no on comment
+/// follows). Done before statements are split, so a protected region may sit
+/// anywhere — mid-list, inside parentheses, across `;` and `GO` — and its
+/// tokens (an unbalanced `(`, a `;`) never steer the layout around it.
+///
+/// The folded item is a comment to the emitters: a line comment (it must end
+/// its line) when the region spans lines or ends in a line comment, a block
+/// comment when it is a single-line run closed by a block comment.
+pub(super) fn collapse_control_regions<'a>(
+    src: &'a str,
+    items: Vec<Item<'a>>,
+    prefix: &str,
+) -> Vec<Item<'a>> {
+    let is_toggle = |it: &Item<'_>, on: bool| {
+        matches!(it.tok.kind, TokenKind::Comment(_))
+            && control_comment_state(it.tok.text, prefix) == Some(on)
+    };
+    if !items.iter().any(|it| is_toggle(it, false)) {
+        return items;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut i = 0usize;
+    while i < items.len() {
+        if !is_toggle(&items[i], false) {
+            out.push(items[i]);
+            i += 1;
+            continue;
+        }
+        let end = (i + 1..items.len())
+            .find(|&k| is_toggle(&items[k], true))
+            .unwrap_or(items.len() - 1);
+        let start = items[i].tok.span.start;
+        // A lexer that ends a line comment at `\n` leaves the `\r` of a
+        // `\r\n` in it; that byte is the line break, which the writer adds.
+        let stop = start
+            + src[start..items[end].tok.span.end]
+                .trim_end_matches('\r')
+                .len();
+        let text = &src[start..stop];
+        let ends_in_line_comment =
+            matches!(items[end].tok.kind, TokenKind::Comment(CommentShape::Line));
+        let shape = if ends_in_line_comment || text.contains('\n') {
+            CommentShape::Line
+        } else {
+            CommentShape::Block
+        };
+        let mut region = items[i];
+        region.tok = Token {
+            kind: TokenKind::Comment(shape),
+            span: Span::new(start, stop),
+            text,
+        };
+        region.verbatim = true;
+        region.ends_line = items[end].ends_line;
+        region.attach = false;
+        out.push(region);
+        i = end + 1;
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Clause segmentation
 // ---------------------------------------------------------------------------
@@ -374,6 +461,9 @@ pub(super) enum ClauseKind {
     Using,
     On,
     Returning,
+    /// `INTO` / `BULK COLLECT INTO` naming the variables (or the one new
+    /// table) a SELECT or FETCH writes into.
+    Into,
     Other,
 }
 
@@ -382,14 +472,26 @@ pub(super) struct Clause<'a, 'n> {
     pub(super) nodes: &'n [Node<'a>],
 }
 
-/// True when `nodes[i]` starts a new major clause at the top level of a
-/// query block.
-fn clause_start(
-    nodes: &[Node<'_>],
-    i: usize,
+/// What the query block's first word says about which words start clauses.
+#[derive(Clone, Copy)]
+struct BlockShape {
     in_update: bool,
     in_merge: bool,
-) -> Option<ClauseKind> {
+    /// `FETCH … FROM cursor`: the FROM belongs to the FETCH phrase.
+    in_fetch: bool,
+    /// SELECT / WITH / FETCH: an `INTO` here names variables or a new table.
+    into_targets: bool,
+}
+
+/// Words that put the following `INTO` in an INSERT/MERGE-style target
+/// phrase (or PostgreSQL's `SELECT INTO target …` prefix form).
+const NOT_AN_INTO_CLAUSE_AFTER: &[&str] = &[
+    "insert", "ignore", "replace", "merge", "upsert", "select", "distinct", "all",
+];
+
+/// True when `nodes[i]` starts a new major clause at the top level of a
+/// query block.
+fn clause_start(nodes: &[Node<'_>], i: usize, shape: BlockShape) -> Option<ClauseKind> {
     let Node::Tok(item) = &nodes[i] else {
         return None;
     };
@@ -404,10 +506,32 @@ fn clause_start(
                 _ => None,
             })
     };
+    let prev_word = || -> Option<&str> {
+        match nodes[..i].iter().rev().find(|n| !n.is_comment())? {
+            Node::Tok(it) => word_text(&it.tok),
+            _ => None,
+        }
+    };
     let only_comments_before = nodes[..i].iter().all(|n| n.is_comment());
     let kind = match w.to_ascii_lowercase().as_str() {
         "select" => ClauseKind::Select,
+        "from" if shape.in_fetch => return None,
         "from" => ClauseKind::From,
+        "into"
+            if shape.into_targets
+                && !prev_word().is_some_and(|p| word_in(NOT_AN_INTO_CLAUSE_AFTER, p))
+                && !prev_word().is_some_and(|p| p.eq_ignore_ascii_case("collect"))
+                && !matches!(next_word(0).as_deref(), Some("outfile" | "dumpfile")) =>
+        {
+            ClauseKind::Into
+        }
+        "bulk"
+            if shape.into_targets
+                && next_word(0).as_deref() == Some("collect")
+                && next_word(1).as_deref() == Some("into") =>
+        {
+            ClauseKind::Into
+        }
         "where" => ClauseKind::Where,
         "group" if next_word(0).as_deref() == Some("by") => ClauseKind::GroupBy,
         "having" => ClauseKind::Having,
@@ -419,7 +543,7 @@ fn clause_start(
         "limit" | "offset" | "fetch" => ClauseKind::LimitOffset,
         "with" if only_comments_before => ClauseKind::With,
         "union" | "intersect" | "except" | "minus" => ClauseKind::SetOp,
-        "set" if in_update => ClauseKind::UpdateSet,
+        "set" if shape.in_update => ClauseKind::UpdateSet,
         // `DEFAULT VALUES` and MySQL's `VALUES(col)` function are not a
         // row list.
         "values"
@@ -436,9 +560,9 @@ fn clause_start(
         {
             ClauseKind::Values
         }
-        "when" if in_merge => ClauseKind::MergeWhen,
-        "using" if in_merge => ClauseKind::Using,
-        "on" if in_merge => ClauseKind::On,
+        "when" if shape.in_merge => ClauseKind::MergeWhen,
+        "using" if shape.in_merge => ClauseKind::Using,
+        "on" if shape.in_merge => ClauseKind::On,
         "returning" | "output" => ClauseKind::Returning,
         _ => return None,
     };
@@ -452,8 +576,13 @@ pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, '
         }
         _ => None,
     });
-    let in_update = first_word.as_deref() == Some("update");
-    let in_merge = first_word.as_deref() == Some("merge");
+    let first_word = first_word.as_deref();
+    let shape = BlockShape {
+        in_update: first_word == Some("update"),
+        in_merge: first_word == Some("merge"),
+        in_fetch: first_word == Some("fetch"),
+        into_targets: matches!(first_word, Some("select" | "with" | "fetch")),
+    };
 
     // CASE…END spans may contain WHEN/ELSE words that must not be treated as
     // clause starts (MERGE) — track case depth.
@@ -471,7 +600,7 @@ pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, '
         if case_depth > 0 {
             continue;
         }
-        if let Some(kind) = clause_start(nodes, i, in_update, in_merge) {
+        if let Some(kind) = clause_start(nodes, i, shape) {
             // A directly-preceding comment run belongs to this clause.
             let mut start = i;
             let floor = boundaries.last().map(|&(b, _)| b + 1).unwrap_or(0);

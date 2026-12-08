@@ -113,6 +113,42 @@ fn unknown_connection_exits_1_with_json_envelope() {
     assert_eq!(value["error"]["code"], "not_found");
 }
 
+// https://github.com/HeidiSQL/HeidiSQL/issues/2162
+#[test]
+fn command_line_connection_parameters_never_save_a_connection() {
+    let dir = std::env::temp_dir().join(format!("sqlly-adhoc-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    write_store(&store, &[]);
+    let before = fs::read_to_string(&store).unwrap();
+    let store_path = store.to_string_lossy().to_string();
+    let env = [("SQLLY_CONNECTIONS_FILE", store_path.as_str())];
+    let adhoc = [
+        "--server",
+        "127.0.0.1",
+        "--port",
+        "1",
+        "--username",
+        "sa",
+        "--password",
+        "pw",
+    ];
+    for command in ["profile", "test-connection"] {
+        let mut args = vec![command];
+        args.extend_from_slice(&adhoc);
+        let (status, _, stderr) = run(&args, &env);
+        assert_ne!(status, 2, "{command} must parse its arguments: {stderr}");
+    }
+    let after = fs::read_to_string(&store).unwrap();
+    let entries: Vec<_> = fs::read_dir(&dir).unwrap().collect();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(after, before, "the connection store must be untouched");
+    assert_eq!(
+        entries.len(),
+        1,
+        "no other file is written beside the store"
+    );
+}
+
 #[test]
 fn write_without_allow_writes_exits_3() {
     let dir = std::env::temp_dir().join(format!("sqlly-agent-policy-{}", uuid::Uuid::new_v4()));

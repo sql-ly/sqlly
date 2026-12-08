@@ -434,8 +434,8 @@ impl AppView {
                 return;
             }
 
-            // Read OLLAMA_HOST env (same as FIM).
-            let base_url = std::env::var("OLLAMA_HOST").unwrap_or_default();
+            // The same runtime Ask, autocomplete and AI review use.
+            let base_url = crate::query_ai_summary::local_runtime_base_url();
 
             // Generate every dirty kind; a failed kind is silently skipped —
             // the summary bar keeps showing the last successful summary.
@@ -535,7 +535,7 @@ impl AppView {
             if sql.trim().is_empty() {
                 return;
             }
-            let base_url = std::env::var("OLLAMA_HOST").unwrap_or_default();
+            let base_url = crate::query_ai_summary::local_runtime_base_url();
             let mut generated = Vec::new();
             for kind in [
                 crate::query_ai_summary::QueryAISummaryKind::Short,
@@ -914,7 +914,11 @@ impl AppView {
     ) -> Option<ErrorFixContext> {
         let index = self.tab_index_by_id(&failure.tab_id)?;
         let tab = self.tabs.get(index)?;
-        if tab.snapshot_only || tab.ddl_view.is_some() || tab.notebook.is_some() {
+        if tab.snapshot_only
+            || tab.ddl_view.is_some()
+            || tab.security_simulator.is_some()
+            || tab.notebook.is_some()
+        {
             return None;
         }
         let db_type = tab.editor.read(cx).database_type();
@@ -963,7 +967,11 @@ impl AppView {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.snapshot_only || tab.ddl_view.is_some() || tab.notebook.is_some() {
+        if tab.snapshot_only
+            || tab.ddl_view.is_some()
+            || tab.security_simulator.is_some()
+            || tab.notebook.is_some()
+        {
             disarm(
                 self,
                 StatusLevel::Info,

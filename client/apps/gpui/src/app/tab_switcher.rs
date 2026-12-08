@@ -578,7 +578,7 @@ impl AppView {
                     } else {
                         SharedString::from(line.to_string())
                     };
-                    div().whitespace_nowrap().child(text)
+                    div().whitespace_normal().child(text)
                 })
                 .collect();
             if total == 0 {

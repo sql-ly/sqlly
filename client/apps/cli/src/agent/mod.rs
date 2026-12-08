@@ -13,6 +13,7 @@ pub mod query;
 pub mod restore_file;
 pub mod run_file;
 pub mod schema;
+pub mod security_sim;
 pub mod transfer;
 
 use serde::Serialize;
@@ -223,10 +224,11 @@ fn print_json<T: Serialize>(value: &T) {
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
         Connections, Context, Doctor, DumpDatabase, Notebook, Query, RestoreFile, RunFile, Schema,
-        Transfer,
+        SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
+        SecuritySim { action } => security_sim::dispatch(action, cli.json).await,
         Doctor => doctor::run(cli.json).await,
         Connections { action } => match action {
             crate::AgentConnectionsAction::List { format } => {
@@ -358,6 +360,9 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
             mysqldump_option,
             strip_definer,
             include_privileges,
+            create_database,
+            disconnect_sessions,
+            wrap_transaction,
         } => {
             dump_database::run(
                 dump_database::DumpArgs {
@@ -380,6 +385,9 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
                     mysqldump_option: mysqldump_option.clone(),
                     strip_definer: *strip_definer,
                     include_privileges: *include_privileges,
+                    create_database: *create_database,
+                    disconnect_sessions: *disconnect_sessions,
+                    wrap_transaction: *wrap_transaction,
                 },
                 cli.json,
             )

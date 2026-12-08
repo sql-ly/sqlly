@@ -1078,6 +1078,36 @@ mod imp {
         }
 
         #[tokio::test]
+        async fn listed_connections_never_report_read_only_false() {
+            // https://github.com/dbeaver/cloudbeaver/issues/4250
+            let mut locked = dev_profile();
+            locked.id = ConnectionId(Uuid::new_v4());
+            locked.name = "locked".into();
+            locked.block_all_but_select = true;
+            let (host, _) = host_with(
+                StoreView {
+                    profiles: vec![dev_profile(), locked],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 0,
+                    long_cell: None,
+                }),
+            );
+            let listed = host.list_connections().await.unwrap();
+            assert_eq!(listed.len(), 2);
+            assert!(listed.iter().all(|c| c.read_only), "{listed:?}");
+        }
+
+        #[tokio::test]
         async fn policy_allowlist_blocks_other_connections() {
             let mut other = dev_profile();
             other.id = ConnectionId(Uuid::new_v4());

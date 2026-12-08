@@ -874,6 +874,14 @@ mod tests {
         assert!(geometry_columns(&untyped, &rows).is_empty());
     }
 
+    // https://github.com/HeidiSQL/HeidiSQL/issues/2460
+    #[test]
+    fn enum_listing_point_as_a_value_is_not_a_geometry_column() {
+        let cols = vec![col("kind", "enum('NONE','POINT','LINE')")];
+        let rows = vec![vec![s("NONE")], vec![s("POINT")], vec![s("LINE")]];
+        assert!(geometry_columns(&cols, &rows).is_empty());
+    }
+
     #[test]
     fn wkt_rows_become_features_with_multi_parts_split() {
         let cols = vec![col("name", "text"), col("g", "geometry")];

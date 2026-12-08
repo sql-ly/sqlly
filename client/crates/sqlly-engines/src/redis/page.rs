@@ -8,6 +8,8 @@
 //! - `SQLLY.SPAGE key cursor count` — `SSCAN` + `SCARD`: member
 //! - `SQLLY.ZPAGE key start count` — `ZRANGE … WITHSCORES` + `ZCARD`: index, member, score
 //! - `SQLLY.XPAGE key from count` — `XRANGE … COUNT` + `XLEN`: id, fields
+//! - `SQLLY.VPAGE key 0 count` — `VRANDMEMBER` + `VCARD`, then `VGETATTR`
+//!   per member: member, attributes (one sample, no further pages)
 //! - `SQLLY.STRPAGE key offset count` — `STRLEN`, then `GET` for values up
 //!   to [`STRING_WINDOW_BYTES`] or `GETRANGE` windows above it: value, offset
 //!
@@ -272,6 +274,79 @@ pub fn shape_string_page(value: Value, offset: i64, total: i64) -> Shaped {
     )
 }
 
+/// The elements of a `VRANDMEMBER key <count>` reply, sorted by their
+/// bytes so the same set reads in the same order on every refresh (the
+/// server hands them back in random order).
+pub fn vectorset_members(sample: Value) -> Vec<Vec<u8>> {
+    let items = match sample {
+        Value::Array(items) | Value::Set(items) => items,
+        Value::Nil => Vec::new(),
+        single => vec![single],
+    };
+    let mut members: Vec<Vec<u8>> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            Value::BulkString(bytes) => Some(bytes),
+            Value::SimpleString(s) | Value::VerbatimString { text: s, .. } => Some(s.into_bytes()),
+            _ => None,
+        })
+        .collect();
+    members.sort();
+    members.dedup();
+    members
+}
+
+/// Vector-set members + their `VGETATTR` replies (aligned; missing replies
+/// read as no attributes) + `VCARD` → member, attributes, next, total.
+/// `VRANDMEMBER` has no cursor, so there is never a next page: when the set
+/// is bigger than the sample, `total` says so.
+pub fn shape_vectorset_page(members: Vec<Vec<u8>>, attributes: Vec<Value>, card: &Value) -> Shaped {
+    let mut attributes = attributes.into_iter();
+    let rows = members
+        .into_iter()
+        .map(|member| {
+            let attrs = match attributes.next() {
+                Some(Value::Nil) | None => CellValue::Null,
+                Some(other) => cell(other),
+            };
+            vec![cell(Value::BulkString(member)), attrs]
+        })
+        .collect();
+    with_trailer(
+        &[("member", "string"), ("attributes", "json")],
+        rows,
+        None,
+        total_of(card),
+    )
+}
+
+/// `SQLLY.VPAGE`: up to `count` distinct members (`VRANDMEMBER` with a
+/// positive count never repeats one and returns the whole set when it is
+/// that small), each with its JSON attributes, plus the set's size.
+pub async fn vectorset_page(
+    client: &RedisClient,
+    key: &[u8],
+    count: usize,
+) -> StudioResult<Shaped> {
+    let mut pipe = redis::pipe();
+    pipe.cmd("VRANDMEMBER").arg(key).arg(count);
+    pipe.cmd("VCARD").arg(key);
+    let (sample, card) = two(client.run_pipeline(&pipe).await?)?;
+    let members = vectorset_members(sample);
+    let attributes = if members.is_empty() {
+        Vec::new()
+    } else {
+        let mut attrs = redis::pipe();
+        for member in &members {
+            attrs.cmd("VGETATTR").arg(key).arg(member.as_slice());
+        }
+        // Attributes are a nicety: a server that refuses VGETATTR still
+        // gets its member list.
+        client.run_pipeline(&attrs).await.unwrap_or_default()
+    };
+    Ok(shape_vectorset_page(members, attributes, &card))
+}
+
 fn two(replies: Vec<Value>) -> StudioResult<(Value, Value)> {
     let mut iter = replies.into_iter();
     match (iter.next(), iter.next()) {
@@ -410,6 +485,59 @@ mod tests {
 
     fn names(shaped: &Shaped) -> Vec<&str> {
         shaped.columns.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    /// The key view said "0 members / No reader for type vectorset" for a
+    /// vector set the query tab could list with VRANDMEMBER.
+    #[test]
+    fn vectorset_page_lists_sorted_members_with_attributes_and_total() {
+        let sample = Value::Array(vec![bulk("sku-3302"), bulk("sku-1042"), bulk("sku-2208")]);
+        let members = vectorset_members(sample);
+        assert_eq!(
+            members,
+            vec![
+                b"sku-1042".to_vec(),
+                b"sku-2208".to_vec(),
+                b"sku-3302".to_vec()
+            ]
+        );
+        let shaped = shape_vectorset_page(
+            members,
+            vec![bulk(r#"{"price":9}"#), Value::Nil],
+            &Value::Int(10),
+        );
+        assert_eq!(
+            names(&shaped),
+            vec!["member", "attributes", "next", "total"]
+        );
+        assert_eq!(shaped.rows.len(), 3);
+        assert_eq!(shaped.rows[0][0], CellValue::String("sku-1042".into()));
+        assert_eq!(
+            shaped.rows[0][1],
+            CellValue::String(r#"{"price":9}"#.into())
+        );
+        // No attributes (Nil, or a reply missing) is NULL, not an error.
+        assert_eq!(shaped.rows[1][1], CellValue::Null);
+        assert_eq!(shaped.rows[2][1], CellValue::Null);
+        // No cursor: never a next page; the total tells a capped sample.
+        assert_eq!(shaped.rows[0][2], CellValue::Null);
+        assert_eq!(shaped.rows[0][3], CellValue::I64(10));
+    }
+
+    #[test]
+    fn vectorset_page_of_an_empty_reply_keeps_the_trailer() {
+        let shaped = shape_vectorset_page(
+            vectorset_members(Value::Array(vec![])),
+            Vec::new(),
+            &Value::Int(0),
+        );
+        assert_eq!(shaped.rows.len(), 1);
+        assert_eq!(shaped.rows[0][0], CellValue::Null);
+        assert_eq!(shaped.rows[0][3], CellValue::I64(0));
+        // RESP3 servers may answer a set; binary members stay bytes.
+        let members = vectorset_members(Value::Set(vec![Value::BulkString(vec![0xff, 1])]));
+        let shaped = shape_vectorset_page(members, Vec::new(), &Value::Int(1));
+        assert_eq!(shaped.rows[0][0], CellValue::Bytes(vec![0xff, 1]));
     }
 
     #[test]

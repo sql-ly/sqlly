@@ -13,6 +13,8 @@
 -- Batch size: 500
 SET client_encoding = 'UTF8';
 SET session_replication_role = replica;
+CREATE SCHEMA IF NOT EXISTS "dbo";
+
 id;
 
 id;

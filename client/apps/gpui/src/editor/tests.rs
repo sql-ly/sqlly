@@ -1308,6 +1308,11 @@ fn format_choices_follow_sql_type_class() {
             "{format} offered for binary columns"
         );
     }
+    assert!(
+        binary
+            .iter()
+            .any(|choice| choice.directive.ends_with("binary=hex-lower"))
+    );
     let integer = column_format_choices("Ts", sqlly_lang::sqlmodel::TypeClass::Integer);
     assert!(
         integer
@@ -2463,6 +2468,39 @@ fn move_doc_start_and_end(cx: &mut gpui::TestAppContext) {
     assert_eq!(anchor, Some(0), "select-to-end keeps the doc-start anchor");
 }
 
+// https://github.com/TableProApp/TablePro/issues/3239 — Cmd+Up / Cmd+Down
+// moved the caret to the document start/end but the viewport stayed put.
+#[gpui::test]
+fn doc_start_and_end_scroll_the_caret_into_view(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    cx.run_until_parked();
+    view.update(cx, |e, cx| e.set_text("select 1;\n".repeat(2_000), cx));
+    cx.run_until_parked();
+    view.update(cx, |e, cx| e.move_doc_end(false, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |e, _| {
+        let viewport = e.scroll_handle.bounds().size.height;
+        assert!(viewport > px(0.), "the editor was laid out");
+        let top = -e.scroll_handle.offset().y;
+        let (line, _) = e.line_col_for_offset(e.cursor);
+        let caret_y = e.line_height * line as f32;
+        assert!(
+            caret_y >= top && caret_y + e.line_height <= top + viewport,
+            "caret line {line} is off screen after moving to the end"
+        );
+    });
+    view.update(cx, |e, cx| e.move_doc_start(false, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |e, _| {
+        assert_eq!(e.cursor, 0);
+        assert_eq!(
+            e.scroll_handle.offset().y,
+            px(0.),
+            "viewport back at the top"
+        );
+    });
+}
+
 #[gpui::test]
 fn delete_word_backward_removes_one_word(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
@@ -3353,11 +3391,169 @@ fn format_sql_selection_only(cx: &mut gpui::TestAppContext) {
         e.selection_anchor = Some(start);
         e.cursor = text.len();
         let range = e.selection().unwrap();
-        e.format_sql_range(range, &prefs, cx);
+        e.format_sql_range(range, &prefs, FormatTrigger::Command, cx);
     });
     let out = view.read_with(cx, |e, _| e.text().to_string());
     assert!(out.starts_with("select 1 from a;"), "{out}");
     assert!(out.contains("SELECT 2 FROM b"), "{out}");
+}
+
+// ── Format SQL declines: status messages ───────────────────────────────
+
+/// Collects every status message the editor emits.
+fn status_messages(
+    view: &Entity<SqlEditor>,
+    cx: &mut gpui::VisualTestContext,
+) -> std::rc::Rc<std::cell::RefCell<Vec<(crate::app::StatusLevel, String)>>> {
+    let seen: std::rc::Rc<std::cell::RefCell<Vec<(crate::app::StatusLevel, String)>>> =
+        Default::default();
+    let sink = seen.clone();
+    cx.update(|_window, cx| {
+        cx.subscribe(view, move |_view, event: &SqlEditorEvent, _cx| {
+            if let SqlEditorEvent::Status { level, message } = event {
+                sink.borrow_mut().push((*level, message.clone()));
+            }
+        })
+        .detach();
+    });
+    seen
+}
+
+fn too_deep_sql() -> String {
+    let n = crate::sql_formatter::MAX_NESTING_DEPTH + 1;
+    format!("select 1;\nselect {}1{}", "(".repeat(n), ")".repeat(n))
+}
+
+#[gpui::test]
+fn format_sql_on_too_deep_sql_keeps_the_text_and_says_why(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    let sql = too_deep_sql();
+    let declined = view.update(cx, |e, cx| {
+        e.set_text(&sql, cx);
+        let prefs = crate::preferences::SqlFormattingPreferences::default();
+        e.format_sql_range(0..sql.len(), &prefs, FormatTrigger::Command, cx)
+    });
+    assert!(
+        matches!(
+            declined,
+            Some(crate::sql_formatter::FormatDecline::TooDeep { .. })
+        ),
+        "{declined:?}"
+    );
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |e, _| e.text().to_string()), sql);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (level, message) = &seen[0];
+    assert_eq!(*level, crate::app::StatusLevel::Warning);
+    let limit = crate::sql_formatter::MAX_NESTING_DEPTH;
+    assert!(
+        message.contains(&format!("nests {} levels", limit + 1)),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "limit of {limit} at line 2, column {}",
+            "select ".len() + limit + 1
+        )),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+fn format_selection_reports_a_lex_error_at_its_place_in_the_buffer(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    let text = "select 1 from a;\n\nselect 'open from b";
+    let start = text.find("select 'open").unwrap();
+    view.update(cx, |e, cx| {
+        e.set_text(text, cx);
+        e.selection_anchor = Some(start);
+        e.cursor = text.len();
+        e.format_sql_buffer(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |e, _| e.text().to_string()), text);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen[0]
+            .1
+            .contains("never closed starts at line 3, column 8"),
+        "{}",
+        seen[0].1
+    );
+}
+
+#[gpui::test]
+fn a_successful_format_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    view.update(cx, |e, cx| {
+        e.set_text("select a, b from t", cx);
+        let prefs = crate::preferences::SqlFormattingPreferences::default();
+        let declined = e.format_sql_range(0..18, &prefs, FormatTrigger::Command, cx);
+        assert_eq!(declined, None);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |e, _| e.text().starts_with("SELECT")));
+    assert!(seen.borrow().is_empty());
+}
+
+#[gpui::test]
+fn format_on_save_declines_quietly(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    let sql = too_deep_sql();
+    view.update(cx, |e, cx| {
+        e.set_text(&sql, cx);
+        let prefs = crate::preferences::SqlFormattingPreferences::default();
+        e.format_sql_document_with(&prefs, cx);
+        e.set_text("select 'open", cx);
+        e.format_sql_document_with(&prefs, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |e, _| e.text().to_string()),
+        "select 'open"
+    );
+    assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
+}
+
+#[gpui::test]
+fn pasting_too_deep_sql_inserts_it_as_copied_and_says_why(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    let sql = too_deep_sql();
+    view.update(cx, |e, cx| e.set_text("", cx));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql.clone()));
+    view.update_in(cx, |e, window, cx| e.handle_paste(&Paste, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |e, _| e.text().to_string()), sql);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen[0]
+            .1
+            .starts_with("Pasted as written, without formatting:"),
+        "{}",
+        seen[0].1
+    );
+    assert!(seen[0].1.contains("of the pasted text"), "{}", seen[0].1);
+}
+
+#[gpui::test]
+fn pasting_broken_sql_inserts_it_as_copied_without_a_message(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let seen = status_messages(&view, cx);
+    view.update(cx, |e, cx| e.set_text("", cx));
+    let sql = "select a,b from t where x = 'open";
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql.to_string()));
+    view.update_in(cx, |e, window, cx| e.handle_paste(&Paste, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |e, _| e.text().to_string()), sql);
+    assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
 }
 
 // ── Feature 2: undo/redo ───────────────────────────────────────────────
@@ -3867,6 +4063,27 @@ fn shift_enter_outside_select_just_newline(cx: &mut gpui::TestAppContext) {
     let text = view.read_with(cx, |e, _| e.text().to_string());
     // No SELECT context → regular newline.
     assert_eq!(text, "FROM t1\n\nJOIN t2");
+}
+
+// https://github.com/jakob/Postico/issues/870
+#[gpui::test]
+fn enter_on_a_whitespace_only_line_keeps_every_width_of_indent(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    for width in 1..=24 {
+        let indent = " ".repeat(width);
+        let (text, cursor) = view.update(cx, |e, cx| {
+            e.set_text(format!("BEGIN\n{indent}"), cx);
+            e.cursor = e.text().len();
+            e.insert_newline(cx);
+            (e.text().to_string(), e.cursor)
+        });
+        assert_eq!(text, format!("BEGIN\n{indent}\n{indent}"), "width {width}");
+        assert_eq!(
+            cursor,
+            text.len(),
+            "caret after the indent at width {width}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -4626,6 +4843,22 @@ fn occurrence_highlights_cover_every_other_copy_of_the_selection(cx: &mut gpui::
     });
 }
 
+// Regression: https://github.com/mtxr/vscode-sqltools/issues/1274 (statement
+// detection painted the text as if selected when nothing was selected).
+#[gpui::test]
+fn nothing_is_washed_as_selected_without_a_selection(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |e, cx| {
+        e.set_text("SELECT a FROM t;\nSELECT a FROM t;", cx);
+        e.selection_anchor = None;
+        e.cursor = 3; // inside the first statement, no selection
+    });
+    view.read_with(cx, |e, _| {
+        assert_eq!(e.selection(), None);
+        assert!(e.occurrence_highlights().is_none());
+    });
+}
+
 #[gpui::test]
 fn occurrence_highlights_skip_trivial_selections(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
@@ -5206,6 +5439,41 @@ fn same_buffer_views_share_diagnostics(cx: &mut gpui::TestAppContext) {
     canonical.update(cx, |e, cx| e.clear_diagnostics(cx));
     cx.run_until_parked();
     view.read_with(cx, |e, _| assert!(e.diagnostics.is_empty()));
+}
+
+// https://github.com/sqlectron/sqlectron/issues/646
+#[gpui::test]
+fn typing_still_works_after_a_run_leaves_its_result_on_the_editor(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let editor = SqlEditor::new(cx);
+        editor.focus_handle.focus(window, cx);
+        editor
+    });
+    view.update(cx, |editor, cx| {
+        editor.set_text("SELECT * FROM t", cx);
+        editor.cursor = editor.content.len();
+        // What a finished run leaves behind: its error marker on the text.
+        editor.set_execution_error(
+            ValidationDiagnostic {
+                severity: DiagnosticSeverity::Error,
+                source: DiagnosticSource::Execution,
+                message: "Invalid object name 't'".into(),
+                line: 0,
+                identifier: None,
+                start_byte: 14,
+                end_byte: 15,
+                explainer: None,
+                fix: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.simulate_input(" -- more");
+    cx.run_until_parked();
+    view.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "SELECT * FROM t -- more");
+    });
 }
 
 #[gpui::test]
@@ -5984,11 +6252,13 @@ fn esc_dismisses_hover_card_before_other_transient_ui(cx: &mut gpui::TestAppCont
             HoverInfo::Table {
                 qualified_name: "dbo.Orders".into(),
                 is_view: false,
+                description: None,
                 columns: vec![HoverColumn {
                     name: "Id".into(),
                     data_type: "int".into(),
                     nullable: Some(false),
                     is_primary_key: true,
+                    description: None,
                 }],
                 more_columns: 0,
             },
@@ -6443,6 +6713,291 @@ fn fold_preview_clears_when_pointer_leaves(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_typed_key_prefix_asks_the_app_for_the_keys_behind_it(cx: &mut gpui::TestAppContext) {
+    use sqlly_intel::redis_complete::{KnownKey, ValueCatalog, ValueRequest};
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let catalog = std::sync::Arc::new(ValueCatalog::new());
+    let context = std::sync::Arc::new(crate::app::RedisCompletionContext {
+        values: catalog.clone(),
+        ..Default::default()
+    });
+    let request = ValueRequest::Keys {
+        database: "0".into(),
+        prefix: "use".into(),
+    };
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Redis, cx);
+        editor.set_redis_completion(context.clone(), cx);
+        editor.set_text("GET use", cx);
+        editor.place_cursor(editor.content.len(), cx);
+        editor.trigger_completions_with_kind(IntelliSenseTriggerKind::AutomaticTyping, false, cx);
+        assert!(
+            editor.completions.is_empty(),
+            "nothing is offered until the scan answers"
+        );
+        // The editor handed the lookup to the app, and only once.
+        assert!(catalog.is_pending(&request));
+        assert!(catalog.take_queued().is_none());
+    });
+    view.update(cx, |editor, cx| {
+        editor.trigger_completions_with_kind(IntelliSenseTriggerKind::AutomaticTyping, false, cx);
+    });
+    // The answer arrives: the open popup offers it without more typing.
+    catalog.set_keys(
+        "0",
+        "use",
+        vec![KnownKey {
+            name: "user:1".into(),
+            kind: "hash".into(),
+        }],
+    );
+    view.update(cx, |editor, cx| {
+        editor.refresh_redis_completion(&context, cx);
+        let labels: Vec<&str> = editor
+            .completions
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, ["user:1"]);
+    });
+}
+
+#[gpui::test]
+fn redis_tabs_offer_saved_redis_snippets_and_templates_but_not_sql(cx: &mut gpui::TestAppContext) {
+    use sqlly_intel::intellisense::{CompletionCatalog, CompletionKind};
+    use sqlly_intel::redis_complete::ValueCatalog;
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let context = std::sync::Arc::new(crate::app::RedisCompletionContext {
+        values: ValueCatalog::new().into(),
+        ..Default::default()
+    });
+    let catalog = CompletionCatalog {
+        snippets: vec![
+            (
+                "my-scan".to_string(),
+                "SCAN ${1:0} MATCH ${2:pattern} COUNT ${3:1000}".to_string(),
+            ),
+            (
+                "select-top".to_string(),
+                "SELECT TOP 10 * FROM ${1:table}".to_string(),
+            ),
+        ],
+        ..CompletionCatalog::default()
+    };
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Redis, cx);
+        editor.set_redis_completion(context, cx);
+        editor.set_completion_catalog(std::sync::Arc::new(catalog), cx);
+        editor.set_text("my-s", cx);
+        editor.place_cursor(editor.content.len(), cx);
+        editor.trigger_completions_with_kind(IntelliSenseTriggerKind::AutomaticTyping, false, cx);
+        let labels: Vec<&str> = editor
+            .completions
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels, ["my-scan"]);
+        assert_eq!(editor.completions[0].kind, CompletionKind::Snippet);
+
+        // A template follows the command names that share its prefix, and
+        // the saved SQL snippet never shows on a Redis tab.
+        editor.set_text("xgroup", cx);
+        editor.place_cursor(editor.content.len(), cx);
+        editor.trigger_completions_with_kind(IntelliSenseTriggerKind::AutomaticTyping, false, cx);
+        let labels: Vec<&str> = editor
+            .completions
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(labels.first().copied(), Some("XGROUP"));
+        assert_eq!(labels.last().copied(), Some("xgroup-create"));
+
+        editor.set_text("sele", cx);
+        editor.place_cursor(editor.content.len(), cx);
+        editor.trigger_completions_with_kind(IntelliSenseTriggerKind::AutomaticTyping, false, cx);
+        assert!(
+            editor
+                .completions
+                .iter()
+                .all(|item| item.label != "select-top"),
+            "a saved SQL snippet stays out of a Redis popup"
+        );
+    });
+}
+
+#[gpui::test]
+fn redis_command_checks_underline_broken_lines_and_spare_the_caret_line(
+    cx: &mut gpui::TestAppContext,
+) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Redis, cx);
+        editor.set_text(
+            "SET k v\nGETT k\nCONFIG GT maxmemory\nBRPOPLPUSH a b 0\nSET k",
+            cx,
+        );
+        editor.run_redis_lints_now(cx);
+        let messages: Vec<&str> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "Unknown command GETT",
+                "Unknown CONFIG subcommand gt",
+                "BRPOPLPUSH is deprecated. Use BLMOVE with the RIGHT and LEFT arguments instead.",
+                "SET needs at least 2 arguments, but this line has 1",
+            ]
+        );
+        assert!(
+            editor
+                .validation_diagnostics()
+                .iter()
+                .all(|d| { d.source == DiagnosticSource::Lint && d.end_byte > d.start_byte })
+        );
+
+        // The caret sits on the last line: its finding waits until the caret
+        // moves off it.
+        editor.place_cursor(editor.content.len(), cx);
+        editor.apply_redis_lints(cx);
+        let before: Vec<&str> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(before.len(), 3);
+        editor.place_cursor(0, cx);
+        editor.apply_redis_lints(cx);
+        assert_eq!(editor.validation_diagnostics().len(), 4);
+
+        // A correct script is clean, and cluster-only findings need a pinned
+        // cluster connection.
+        editor.set_text("MGET a b\nKEYS *\nGET k", cx);
+        editor.run_redis_lints_now(cx);
+        assert!(editor.validation_diagnostics().is_empty());
+        let context = crate::app::RedisCompletionContext {
+            vocabulary: editor.redis_completion.vocabulary.clone(),
+            keys: editor.redis_completion.keys.clone(),
+            database: editor.redis_completion.database.clone(),
+            cluster: true,
+            ..(*editor.redis_completion).clone()
+        };
+        editor.set_redis_completion(std::sync::Arc::new(context), cx);
+        editor.place_cursor(editor.content.len(), cx);
+        editor.run_redis_lints_now(cx);
+        let messages: Vec<&str> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(messages[0].starts_with("MGET names keys in 2 different hash slots"));
+        assert!(messages[1].starts_with("KEYS walks the whole keyspace"));
+    });
+}
+
+#[gpui::test]
+fn redis_findings_on_the_caret_line_show_once_the_caret_moves_off(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Redis, cx);
+        // Typed (not set), so the debounced check is scheduled.
+        editor.insert("GET k\nGETT k\nGRAPH.QUERY g \"MATCH (a RETURN a\"", cx);
+        editor.place_cursor(editor.content.find("GETT").unwrap() + 2, cx);
+    });
+    // The debounced pass runs with the caret on line 2.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    view.update(cx, |editor, cx| {
+        let messages: Vec<String> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| format!("{}:{}", d.line, d.message))
+            .collect();
+        assert!(
+            messages.iter().all(|m| !m.starts_with("1:")),
+            "the caret's line is spared: {messages:?}"
+        );
+        let graph_on_line_3 = messages.iter().filter(|m| m.starts_with("2:")).count();
+        assert!(
+            graph_on_line_3 > 0,
+            "the open graph query is flagged: {messages:?}"
+        );
+
+        // Moving off the line shows its finding with no edit and no new pass.
+        editor.place_cursor(0, cx);
+        editor.apply_redis_lints(cx);
+        let messages: Vec<String> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| format!("{}:{}", d.line, d.message))
+            .collect();
+        assert!(
+            messages.contains(&"1:Unknown command GETT".to_string()),
+            "{messages:?}"
+        );
+
+        // The graph findings are spared on the caret's line too.
+        let end = editor.content.len();
+        editor.place_cursor(end, cx);
+        editor.apply_redis_lints(cx);
+        assert!(
+            editor.validation_diagnostics().iter().all(|d| d.line != 2),
+            "graph findings wait while the caret is on their line"
+        );
+    });
+}
+
+#[gpui::test]
+fn stale_redis_findings_are_not_repainted_after_an_edit(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Redis, cx);
+        editor.set_text("GETT k\nGET k", cx);
+        editor.place_cursor(2, cx);
+        editor.run_redis_lints_now(cx);
+        assert!(editor.validation_diagnostics().is_empty());
+        // An edit bumps the revision; the findings computed for the old
+        // text must not be re-filtered and painted at their old offsets
+        // while the debounced pass is still waiting.
+        editor.place_cursor(0, cx);
+        editor.insert("\n\n", cx);
+        let end = editor.content.len();
+        editor.place_cursor(end, cx);
+        editor.apply_redis_lints(cx);
+        assert!(
+            editor.validation_diagnostics().is_empty(),
+            "{:?}",
+            editor.validation_diagnostics()
+        );
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    view.read_with(cx, |editor, _| {
+        let found: Vec<(usize, usize, &str)> = editor
+            .validation_diagnostics()
+            .iter()
+            .map(|d| (d.line, d.start_byte, d.message.as_str()))
+            .collect();
+        assert_eq!(found, [(2, 2, "Unknown command GETT")]);
+    });
+}
+
+#[gpui::test]
 fn comment_states_cover_every_line_and_follow_the_dialect(cx: &mut gpui::TestAppContext) {
     use sqlly_lang::sqlmodel::DatabaseType;
 
@@ -6787,6 +7342,74 @@ fn one_escape_closes_signature_help_and_its_argument_popup(cx: &mut gpui::TestAp
     });
 }
 
+#[test]
+fn redis_lines_are_colored_by_what_each_word_means() {
+    let font = gpui::font("monospace");
+    let bold = crate::preferences::SyntaxBoldPreferences::default();
+    let names = crate::sql_syntax::SemanticNames::default();
+    let vocabulary = sqlly_intel::redis_complete::bundled();
+
+    let colored = |line: &str| {
+        let runs = SqlEditor::syntax_runs(
+            line,
+            &font,
+            sqlly_lang::sqlmodel::Dialect::MySql,
+            crate::sql_syntax::CommentState::default(),
+            &bold,
+            &names,
+            Some(vocabulary),
+        );
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
+        let mut offset = 0;
+        runs.into_iter()
+            .map(|run| {
+                let word = line[offset..offset + run.len].to_string();
+                offset += run.len;
+                (word, run.color)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    use crate::sql_syntax::SyntaxTokenKind;
+    let line = "GET my:key";
+    assert_eq!(
+        colored(line),
+        vec![
+            ("GET".into(), Theme::syntax_color(SyntaxTokenKind::Keyword)),
+            (" ".into(), Theme::text()),
+            (
+                "my:key".into(),
+                Theme::syntax_color(SyntaxTokenKind::Variable)
+            ),
+        ]
+    );
+
+    // The same text on a SQL tab follows the SQL grammar instead, where a
+    // bare identifier after GET does not take the key color.
+    let sql_runs = SqlEditor::syntax_runs(
+        line,
+        &font,
+        sqlly_lang::sqlmodel::Dialect::MySql,
+        crate::sql_syntax::CommentState::default(),
+        &bold,
+        &names,
+        None,
+    );
+    assert_eq!(sql_runs.iter().map(|r| r.len).sum::<usize>(), line.len());
+    assert_ne!(
+        sql_runs.last().map(|run| run.color),
+        Some(Theme::syntax_color(SyntaxTokenKind::Variable))
+    );
+
+    // A comment is one dim run through the end of the line.
+    let line = "# flush the cache";
+    assert_eq!(colored(line).len(), 1);
+    assert_eq!(
+        colored(line)[0].1,
+        Theme::syntax_color(SyntaxTokenKind::Comment)
+    );
+}
+
 /// The bold text of each run, for asserting which words draw bold.
 fn bold_words(
     line: &str,
@@ -6801,6 +7424,7 @@ fn bold_words(
         crate::sql_syntax::CommentState::default(),
         bold,
         names,
+        None,
     );
     assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
     let mut offset = 0;
@@ -7766,4 +8390,59 @@ fn auto_detect_formatting_follows_the_tabs_connection(cx: &mut gpui::TestAppCont
         view.update(cx, |e, cx| e.set_database_type(database, cx));
         assert_eq!(dialect(cx), expected, "{database:?}");
     }
+}
+
+/// A programmatic full replace (Rewrite Recursive CTE as Graph Pattern,
+/// restoring a query version) must re-run the live lint: the old pass's
+/// spans point into text that is gone.
+#[gpui::test]
+fn replace_document_refreshes_the_live_lint(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let lints = |e: &SqlEditor| {
+        e.diagnostics
+            .iter()
+            .filter(|d| d.source == DiagnosticSource::Lint)
+            .count()
+    };
+    view.update(cx, |e, cx| {
+        e.set_database_type(DatabaseType::Postgres, cx);
+        e.set_text("SELECT 1", cx);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    view.read_with(cx, |e, _| assert_eq!(lints(e), 0));
+    view.update(cx, |e, cx| {
+        e.replace_document(
+            "SELECT b.name FROM GRAPH_TABLE (g MATCH (a IS person)-[f IS knows]->(b IS person) COLUMNS (b.name))",
+            cx,
+        );
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    view.read_with(cx, |e, _| {
+        assert!(
+            lints(e) > 0,
+            "the unused variable f is flagged after a replace"
+        );
+    });
+}
+
+#[test]
+fn looks_like_statement_skips_leading_comments_and_takes_script_openers() {
+    assert!(looks_like_statement(
+        "/*\n header\n\n notes\n*/\nSET NOCOUNT ON;"
+    ));
+    assert!(looks_like_statement(
+        "-- a\n/* b /* nested */ c */\n  select 1"
+    ));
+    assert!(looks_like_statement("USE master;"));
+    assert!(looks_like_statement("IF @x > 0 THROW 50000, 'x', 1;"));
+    assert!(!looks_like_statement("-- a\n-- b"));
+    assert!(!looks_like_statement("/* unterminated select"));
+    assert!(!looks_like_statement("a = 1 and b = 2"));
+    assert!(!looks_like_statement("settings.value"));
 }

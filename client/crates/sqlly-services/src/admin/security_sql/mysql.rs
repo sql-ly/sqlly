@@ -298,6 +298,26 @@ pub fn parse_show_grants(lines: &[String]) -> Vec<GrantLine> {
 mod tests {
     use super::*;
 
+    // Regression (phpMyAdmin #20114, https://github.com/phpmyadmin/phpmyadmin/issues/20114):
+    // the account listing is a plain read of mysql.user, with no collation
+    // annotation that can fail on a utf8mb3/utf8mb4 mismatch and hide user
+    // management.
+    #[test]
+    fn mysql_user_listing_carries_no_collation_clause() {
+        for sql in [
+            users_query(),
+            users_query_compat(),
+            roles_query(),
+            &show_grants_sql("app", "%"),
+        ] {
+            let upper = sql.to_ascii_uppercase();
+            assert!(!upper.contains("COLLATE"), "{sql}");
+            assert!(!upper.contains("CHARSET"), "{sql}");
+        }
+        assert!(users_query().starts_with("SELECT User, Host"));
+        assert!(users_query().contains("FROM mysql.user"));
+    }
+
     #[test]
     fn mysql_create_user_and_grants_render_exactly() {
         assert_eq!(
@@ -308,6 +328,20 @@ mod tests {
             grant_database_sql("sales", &["SELECT", "INSERT"], "app", "%"),
             "GRANT SELECT, INSERT ON `sales`.* TO 'app'@'%'"
         );
+    }
+
+    // https://github.com/phpmyadmin/phpmyadmin/issues/19877
+    #[test]
+    fn mysql_user_management_queries_never_force_a_collation() {
+        for sql in [
+            users_query().to_string(),
+            users_query_compat().to_string(),
+            roles_query().to_string(),
+            databases_query().to_string(),
+            show_grants_sql("root", "localhost"),
+        ] {
+            assert!(!sql.to_ascii_uppercase().contains("COLLATE"), "{sql}");
+        }
     }
 
     #[test]

@@ -116,6 +116,9 @@ const SECTIONS: &[Section] = &[
 struct TileSpec {
     key: &'static str,
     label: &'static str,
+    /// The title on Redis, Valkey and KeyDB connections, where the metric
+    /// counts something the SQL name does not describe.
+    command_engine_label: Option<&'static str>,
     unit: Unit,
     source: &'static str,
     rate: bool,
@@ -129,9 +132,21 @@ const fn tile(
     rate: bool,
     section: Section,
 ) -> TileSpec {
+    tile_as(key, label, None, unit, rate, section)
+}
+
+const fn tile_as(
+    key: &'static str,
+    label: &'static str,
+    command_engine_label: Option<&'static str>,
+    unit: Unit,
+    rate: bool,
+    section: Section,
+) -> TileSpec {
     TileSpec {
         key,
         label,
+        command_engine_label,
         unit,
         source: key,
         rate,
@@ -139,10 +154,23 @@ const fn tile(
     }
 }
 
+impl TileSpec {
+    /// The title for one engine family.
+    fn label_key(&self, command_engine: bool) -> &'static str {
+        if command_engine {
+            self.command_engine_label.unwrap_or(self.label)
+        } else {
+            self.label
+        }
+    }
+}
+
 /// Every tile the dashboard can draw, in display order within its section. A
 /// tile appears only when the engine reported its key, so this table is a
 /// superset: SQL Server contributes page life expectancy, PostgreSQL the
 /// idle-in-transaction count, MySQL slow queries, SQLite its file statistics.
+/// The Redis engine fills the shared metric keys from INFO; the tiles whose
+/// SQL name would misdescribe those numbers carry a second title.
 const TILE_SPECS: &[TileSpec] = &[
     // Sessions — who is connected and what are they doing right now.
     tile(
@@ -152,16 +180,18 @@ const TILE_SPECS: &[TileSpec] = &[
         false,
         Section::Sessions,
     ),
-    tile(
+    tile_as(
         "sessions_running",
         "explorer.server_dashboard.tile_running",
+        Some("explorer.server_dashboard.tile_redis_active_clients"),
         Unit::Count,
         false,
         Section::Sessions,
     ),
-    tile(
+    tile_as(
         "sessions_blocked",
         "explorer.server_dashboard.tile_blocked",
+        Some("explorer.server_dashboard.tile_redis_blocked_clients"),
         Unit::Count,
         false,
         Section::Sessions,
@@ -188,30 +218,34 @@ const TILE_SPECS: &[TileSpec] = &[
         Section::Sessions,
     ),
     // Throughput — cumulative counters the client turns into rates.
-    tile(
+    tile_as(
         "transactions_total",
         "explorer.server_dashboard.tile_transactions_per_second",
+        Some("explorer.server_dashboard.tile_redis_connections_accepted"),
         Unit::PerSecond,
         true,
         Section::Throughput,
     ),
-    tile(
+    tile_as(
         "queries_total",
         "explorer.server_dashboard.tile_queries_per_second",
+        Some("explorer.server_dashboard.tile_redis_commands_per_second"),
         Unit::PerSecond,
         true,
         Section::Throughput,
     ),
-    tile(
+    tile_as(
         "rows_returned_total",
         "explorer.server_dashboard.tile_rows_read_per_second",
+        Some("explorer.server_dashboard.tile_redis_bytes_sent_per_second"),
         Unit::PerSecond,
         true,
         Section::Throughput,
     ),
-    tile(
+    tile_as(
         "slow_queries_total",
         "explorer.server_dashboard.tile_slow_queries_per_second",
+        Some("explorer.server_dashboard.tile_redis_rejected_connections"),
         Unit::PerSecond,
         true,
         Section::Throughput,
@@ -224,16 +258,18 @@ const TILE_SPECS: &[TileSpec] = &[
         true,
         Section::Health,
     ),
-    tile(
+    tile_as(
         "lock_waits_total",
         "explorer.server_dashboard.tile_lock_waits_per_second",
+        Some("explorer.server_dashboard.tile_redis_evicted_keys"),
         Unit::PerSecond,
         true,
         Section::Health,
     ),
-    tile(
+    tile_as(
         "temp_files_total",
         "explorer.server_dashboard.tile_temp_spills_per_second",
+        Some("explorer.server_dashboard.tile_redis_expired_keys"),
         Unit::PerSecond,
         true,
         Section::Health,
@@ -267,37 +303,42 @@ const TILE_SPECS: &[TileSpec] = &[
         false,
         Section::Resources,
     ),
-    tile(
+    tile_as(
         "memory_configured_mb",
         "explorer.server_dashboard.tile_shared_buffers",
+        Some("explorer.server_dashboard.tile_redis_memory_limit"),
         Unit::Megabytes,
         false,
         Section::Resources,
     ),
-    tile(
+    tile_as(
         "storage_total_mb",
         "explorer.server_dashboard.tile_storage",
+        Some("explorer.server_dashboard.tile_redis_process_memory"),
         Unit::Megabytes,
         false,
         Section::Resources,
     ),
-    tile(
+    tile_as(
         "reclaimable_mb",
         "explorer.server_dashboard.tile_reclaimable",
+        Some("explorer.server_dashboard.tile_redis_allocator_overhead"),
         Unit::Megabytes,
         false,
         Section::Resources,
     ),
-    tile(
+    tile_as(
         "objects_total",
         "explorer.server_dashboard.tile_tables_and_views",
+        Some("explorer.server_dashboard.tile_redis_keys"),
         Unit::Count,
         false,
         Section::Resources,
     ),
-    tile(
+    tile_as(
         "indexes_total",
         "explorer.server_dashboard.tile_indexes",
+        Some("explorer.server_dashboard.tile_redis_keys_with_expiry"),
         Unit::Count,
         false,
         Section::Resources,
@@ -535,7 +576,12 @@ fn push_history(history: &mut Vec<f64>, value: f64) {
 }
 
 /// Rebuild the tile list from the latest snapshot and the previous one, appending to each tile's history (truncate to HISTORY_LEN).
-pub fn update_tiles(tiles: &mut Vec<Tile>, prev: Option<&Snapshot>, next: &Snapshot) {
+pub fn update_tiles(
+    tiles: &mut Vec<Tile>,
+    prev: Option<&Snapshot>,
+    next: &Snapshot,
+    command_engine: bool,
+) {
     let mut next_tiles = Vec::new();
     for spec in TILE_SPECS {
         if !next.values.contains_key(spec.source) {
@@ -571,7 +617,7 @@ pub fn update_tiles(tiles: &mut Vec<Tile>, prev: Option<&Snapshot>, next: &Snaps
         };
         next_tiles.push(Tile {
             key: spec.key,
-            label: crate::localization::text(spec.label),
+            label: crate::localization::text(spec.label_key(command_engine)),
             value,
             unit: spec.unit,
             history,
@@ -635,7 +681,53 @@ pub fn format_value(value: f64, unit: Unit, max: Option<f64>) -> String {
     }
 }
 
-fn sparkline(history: Vec<f64>) -> impl IntoElement {
+/// The admin tool a Redis-family tile drills into: the client tiles open
+/// the Activity Monitor (its Sessions tab is the client list), the memory
+/// and eviction tiles the Memory Analyzer. `None` for every other tile and
+/// on SQL engines, whose tiles stay plain readings.
+pub(crate) fn tile_link(key: &str, command_engine: bool) -> Option<AdminToolLink> {
+    if !command_engine {
+        return None;
+    }
+    match key {
+        "connections_active" | "sessions_running" | "sessions_blocked" => {
+            Some(AdminToolLink::ActivityMonitor)
+        }
+        "memory_used_mb"
+        | "memory_configured_mb"
+        | "storage_total_mb"
+        | "reclaimable_mb"
+        | "lock_waits_total" => Some(AdminToolLink::RedisMemoryAnalyzer),
+        _ => None,
+    }
+}
+
+/// The tooltip naming where a linked tile goes.
+fn tile_link_tooltip(tool: AdminToolLink) -> String {
+    crate::localization::format(
+        "explorer.server_dashboard.tile_open_tool",
+        &[(
+            "tool",
+            match tool {
+                AdminToolLink::ActivityMonitor => {
+                    crate::capabilities::AdminTool::ActivityMonitor.label()
+                }
+                AdminToolLink::QueryInsights => {
+                    crate::capabilities::AdminTool::QueryInsights.label()
+                }
+                AdminToolLink::DiskUsage => crate::capabilities::AdminTool::DiskUsage.label(),
+                AdminToolLink::RedisMemoryAnalyzer => {
+                    crate::capabilities::AdminTool::RedisMemoryAnalyzer.label()
+                }
+                AdminToolLink::RedisClusterTopology => {
+                    crate::capabilities::AdminTool::RedisClusterTopology.label()
+                }
+            },
+        )],
+    )
+}
+
+pub(crate) fn sparkline(history: Vec<f64>) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
@@ -671,6 +763,9 @@ fn sparkline(history: Vec<f64>) -> impl IntoElement {
             }
         },
     )
+    // Without a size the canvas lays out zero pixels tall inside its sized
+    // wrapper, and every point lands on one flat line.
+    .size_full()
 }
 
 impl ServerDashboardPane {
@@ -836,7 +931,12 @@ impl ServerDashboardPane {
             at: Instant::now(),
             values: pending.values,
         };
-        update_tiles(&mut self.tiles, self.prev.as_ref(), &next);
+        update_tiles(
+            &mut self.tiles,
+            self.prev.as_ref(),
+            &next,
+            self.context.profile.database_type.is_command_engine(),
+        );
         self.prev = Some(next);
 
         let admin = self.context.services.admin_tools.clone();
@@ -1462,12 +1562,14 @@ impl Render for ServerDashboardPane {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
 
+        let command_engine = self.context.profile.database_type.connection_kind()
+            == sqlly_lang::sqlmodel::ConnectionKind::Resp;
         let render_tile = |tile: &Tile| {
             let displayed = tile
                 .value
                 .map(|v| format_value(v, tile.unit, tile.max))
                 .unwrap_or_else(|| "—".into());
-            div()
+            let card = div()
                 .w(px(s(168.0)))
                 .p(px(s(10.0)))
                 .bg(Theme::panel_bg())
@@ -1500,7 +1602,24 @@ impl Render for ServerDashboardPane {
                         .w(px(s(HISTORY_LEN as f32)))
                         .h(px(s(24.0)))
                         .child(sparkline(tile.history.clone())),
-                )
+                );
+            // On Redis-family servers a client or memory tile opens the
+            // tool that explains the number.
+            match tile_link(tile.key, command_engine) {
+                Some(tool) => card
+                    .id(SharedString::from(format!("dash-tile-{}", tile.key)))
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(Theme::accent()))
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tile_link_tooltip(tool))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |_this, _, _window, cx| {
+                        cx.emit(ToolDialogEvent::OpenTool(tool));
+                    }))
+                    .into_any_element(),
+                None => card.into_any_element(),
+            }
         };
 
         // One band per section, in a fixed order; a section whose engine
@@ -1767,6 +1886,32 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn redis_client_and_memory_tiles_open_the_tool_behind_them() {
+        assert_eq!(
+            tile_link("connections_active", true),
+            Some(AdminToolLink::ActivityMonitor)
+        );
+        assert_eq!(
+            tile_link("sessions_blocked", true),
+            Some(AdminToolLink::ActivityMonitor)
+        );
+        assert_eq!(
+            tile_link("memory_used_mb", true),
+            Some(AdminToolLink::RedisMemoryAnalyzer)
+        );
+        // Evicted keys (the eviction tile) explain themselves in memory.
+        assert_eq!(
+            tile_link("lock_waits_total", true),
+            Some(AdminToolLink::RedisMemoryAnalyzer)
+        );
+        assert_eq!(tile_link("queries_total", true), None);
+        // SQL engines keep plain tiles.
+        assert_eq!(tile_link("connections_active", false), None);
+        assert_eq!(tile_link("memory_used_mb", false), None);
+        assert!(tile_link_tooltip(AdminToolLink::RedisMemoryAnalyzer).contains("Memory"));
+    }
+
     fn column(name: &str) -> ResultColumn {
         ResultColumn {
             name: name.into(),
@@ -1812,12 +1957,63 @@ mod tests {
         assert!(!snap.values.contains_key("temp_files_total"));
     }
 
+    /// A Redis connection fills the shared metric keys from INFO. The tiles
+    /// whose SQL name would misdescribe those numbers carry a second title.
+    #[test]
+    fn redis_tiles_are_titled_by_what_redis_counts() {
+        let snapshot = snap_at(
+            Instant::now(),
+            &[
+                ("queries_total", 5.0),
+                ("lock_waits_total", 1.0),
+                ("objects_total", 12.0),
+                ("indexes_total", 3.0),
+            ],
+        );
+        let title = |command_engine: bool, key: &str| {
+            let mut tiles = Vec::new();
+            update_tiles(&mut tiles, None, &snapshot, command_engine);
+            tiles
+                .iter()
+                .find(|tile| tile.key == key)
+                .map(|tile| tile.label.clone())
+                .expect("a tile for the key")
+        };
+        for (key, redis, sql) in [
+            (
+                "queries_total",
+                "tile_redis_commands_per_second",
+                "tile_queries_per_second",
+            ),
+            (
+                "lock_waits_total",
+                "tile_redis_evicted_keys",
+                "tile_lock_waits_per_second",
+            ),
+            ("objects_total", "tile_redis_keys", "tile_tables_and_views"),
+            (
+                "indexes_total",
+                "tile_redis_keys_with_expiry",
+                "tile_indexes",
+            ),
+        ] {
+            assert_eq!(
+                title(true, key),
+                crate::localization::text(&format!("explorer.server_dashboard.{redis}"))
+            );
+            assert_eq!(
+                title(false, key),
+                crate::localization::text(&format!("explorer.server_dashboard.{sql}"))
+            );
+        }
+    }
+
     #[test]
     fn rate_is_none_on_first_sample_and_on_reset() {
         let t0 = Instant::now();
         let first = snap_at(t0, &[("transactions_total", 1000.0)]);
         let mut tiles = Vec::new();
-        update_tiles(&mut tiles, None, &first);
+        update_tiles(&mut tiles, None, &first, false);
         let tx = tiles
             .iter()
             .find(|t| t.key == "transactions_total")
@@ -1854,7 +2050,7 @@ mod tests {
                 t0 + Duration::from_secs(i),
                 &[("cache_hit_ratio", i as f64)],
             );
-            update_tiles(&mut tiles, None, &snap);
+            update_tiles(&mut tiles, None, &snap, false);
         }
         let tile = tiles.iter().find(|t| t.key == "cache_hit_ratio").unwrap();
         assert_eq!(tile.history.len(), HISTORY_LEN);
@@ -1869,7 +2065,7 @@ mod tests {
             Instant::now(),
             &[("connections_active", 4.0), ("uptime_seconds", 90.0)],
         );
-        update_tiles(&mut tiles, None, &snap);
+        update_tiles(&mut tiles, None, &snap, false);
         let keys: Vec<_> = tiles.iter().map(|t| t.key).collect();
         assert!(keys.contains(&"connections_active"));
         assert!(keys.contains(&"uptime_seconds"));
@@ -1892,7 +2088,7 @@ mod tests {
                 ("storage_total_mb", 2048.0),
             ],
         );
-        update_tiles(&mut tiles, None, &snap);
+        update_tiles(&mut tiles, None, &snap, false);
         let section_of = |key: &str| tiles.iter().find(|t| t.key == key).unwrap().section;
         assert_eq!(section_of("connections_active"), Section::Sessions);
         assert_eq!(section_of("sessions_blocked"), Section::Sessions);
@@ -1946,7 +2142,7 @@ mod tests {
                 ("indexes_total", 17.0),
             ],
         );
-        update_tiles(&mut tiles, None, &snap);
+        update_tiles(&mut tiles, None, &snap, false);
         assert_eq!(tiles.len(), 4);
         assert!(tiles.iter().all(|t| t.section == Section::Resources));
         let storage = tiles.iter().find(|t| t.key == "storage_total_mb").unwrap();
@@ -2113,7 +2309,7 @@ mod tests {
                     .map(|spec| (spec.source.to_string(), 1.0))
                     .collect(),
             };
-            update_tiles(&mut pane.tiles, None, &snapshot);
+            update_tiles(&mut pane.tiles, None, &snapshot, false);
             assert!(pane.tiles.len() > 10, "a full tile board");
             pane.sizes_grid =
                 crate::tool_dialog::build_result_grid(&crate::tool_dialog::sample_tool_set(20), cx);

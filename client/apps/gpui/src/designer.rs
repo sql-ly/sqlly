@@ -798,6 +798,34 @@ mod tests {
         }
     }
 
+    // https://github.com/sqlitebrowser/sqlitebrowser/issues/4075
+    #[gpui::test]
+    fn removing_a_column_row_keeps_every_other_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (view, cx) = cx.add_window_view(DesignerDialog::new);
+        cx.run_until_parked();
+        view.update(cx, |d, cx| {
+            d.push_column_row(Some(("CreatedAt", "DATETIME2", false, false, false)));
+            let name_id = d.column_rows[1].id;
+            d.remove_column_row(name_id, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |d, _| {
+            let names: Vec<&str> = d.column_rows.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, vec!["Id", "CreatedAt"]);
+            assert_eq!(d.column_inputs.len(), d.column_rows.len());
+            let sql = table_model("dbo", "People", &d.column_rows)
+                .unwrap()
+                .create_table_sql();
+            assert!(sql.contains("[CreatedAt] DATETIME2 NOT NULL"), "{sql}");
+            assert!(!sql.contains("[Name]"), "{sql}");
+        });
+    }
+
     #[test]
     fn table_model_builds_create_table_with_pk() {
         let rows = vec![
@@ -814,6 +842,20 @@ mod tests {
             sql.contains("CONSTRAINT [PK_People] PRIMARY KEY ([Id])"),
             "{sql}"
         );
+    }
+
+    // Regression: https://github.com/vrana/adminer/issues/1359
+    #[test]
+    fn json_column_type_is_emitted_without_an_invented_length() {
+        let rows = vec![
+            row("Id", "INT", false, false, true),
+            row("Payload", "json", true, false, false),
+        ];
+        let sql = table_model("app", "Events", &rows)
+            .unwrap()
+            .create_table_sql();
+        assert!(sql.contains("[Payload] json NULL"), "{sql}");
+        assert!(!sql.contains("json("), "{sql}");
     }
 
     #[test]

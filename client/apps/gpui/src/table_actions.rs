@@ -574,6 +574,10 @@ pub enum ScriptObjectKind {
     Event,
     MaterializedView,
     Constraint,
+    /// A MariaDB package; DROP PACKAGE drops its body too.
+    Package,
+    /// A SQL Server / Azure SQL external table.
+    ExternalTable,
 }
 
 impl ScriptObjectKind {
@@ -590,6 +594,8 @@ impl ScriptObjectKind {
             ScriptObjectKind::Event => "EVENT",
             ScriptObjectKind::MaterializedView => "MATERIALIZED VIEW",
             ScriptObjectKind::Constraint => "CONSTRAINT",
+            ScriptObjectKind::Package => "PACKAGE",
+            ScriptObjectKind::ExternalTable => "EXTERNAL TABLE",
         }
     }
 
@@ -606,6 +612,8 @@ impl ScriptObjectKind {
             ScriptObjectKind::Event => "event",
             ScriptObjectKind::MaterializedView => "materialized view",
             ScriptObjectKind::Constraint => "constraint",
+            ScriptObjectKind::Package => "package",
+            ScriptObjectKind::ExternalTable => "external table",
         }
     }
 }
@@ -732,6 +740,8 @@ pub fn drop_object_sql_for(
 ) -> String {
     let target = table.multipart_identifier_for(db);
     let if_exists = match db.connection_kind() {
+        // DROP EXTERNAL TABLE has no IF EXISTS form.
+        _ if kind == ScriptObjectKind::ExternalTable => "",
         ConnectionKind::Tds
         | ConnectionKind::PostgresWire
         | ConnectionKind::MySqlWire
@@ -1536,6 +1546,18 @@ mod tests {
             count_rows_sql_for(DatabaseType::SqlServer, &t),
             count_rows_sql(&t)
         );
+    }
+
+    // Regression: https://github.com/dbcodeio/public/issues/1054
+    #[test]
+    fn oracle_count_rows_is_an_exact_count_not_cached_statistics() {
+        let t = QualifiedTable::new("ORDERS").with_schema("SALES");
+        let sql = count_rows_sql_for(DatabaseType::Oracle, &t);
+        assert!(sql.starts_with("SELECT COUNT(*) AS "), "{sql}");
+        assert!(sql.contains("\"SALES\".\"ORDERS\""), "{sql}");
+        let lower = sql.to_ascii_lowercase();
+        assert!(!lower.contains("num_rows"), "{sql}");
+        assert!(!lower.contains("all_tables"), "{sql}");
     }
 
     #[test]

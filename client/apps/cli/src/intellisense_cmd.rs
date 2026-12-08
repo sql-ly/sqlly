@@ -576,6 +576,7 @@ fn redis_enriched_response(request: &EnrichedRequest) -> EnrichedResponse {
             database: "0",
             keys: &keys,
             history: None,
+            ..Default::default()
         },
     );
     let max_items = response.items.len();
@@ -896,14 +897,14 @@ mod enriched_tests {
                 .map(|i| i["label"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(labels(request("HSE", 3)), vec!["HSET", "HSETNX"]);
+        assert_eq!(labels(request("HSE", 3)), vec!["HSET", "HSETEX", "HSETNX"]);
         assert_eq!(
             labels(request("ZRANGE k 0 -1 ", 14)),
             vec!["BYLEX", "BYSCORE", "LIMIT", "REV", "WITHSCORES"]
         );
         assert_eq!(
             labels(request("XINFO ", 6)),
-            vec!["CONSUMERS", "GROUPS", "HELP", "STREAM"]
+            vec!["CONSUMERS", "GROUPS", "STREAM", "HELP"]
         );
         assert_eq!(labels(request("GET us", 6)), vec!["user:1", "user:2"]);
         let response: serde_json::Value =

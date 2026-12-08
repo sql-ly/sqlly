@@ -138,7 +138,7 @@ impl ExtendedEventsPane {
             generation: 0,
             focus_handle: cx.focus_handle(),
             // Fixed frame: the embedded data grids manage their own scrolling.
-            frame: DialogFrame::new(Theme::scaled(860.0), Theme::scaled(540.0)),
+            frame: DialogFrame::new(Theme::scaled(1140.0), Theme::scaled(540.0)),
         };
         this.load_sessions(true, cx);
         this

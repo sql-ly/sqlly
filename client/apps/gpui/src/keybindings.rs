@@ -2076,6 +2076,57 @@ mod tests {
         );
     }
 
+    // https://github.com/gridex/gridex/issues/62
+    #[test]
+    fn ctrl_tab_and_ctrl_shift_tab_switch_editor_tabs_by_default() {
+        let d = default_bindings();
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::none()
+        };
+        for (command, modifiers) in [
+            ("window.nextEditorTab", ctrl),
+            ("window.previousEditorTab", ctrl_shift),
+        ] {
+            let bindings = d.get(command).expect(command);
+            assert!(
+                bindings.iter().any(|b| b.when.is_none()
+                    && b.strokes == vec![KeyStroke::new('\t', modifiers)]),
+                "{command}: {bindings:?}"
+            );
+        }
+        let conflicts = detect_conflicts(&d);
+        assert!(
+            !conflicts.iter().any(|c| c
+                .command_ids
+                .iter()
+                .any(|id| id == "window.nextEditorTab" || id == "window.previousEditorTab")),
+            "{conflicts:?}"
+        );
+    }
+
+    // https://github.com/pawelsalawa/sqlitestudio/issues/5266
+    #[test]
+    fn hidden_sidebar_has_a_default_shortcut_to_bring_it_back() {
+        let d = default_bindings();
+        assert_eq!(
+            d.get("view.toggleSidebar").unwrap()[0].display_string(),
+            format!("{PRIMARY_LABEL}+B")
+        );
+        let conflicts = detect_conflicts(&d);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.command_ids.iter().any(|id| id == "view.toggleSidebar")),
+            "{conflicts:?}"
+        );
+    }
+
     #[test]
     fn default_bindings_results_pane_commands_are_scoped() {
         let d = default_bindings();
@@ -2788,5 +2839,36 @@ mod tests {
             loaded.overrides
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Regression: https://github.com/jorgerojas26/lazysql/issues/258 (global
+    // single-key hotkeys like `T` and `?` swallowed those characters while a
+    // filter or edit field had focus).
+    #[test]
+    fn no_default_binding_steals_a_typed_character_outside_notebook_command_mode() {
+        let typed = |stroke: &KeyStroke| {
+            let m = stroke.modifiers;
+            let c = stroke.key;
+            !m.command
+                && !m.option
+                && !m.control
+                && !c.is_control()
+                && !('\u{E000}'..='\u{F8FF}').contains(&c)
+        };
+        for (id, bindings) in default_bindings() {
+            for binding in bindings {
+                let Some(first) = binding.strokes.first() else {
+                    continue;
+                };
+                if typed(first) {
+                    assert_eq!(
+                        binding.when.as_deref(),
+                        Some(crate::notebook::COMMAND_KEY_CONTEXT),
+                        "{id} binds the typed character {:?} outside notebook command mode",
+                        first.key
+                    );
+                }
+            }
+        }
     }
 }

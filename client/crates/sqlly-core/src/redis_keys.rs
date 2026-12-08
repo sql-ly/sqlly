@@ -304,6 +304,25 @@ mod tests {
         assert_eq!(deeper.leaves, vec![0, 1]);
     }
 
+    // Regression: https://github.com/dbgate/dbgate/issues/1363
+    #[test]
+    fn numeric_first_segment_groups_like_any_other_label() {
+        let listing = keys(&["0:profile:1234", "0:profile:99", "10:x", "0:cfg", "7"]);
+        let top = group_keys(&listing, "", ":");
+        let labels: Vec<_> = top.folders.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, vec!["0", "10"]);
+        assert_eq!(top.folders[0].prefix, "0:");
+        assert_eq!(top.folders[0].count, 3);
+        assert_eq!(top.leaves, vec![4]);
+        let inside = group_keys(&listing, "0:", ":");
+        assert_eq!(inside.folders.len(), 1);
+        assert_eq!(inside.folders[0].prefix, "0:profile:");
+        assert_eq!(inside.leaves, vec![3]);
+        let leaf_level = group_keys(&listing, "0:profile:", ":");
+        assert!(leaf_level.folders.is_empty());
+        assert_eq!(leaf_level.leaves, vec![0, 1]);
+    }
+
     #[test]
     fn honours_other_delimiters_and_defaults_blank_ones() {
         let listing = keys(&["a/b/c", "a/d", "e"]);

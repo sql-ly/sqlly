@@ -52,7 +52,7 @@ impl PreferencesWindow {
     pub(super) fn sql_preview_input_box(&self) -> AnyElement {
         div()
             .w_full()
-            .h(px(Theme::scaled(140.0)))
+            .h(px(Theme::scaled(88.0)))
             .rounded(px(Theme::scaled(6.0)))
             .border_1()
             .border_color(Theme::border())
@@ -736,18 +736,6 @@ impl PreferencesWindow {
                 ),
                 s.keep_inline_comments_inline,
                 |s| s.keep_inline_comments_inline = !s.keep_inline_comments_inline,
-                cx,
-            ),
-            self.sql_check(
-                "sql_comment_move",
-                &crate::localization::text(
-                    "settings.sql_formatting.sql_check.move_trailing_comments",
-                ),
-                s.move_trailing_comments_with_expression,
-                |s| {
-                    s.move_trailing_comments_with_expression =
-                        !s.move_trailing_comments_with_expression
-                },
                 cx,
             ),
             self.sql_check(

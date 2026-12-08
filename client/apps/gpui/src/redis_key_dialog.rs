@@ -271,6 +271,9 @@ pub struct RedisKeyDialog {
     /// The bulk keys came from a results-grid selection rather than a
     /// pattern: no pattern to edit or count, the keys are listed instead.
     selected_keys: bool,
+    /// The key table the selected keys came from: a finished TTL change
+    /// rewrites their TTL and expiry cells there, so the table stays true.
+    results_origin: Option<gpui::WeakEntity<crate::results::ResultsView>>,
     /// Filter: the FT._LIST lookup behind "Search values with FT.SEARCH…"
     /// is in flight, and what it found when no search could be opened.
     value_search_running: bool,
@@ -453,6 +456,7 @@ impl RedisKeyDialog {
             production_check,
             check_generation: 0,
             selected_keys: false,
+            results_origin: None,
             value_search_running: false,
             value_search_note: None,
             focus_handle: cx.focus_handle(),
@@ -481,6 +485,53 @@ impl RedisKeyDialog {
         );
         self.bulk.phase = BulkPhase::Ready;
         self
+    }
+
+    /// Remember the key table the selected keys came from (see
+    /// `results_origin`).
+    pub fn with_results_origin(
+        mut self,
+        results: gpui::WeakEntity<crate::results::ResultsView>,
+    ) -> Self {
+        self.results_origin = Some(results);
+        self
+    }
+
+    /// Fill a Set TTL dialog's seconds field with the key's current TTL, so
+    /// editing a TTL starts from the value the table showed.
+    pub fn prefill_ttl(&mut self, seconds: i64, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if !matches!(self.mode, RedisKeyDialogMode::BatchTtl { .. }) || self.bulk.ttl_persist {
+            return;
+        }
+        let text = seconds.to_string();
+        self.second_input
+            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.typed_second = text;
+        cx.notify();
+    }
+
+    /// After a selected-keys TTL change ran on every key without a failure:
+    /// the TTL each key now has (`None` = expiry removed), for the key
+    /// table's cells. `None` when nothing should be rewritten.
+    fn applied_ttl(&self, completed: bool) -> Option<Option<i64>> {
+        if !completed
+            || !self.selected_keys
+            || !matches!(self.mode, RedisKeyDialogMode::BatchTtl { .. })
+        {
+            return None;
+        }
+        let apply = self.bulk.apply.as_ref()?;
+        if !apply.outcome.failed.is_empty()
+            || apply.outcome.skipped > 0
+            || apply.outcome.ok != apply.total()
+        {
+            return None;
+        }
+        if self.bulk.ttl_persist {
+            Some(None)
+        } else {
+            self.typed_second.trim().parse::<i64>().ok().map(Some)
+        }
     }
 
     /// "Search values with FT.SEARCH…": list the database's search indexes,
@@ -944,6 +995,15 @@ impl RedisKeyDialog {
             ],
         );
         self.bulk.summary = message.clone();
+        if let (Some(ttl), Some(results)) = (
+            self.applied_ttl(completed),
+            self.results_origin.as_ref().and_then(|r| r.upgrade()),
+        ) {
+            let keys = self.bulk.keys.clone();
+            results.update(cx, |results, cx| {
+                results.patch_redis_key_ttls(&keys, ttl, chrono::Utc::now(), cx);
+            });
+        }
         cx.emit(RedisKeyDialogEvent::Changed { node_id, message });
         cx.notify();
     }

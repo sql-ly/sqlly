@@ -125,6 +125,48 @@ pub struct Join {
     /// rather than declared (FK) or drawn by the user. `from_fk: false` alone
     /// already means "user-drawn", so inferred joins carry their own marker.
     pub inferred: Option<f32>,
+    /// The join's whole ON condition as written, for a join read from an
+    /// existing view whose condition is more than one column equality
+    /// (`a.x = b.x AND a.y = b.y`, a literal test, …). When set it replaces
+    /// the `from_column = to_column` pair in the generated SQL; `from`/`to`
+    /// still name the two tables so the canvas can draw the line.
+    pub on_sql: Option<String>,
+}
+
+/// Which selected column a piece of UI belongs to; see
+/// [`QueryBuilderState::column_identities`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnIdentity {
+    pub table: usize,
+    pub column: String,
+    pub aggregate: Aggregate,
+    pub expression: Option<String>,
+    pub occurrence: usize,
+}
+
+/// Space between table cards when they are laid out automatically.
+pub const CARD_GAP: f32 = 20.0;
+
+/// Where cards of the given heights go when laid out left to right and
+/// wrapped to the canvas width: as many `card_w` columns as fit (at least
+/// one), each row as tall as its tallest card. Coordinates are canvas-local,
+/// so nothing lands under the side panels or off the right edge.
+pub fn flow_card_positions(
+    heights: &[f32],
+    card_w: f32,
+    gap: f32,
+    canvas_w: f32,
+) -> Vec<(f32, f32)> {
+    let per_row = (((canvas_w + gap) / (card_w + gap)).floor() as usize).max(1);
+    let mut out = Vec::with_capacity(heights.len());
+    let mut y = 0.0;
+    for row in heights.chunks(per_row) {
+        for (col, _) in row.iter().enumerate() {
+            out.push((col as f32 * (card_w + gap), y));
+        }
+        y += row.iter().copied().fold(0.0, f32::max) + gap;
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +175,10 @@ pub struct SelectedColumn {
     pub column: String,
     pub aggregate: Aggregate,
     pub alias: Option<String>,
+    /// A calculated column (`a.Price * a.Qty`, `CASE …`, a window
+    /// function, …) kept as written. When set, `table`/`column`/`aggregate`
+    /// are ignored and `table` is [`EXPRESSION_TABLE`].
+    pub expression: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +195,9 @@ pub struct OrderBy {
     pub table: usize,
     pub column: String,
     pub dir: SortDir,
+    /// A sort key that is not a plain column (`2`, an alias, `UPPER(x)`),
+    /// kept as written; `dir` still applies. `table` is [`EXPRESSION_TABLE`].
+    pub expression: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -161,7 +210,19 @@ pub struct QueryBuilderState {
     pub order_by: Vec<OrderBy>,
     pub limit: Option<u64>,
     pub distinct: bool,
+    /// WHERE conditions the structured filter rows cannot express, kept as
+    /// written and ANDed after them.
+    pub where_raw: Vec<String>,
+    /// GROUP BY items that are not plain columns, kept as written.
+    pub group_by_raw: Vec<String>,
+    /// The HAVING condition, kept as written.
+    pub having: Option<String>,
 }
+
+/// `table` index of a selected column or sort key that is a free-form
+/// expression rather than a column of one table. Never a real index, so
+/// table removal and reindexing leave it alone.
+pub const EXPRESSION_TABLE: usize = usize::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
@@ -223,12 +284,14 @@ impl QueryBuilderState {
         }
         self.tables.remove(index);
         self.joins.retain(|j| j.from != index && j.to != index);
-        self.columns.retain(|c| c.table != index);
+        self.columns
+            .retain(|c| c.expression.is_some() || c.table != index);
         self.conditions.retain(|c| c.table != index);
         self.group_by.retain(|(t, _)| *t != index);
-        self.order_by.retain(|o| o.table != index);
+        self.order_by
+            .retain(|o| o.expression.is_some() || o.table != index);
         let reindex = |t: &mut usize| {
-            if *t > index {
+            if *t != EXPRESSION_TABLE && *t > index {
                 *t -= 1;
             }
         };
@@ -251,11 +314,12 @@ impl QueryBuilderState {
     }
 
     pub fn toggle_column(&mut self, table: usize, column: &str) {
-        if let Some(i) = self
-            .columns
-            .iter()
-            .position(|c| c.table == table && c.column == column && c.aggregate == Aggregate::None)
-        {
+        if let Some(i) = self.columns.iter().position(|c| {
+            c.expression.is_none()
+                && c.table == table
+                && c.column == column
+                && c.aggregate == Aggregate::None
+        }) {
             let removed = self.columns.remove(i);
             self.group_by
                 .retain(|(t, col)| !(*t == removed.table && col == &removed.column));
@@ -266,13 +330,40 @@ impl QueryBuilderState {
             column: column.to_string(),
             aggregate: Aggregate::None,
             alias: None,
+            expression: None,
         });
+    }
+
+    /// A stable identity per selected column, in order, for UI state that
+    /// must follow a column rather than its row (the alias boxes). Two
+    /// otherwise-identical columns are told apart by occurrence.
+    pub fn column_identities(&self) -> Vec<ColumnIdentity> {
+        let mut out: Vec<ColumnIdentity> = Vec::with_capacity(self.columns.len());
+        for c in &self.columns {
+            let occurrence = out
+                .iter()
+                .filter(|k| {
+                    k.table == c.table
+                        && k.column == c.column
+                        && k.aggregate == c.aggregate
+                        && k.expression == c.expression
+                })
+                .count();
+            out.push(ColumnIdentity {
+                table: c.table,
+                column: c.column.clone(),
+                aggregate: c.aggregate,
+                expression: c.expression.clone(),
+                occurrence,
+            });
+        }
+        out
     }
 
     pub fn column_selected(&self, table: usize, column: &str) -> bool {
         self.columns
             .iter()
-            .any(|c| c.table == table && c.column == column)
+            .any(|c| c.expression.is_none() && c.table == table && c.column == column)
     }
 
     #[allow(dead_code)]
@@ -288,7 +379,53 @@ impl QueryBuilderState {
         }
     }
 
+    /// The generated SELECT will have an ORDER BY clause.
+    pub fn sorts(&self) -> bool {
+        self.order_by.iter().any(|o| match o.expression.as_deref() {
+            Some(expr) => !expr.trim().is_empty(),
+            None => self.tables.get(o.table).is_some(),
+        })
+    }
+
+    /// A key per output column, in order: the alias when there is one,
+    /// otherwise the column name, aggregate call or expression as written.
+    /// Two states whose keys match produce the same columns under the same
+    /// names; it is a comparison key, not the engine's own naming of
+    /// unaliased expressions.
+    pub fn output_column_keys(&self) -> Vec<String> {
+        self.columns
+            .iter()
+            .map(|c| {
+                if let Some(alias) = c.alias.as_deref().filter(|a| !a.is_empty()) {
+                    return alias.to_string();
+                }
+                if let Some(expr) = c.expression.as_deref() {
+                    return expr.trim().to_string();
+                }
+                match c.aggregate {
+                    Aggregate::None => c.column.clone(),
+                    agg => format!("{}({})", agg.label(), c.column),
+                }
+            })
+            .collect()
+    }
+
+    /// The SELECT with no primary-key knowledge (the strict GROUP BY check
+    /// everywhere). The builder itself goes through [`Self::to_sql_with_keys`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn to_sql(&self, db: DatabaseType) -> Result<String, BuildError> {
+        self.to_sql_with_keys(db, &|_| Vec::new())
+    }
+
+    /// [`Self::to_sql`] with each table's primary key from `primary_key`
+    /// (empty when unknown). PostgreSQL treats every column of a table as
+    /// grouped once its whole primary key is in GROUP BY (functional
+    /// dependency), so the GROUP BY check accepts those columns there.
+    pub fn to_sql_with_keys(
+        &self,
+        db: DatabaseType,
+        primary_key: &dyn Fn(&TableRef) -> Vec<String>,
+    ) -> Result<String, BuildError> {
         if self.tables.is_empty() {
             return Err(BuildError::NoTables);
         }
@@ -298,7 +435,7 @@ impl QueryBuilderState {
         if let Some(alias) = disconnected_alias(self) {
             return Err(BuildError::DisconnectedTable(alias));
         }
-        if has_incomplete_group_by(self) {
+        if has_incomplete_group_by(self, db, primary_key) {
             return Err(BuildError::EmptyGroupByWithAggregates);
         }
 
@@ -346,9 +483,14 @@ impl QueryBuilderState {
             sql.push(' ');
             sql.push_str(&table_source(db, join_table));
             sql.push_str(" ON ");
-            sql.push_str(&qualify_col(db, from_t, &join.from_column));
-            sql.push_str(" = ");
-            sql.push_str(&qualify_col(db, to_t, &join.to_column));
+            match join.on_sql.as_deref().filter(|on| !on.trim().is_empty()) {
+                Some(on) => sql.push_str(on.trim()),
+                None => {
+                    sql.push_str(&qualify_col(db, from_t, &join.from_column));
+                    sql.push_str(" = ");
+                    sql.push_str(&qualify_col(db, to_t, &join.to_column));
+                }
+            }
             sql.push_str(comment);
         }
 
@@ -362,16 +504,39 @@ impl QueryBuilderState {
                 where_parts.push(pred);
             }
         }
+        let raw_where: Vec<&str> = self
+            .where_raw
+            .iter()
+            .map(|w| w.trim())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let several = where_parts.len() + raw_where.len() > 1;
+        for raw in raw_where {
+            // A condition with a top-level OR needs its own parentheses once
+            // another condition is ANDed next to it.
+            if several && has_top_level_or(db, raw) {
+                where_parts.push(format!("({raw})"));
+            } else {
+                where_parts.push(raw.to_string());
+            }
+        }
         if !where_parts.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&where_parts.join(" AND "));
         }
 
-        if !self.group_by.is_empty() {
+        if !self.group_by.is_empty() || !self.group_by_raw.is_empty() {
             let groups: Vec<String> = self
                 .group_by
                 .iter()
                 .filter_map(|(t, col)| self.tables.get(*t).map(|table| qualify_col(db, table, col)))
+                .chain(
+                    self.group_by_raw
+                        .iter()
+                        .map(|g| g.trim())
+                        .filter(|g| !g.is_empty())
+                        .map(str::to_string),
+                )
                 .collect();
             if !groups.is_empty() {
                 sql.push_str(" GROUP BY ");
@@ -379,11 +544,25 @@ impl QueryBuilderState {
             }
         }
 
+        if let Some(having) = self
+            .having
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            sql.push_str(" HAVING ");
+            sql.push_str(having);
+        }
+
         if !self.order_by.is_empty() {
             let orders: Vec<String> = self
                 .order_by
                 .iter()
                 .filter_map(|o| {
+                    if let Some(expr) = o.expression.as_deref() {
+                        let expr = expr.trim();
+                        return (!expr.is_empty()).then(|| format!("{expr} {}", o.dir.sql()));
+                    }
                     let table = self.tables.get(o.table)?;
                     let expr = order_expr(db, self, table, o);
                     Some(format!("{expr} {}", o.dir.sql()))
@@ -403,6 +582,26 @@ impl QueryBuilderState {
 
         Ok(sql)
     }
+}
+
+/// True when `sql` has an OR outside any parentheses, so ANDing something
+/// next to it would change its meaning.
+pub(crate) fn has_top_level_or(db: DatabaseType, sql: &str) -> bool {
+    use sqlly_lang::sqllex::{StrictLexer, TokenKind};
+    let mut depth = 0i32;
+    for token in StrictLexer::tokenize(sql, db.family()) {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth -= 1,
+            TokenKind::Keyword | TokenKind::Ident(sqlly_lang::sqllex::IdentQuote::None)
+                if depth == 0 && token.text.eq_ignore_ascii_case("OR") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn uses_top(db: DatabaseType) -> bool {
@@ -440,6 +639,14 @@ fn qualify_col(db: DatabaseType, table: &TableRef, column: &str) -> String {
 }
 
 fn render_selected(db: DatabaseType, state: &QueryBuilderState, col: &SelectedColumn) -> String {
+    if let Some(expr) = col.expression.as_deref() {
+        let mut out = expr.trim().to_string();
+        if let Some(alias) = col.alias.as_deref().filter(|a| !a.is_empty()) {
+            out.push_str(" AS ");
+            out.push_str(&db.quote_identifier(alias));
+        }
+        return out;
+    }
     let Some(table) = state.tables.get(col.table) else {
         return String::new();
     };
@@ -465,7 +672,7 @@ fn order_expr(
     if let Some(sel) = state
         .columns
         .iter()
-        .find(|c| c.table == order.table && c.column == order.column)
+        .find(|c| c.expression.is_none() && c.table == order.table && c.column == order.column)
         && let Some(alias) = sel.alias.as_deref().filter(|a| !a.is_empty())
     {
         return db.quote_identifier(alias);
@@ -473,18 +680,57 @@ fn order_expr(
     qualify_col(db, table, &order.column)
 }
 
-fn has_incomplete_group_by(state: &QueryBuilderState) -> bool {
-    let any_agg = state.columns.iter().any(|c| c.aggregate != Aggregate::None);
+fn has_incomplete_group_by(
+    state: &QueryBuilderState,
+    db: DatabaseType,
+    primary_key: &dyn Fn(&TableRef) -> Vec<String>,
+) -> bool {
+    // Free-form grouping or calculated columns are beyond what this check
+    // can reason about; the engine judges those.
+    if !state.group_by_raw.is_empty() {
+        return false;
+    }
+    let any_agg = state
+        .columns
+        .iter()
+        .any(|c| c.expression.is_none() && c.aggregate != Aggregate::None);
     if !any_agg {
         return false;
     }
+    let grouped = |table: usize, column: &str| {
+        state
+            .group_by
+            .iter()
+            .any(|(t, col)| *t == table && col == column)
+    };
+    let mut key_grouped: Vec<(usize, bool)> = Vec::new();
+    let mut whole_key_grouped = |table: usize| -> bool {
+        if !groups_by_functional_dependency(db) {
+            return false;
+        }
+        if let Some((_, known)) = key_grouped.iter().find(|(t, _)| *t == table) {
+            return *known;
+        }
+        let known = state.tables.get(table).is_some_and(|t| {
+            let key = primary_key(t);
+            !key.is_empty() && key.iter().all(|k| grouped(table, k))
+        });
+        key_grouped.push((table, known));
+        known
+    };
     state.columns.iter().any(|c| {
-        c.aggregate == Aggregate::None
-            && !state
-                .group_by
-                .iter()
-                .any(|(t, col)| *t == c.table && col == &c.column)
+        c.expression.is_none()
+            && c.aggregate == Aggregate::None
+            && !grouped(c.table, &c.column)
+            && !whole_key_grouped(c.table)
     })
+}
+
+/// PostgreSQL accepts a table's other columns in a grouped SELECT once its
+/// whole primary key is grouped. CockroachDB and the other engines don't
+/// get that leniency here.
+fn groups_by_functional_dependency(db: DatabaseType) -> bool {
+    db.connection_kind() == ConnectionKind::PostgresWire && db != DatabaseType::CockroachDb
 }
 
 fn disconnected_alias(state: &QueryBuilderState) -> Option<String> {
@@ -599,6 +845,7 @@ pub fn suggest_joins(
                 kind: JoinKind::Inner,
                 from_fk: true,
                 inferred: None,
+                on_sql: None,
             };
             if !join_dup(&out, &join) && !join_dup(&state.joins, &join) {
                 out.push(join);
@@ -628,6 +875,7 @@ pub fn suggest_joins(
                     kind: JoinKind::Inner,
                     from_fk: true,
                     inferred: None,
+                    on_sql: None,
                 };
                 if !join_dup(&out, &join) && !join_dup(&state.joins, &join) {
                     out.push(join);
@@ -725,6 +973,7 @@ mod tests {
             column: "*".into(),
             aggregate: Aggregate::Count,
             alias: Some("OrderCount".into()),
+            expression: None,
         });
         state.conditions.push(Condition {
             table: 0,
@@ -745,9 +994,33 @@ mod tests {
             table: 1,
             column: "*".into(),
             dir: SortDir::Desc,
+            expression: None,
         });
         state.limit = Some(50);
         state
+    }
+
+    /// Four cards on a ~620px canvas (the view designer between its table
+    /// list and clause panel) used to go at x = 0, 260, 520, 780: the third
+    /// slid under the panel and the fourth off the canvas. They now wrap.
+    #[test]
+    fn flow_card_positions_wrap_to_the_canvas_width() {
+        let heights = [100.0, 140.0, 80.0, 60.0];
+        let pos = flow_card_positions(&heights, 240.0, CARD_GAP, 620.0);
+        assert_eq!(
+            pos,
+            vec![(0.0, 0.0), (260.0, 0.0), (0.0, 160.0), (260.0, 160.0)]
+        );
+        for (x, _) in &pos {
+            assert!(x + 240.0 <= 620.0, "card at {x} overflows");
+        }
+        // Wide canvas: all four on one row.
+        let wide = flow_card_positions(&heights, 240.0, CARD_GAP, 1100.0);
+        assert!(wide.iter().all(|(_, y)| *y == 0.0), "{wide:?}");
+        // Narrower than one card: still one column, stacked.
+        let narrow = flow_card_positions(&heights, 240.0, CARD_GAP, 100.0);
+        assert!(narrow.iter().all(|(x, _)| *x == 0.0), "{narrow:?}");
+        assert_eq!(narrow[3].1, 100.0 + 140.0 + 80.0 + 3.0 * CARD_GAP);
     }
 
     #[test]
@@ -828,6 +1101,7 @@ mod tests {
             kind: JoinKind::Inner,
             from_fk: true,
             inferred: None,
+            on_sql: None,
         });
         state.joins.push(Join {
             from: i2,
@@ -837,6 +1111,7 @@ mod tests {
             kind: JoinKind::Inner,
             from_fk: false,
             inferred: None,
+            on_sql: None,
         });
         state.toggle_column(0, "Name");
         state.toggle_column(i1, "Total");
@@ -853,6 +1128,7 @@ mod tests {
             table: i1,
             column: "Total".into(),
             dir: SortDir::Asc,
+            expression: None,
         });
         state.remove_table(i1);
         assert_eq!(state.tables.len(), 2);
@@ -905,6 +1181,7 @@ mod tests {
             column: "*".into(),
             aggregate: Aggregate::Count,
             alias: None,
+            expression: None,
         });
         assert_eq!(
             state.to_sql(DatabaseType::Postgres),
@@ -912,6 +1189,127 @@ mod tests {
         );
         state.group_by.push((0, "Name".into()));
         assert!(state.to_sql(DatabaseType::Postgres).is_ok());
+    }
+
+    /// Customers grouped by its primary key `Id`, selecting `Name` and
+    /// counting Orders.
+    fn grouped_by_customer_key() -> QueryBuilderState {
+        let mut state = QueryBuilderState::default();
+        state.add_table(&customers());
+        let orders_idx = state.add_table(&orders());
+        state.joins.push(Join {
+            from: orders_idx,
+            from_column: "CustomerId".into(),
+            to: 0,
+            to_column: "Id".into(),
+            kind: JoinKind::Left,
+            from_fk: true,
+            inferred: None,
+            on_sql: None,
+        });
+        state.toggle_column(0, "Id");
+        state.toggle_column(0, "Name");
+        state.columns.push(SelectedColumn {
+            table: orders_idx,
+            column: "Id".into(),
+            aggregate: Aggregate::Count,
+            alias: Some("orders".into()),
+            expression: None,
+        });
+        state.group_by.push((0, "Id".into()));
+        state
+    }
+
+    fn customer_key(table: &TableRef) -> Vec<String> {
+        match table.name.as_str() {
+            "Customers" => vec!["Id".into()],
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn postgres_group_by_the_whole_primary_key_covers_the_tables_other_columns() {
+        let state = grouped_by_customer_key();
+        let sql = state
+            .to_sql_with_keys(DatabaseType::Postgres, &customer_key)
+            .expect("functional dependency on the primary key");
+        assert!(sql.ends_with("GROUP BY \"t1\".\"Id\""), "{sql}");
+        // PostgreSQL-compatible hosted engines get the same leniency.
+        assert!(
+            state
+                .to_sql_with_keys(DatabaseType::Supabase, &customer_key)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn group_by_primary_key_leniency_is_postgres_only_and_needs_the_key() {
+        let state = grouped_by_customer_key();
+        for db in [
+            DatabaseType::SqlServer,
+            DatabaseType::MySql,
+            DatabaseType::Sqlite,
+            DatabaseType::CockroachDb,
+        ] {
+            assert_eq!(
+                state.to_sql_with_keys(db, &customer_key),
+                Err(BuildError::EmptyGroupByWithAggregates),
+                "{db:?}"
+            );
+        }
+        // Without key information the check stays strict on PostgreSQL too.
+        assert_eq!(
+            state.to_sql(DatabaseType::Postgres),
+            Err(BuildError::EmptyGroupByWithAggregates)
+        );
+        // A composite key needs every key column grouped.
+        let composite = |t: &TableRef| -> Vec<String> {
+            if t.name == "Customers" {
+                vec!["Id".into(), "CustomerId".into()]
+            } else {
+                Vec::new()
+            }
+        };
+        assert_eq!(
+            state.to_sql_with_keys(DatabaseType::Postgres, &composite),
+            Err(BuildError::EmptyGroupByWithAggregates)
+        );
+        let mut both = state.clone();
+        both.group_by.push((0, "CustomerId".into()));
+        assert!(
+            both.to_sql_with_keys(DatabaseType::Postgres, &composite)
+                .is_ok()
+        );
+        // Grouping one table's key never covers another table's columns.
+        let mut other = state.clone();
+        other.toggle_column(1, "Total");
+        assert_eq!(
+            other.to_sql_with_keys(DatabaseType::Postgres, &customer_key),
+            Err(BuildError::EmptyGroupByWithAggregates)
+        );
+    }
+
+    #[test]
+    fn output_column_keys_and_sorts() {
+        let mut state = grouped_by_customer_key();
+        assert_eq!(state.output_column_keys(), vec!["Id", "Name", "orders"]);
+        state.columns[2].alias = None;
+        assert_eq!(state.output_column_keys()[2], "COUNT(Id)");
+        assert!(!state.sorts());
+        state.order_by.push(OrderBy {
+            table: EXPRESSION_TABLE,
+            column: String::new(),
+            dir: SortDir::Asc,
+            expression: Some("  ".into()),
+        });
+        assert!(!state.sorts(), "a blank sort expression renders nothing");
+        state.order_by.push(OrderBy {
+            table: 0,
+            column: "Name".into(),
+            dir: SortDir::Asc,
+            expression: None,
+        });
+        assert!(state.sorts());
     }
 
     #[test]

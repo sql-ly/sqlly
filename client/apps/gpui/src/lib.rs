@@ -60,6 +60,8 @@ mod browser_tab;
 mod build_info;
 mod capabilities;
 mod cell_actions;
+mod cell_compare;
+mod cell_enum_menu;
 mod cell_formatters;
 mod cell_hydration;
 mod cell_syntax;
@@ -91,6 +93,7 @@ mod database_dialog;
 mod database_dump_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod database_search_dialog;
+mod dbt_support;
 pub mod decision_ai;
 #[cfg(not(target_arch = "wasm32"))]
 mod deep_link_sheet;
@@ -102,6 +105,7 @@ mod dump_schedule;
 mod dump_schedule;
 #[cfg(not(target_arch = "wasm32"))]
 mod kube_discovery;
+mod line_diff;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_restore_dialog;
 mod quick_open;
@@ -140,6 +144,8 @@ mod deploy_cart;
 mod designer;
 mod recent_filters;
 mod redis_key_filters;
+#[cfg(not(target_arch = "wasm32"))]
+mod redis_live_redirect;
 mod redis_memory_analyzer;
 // `pub` while the app migrates its dialogs onto the unified chrome: the full
 // builder/detach surface is typed against before every option has an in-tree
@@ -187,6 +193,7 @@ mod gesture_interpreter;
 mod gesture_prefs;
 #[cfg(not(target_arch = "wasm32"))]
 mod git_panel;
+mod graph;
 mod grid_bridge;
 mod grid_filter_builder;
 mod grid_goto_column;
@@ -231,6 +238,7 @@ mod query_builder;
 mod query_builder_model;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssh_challenge_dialog;
+mod view_designer_model;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -244,6 +252,8 @@ mod redis_bulk;
 #[cfg(not(target_arch = "wasm32"))]
 mod redis_cluster_topology;
 #[cfg(not(target_arch = "wasm32"))]
+mod redis_command_helper;
+#[cfg(not(target_arch = "wasm32"))]
 mod redis_key_actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod redis_key_dialog;
@@ -252,6 +262,7 @@ mod redis_key_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod redis_streams;
 mod schema_documentation;
+pub mod security_simulator;
 mod structure_editor;
 mod tenant_scoping;
 pub mod test_data_generator;
@@ -378,6 +389,7 @@ mod remote_session;
 mod result_cache;
 mod result_cell_format;
 mod result_chart;
+mod result_column_comments;
 mod result_export;
 mod result_export_code;
 mod result_export_dialog;
@@ -397,6 +409,8 @@ mod reveal_path;
 mod row_edit_gate;
 mod row_editor;
 mod row_editor_model;
+mod row_key_choices;
+mod row_key_picker;
 mod run_picker;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_charts;

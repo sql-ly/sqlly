@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use crate::row_editing::{
     CheckConstraintSpec, DescribeColumn, FkColumnRow, IncomingFkColumnRow, InsertRowRequest,
     LoadedTable, RowEditColumn, TableTarget, fill_enum_values_from_checks, group_foreign_keys,
-    group_incoming_foreign_keys, parse_mysql_enum_list,
+    group_incoming_foreign_keys, parse_mysql_enum_list, unescape_mysql_check_clause,
 };
 use crate::row_editing_engines::RowEditEngine;
 use crate::row_editing_sql as dialect;
@@ -357,7 +357,7 @@ impl RowEditEngine for MySqlEngine<'_> {
                 .filter_map(|row| {
                     Some(CheckConstraintSpec {
                         name: cell_str(row.first())?,
-                        definition: cell_str(row.get(1))?,
+                        definition: unescape_mysql_check_clause(&cell_str(row.get(1))?),
                     })
                 })
                 .collect(),
@@ -389,9 +389,29 @@ impl RowEditEngine for MySqlEngine<'_> {
             .collect();
         let incoming_foreign_keys = group_incoming_foreign_keys(&incoming_rows);
 
+        // First unique index other than the primary key: only a suggestion
+        // for the key picker, so a catalog that cannot answer leaves it empty.
+        let unique_rows: Vec<(String, Option<String>)> = self
+            .run_query(
+                "SELECT INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0 \
+                 AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+                &name_params,
+            )
+            .await
+            .map(|set| {
+                set.rows
+                    .iter()
+                    .filter_map(|row| Some((cell_str(row.first())?, cell_str(row.get(1)))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unique_key_columns = crate::row_editing::first_unique_index(&unique_rows);
+
         Ok(Ok(LoadedTable {
             columns,
             key_columns,
+            unique_key_columns,
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,
@@ -607,6 +627,7 @@ mod tests {
             result_set_index: 0,
             columns: set.columns,
             row: set.rows[0].clone(),
+            chosen_keys: Vec::new(),
         };
 
         // Open: provenance from the protocol's original-table column

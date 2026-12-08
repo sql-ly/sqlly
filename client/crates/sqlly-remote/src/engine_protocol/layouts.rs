@@ -730,6 +730,24 @@ mod tests {
         );
     }
 
+    // https://github.com/dbgate/dbgate/issues/1166
+    #[test]
+    fn bigints_past_f64_precision_cross_the_wire_exactly() {
+        let values = [
+            10_010_513_897_886_659_i64,
+            9_007_199_254_740_993,
+            i64::MAX,
+            i64::MIN,
+        ];
+        let rows = vec![values.iter().map(|v| WireCell::I64(*v)).collect::<Vec<_>>()];
+        let decoded = decode_rows_batch(&encode_rows_batch("req-3", 0, &rows)).unwrap();
+        assert_eq!(decoded.rows, rows);
+        let WireCell::I64(first) = &decoded.rows[0][0] else {
+            panic!("{:?}", decoded.rows[0][0]);
+        };
+        assert_eq!(first.to_string(), "10010513897886659");
+    }
+
     #[test]
     fn header_only_and_cancel_round_trip() {
         assert_eq!(

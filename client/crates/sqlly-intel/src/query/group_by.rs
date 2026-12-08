@@ -441,6 +441,16 @@ fn read_item(toks: &[Tok<'_>], start: usize, end: usize, depth: i32) -> Item {
         if toks[j].depth == depth && toks[j].is_word("over") {
             windowed = true;
         }
+        // SQL Server's `STRING_AGG(...) WITHIN GROUP (GRAPH PATH)` folds one
+        // row's SHORTEST_PATH, not a group of rows: per row, like a window.
+        if toks[j].is_word("within")
+            && toks.get(j + 1).is_some_and(|t| t.is_word("group"))
+            && toks.get(j + 2).is_some_and(|t| t.is_symbol("("))
+            && toks.get(j + 3).is_some_and(|t| t.is_word("graph"))
+            && toks.get(j + 4).is_some_and(|t| t.is_word("path"))
+        {
+            windowed = true;
+        }
         if let Some(word) = toks[j].word()
             && AGGREGATES.contains(&word.as_str())
             && toks.get(j + 1).is_some_and(|t| t.is_symbol("("))
@@ -732,6 +742,18 @@ mod tests {
         assert!(missing("SELECT 'x', @v, NULL, COUNT(1) FROM t").is_empty());
         assert!(missing("SELECT Name, COUNT(1) OVER (PARTITION BY Name) FROM t").is_empty());
         assert!(missing("SELECT (SELECT MAX(x) FROM u), COUNT(1) FROM t").is_empty());
+    }
+
+    #[test]
+    fn graph_path_aggregates_do_not_group_the_query() {
+        let sql = "SELECT p1.id, p1.name,\n\
+                   STRING_AGG(p2.name, '->') WITHIN GROUP (GRAPH PATH) AS names\n\
+                   FROM Person p1, friendOf FOR PATH f, Person FOR PATH p2\n\
+                   WHERE MATCH(SHORTEST_PATH(p1(-(f)->p2)+)) AND p1.id = 1;";
+        assert!(missing(sql).is_empty());
+        // An ordinary STRING_AGG ... WITHIN GROUP (ORDER BY) still groups.
+        let sql = "SELECT c.name, STRING_AGG(o.id, ',') WITHIN GROUP (ORDER BY o.id) FROM c JOIN o ON o.c = c.id";
+        assert_eq!(missing(sql), vec!["c.name"]);
     }
 
     #[test]

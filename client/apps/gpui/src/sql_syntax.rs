@@ -168,6 +168,9 @@ fn after_word(bytes: &[u8], i: usize) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CommentState {
     pub depth: u16,
+    /// Inside an Apache AGE `cypher(…, $tag$` body that opened on an
+    /// earlier line (Postgres only; see `crate::graph::age_highlight`).
+    pub cypher_tag: Option<crate::graph::age_highlight::DollarTag>,
 }
 
 impl CommentState {
@@ -294,6 +297,16 @@ pub fn classify_line(
     text: &str,
     entry: CommentState,
 ) -> (Vec<SyntaxToken>, CommentState) {
+    crate::graph::age_highlight::classify_line(dialect, text, entry, classify_line_sql)
+        .unwrap_or_else(|| classify_line_sql(dialect, text, entry))
+}
+
+/// [`classify_line`] without the embedded-language overlays: plain SQL.
+pub fn classify_line_sql(
+    dialect: Dialect,
+    text: &str,
+    entry: CommentState,
+) -> (Vec<SyntaxToken>, CommentState) {
     let syntax = comment_syntax(dialect);
     let mut tokens: Vec<SyntaxToken> = Vec::new();
 
@@ -393,7 +406,15 @@ pub fn comment_states(dialect: Dialect, text: &str) -> Vec<CommentState> {
     for line in text.split('\n') {
         states.push(state);
         scratch.clear();
-        state = scan_quotes_and_comments(line, syntax, state, &mut scratch, &mut Vec::new());
+        state = match crate::graph::age_highlight::classify_line(
+            dialect,
+            line,
+            state,
+            classify_line_sql,
+        ) {
+            Some((_, exit)) => exit,
+            None => scan_quotes_and_comments(line, syntax, state, &mut scratch, &mut Vec::new()),
+        };
     }
     states
 }
@@ -633,7 +654,10 @@ fn scan_quotes_and_comments(
             kind: SyntaxTokenKind::Comment,
         });
     }
-    CommentState { depth }
+    CommentState {
+        depth,
+        ..CommentState::default()
+    }
 }
 
 /// Whether the `--` at `i` opens a comment. MySQL needs whitespace (or the
@@ -1453,6 +1477,21 @@ mod tests {
         assert_eq!(
             kind_in(Dialect::Postgres, "SELECT \"order\" FROM t", "order"),
             None
+        );
+    }
+
+    // https://github.com/TablePlus/TablePlus/issues/3943
+    #[test]
+    fn an_apostrophe_inside_untagged_dollar_quotes_stays_in_the_string() {
+        let sql = "SELECT $$don't$$ AS note FROM t";
+        assert_eq!(
+            kind_in(Dialect::Postgres, sql, "don't"),
+            Some(SyntaxTokenKind::String)
+        );
+        assert_eq!(
+            kind_in(Dialect::Postgres, sql, "FROM t"),
+            Some(SyntaxTokenKind::Keyword),
+            "the apostrophe did not open a string"
         );
     }
 

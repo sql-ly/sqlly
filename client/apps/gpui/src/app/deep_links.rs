@@ -179,17 +179,7 @@ impl AppView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn find_file_profile(&self, path: &Path, engine: DatabaseType) -> Option<ConnectionProfile> {
-        let canonical = path.canonicalize().ok();
-        ConnectionStore::global()
-            .list()
-            .into_iter()
-            .find(|profile| {
-                profile.database_type == engine
-                    && (profile.server == path.to_string_lossy()
-                        || canonical
-                            .as_ref()
-                            .is_some_and(|resolved| profile.server == resolved.to_string_lossy()))
-            })
+        saved_file_profile(ConnectionStore::global().list(), path, engine)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -342,9 +332,51 @@ fn split_table_ref(table: &str) -> (Option<String>, &str) {
     }
 }
 
+/// The saved connection for a database file opened from the command line,
+/// Finder or a drop, matched by raw or canonical path: a file that is already
+/// saved is reused, never refused as a duplicate.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_file_profile(
+    profiles: Vec<ConnectionProfile>,
+    path: &Path,
+    engine: DatabaseType,
+) -> Option<ConnectionProfile> {
+    let canonical = path.canonicalize().ok();
+    profiles.into_iter().find(|profile| {
+        profile.database_type == engine
+            && (profile.server == path.to_string_lossy()
+                || canonical
+                    .as_ref()
+                    .is_some_and(|resolved| profile.server == resolved.to_string_lossy()))
+    })
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    // Regression (Beekeeper #4214, https://github.com/beekeeper-studio/beekeeper-studio/issues/4214):
+    // a cold start from a double-clicked SQLite file keeps the file as a
+    // startup link, absolute and parseable, and the window's first drain
+    // hands it over exactly once.
+    #[test]
+    fn cold_start_database_file_is_kept_and_drained_once() {
+        let arg = "chinook.sqlite";
+        assert!(deep_link_candidate(arg));
+        let prepared = prepare_startup_arg(arg);
+        assert!(Path::new(&prepared).is_absolute(), "{prepared}");
+        match parse_deep_link(&prepared) {
+            Ok(DeepLink::OpenDatabaseFile { path, engine }) => {
+                assert_eq!(engine, DatabaseType::Sqlite);
+                assert!(path.ends_with("chinook.sqlite"), "{path:?}");
+            }
+            other => panic!("expected a database-file link, got {other:?}"),
+        }
+
+        *STARTUP_DEEP_LINKS.lock().unwrap() = Some(vec![prepared.clone()]);
+        assert_eq!(drain_startup_deep_links(), vec![prepared]);
+        assert!(drain_startup_deep_links().is_empty());
+    }
 
     /// Gridex #18: a raw connection URL on the command line is a startup
     /// link, passed through untouched (a database named `app.db` is not a
@@ -363,5 +395,33 @@ mod tests {
             hand_off_form("sqlly://open?connection=prod"),
             "sqlly://open?connection=prod"
         );
+    }
+
+    // Regression: https://github.com/pawelsalawa/sqlitestudio/issues/5351
+    #[test]
+    fn opening_an_already_saved_database_file_reuses_its_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversor.db");
+        std::fs::write(&file, b"").unwrap();
+        let mut saved = ConnectionStore::create_sql_login(
+            "conversor",
+            file.canonicalize().unwrap().to_string_lossy(),
+            0,
+            None,
+            String::new(),
+            String::new(),
+            false,
+            false,
+        );
+        saved.database_type = DatabaseType::Sqlite;
+        let id = saved.id;
+        let profiles = vec![saved];
+        // The same file by its raw and by its canonical path.
+        for path in [file.clone(), file.canonicalize().unwrap()] {
+            let found = saved_file_profile(profiles.clone(), &path, DatabaseType::Sqlite);
+            assert_eq!(found.map(|p| p.id), Some(id), "{}", path.display());
+        }
+        // Another engine on the same path is a different connection.
+        assert!(saved_file_profile(profiles, &file, DatabaseType::DuckDb).is_none());
     }
 }

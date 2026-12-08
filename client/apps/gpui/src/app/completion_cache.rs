@@ -216,7 +216,7 @@ impl AppView {
         // A Redis profile has no schema to pull: its IntelliSense is the
         // command vocabulary plus scanned key names, keyed by database.
         if profile.database_type.is_command_engine() {
-            self.connect_redis_intellisense(profile, cx);
+            self.connect_redis_intellisense(profile, force, cx);
             return;
         }
         if !force {
@@ -257,7 +257,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if profile.database_type.is_command_engine() {
-            self.connect_redis_intellisense(profile, cx);
+            self.connect_redis_intellisense(profile, false, cx);
             return;
         }
         let key = Self::datamodel_key(&profile);
@@ -569,8 +569,12 @@ impl AppView {
     pub(super) fn sync_query_builder_catalog(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.overlays.query_builder.clone() {
             let catalog = self.completion_catalog.clone();
+            let snapshot = self.completion_snapshot.clone();
             let loading = self.datamodel_refreshes_in_flight > 0;
-            view.update(cx, |v, cx| v.set_catalog(catalog, loading, cx));
+            view.update(cx, |v, cx| {
+                v.set_catalog(catalog, loading, cx);
+                v.set_schema_snapshot(snapshot, cx);
+            });
         }
     }
 
@@ -596,6 +600,7 @@ impl AppView {
             });
         }
         self.sync_query_builder_catalog(cx);
+        self.sync_graph_context(cx);
     }
 
     /// Reset the completion catalog + procedures to empty on disconnect and push
@@ -617,6 +622,10 @@ impl AppView {
             });
         }
         self.sync_query_builder_catalog(cx);
+        // Every caller has dropped the active profile, so this pushes the
+        // empty graph context: no graph lint or completion from the
+        // connection that just went away.
+        self.sync_graph_context(cx);
     }
 }
 

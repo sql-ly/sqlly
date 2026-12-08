@@ -17,6 +17,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### SqlServer / server / offline
@@ -36,6 +37,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### SqlServer / database / online
@@ -54,13 +56,16 @@ Drop Database… :: DropDatabase :: true
 Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: true
 New Query :: NewQuery :: true
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: true
@@ -71,6 +76,7 @@ Query History… :: Tool(QueryHistory) :: true
 Query Insights… :: Tool(QueryInsights) :: true
 Refresh :: Refresh :: true
 Relationship Graph… :: Tool(RelationshipGraph) :: true
+Rename Database… :: RenameDatabase :: true
 Run DBCC CHECKDB… :: Maintenance { op: CheckIntegrity, mode: Run } :: true
 Run Rebuild All Indexes… :: Maintenance { op: Reindex, mode: Run } :: true
 Run SQL File… :: RunSqlFile :: true
@@ -84,6 +90,7 @@ Script DBCC CHECKDB :: Maintenance { op: CheckIntegrity, mode: Script } :: true
 Script Rebuild All Indexes :: Maintenance { op: Reindex, mode: Script } :: true
 Script UPDATE STATISTICS (all tables) :: Maintenance { op: UpdateStatistics, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -106,13 +113,16 @@ Drop Database… :: DropDatabase :: false
 Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: false
 New Query :: NewQuery :: false
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: false
@@ -123,6 +133,7 @@ Query History… :: Tool(QueryHistory) :: false
 Query Insights… :: Tool(QueryInsights) :: false
 Refresh :: Refresh :: true
 Relationship Graph… :: Tool(RelationshipGraph) :: false
+Rename Database… :: RenameDatabase :: false
 Run DBCC CHECKDB… :: Maintenance { op: CheckIntegrity, mode: Run } :: false
 Run Rebuild All Indexes… :: Maintenance { op: Reindex, mode: Run } :: false
 Run SQL File… :: RunSqlFile :: false
@@ -136,6 +147,7 @@ Script DBCC CHECKDB :: Maintenance { op: CheckIntegrity, mode: Script } :: false
 Script Rebuild All Indexes :: Maintenance { op: Reindex, mode: Script } :: false
 Script UPDATE STATISTICS (all tables) :: Maintenance { op: UpdateStatistics, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -146,6 +158,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -162,6 +175,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -190,6 +204,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -259,6 +274,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -323,6 +339,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: true
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -369,6 +386,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -740,10 +758,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### SqlServer / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: true
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### SqlServer / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### SqlServer / programmability folder / online
@@ -772,6 +792,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### SqlServer / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### SqlServer / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### SqlServer / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### SqlServer / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### SqlServer / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### SqlServer / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### SqlServer / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### SqlServer / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### SqlServer / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -851,6 +927,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### Postgres / server / offline
@@ -870,6 +947,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### Postgres / database / online
@@ -888,13 +966,16 @@ Drop Database… :: DropDatabase :: true
 Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: true
 New Query :: NewQuery :: true
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: true
@@ -905,6 +986,7 @@ Query History… :: Tool(QueryHistory) :: true
 Query Insights… :: Tool(QueryInsights) :: true
 Refresh :: Refresh :: true
 Relationship Graph… :: Tool(RelationshipGraph) :: true
+Rename Database… :: RenameDatabase :: true
 Run ANALYZE… :: Maintenance { op: UpdateStatistics, mode: Run } :: true
 Run REINDEX DATABASE… :: Maintenance { op: Reindex, mode: Run } :: true
 Run SQL File… :: RunSqlFile :: true
@@ -920,6 +1002,7 @@ Script REINDEX DATABASE :: Maintenance { op: Reindex, mode: Script } :: true
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: true
 Script VACUUM ANALYZE :: Maintenance { op: VacuumAnalyze, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -942,13 +1025,16 @@ Drop Database… :: DropDatabase :: false
 Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: false
 New Query :: NewQuery :: false
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: false
@@ -959,6 +1045,7 @@ Query History… :: Tool(QueryHistory) :: false
 Query Insights… :: Tool(QueryInsights) :: false
 Refresh :: Refresh :: true
 Relationship Graph… :: Tool(RelationshipGraph) :: false
+Rename Database… :: RenameDatabase :: false
 Run ANALYZE… :: Maintenance { op: UpdateStatistics, mode: Run } :: false
 Run REINDEX DATABASE… :: Maintenance { op: Reindex, mode: Run } :: false
 Run SQL File… :: RunSqlFile :: false
@@ -974,6 +1061,7 @@ Script REINDEX DATABASE :: Maintenance { op: Reindex, mode: Script } :: false
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: false
 Script VACUUM ANALYZE :: Maintenance { op: VacuumAnalyze, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -984,6 +1072,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -1000,6 +1089,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -1028,6 +1118,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -1099,6 +1190,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -1165,6 +1257,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: true
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -1211,6 +1304,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -1578,10 +1672,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Postgres / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: true
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Postgres / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Postgres / programmability folder / online
@@ -1610,6 +1706,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### Postgres / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Postgres / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Postgres / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Postgres / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Postgres / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Postgres / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### Postgres / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Postgres / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### Postgres / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -1689,6 +1841,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### MySql / server / offline
@@ -1708,6 +1861,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### MySql / database / online
@@ -1727,6 +1881,7 @@ Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
@@ -1756,6 +1911,7 @@ Script ANALYZE TABLE (all tables) :: Maintenance { op: UpdateStatistics, mode: S
 Script CHECK TABLE (all tables) :: Maintenance { op: CheckIntegrity, mode: Script } :: true
 Script OPTIMIZE TABLE (all tables) :: Maintenance { op: Optimize, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -1779,6 +1935,7 @@ Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
@@ -1808,6 +1965,7 @@ Script ANALYZE TABLE (all tables) :: Maintenance { op: UpdateStatistics, mode: S
 Script CHECK TABLE (all tables) :: Maintenance { op: CheckIntegrity, mode: Script } :: false
 Script OPTIMIZE TABLE (all tables) :: Maintenance { op: Optimize, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -1818,6 +1976,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -1834,6 +1993,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -1862,6 +2022,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -1931,6 +2092,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -1995,6 +2157,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: true
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -2041,6 +2204,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -2404,10 +2568,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### MySql / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: true
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### MySql / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### MySql / programmability folder / online
@@ -2436,6 +2602,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### MySql / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### MySql / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### MySql / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### MySql / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### MySql / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### MySql / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### MySql / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### MySql / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### MySql / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -2515,6 +2737,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### Sqlite / server / offline
@@ -2534,6 +2757,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### Sqlite / database / online
@@ -2553,6 +2777,7 @@ Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
@@ -2584,6 +2809,7 @@ Script PRAGMA integrity_check :: Maintenance { op: CheckIntegrity, mode: Script 
 Script REINDEX :: Maintenance { op: Reindex, mode: Script } :: true
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -2607,6 +2833,7 @@ Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
@@ -2638,6 +2865,7 @@ Script PRAGMA integrity_check :: Maintenance { op: CheckIntegrity, mode: Script 
 Script REINDEX :: Maintenance { op: Reindex, mode: Script } :: false
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -2648,6 +2876,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -2664,6 +2893,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -2692,6 +2922,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -2756,6 +2987,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -2815,6 +3047,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: true
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -2860,6 +3093,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -3212,10 +3446,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Sqlite / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: true
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Sqlite / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Sqlite / programmability folder / online
@@ -3244,6 +3480,58 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### Sqlite / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Sqlite / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Sqlite / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Sqlite / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Sqlite / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Sqlite / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### Sqlite / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Sqlite / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### Sqlite / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -3323,6 +3611,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### Oracle / server / offline
@@ -3342,6 +3631,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### Oracle / database / online
@@ -3360,13 +3650,16 @@ Drop Database… :: DropDatabase :: true
 Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: true
 New Query :: NewQuery :: true
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: true
@@ -3386,6 +3679,7 @@ Schema Compare… :: Tool(SchemaCompare) :: true
 Schema History… :: SchemaHistory :: true
 Script DBMS_STATS.GATHER_SCHEMA_STATS :: Maintenance { op: UpdateStatistics, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -3408,13 +3702,16 @@ Drop Database… :: DropDatabase :: false
 Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: false
 New Query :: NewQuery :: false
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: false
@@ -3434,6 +3731,7 @@ Schema Compare… :: Tool(SchemaCompare) :: false
 Schema History… :: SchemaHistory :: false
 Script DBMS_STATS.GATHER_SCHEMA_STATS :: Maintenance { op: UpdateStatistics, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -3444,6 +3742,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -3460,6 +3759,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -3488,6 +3788,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -3555,6 +3856,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -3617,6 +3919,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -3663,6 +3966,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -4030,10 +4334,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / programmability folder / online
@@ -4062,6 +4368,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### Oracle / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Oracle / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Oracle / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Oracle / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### Oracle / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Oracle / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### Oracle / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### Oracle / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -4141,6 +4503,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### DuckDb / server / offline
@@ -4160,6 +4523,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### DuckDb / database / online
@@ -4178,13 +4542,16 @@ Drop Database… :: DropDatabase :: true
 Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: true
 New Query :: NewQuery :: true
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: true
@@ -4212,6 +4579,7 @@ Script FORCE CHECKPOINT :: Maintenance { op: ForceCheckpoint, mode: Script } :: 
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: true
 Script VACUUM ANALYZE :: Maintenance { op: VacuumAnalyze, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -4234,13 +4602,16 @@ Drop Database… :: DropDatabase :: false
 Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
+Generate Property Graph from Foreign Keys… :: Graph(GenerateFromForeignKeys) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
 New Group… :: NewPinGroup :: true
+New Property Graph… :: Graph(NewGraph) :: false
 New Query :: NewQuery :: false
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: false
@@ -4268,6 +4639,7 @@ Script FORCE CHECKPOINT :: Maintenance { op: ForceCheckpoint, mode: Script } :: 
 Script VACUUM :: Maintenance { op: Vacuum, mode: Script } :: false
 Script VACUUM ANALYZE :: Maintenance { op: VacuumAnalyze, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -4278,6 +4650,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -4294,6 +4667,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -4322,6 +4696,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -4387,6 +4762,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -4447,6 +4823,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -4493,6 +4870,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -4856,10 +5234,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### DuckDb / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### DuckDb / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### DuckDb / programmability folder / online
@@ -4888,6 +5268,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### DuckDb / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### DuckDb / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### DuckDb / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### DuckDb / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### DuckDb / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### DuckDb / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### DuckDb / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### DuckDb / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### DuckDb / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -4967,6 +5403,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### ClickHouse / server / offline
@@ -4986,6 +5423,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### ClickHouse / database / online
@@ -5005,6 +5443,7 @@ Export Database as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Extended Events… :: Tool(ExtendedEvents) :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import / Export… :: Tool(ImportExport) :: true
 Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
@@ -5030,6 +5469,7 @@ Schema Compare… :: Tool(SchemaCompare) :: true
 Schema History… :: SchemaHistory :: true
 Script OPTIMIZE TABLE … FINAL (all tables) :: Maintenance { op: Optimize, mode: Script } :: true
 Search Database for Value… :: SearchDatabaseValue :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Tenant Scoping… :: Tool(TenantScoping) :: true
 Test Data Generator… :: Tool(TestDataGenerator) :: true
@@ -5053,6 +5493,7 @@ Export Database as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Extended Events… :: Tool(ExtendedEvents) :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import / Export… :: Tool(ImportExport) :: false
 Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
@@ -5078,6 +5519,7 @@ Schema Compare… :: Tool(SchemaCompare) :: false
 Schema History… :: SchemaHistory :: false
 Script OPTIMIZE TABLE … FINAL (all tables) :: Maintenance { op: Optimize, mode: Script } :: false
 Search Database for Value… :: SearchDatabaseValue :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Tenant Scoping… :: Tool(TenantScoping) :: false
 Test Data Generator… :: Tool(TestDataGenerator) :: false
@@ -5088,6 +5530,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: false
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: true
 Export Tables… :: ExportTables :: true
 Go struct :: GenerateModelsForAll { language: Go } :: true
 Hide Schema :: HideSchema :: true
@@ -5104,6 +5547,7 @@ Zod schema :: GenerateModelsForAll { language: Zod } :: true
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+Export Schema as SQL… :: ExportDatabaseSql :: false
 Export Tables… :: ExportTables :: false
 Go struct :: GenerateModelsForAll { language: Go } :: false
 Hide Schema :: HideSchema :: true
@@ -5132,6 +5576,7 @@ DELETE all rows :: DeleteAllRows :: true
 DROP TABLE :: DropTable :: true
 Edit Structure… :: EditStructure :: true
 Excel :: SaveDataAs { format: Excel } :: true
+Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: true
@@ -5195,6 +5640,7 @@ DELETE all rows :: DeleteAllRows :: false
 DROP TABLE :: DropTable :: false
 Edit Structure… :: EditStructure :: false
 Excel :: SaveDataAs { format: Excel } :: false
+Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
 Find Usages :: FindUsages :: false
@@ -5253,6 +5699,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
@@ -5299,6 +5746,7 @@ C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
+Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
@@ -5662,10 +6110,12 @@ Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### ClickHouse / views folder / online
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### ClickHouse / views folder / offline
 Copy Name :: CopyName :: true
+New View… :: NewView :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### ClickHouse / programmability folder / online
@@ -5694,6 +6144,62 @@ Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
+### ClickHouse / packages folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### ClickHouse / packages folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### ClickHouse / external tables folder / online
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### ClickHouse / external tables folder / offline
+Copy Name :: CopyName :: true
+Properties… :: Properties :: true
+Refresh :: Refresh :: true
+### ClickHouse / external table / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: true
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### ClickHouse / external table / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Count Rows :: CountRows :: false
+Hide Schema “dbo” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Select Top 1000 Rows :: SelectTopRows { limit: 1000 } :: false
+Ungrouped :: PinToGroup { group: None } :: true
+### ClickHouse / package / online
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: true
+Script as DROP :: ScriptDrop :: true
+Ungrouped :: PinToGroup { group: None } :: true
+### ClickHouse / package / offline
+Copy Name :: CopyName :: true
+Copy Qualified Name :: CopyQualifiedName :: true
+Hide Schema “app” :: HideSchema :: true
+New Group… :: NewPinGroup :: true
+Pin / Unpin :: ToggleFavorite :: true
+Script as CREATE :: ScriptCreate :: false
+Script as DROP :: ScriptDrop :: false
+Ungrouped :: PinToGroup { group: None } :: true
 ### ClickHouse / sequences folder / online
 Copy Name :: CopyName :: true
 Properties… :: Properties :: true
@@ -5773,6 +6279,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### Redis / server / offline
@@ -5792,6 +6299,7 @@ Open in Terminal :: OpenInTerminal :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 ### Redis / database / online
@@ -5803,9 +6311,11 @@ Delete Keys by Pattern… :: RedisBulkDelete :: true
 Disk Usage… :: Tool(DiskUsage) :: true
 Export as Command File… :: RedisExportCommands :: true
 Filter Keys… :: RedisFilterKeys :: true
+Graph Database Studio :: Tool(GraphStudio) :: true
 Import Command File… :: RedisImportCommands :: true
 Memory Analyzer… :: RedisMemoryAnalyzer :: true
 New Query :: NewQuery :: true
+Open Key Table… :: RedisKeyTable :: true
 Profiler… :: Tool(RedisProfiler) :: true
 Pub/Sub… :: Tool(RedisPubSub) :: true
 Query History… :: Tool(QueryHistory) :: true
@@ -5813,6 +6323,7 @@ Query Insights… :: Tool(QueryInsights) :: true
 Refresh :: Refresh :: true
 Rename… :: RedisNameDatabase :: true
 Scan more :: RedisScanMore :: false
+Security Simulator… :: Tool(SecuritySimulator) :: true
 Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 Set TTL by Pattern… :: RedisBulkTtl :: true
@@ -5826,9 +6337,11 @@ Delete Keys by Pattern… :: RedisBulkDelete :: false
 Disk Usage… :: Tool(DiskUsage) :: false
 Export as Command File… :: RedisExportCommands :: false
 Filter Keys… :: RedisFilterKeys :: false
+Graph Database Studio :: Tool(GraphStudio) :: false
 Import Command File… :: RedisImportCommands :: false
 Memory Analyzer… :: RedisMemoryAnalyzer :: false
 New Query :: NewQuery :: false
+Open Key Table… :: RedisKeyTable :: false
 Profiler… :: Tool(RedisProfiler) :: false
 Pub/Sub… :: Tool(RedisPubSub) :: false
 Query History… :: Tool(QueryHistory) :: false
@@ -5836,6 +6349,7 @@ Query Insights… :: Tool(QueryInsights) :: false
 Refresh :: Refresh :: true
 Rename… :: RedisNameDatabase :: true
 Scan more :: RedisScanMore :: false
+Security Simulator… :: Tool(SecuritySimulator) :: false
 Security… :: Tool(Security) :: false
 Server Dashboard… :: Tool(ServerDashboard) :: false
 Set TTL by Pattern… :: RedisBulkTtl :: false
@@ -5932,6 +6446,22 @@ Copy Name :: CopyName :: true
 Copy Name :: CopyName :: true
 ### Redis / extensions folder / offline
 Copy Name :: CopyName :: true
+### Redis / packages folder / online
+Copy Name :: CopyName :: true
+### Redis / packages folder / offline
+Copy Name :: CopyName :: true
+### Redis / external tables folder / online
+Copy Name :: CopyName :: true
+### Redis / external tables folder / offline
+Copy Name :: CopyName :: true
+### Redis / external table / online
+Copy Name :: CopyName :: true
+### Redis / external table / offline
+Copy Name :: CopyName :: true
+### Redis / package / online
+Copy Name :: CopyName :: true
+### Redis / package / offline
+Copy Name :: CopyName :: true
 ### Redis / sequences folder / online
 Copy Name :: CopyName :: true
 ### Redis / sequences folder / offline
@@ -5957,18 +6487,22 @@ Copy Name :: CopyName :: true
 ### Redis / group / offline
 Copy Name :: CopyName :: true
 ### Redis / redis key folder / online
+Analyze Memory… :: RedisMemoryAnalyzer :: true
 Copy Name :: CopyName :: true
 Copy SCAN Command :: RedisCopyCommand :: true
 Delete Keys in Folder… :: RedisBulkDelete :: true
 Export Folder as Command File… :: RedisExportCommands :: true
+Open Key Table… :: RedisKeyTable :: true
 Refresh :: Refresh :: true
 Scan more :: RedisScanMore :: false
 Set TTL in Folder… :: RedisBulkTtl :: true
 ### Redis / redis key folder / offline
+Analyze Memory… :: RedisMemoryAnalyzer :: false
 Copy Name :: CopyName :: true
 Copy SCAN Command :: RedisCopyCommand :: true
 Delete Keys in Folder… :: RedisBulkDelete :: false
 Export Folder as Command File… :: RedisExportCommands :: false
+Open Key Table… :: RedisKeyTable :: false
 Refresh :: Refresh :: true
 Scan more :: RedisScanMore :: false
 Set TTL in Folder… :: RedisBulkTtl :: false

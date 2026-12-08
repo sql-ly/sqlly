@@ -46,6 +46,7 @@ impl AppView {
                 result_set_index,
                 columns: columns.clone(),
                 row: row.clone(),
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = this.services_for_profile(&profile);
             let db = profile.database_type;
@@ -112,7 +113,9 @@ impl AppView {
                                     }
                                 }
                             }
-                            Ok(RowEditOpenOutcome::NotEditable { reason, message }) => {
+                            Ok(RowEditOpenOutcome::NotEditable {
+                                reason, message, ..
+                            }) => {
                                 let reason = crate::localization::stored_message_or(
                                     message.as_ref(),
                                     reason,
@@ -273,6 +276,25 @@ mod tests {
             oracle.ends_with("WHERE \"Id\" = 42\nFETCH FIRST 1 ROWS ONLY"),
             "{oracle}"
         );
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1473
+    #[test]
+    fn following_a_cross_schema_fk_queries_the_referenced_schema() {
+        let spec = fk(
+            "carry_forwards_organization_id_fkey",
+            "core",
+            "organizations",
+            vec![("organization_id", "id")],
+        );
+        let columns = vec![col("id"), col("organization_id")];
+        let row = vec![CellValue::I64(1), CellValue::I64(9)];
+        let pg = referenced_row_sql(DatabaseType::Postgres, &spec, &columns, &row).expect("sql");
+        assert_eq!(
+            pg,
+            "SELECT *\nFROM \"core\".\"organizations\"\nWHERE \"id\" = 9\nLIMIT 1"
+        );
+        assert!(!pg.contains("billing"), "{pg}");
     }
 
     #[test]

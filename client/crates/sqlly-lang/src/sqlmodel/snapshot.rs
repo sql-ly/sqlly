@@ -739,6 +739,44 @@ mod tests {
         assert!(snap.resolve(&wrong, None, None).is_empty());
     }
 
+    #[test]
+    fn database_name_containing_a_dot_still_resolves_its_tables() {
+        // https://github.com/OtterMind/Chat2DB/issues/1530
+        let d = Dialect::SqlServer;
+        let db = Provenance::Database {
+            profile: "p".into(),
+        };
+        let catalog = SqlName::new("my.db", d, true);
+        let mut frag = table_fragment(d, "Orders", db, &["Id", "Total"]);
+        frag.reference = ObjectRef::new(
+            Some(catalog.clone()),
+            Some(name("dbo", d)),
+            name("Orders", d),
+        );
+        let (snap, _) = ModelSnapshot::empty().apply(
+            1,
+            vec![frag],
+            &BTreeSet::new(),
+            IncompleteRegions::default(),
+        );
+        let qualified = ObjectRef::new(
+            Some(catalog.clone()),
+            Some(name("dbo", d)),
+            name("orders", d),
+        );
+        assert_eq!(snap.resolve(&qualified, None, None).len(), 1);
+        // With the dotted database as the connection's current catalog, a
+        // bare `orders` resolves to that database's table.
+        let bare = ObjectRef::bare(name("orders", d));
+        let dbo = name("dbo", d);
+        let found = snap.resolve(&bare, Some(&catalog), Some(&dbo));
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].reference.catalog.as_ref().map(|c| c.fold_key()),
+            Some(catalog.fold_key())
+        );
+    }
+
     /// A snapshot survives a serde round-trip (the persistent data-model cache
     /// path): objects, name index, and lookups all come back intact.
     #[test]

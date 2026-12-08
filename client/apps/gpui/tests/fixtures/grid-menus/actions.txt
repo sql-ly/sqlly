@@ -209,6 +209,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 structured_data_pretty :: Open in Value Viewer…
 transpose :: Transpose
@@ -258,6 +259,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_equals :: Add WHERE id = 7
@@ -306,6 +308,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_equals :: Add WHERE id = 7
@@ -353,6 +356,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_filters_to_where :: Add Active Filters to WHERE
@@ -397,6 +401,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_equals :: Add WHERE active = true
@@ -405,6 +410,127 @@ where_is_not_null :: Add WHERE active IS NOT NULL
 where_is_null :: Add WHERE active IS NULL
 where_match_row :: Match Row in WHERE Clause
 where_not_equals :: Add WHERE active <> true
+### cell / enum
+cell_details :: Cell Details
+cell_new_uuid :: Set to new UUID
+cell_server_time :: Set to server time
+cell_set_default :: Set DEFAULT
+cell_set_enum:closed :: closed
+cell_set_enum:open :: open
+cell_set_enum:shipped :: shipped (current)
+cell_set_null :: NULL
+cell_set_null :: Set NULL
+cell_sql_current_user :: Set to current user (SQL)
+cell_sql_server_uuid :: Set to server-generated UUID (SQL)
+cell_transform_diacritics :: Transform: Remove diacritics
+cell_transform_lower :: Transform: lowercase
+cell_transform_title :: Transform: Title Case
+cell_transform_trim :: Transform: Trim whitespace
+cell_transform_upper :: Transform: UPPERCASE
+chart_view :: Chart…
+client_statistics :: Client Statistics
+copy_as_csv :: Copy as CSV
+copy_as_insert :: Copy as INSERT
+copy_as_json :: Copy as JSON
+copy_as_json_lines :: Copy as JSON Lines
+copy_as_markdown :: Copy as Markdown
+copy_headers :: Copy Headers
+copy_selection :: Copy (TSV)
+copy_selection_with_headers :: Copy with Headers
+copy_sql_update :: Copy as SQL UPDATE…
+export_results_dialog :: Export…
+filter_builder :: Filter Rows…
+find_in_grid :: Find & Replace in Grid…
+fk_open_referenced :: Open Referenced Row
+format_column :: Set Column Formatting Override…
+layout_canvas :: Canvas Layout
+layout_stacked :: Stacked Layout
+layout_tabbed :: Tabbed Layout
+mask_include_on_connection :: Mask status on this connection
+mask_manage_rules :: Masking Rules…
+open_in_spreadsheet :: Open in Spreadsheet
+quick_filter_contains :: Filter: status contains shipped
+quick_filter_eq :: Filter: status = shipped
+quick_filter_is_not_null :: Filter: status IS NOT NULL
+quick_filter_is_null :: Filter: status IS NULL
+quick_filter_ne :: Filter: status <> shipped
+reset_column_layout :: Reset Column Layout
+save_chart_to_library :: Save Chart to Library…
+save_snapshot :: Save as Snapshot…
+select_all :: Select All
+show_as_graph :: Show as Graph
+show_on_map :: Show on Map…
+structured_data_pretty :: Open in Value Viewer…
+transpose :: Transpose
+where_ends_with :: Add WHERE status ends with 'shipped'
+where_equals :: Add WHERE status = shipped
+where_filters_to_where :: Add Active Filters to WHERE
+where_is_not_null :: Add WHERE status IS NOT NULL
+where_is_null :: Add WHERE status IS NULL
+where_like :: Add WHERE status contains 'shipped'
+where_match_row :: Match Row in WHERE Clause
+where_not_equals :: Add WHERE status <> shipped
+where_not_like :: Add WHERE status does not contain 'shipped'
+where_starts_with :: Add WHERE status starts with 'shipped'
+### cell / enum loading
+cell_details :: Cell Details
+cell_enum_loading :: Loading values…
+cell_new_uuid :: Set to new UUID
+cell_server_time :: Set to server time
+cell_set_default :: Set DEFAULT
+cell_set_null :: Set NULL
+cell_sql_current_user :: Set to current user (SQL)
+cell_sql_server_uuid :: Set to server-generated UUID (SQL)
+cell_transform_diacritics :: Transform: Remove diacritics
+cell_transform_lower :: Transform: lowercase
+cell_transform_title :: Transform: Title Case
+cell_transform_trim :: Transform: Trim whitespace
+cell_transform_upper :: Transform: UPPERCASE
+chart_view :: Chart…
+client_statistics :: Client Statistics
+copy_as_csv :: Copy as CSV
+copy_as_insert :: Copy as INSERT
+copy_as_json :: Copy as JSON
+copy_as_json_lines :: Copy as JSON Lines
+copy_as_markdown :: Copy as Markdown
+copy_headers :: Copy Headers
+copy_selection :: Copy (TSV)
+copy_selection_with_headers :: Copy with Headers
+copy_sql_update :: Copy as SQL UPDATE…
+export_results_dialog :: Export…
+filter_builder :: Filter Rows…
+find_in_grid :: Find & Replace in Grid…
+fk_open_referenced :: Open Referenced Row
+format_column :: Set Column Formatting Override…
+layout_canvas :: Canvas Layout
+layout_stacked :: Stacked Layout
+layout_tabbed :: Tabbed Layout
+mask_include_on_connection :: Mask status on this connection
+mask_manage_rules :: Masking Rules…
+open_in_spreadsheet :: Open in Spreadsheet
+quick_filter_contains :: Filter: status contains shipped
+quick_filter_eq :: Filter: status = shipped
+quick_filter_is_not_null :: Filter: status IS NOT NULL
+quick_filter_is_null :: Filter: status IS NULL
+quick_filter_ne :: Filter: status <> shipped
+reset_column_layout :: Reset Column Layout
+save_chart_to_library :: Save Chart to Library…
+save_snapshot :: Save as Snapshot…
+select_all :: Select All
+show_as_graph :: Show as Graph
+show_on_map :: Show on Map…
+structured_data_pretty :: Open in Value Viewer…
+transpose :: Transpose
+where_ends_with :: Add WHERE status ends with 'shipped'
+where_equals :: Add WHERE status = shipped
+where_filters_to_where :: Add Active Filters to WHERE
+where_is_not_null :: Add WHERE status IS NOT NULL
+where_is_null :: Add WHERE status IS NULL
+where_like :: Add WHERE status contains 'shipped'
+where_match_row :: Match Row in WHERE Clause
+where_not_equals :: Add WHERE status <> shipped
+where_not_like :: Add WHERE status does not contain 'shipped'
+where_starts_with :: Add WHERE status starts with 'shipped'
 ### cell / JSON
 cell_details :: Cell Details
 cell_new_uuid :: Set to new UUID
@@ -449,6 +575,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 structured_data_copy :: Copy Pretty Formatted
 structured_data_pretty :: Open Structured Data Viewer
@@ -504,6 +631,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 view_full_value :: View Full Value…
@@ -548,6 +676,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 view_as_hex :: View as Hex…
@@ -601,6 +730,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 structured_data_pretty :: Open in Value Viewer…
 transpose :: Transpose
@@ -657,6 +787,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_ends_with :: Add WHERE name ends with '••••abcd'
@@ -676,6 +807,7 @@ cell_set_default :: Set DEFAULT
 cell_set_null :: Set NULL
 chart_view :: Chart…
 client_statistics :: Client Statistics
+compare_cells :: Compare Cells…
 copy_as_csv :: Copy as CSV
 copy_as_insert :: Copy as INSERT
 copy_as_json :: Copy as JSON
@@ -707,6 +839,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_between :: Add WHERE id BETWEEN …
@@ -722,6 +855,66 @@ where_less_than_or_equal :: Add WHERE id <= 7
 where_match_row :: Match Row in WHERE Clause
 where_not_equals :: Add WHERE id <> 7
 where_not_in :: Add WHERE id NOT IN (...)
+### multi-cell / two json cells in a row
+cell_details :: Cell Details
+cell_new_uuid :: Set to new UUID
+cell_server_time :: Set to server time
+cell_set_default :: Set DEFAULT
+cell_set_null :: Set NULL
+cell_sql_current_user :: Set to current user (SQL)
+cell_sql_server_uuid :: Set to server-generated UUID (SQL)
+cell_transform_diacritics :: Transform: Remove diacritics
+cell_transform_lower :: Transform: lowercase
+cell_transform_title :: Transform: Title Case
+cell_transform_trim :: Transform: Trim whitespace
+cell_transform_upper :: Transform: UPPERCASE
+chart_view :: Chart…
+client_statistics :: Client Statistics
+compare_cells :: Compare Cells…
+copy_as_csv :: Copy as CSV
+copy_as_insert :: Copy as INSERT
+copy_as_json :: Copy as JSON
+copy_as_json_lines :: Copy as JSON Lines
+copy_as_markdown :: Copy as Markdown
+copy_headers :: Copy Headers
+copy_selection :: Copy (TSV)
+copy_selection_with_headers :: Copy with Headers
+copy_sql_update :: Copy as SQL UPDATE…
+export_results_dialog :: Export…
+filter_builder :: Filter Rows…
+find_in_grid :: Find & Replace in Grid…
+fk_open_referenced :: Open Referenced Row
+format_column :: Set Column Formatting Override…
+layout_canvas :: Canvas Layout
+layout_stacked :: Stacked Layout
+layout_tabbed :: Tabbed Layout
+mask_include_on_connection :: Mask after on this connection
+mask_manage_rules :: Masking Rules…
+open_in_spreadsheet :: Open in Spreadsheet
+quick_filter_contains :: Filter: after contains {"a":2}
+quick_filter_eq :: Filter: after = {"a":2}
+quick_filter_is_not_null :: Filter: after IS NOT NULL
+quick_filter_is_null :: Filter: after IS NULL
+quick_filter_ne :: Filter: after <> {"a":2}
+reset_column_layout :: Reset Column Layout
+save_chart_to_library :: Save Chart to Library…
+save_snapshot :: Save as Snapshot…
+select_all :: Select All
+show_as_graph :: Show as Graph
+show_on_map :: Show on Map…
+structured_data_copy :: Copy Pretty Formatted
+structured_data_pretty :: Open Structured Data Viewer
+transpose :: Transpose
+where_ends_with :: Add WHERE after ends with '{"a":2}'
+where_equals :: Add WHERE after = {"a":2}
+where_filters_to_where :: Add Active Filters to WHERE
+where_is_not_null :: Add WHERE after IS NOT NULL
+where_is_null :: Add WHERE after IS NULL
+where_like :: Add WHERE after contains '{"a":2}'
+where_match_row :: Match Row in WHERE Clause
+where_not_equals :: Add WHERE after <> {"a":2}
+where_not_like :: Add WHERE after does not contain '{"a":2}'
+where_starts_with :: Add WHERE after starts with '{"a":2}'
 ### multi-cell / rectangle
 cell_details :: Cell Details
 cell_server_time :: Set to server time
@@ -758,6 +951,7 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 transpose :: Transpose
 where_between :: Add WHERE id BETWEEN …
@@ -800,6 +994,45 @@ reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
+show_on_map :: Show on Map…
+stage_delete_row :: Stage Delete
+stage_duplicate_row :: Stage Duplicate…
+stage_duplicate_row_no_key :: Stage Duplicate (clear key)…
+stage_edit_row :: Stage Edit…
+stage_insert_row :: Stage Insert…
+transpose :: Transpose
+unstage_row :: Revert Staged Changes
+where_filters_to_where :: Add Active Filters to WHERE
+### row header / table with a picked key
+batch_insert :: Batch Insert…
+change_row_key :: Change Row Key Columns…
+chart_view :: Chart…
+client_statistics :: Client Statistics
+copy_as_csv :: Copy as CSV
+copy_as_insert :: Copy as INSERT
+copy_as_json :: Copy as JSON
+copy_as_json_lines :: Copy as JSON Lines
+copy_as_markdown :: Copy as Markdown
+copy_headers :: Copy Headers
+copy_selection :: Copy (TSV)
+copy_selection_with_headers :: Copy with Headers
+copy_sql_update :: Copy as SQL UPDATE…
+duplicate_row :: Duplicate Row…
+export_results_dialog :: Export…
+filter_builder :: Filter Rows…
+find_in_grid :: Find & Replace in Grid…
+format_column :: Set Column Formatting Override…
+insert_row :: Insert Row…
+layout_canvas :: Canvas Layout
+layout_stacked :: Stacked Layout
+layout_tabbed :: Tabbed Layout
+open_in_spreadsheet :: Open in Spreadsheet
+reset_column_layout :: Reset Column Layout
+save_chart_to_library :: Save Chart to Library…
+save_snapshot :: Save as Snapshot…
+select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 stage_delete_row :: Stage Delete
 stage_duplicate_row :: Stage Duplicate…
@@ -849,13 +1082,17 @@ quick_filter_eq :: Filter: key = user:1
 quick_filter_is_not_null :: Filter: key IS NOT NULL
 quick_filter_is_null :: Filter: key IS NULL
 quick_filter_ne :: Filter: key <> user:1
+redis_analyze_selected_key_prefix :: Analyze Memory Under This Prefix…
+redis_copy_selected_keys_unlink :: Copy as UNLINK Command
 redis_delete_selected_keys :: Delete Selected Keys…
 redis_persist_selected_keys :: Remove Expiry from Selected Keys…
 redis_set_ttl_selected_keys :: Set TTL on Selected Keys…
+redis_view_selected_key :: View Key…
 reset_column_layout :: Reset Column Layout
 save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
+show_as_graph :: Show as Graph
 show_on_map :: Show on Map…
 structured_data_pretty :: Open in Value Viewer…
 transpose :: Transpose

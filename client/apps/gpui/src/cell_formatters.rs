@@ -203,10 +203,12 @@ fn expand_placeholder(value: &str, inner: &str) -> String {
     current
 }
 
-/// Format a finite number as fixed, percent, or binary byte size.
+/// Format a number as fixed, percent, or binary byte size. Infinity and NaN
+/// have no fixed/percent/byte form and are shown as `Infinity` /
+/// `-Infinity` / `NaN`, never as the NULL placeholder.
 pub fn format_number_style(value: f64, fmt: &NumberStyleFormat) -> String {
-    if !value.is_finite() {
-        return "NULL".into();
+    if let Some(text) = sqlly_services::report::format::non_finite_text(value) {
+        return text.into();
     }
     match fmt.style {
         crate::preferences::NumberStyle::Fixed => {
@@ -384,7 +386,13 @@ mod tests {
             "2.00 MiB"
         );
         assert_eq!(format_number_style(-2048.0, &bytes), "-2.00 KiB");
-        assert_eq!(format_number_style(f64::NAN, &bytes), "NULL");
+        // https://github.com/TabularisDB/tabularis/issues/1433
+        assert_eq!(format_number_style(f64::NAN, &bytes), "NaN");
+        assert_eq!(format_number_style(f64::INFINITY, &fixed), "Infinity");
+        assert_eq!(
+            format_number_style(f64::NEG_INFINITY, &percent),
+            "-Infinity"
+        );
     }
 
     #[test]

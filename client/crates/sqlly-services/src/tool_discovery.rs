@@ -928,6 +928,40 @@ mod tests {
         );
     }
 
+    // Regression: https://github.com/beekeeper-studio/beekeeper-studio/issues/4355
+    // (a Homebrew symlink override was resolved to the versioned Cellar path,
+    // so `brew upgrade` broke it).
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_override_and_path_hit_stay_on_the_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let cellar = root.path().join("Cellar/libpq/17.0/bin");
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(cellar.join("pg_dump"), b"").unwrap();
+        std::fs::write(cellar.join("psql"), b"").unwrap();
+        std::os::unix::fs::symlink(cellar.join("pg_dump"), bin.join("pg_dump")).unwrap();
+        std::os::unix::fs::symlink(cellar.join("psql"), bin.join("psql")).unwrap();
+
+        let mut overrides = HashMap::new();
+        overrides.insert(NativeTool::PgDump, bin.join("pg_dump"));
+        let resolved = resolve_paths(&overrides, None, std::slice::from_ref(&bin), &|p| {
+            p.is_file()
+        });
+        assert_eq!(resolved[&NativeTool::PgDump].0, bin.join("pg_dump"));
+        assert_eq!(resolved[&NativeTool::Psql].0, bin.join("psql"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn homebrew_bin_and_opt_symlink_dirs_are_searched_on_macos() {
+        let dirs = well_known_dirs();
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/opt/mysql-client/bin")));
+        assert!(dirs.iter().all(|d| !d.starts_with("/opt/homebrew/Cellar")));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_bundled_tool_wins_over_one_on_path() {

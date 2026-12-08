@@ -452,9 +452,11 @@ impl VisualCellView {
                 self.transform.preview =
                     crate::grid_bridge::build_grid_data(None, &output.columns, &output.rows)
                         .ok()
-                        .map(|data| {
+                        .map(|mut data| {
+                            let config = GridConfig::default();
+                            crate::grid_bridge::size_preview_columns(&mut data, &config, 48);
                             let table = SqllyDataTable::builder(data)
-                                .config(GridConfig::default())
+                                .config(config)
                                 .theme(crate::grid_bridge::build_grid_theme())
                                 .build(cx);
                             cx.new(|_| table)

@@ -111,11 +111,14 @@ pub enum QueryToggle {
     TrackQueryDifference,
     QueryResume,
     ProcedureMode,
+    /// Keep a Redis command script running past a command the server
+    /// rejects. Offered on command-engine tabs only.
+    ContinueOnError,
 }
 
 impl QueryToggle {
     /// All query toggles: the Swift bar order, plus Procedure mode.
-    pub fn all() -> [QueryToggle; 9] {
+    pub fn all() -> [QueryToggle; 10] {
         [
             QueryToggle::AutoFormat,
             QueryToggle::AiAutocomplete,
@@ -126,7 +129,17 @@ impl QueryToggle {
             QueryToggle::TrackQueryDifference,
             QueryToggle::QueryResume,
             QueryToggle::ProcedureMode,
+            QueryToggle::ContinueOnError,
         ]
+    }
+
+    /// Whether the toggle belongs on the toolbar of a tab connected to
+    /// `db`. "Keep running" only means something for a command script.
+    pub fn shown_for(self, db: sqlly_lang::sqlmodel::DatabaseType) -> bool {
+        match self {
+            QueryToggle::ContinueOnError => db.is_command_engine(),
+            _ => true,
+        }
     }
 
     #[allow(dead_code)]
@@ -142,6 +155,7 @@ impl QueryToggle {
             QueryToggle::TrackQueryDifference => "toolbar.toggle.track_difference.label",
             QueryToggle::QueryResume => "toolbar.toggle.query_resume.label",
             QueryToggle::ProcedureMode => "toolbar.toggle.procedure_mode.label",
+            QueryToggle::ContinueOnError => "toolbar.toggle.continue_on_error.label",
         };
         crate::localization::text(key)
     }
@@ -165,6 +179,7 @@ impl QueryToggle {
             QueryToggle::TrackQueryDifference => ToolbarIcon(AppIcon::TrackDifference),
             QueryToggle::QueryResume => ToolbarIcon(AppIcon::Resume),
             QueryToggle::ProcedureMode => ToolbarIcon(AppIcon::ProcedureMode),
+            QueryToggle::ContinueOnError => ToolbarIcon(AppIcon::ChevronRight),
         }
     }
 
@@ -187,6 +202,9 @@ impl QueryToggle {
             // Switches the tab between plain-script execution and the
             // deploy + invoke loop (`AppView::execute_query` proc branch).
             QueryToggle::ProcedureMode => true,
+            // Read by `execute_query`: a Redis script reports each failed
+            // line in the Messages pane and still runs the remaining commands.
+            QueryToggle::ContinueOnError => true,
             // Writes `Tab::fim_autocomplete_enabled`, which
             // `schedule_fim_completion` consults per request (alongside the
             // global `fim_prefs.enabled`), so the toggle genuinely turns
@@ -221,6 +239,7 @@ impl QueryToggle {
             QueryToggle::TrackQueryDifference => "toolbar.toggle.track_difference.tooltip",
             QueryToggle::QueryResume => "toolbar.toggle.query_resume.tooltip",
             QueryToggle::ProcedureMode => "toolbar.toggle.procedure_mode.tooltip",
+            QueryToggle::ContinueOnError => "toolbar.toggle.continue_on_error.tooltip",
         };
         crate::localization::text(key)
     }
@@ -271,6 +290,9 @@ pub struct QueryToolbarState {
     /// strip's parameter values. Per-tab state lives in `tab.proc_mode`; this
     /// field mirrors the active tab's toggle for rendering.
     pub procedure_mode: bool,
+    /// Keep a Redis command script running past a failed command. Copied
+    /// onto the per-run profile; never persisted.
+    pub continue_on_error: bool,
     /// `resultLayoutToggle` ("Stack result grids") — separate trailing button.
     pub result_layout_stacked: bool,
 }
@@ -289,6 +311,7 @@ impl Default for QueryToolbarState {
             track_query_difference: false,
             query_resume: false,
             procedure_mode: false,
+            continue_on_error: false,
             result_layout_stacked: false,
         }
     }
@@ -306,6 +329,7 @@ impl QueryToolbarState {
             QueryToggle::TrackQueryDifference => self.track_query_difference,
             QueryToggle::QueryResume => self.query_resume,
             QueryToggle::ProcedureMode => self.procedure_mode,
+            QueryToggle::ContinueOnError => self.continue_on_error,
         }
     }
 
@@ -320,7 +344,13 @@ impl QueryToolbarState {
             QueryToggle::TrackQueryDifference => self.track_query_difference = val,
             QueryToggle::QueryResume => self.query_resume = val,
             QueryToggle::ProcedureMode => self.procedure_mode = val,
+            QueryToggle::ContinueOnError => self.continue_on_error = val,
         }
+    }
+
+    /// Copy the toggle state a run needs onto the per-run profile clone.
+    pub fn apply_to_run_profile(&self, profile: &mut sqlly_core::ConnectionProfile) {
+        profile.redis_continue_on_error = self.continue_on_error;
     }
 
     pub fn toggle(&mut self, t: QueryToggle) {
@@ -330,6 +360,12 @@ impl QueryToolbarState {
 }
 
 impl AppView {
+    /// The engine of the active tab, for deciding which toggles belong on
+    /// the toolbar.
+    fn toolbar_database_type(&self) -> sqlly_lang::sqlmodel::DatabaseType {
+        self.active_db_type()
+    }
+
     /// Sync the toolbar toggle + diff/FIM toggles to reflect the active tab's
     /// per-tab state. Called on tab switch. Mirrors the per-tab toolbar
     /// sync the Swift app does in `selectDocument(_:)`.
@@ -1095,7 +1131,10 @@ impl AppView {
                             .children(
                                 QueryToggle::all()
                                     .into_iter()
-                                    .filter(|t| t.is_implemented())
+                                    .filter(|t| {
+                                        t.is_implemented()
+                                            && t.shown_for(self.toolbar_database_type())
+                                    })
                                     .map(|t| self.render_toggle_button(t, cx))
                                     .collect::<Vec<_>>(),
                             ),
@@ -1485,9 +1524,10 @@ mod toolbar_tests {
     }
 
     #[test]
-    fn all_returns_nine_distinct_toggles_with_labels() {
+    fn all_returns_ten_distinct_toggles_with_labels() {
         let all = QueryToggle::all();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 10);
+        assert_eq!(all.iter().filter(|t| t.is_implemented()).count(), 8);
         for t in all {
             assert!(!t.label().is_empty(), "{:?} needs a label", t);
         }
@@ -1532,10 +1572,40 @@ mod toolbar_tests {
                 QueryToggle::IncludeStatistics,
                 QueryToggle::TrackQueryDifference,
                 QueryToggle::QueryResume,
-                QueryToggle::ProcedureMode
+                QueryToggle::ProcedureMode,
+                QueryToggle::ContinueOnError
             ],
             "the toolbar renders exactly the toggles that change behavior"
         );
+    }
+
+    #[test]
+    fn keep_running_is_offered_on_command_engines_only() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        assert!(QueryToggle::ContinueOnError.shown_for(DatabaseType::Redis));
+        assert!(!QueryToggle::ContinueOnError.shown_for(DatabaseType::Postgres));
+        assert!(QueryToggle::AutoFormat.shown_for(DatabaseType::Postgres));
+    }
+
+    #[test]
+    fn keep_running_reaches_the_run_profile() {
+        let mut toolbar = QueryToolbarState::default();
+        let mut profile = sqlly_core::ConnectionProfile::sql_login(
+            "local",
+            "localhost",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "password".to_string(),
+            },
+        );
+        toolbar.apply_to_run_profile(&mut profile);
+        assert!(!profile.redis_continue_on_error);
+        toolbar.toggle(QueryToggle::ContinueOnError);
+        toolbar.apply_to_run_profile(&mut profile);
+        assert!(profile.redis_continue_on_error);
+        toolbar.toggle(QueryToggle::ContinueOnError);
+        assert!(!toolbar.get(QueryToggle::ContinueOnError));
     }
 
     /// Every toggle keeps its metadata even while hidden, so wiring one up is a

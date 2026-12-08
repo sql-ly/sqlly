@@ -43,12 +43,16 @@ pub fn install_ssh_host_key_decider() {
 mod retarget;
 use retarget::{RetargetDecision, retarget_decision};
 
+mod database_rename;
+use database_rename::PendingDatabaseRename;
+
 mod overlays;
 mod pending_dialogs;
 use pending_dialogs::*;
 
 mod completion_cache;
 mod redis_intellisense;
+mod redis_key_details;
 pub(crate) use redis_intellisense::RedisCompletionContext;
 mod tabs;
 use completion_cache::{CachedDataModel, format_snapshot_age};
@@ -76,6 +80,8 @@ mod explorer_power;
 mod files;
 mod fk_follow;
 mod generate_model;
+mod graph_context;
+mod graph_host;
 mod maintenance;
 mod notebook_ai;
 mod notebook_analysis_host;
@@ -87,6 +93,7 @@ mod notebook_markdown_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth;
 mod procedure_run;
+mod row_key;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssh_host_key;
 mod transactions;
@@ -97,6 +104,7 @@ mod general_feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_proposals;
 mod saved_charts;
+mod security_simulator;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod tab_move;
 mod tab_switcher;
@@ -105,6 +113,7 @@ mod unlock;
 pub(crate) use unlock::open_upgrade_surface_from;
 // pub(crate) so panes outside `app` can reach `direct_route_refusal`.
 mod chrome_region;
+mod dbt;
 #[cfg(test)]
 mod session_restore_tests;
 pub(crate) mod tools;
@@ -119,6 +128,12 @@ use workspace::restored_tab_connection_target;
 /// anything and the workbench takes over.
 const DEFAULT_TAB_SQL: &str = "SELECT TOP 100 * FROM sys.tables";
 const DATAMODEL_CACHE_LIMIT: usize = 16;
+/// Fixed width (unscaled px) of each query tab so switching active tabs never
+/// shifts or resizes the tab strip.
+const QUERY_TAB_WIDTH: f32 = 220.0;
+/// Widest a query tab's title gets (unscaled px) before it elides; the
+/// inactive-tab `server · database` cue fills what the fixed-width tab has left.
+const TAB_TITLE_MAX_WIDTH: f32 = 150.0;
 const VALUE_LOOKUP_CACHE_LIMIT: usize = 100;
 
 use sqlly_core::{AzureSqlDiscovery, ConnectionProfile, ConnectionProvenance, EntraAccountBinding};
@@ -311,9 +326,12 @@ actions!(
         ChartDashboardTool,
         ConnectionHealth,
         RelationshipGraph,
+        OpenGraphStudio,
         QueryBuilder,
         SqlAgent,
         Security,
+        SecuritySimulator,
+        ExplainQueryAccess,
         Designers,
         AzureSqlConnection,
         AddFirewallRule,
@@ -469,6 +487,22 @@ mod native_menu_tests {
     }
 }
 
+#[cfg(test)]
+mod appearance_tests {
+    use super::{WindowAppearance, appearance_is_dark};
+
+    // Regression (Tabularis #716, https://github.com/TabularisDB/tabularis/issues/716):
+    // "Follow System" reads the native window appearance, and both dark
+    // variants resolve to dark (no webview media query in the path).
+    #[test]
+    fn native_dark_appearances_resolve_to_dark() {
+        assert!(appearance_is_dark(WindowAppearance::Dark));
+        assert!(appearance_is_dark(WindowAppearance::VibrantDark));
+        assert!(!appearance_is_dark(WindowAppearance::Light));
+        assert!(!appearance_is_dark(WindowAppearance::VibrantLight));
+    }
+}
+
 /// Loading state for the signed-in account's subscription, shown in the
 /// account dialog.
 #[derive(Debug, Clone)]
@@ -598,6 +632,8 @@ pub struct AppView {
     /// Command IntelliSense for Redis profiles: server vocabularies and
     /// scanned key names, pushed to editors like the completion catalog.
     pub(crate) redis_intellisense: redis_intellisense::RedisIntelliSenseState,
+    /// The connection's property graphs for the editor (`graph_context.rs`).
+    pub(crate) graph_contexts: graph_context::GraphContextState,
     datamodel_cache: HashMap<(uuid::Uuid, String), CachedDataModel>,
     /// Insertion/touch order for `datamodel_cache` (most-recent last). Caps
     /// the map at [`DATAMODEL_CACHE_LIMIT`] with true LRU eviction.
@@ -649,6 +685,8 @@ pub struct AppView {
     named_workspace_index: crate::workspace_session::NamedWorkspaceIndex,
     /// Project root the picker last used, remembered across openings.
     project_file_picker_root: Option<PathBuf>,
+    /// dbt projects behind open model files, and which tab belongs to which.
+    dbt: crate::dbt_support::DbtWorkbench,
     formatting: crate::preferences::ResultFormattingPreferences,
     /// Results → Performance: whether the per-query timing breakdown shows in
     /// the results status bar. Pushed into every `ResultsView` alongside
@@ -713,6 +751,13 @@ pub struct AppView {
     production_unlock: Option<sqlly_intel::query::safety::WriteUnlock>,
     /// Refresh the explorer after a database DDL run completes.
     refresh_explorer_after_run: bool,
+    /// A database rename waiting for its run to succeed, so open tabs and the
+    /// saved connection can follow the database to its new name.
+    pending_database_rename: Option<PendingDatabaseRename>,
+    /// A rename refused because the database was in use, waiting for the
+    /// next render to reopen the Rename dialog with the disconnecting retry.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pending_rename_retry: Option<PendingDatabaseRename>,
     /// One-second tick while [`production_unlock`] is active so the banner countdown refreshes.
     production_unlock_tick: Option<Task<()>>,
     /// Timed unlock of per-connection `block_all_but_select`, keyed by profile id.
@@ -1003,7 +1048,8 @@ impl QueryToggle {
             QueryToggle::IncludeStatistics
             | QueryToggle::TrackQueryDifference
             | QueryToggle::QueryResume
-            | QueryToggle::ProcedureMode => QueryToggleHome::Overflow,
+            | QueryToggle::ProcedureMode
+            | QueryToggle::ContinueOnError => QueryToggleHome::Overflow,
         }
     }
 }
@@ -1369,6 +1415,7 @@ impl AppView {
             schema_change_epoch: 0,
             completion_snapshot_epoch: 0,
             redis_intellisense: redis_intellisense::RedisIntelliSenseState::default(),
+            graph_contexts: graph_context::GraphContextState::default(),
             datamodel_cache: HashMap::new(),
             datamodel_cache_order: Vec::new(),
             completion_rules: AppView::load_rule_config(),
@@ -1402,6 +1449,7 @@ impl AppView {
             named_workspace_store,
             named_workspace_index,
             project_file_picker_root: None,
+            dbt: Default::default(),
             formatting,
             show_detailed_query_timing,
             editor_prefs,
@@ -1434,6 +1482,8 @@ impl AppView {
             mcp_pending_write: None,
             production_unlock: None,
             refresh_explorer_after_run: false,
+            pending_database_rename: None,
+            pending_rename_retry: None,
             production_unlock_tick: None,
             read_only_unlocks: HashMap::new(),
             read_only_unlock_tick: None,
@@ -1772,6 +1822,7 @@ impl AppView {
                     if split.is_valid(app.active_tab, app.tabs.len())
                         && let Some(tab) = app.tabs.get(app.active_tab)
                         && tab.ddl_view.is_none()
+                        && tab.security_simulator.is_none()
                     {
                         let view = SqlEditor::new_shared_view(&tab.editor, cx);
                         cx.subscribe(&view, Self::handle_editor_event).detach();
@@ -2060,6 +2111,19 @@ impl AppView {
                     &[("error", error)],
                 ));
             }
+            // A broken provisioning entry is skipped, not fatal; say why so
+            // an administrator's missing connection is not a silent mystery.
+            let provisioning_warnings = ConnectionStore::global().provisioning_warnings();
+            if !provisioning_warnings.is_empty() {
+                let details = provisioning_warnings.join("\n");
+                warnings.push(crate::localization::format(
+                    "shell.local_stores.provisioned_skipped",
+                    &[("details", details.as_str())],
+                ));
+            }
+            // The toast fades after a few seconds; the bell keeps them.
+            app.notifications
+                .push_startup_warnings(&warnings, chrono::Utc::now());
             if !warnings.is_empty() {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
@@ -2435,6 +2499,7 @@ impl AppView {
         g!(ChartDashboardTool, handle_chart_dashboard);
         g!(ConnectionHealth, handle_connection_health);
         g!(RelationshipGraph, handle_relationship_graph);
+        g!(OpenGraphStudio, handle_open_graph_studio);
         g!(QueryBuilder, handle_query_builder);
         g!(ShowQueryHistory, handle_show_query_history);
         g!(ExtendedEvents, handle_extended_events);
@@ -2729,6 +2794,9 @@ impl AppView {
                     self.execute_query(tab_idx, cx);
                 }
             }
+            crate::editor::SqlEditorEvent::RedisValuesRequested { request, catalog } => {
+                self.run_redis_value_request(request.clone(), catalog.clone(), cx);
+            }
             crate::editor::SqlEditorEvent::RunStatementAt { offset } => {
                 let offset = *offset;
                 editor.update(cx, |ed, cx| ed.place_cursor(offset, cx));
@@ -2826,6 +2894,10 @@ impl AppView {
             }
             crate::editor::SqlEditorEvent::Status { level, message } => {
                 self.set_status(*level, message.clone());
+                cx.notify();
+            }
+            crate::editor::SqlEditorEvent::OpenInNewTab { sql } => {
+                self.new_tab(cx, Some(sql.clone()));
                 cx.notify();
             }
             crate::editor::SqlEditorEvent::ZoomBy { delta } => {
@@ -3011,6 +3083,15 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
+            crate::results::ResultsViewEvent::ChangeRowKeyRequested { choice, profile } => {
+                self.ask_for_row_key(
+                    profile,
+                    choice.clone(),
+                    crate::localization::text("results.row_key_picker.change_notice"),
+                    None,
+                    cx,
+                );
+            }
             crate::results::ResultsViewEvent::EditRowRequested {
                 result_set_index,
                 columns,
@@ -3209,6 +3290,9 @@ impl AppView {
                     if let Some(tab) = self.tabs.get_mut(tab_idx) {
                         tab.last_run_completed_at = Some(Instant::now());
                     }
+                    // The run may have written keys a completion scan listed.
+                    self.forget_redis_scanned_keys();
+                    self.forget_redis_written_details(tab_idx, cx);
                     self.refresh_result_source(tab_idx, crate::editor::RunOutcome::Succeeded, cx);
                     // Directive completion offers this run's column names.
                     let columns = results.read(cx).result_set_column_names();
@@ -3230,6 +3314,9 @@ impl AppView {
             }
             crate::results::ResultsViewEvent::ExecutionPlanOpenSqlInNewTab(sql) => {
                 self.new_tab(cx, Some(sql.clone()));
+            }
+            crate::results::ResultsViewEvent::GraphIndexAdvice(evidence) => {
+                self.open_graph_index_advisor_for_plan(evidence.0.clone(), cx);
             }
             crate::results::ResultsViewEvent::ExecutionPlanAnalysed { failed } => {
                 self.finish_plan_summary(&results, *failed, cx);
@@ -3738,6 +3825,7 @@ impl AppView {
                 result_set_index,
                 columns,
                 row,
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let (tx, mut rx) = tokio::sync::mpsc::channel::<
@@ -3867,6 +3955,7 @@ impl AppView {
                         Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
                             reason,
                             message,
+                            ..
                         }) => {
                             let reason =
                                 crate::localization::stored_message_or(message.as_ref(), reason);
@@ -3998,6 +4087,7 @@ impl AppView {
                 result_set_index,
                 columns,
                 row,
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             // Route by the profile: a Via-Relay connection's edits travel
             // through the secure relay session to the bridge, which runs the
@@ -4063,11 +4153,23 @@ impl AppView {
                 app.production_unlock.as_ref(),
                 now,
             );
+            // Kept to stage the action again once the user picks a row key.
+            let retry_args = (
+                results.clone(),
+                result_set_index,
+                columns.clone(),
+                row.clone(),
+                sql.clone(),
+                (column_name.clone(), result_column),
+                action.clone(),
+            );
+            let key_profile = profile.clone();
             let request = sqlly_services::row_editing::RowEditOpenRequest {
                 sql,
                 result_set_index,
                 columns: columns.clone(),
                 row: row.clone(),
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let db = profile.database_type;
@@ -4125,15 +4227,25 @@ impl AppView {
                                     cx,
                                 );
                             }
-                            Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
-                                reason,
-                                message,
-                            }) => {
-                                let reason = crate::localization::stored_message_or(
-                                    message.as_ref(),
-                                    reason,
-                                );
-                                this.set_status(StatusLevel::Info, reason);
+                            Ok(
+                                outcome @ sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
+                                    ..
+                                },
+                            ) => {
+                                let (results, index, columns, row, sql, column, action) =
+                                    retry_args;
+                                let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
+                                    app.stage_cell_action(
+                                        results, index, columns, row, sql, column, action, cx,
+                                    )
+                                });
+                                if !this.ask_for_row_key_if_needed(&key_profile, &outcome, retry, cx)
+                                {
+                                    this.set_status(
+                                        StatusLevel::Info,
+                                        row_key::not_editable_status(outcome),
+                                    );
+                                }
                             }
                             Err(err) => {
                                 this.set_status(
@@ -4191,26 +4303,7 @@ impl AppView {
         }
         let actions = crate::cell_actions::actions_for(db, &column, column.is_editable())
             .for_route(generators_blocked);
-        let allowed = match &action {
-            crate::cell_actions::CellAction::SetNull => actions.set_null,
-            crate::cell_actions::CellAction::SetDefault => actions.set_default,
-            crate::cell_actions::CellAction::ServerTime => actions.server_time,
-            crate::cell_actions::CellAction::SetBool(_) => actions.bool_choices,
-            crate::cell_actions::CellAction::SetEnum(value) => {
-                actions.enum_choices.iter().any(|choice| choice == value)
-            }
-            crate::cell_actions::CellAction::LoadFromFile(_)
-            | crate::cell_actions::CellAction::SetBytes(_) => actions.binary,
-            crate::cell_actions::CellAction::SaveToFile(_) => true,
-            crate::cell_actions::CellAction::Transform(_) => actions.transforms,
-            crate::cell_actions::CellAction::NewUuid => actions.new_uuid,
-            crate::cell_actions::CellAction::LocalTimestamp => actions.server_time,
-            crate::cell_actions::CellAction::SqlFunction(expr) => {
-                actions.sql_functions.contains(expr)
-            }
-            // Validated and parsed for the column below.
-            crate::cell_actions::CellAction::SetText(_) => true,
-        };
+        let allowed = crate::cell_actions::action_allowed(&actions, &action);
         if !allowed {
             let key = match &action {
                 crate::cell_actions::CellAction::SetDefault => "shell.cells.no_default",
@@ -4294,7 +4387,7 @@ impl AppView {
                 crate::pending_changes::CellEdit::Value(sqlly_core::CellValue::Null)
             }
             crate::cell_actions::CellAction::SetEnum(value) => {
-                crate::pending_changes::CellEdit::Value(sqlly_core::CellValue::String(value))
+                crate::cell_actions::enum_cell_edit(db, &column, &value)
             }
             crate::cell_actions::CellAction::SetBytes(bytes) => {
                 if let Some(message) = crate::cell_actions::blob_too_large(bytes.len() as u64) {
@@ -4383,7 +4476,7 @@ impl AppView {
                 sqlly_core::CellValue::String(crate::cell_actions::new_uuid_text()),
             ),
             crate::cell_actions::CellAction::LocalTimestamp => {
-                let kind = crate::row_editor_model::field_kind_for(db, &column.data_type);
+                let kind = crate::row_editor_model::field_kind_for_column(db, &column);
                 let Some(text) = crate::cell_actions::quick_pick_now(kind) else {
                     return;
                 };
@@ -4498,6 +4591,45 @@ impl AppView {
                 self.new_tab(cx, Some(sql.clone()));
                 cx.notify();
             }
+            crate::row_editor::RowEditorEvent::NeedsRowKey {
+                choice,
+                notice,
+                request,
+                intent,
+                mode,
+            } => {
+                // Only the modal editor reopens; a popped-out window keeps
+                // its own lifecycle.
+                if !self
+                    .overlays
+                    .row_editor
+                    .as_ref()
+                    .is_some_and(|(dialog, _)| dialog == &view)
+                {
+                    return;
+                }
+                let Some((_dialog, results)) = self.overlays.row_editor.take() else {
+                    return;
+                };
+                let Some(profile) = self.active_profile.clone() else {
+                    return;
+                };
+                let request = request.clone();
+                let (intent, mode) = (*intent, *mode);
+                let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
+                    app.open_row_editor_dialog(
+                        results,
+                        request.result_set_index,
+                        request.columns,
+                        request.row,
+                        request.sql,
+                        intent,
+                        mode,
+                        cx,
+                    );
+                });
+                self.ask_for_row_key(&profile, choice.clone(), notice.clone(), Some(retry), cx);
+            }
             crate::row_editor::RowEditorEvent::PopOut(payload) => {
                 let Some((_dialog, results)) = self.overlays.row_editor.take() else {
                     return;
@@ -4546,11 +4678,23 @@ impl AppView {
             .or(results.read(cx).pending_slot)
             .unwrap_or(0);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+            // Kept to paste again once the user picks a row key.
+            let retry_args = (
+                results.clone(),
+                result_set_index,
+                columns.clone(),
+                anchor_row.clone(),
+                sql.clone(),
+                text.clone(),
+                (anchor, overwrite, fill_range),
+            );
+            let key_profile = profile.clone();
             let request = sqlly_services::row_editing::RowEditOpenRequest {
                 sql,
                 result_set_index,
                 columns: columns.clone(),
                 row: anchor_row.clone().unwrap_or_default(),
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let db = profile.database_type;
@@ -4647,15 +4791,27 @@ impl AppView {
                                     rv.apply_paste(slot, *session, mapped, targets, cx);
                                 });
                             }
-                            Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
-                                reason,
-                                message,
-                            }) => {
-                                let reason = crate::localization::stored_message_or(
-                                    message.as_ref(),
-                                    reason,
-                                );
-                                this.set_status(StatusLevel::Info, reason);
+                            Ok(
+                                outcome @ sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
+                                    ..
+                                },
+                            ) => {
+                                let (results, index, columns, anchor_row, sql, text, paste) =
+                                    retry_args;
+                                let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
+                                    let (anchor, overwrite, fill_range) = paste;
+                                    app.handle_paste_requested(
+                                        results, index, columns, anchor_row, sql, text, anchor,
+                                        overwrite, fill_range, cx,
+                                    )
+                                });
+                                if !this.ask_for_row_key_if_needed(&key_profile, &outcome, retry, cx)
+                                {
+                                    this.set_status(
+                                        StatusLevel::Info,
+                                        row_key::not_editable_status(outcome),
+                                    );
+                                }
                             }
                             Err(err) => {
                                 this.set_status(
@@ -4710,6 +4866,7 @@ impl AppView {
                 result_set_index,
                 columns,
                 row: row.clone(),
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let db = profile.database_type;
@@ -4780,6 +4937,7 @@ impl AppView {
                                 sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
                                     reason,
                                     message,
+                                    ..
                                 },
                             ) => {
                                 let reason =
@@ -4852,11 +5010,21 @@ impl AppView {
             return;
         }
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+            // Kept to run the copy again once the user picks a row key.
+            let retry_args = (
+                result_set_index,
+                columns.clone(),
+                rows.clone(),
+                sample_row.clone(),
+                sql.clone(),
+            );
+            let key_profile = profile.clone();
             let request = sqlly_services::row_editing::RowEditOpenRequest {
                 sql,
                 result_set_index,
                 columns: columns.clone(),
                 row: sample_row,
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let db = profile.database_type;
@@ -4888,12 +5056,18 @@ impl AppView {
                             )) => {
                                 let table =
                                     format!("{}.{}", session.target.schema, session.target.table);
-                                match crate::result_export::update_statements_for(
+                                let skip = crate::result_export::unwritable_update_columns(
+                                    &session.columns,
+                                    &columns,
+                                    &session.key_columns,
+                                );
+                                match crate::result_export::update_statements_skipping(
                                     db,
                                     &table,
                                     &columns,
                                     &rows,
                                     &session.key_columns,
+                                    &skip,
                                 ) {
                                     Ok(text) => {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -4916,15 +5090,22 @@ impl AppView {
                                     }
                                 }
                             }
-                            Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
-                                reason,
-                                message,
-                            }) => {
-                                let reason = crate::localization::stored_message_or(
-                                    message.as_ref(),
-                                    reason,
-                                );
-                                this.set_status(StatusLevel::Info, reason);
+                            Ok(
+                                outcome @ sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
+                                    ..
+                                },
+                            ) => {
+                                let (index, columns, rows, sample_row, sql) = retry_args;
+                                let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
+                                    app.copy_sql_update(index, columns, rows, sample_row, sql, cx)
+                                });
+                                if !this.ask_for_row_key_if_needed(&key_profile, &outcome, retry, cx)
+                                {
+                                    this.set_status(
+                                        StatusLevel::Info,
+                                        row_key::not_editable_status(outcome),
+                                    );
+                                }
                             }
                             Err(err) => {
                                 this.set_status(
@@ -4969,11 +5150,22 @@ impl AppView {
             return;
         }
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+            // Kept to stage the deletes again once the user picks a row key.
+            let retry_args = (
+                results.clone(),
+                result_set_index,
+                columns.clone(),
+                rows.clone(),
+                sample_row.clone(),
+                sql.clone(),
+            );
+            let key_profile = profile.clone();
             let request = sqlly_services::row_editing::RowEditOpenRequest {
                 sql,
                 result_set_index,
                 columns: columns.clone(),
                 row: sample_row,
+                chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
             };
             let services = app.services_for_profile(&profile);
             let (tx, mut rx) = tokio::sync::mpsc::channel::<
@@ -5025,15 +5217,24 @@ impl AppView {
                                     ),
                                 );
                             }
-                            Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
-                                reason,
-                                message,
-                            }) => {
-                                let reason = crate::localization::stored_message_or(
-                                    message.as_ref(),
-                                    reason,
-                                );
-                                this.set_status(StatusLevel::Info, reason);
+                            Ok(
+                                outcome @ sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
+                                    ..
+                                },
+                            ) => {
+                                let (results, index, columns, rows, sample_row, sql) = retry_args;
+                                let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
+                                    app.stage_delete_many(
+                                        results, index, columns, rows, sample_row, sql, cx,
+                                    )
+                                });
+                                if !this.ask_for_row_key_if_needed(&key_profile, &outcome, retry, cx)
+                                {
+                                    this.set_status(
+                                        StatusLevel::Info,
+                                        row_key::not_editable_status(outcome),
+                                    );
+                                }
                             }
                             Err(err) => {
                                 this.set_status(
@@ -5095,7 +5296,7 @@ impl AppView {
         let table = batch
             .target
             .as_ref()
-            .map(|t| t.quoted())
+            .map(|t| t.quoted_for(profile.database_type))
             .unwrap_or_else(|| crate::localization::text("shell.staged_save.table_fallback"));
         let n = batch.ops.len();
         let bottom_line = crate::localization::format(
@@ -5506,17 +5707,25 @@ impl AppView {
                 let labels = tab.tab_bar_labels(i, i == active, connected_now);
                 let running = labels.running;
                 let name = labels.title;
-                let connection_name = tab
+                // The database comes from the same source as the server, so
+                // the cue never pairs one tab's server with another's database.
+                let (connection_name, connection_database) = tab
                     .pending_resume_connection
                     .as_ref()
-                    .map(|c| c.server.as_str())
+                    .map(|c| (c.server.as_str(), c.database.as_deref()))
                     .or_else(|| {
-                        tab.connection_target
-                            .as_ref()
-                            .and_then(|t| connection_names.get(&t.profile_id))
-                            .map(String::as_str)
+                        tab.connection_target.as_ref().and_then(|t| {
+                            connection_names
+                                .get(&t.profile_id)
+                                .map(|name| (name.as_str(), t.database.as_deref()))
+                        })
                     })
-                    .or(self.active_profile.as_ref().map(|p| p.name.as_str()));
+                    .or(self
+                        .active_profile
+                        .as_ref()
+                        .map(|p| (p.name.as_str(), p.database.as_deref())))
+                    .unzip();
+                let connection_database = connection_database.flatten();
                 let chrome = tab_chrome_state(i == active);
                 // Staged grid edits are unsaved work too (the dot is not
                 // only about the SQL text).
@@ -5543,19 +5752,20 @@ impl AppView {
                 let is_renaming = rename_input.is_some();
                 let is_notebook = tab.is_notebook();
                 let cue = if i != active && !is_renaming {
-                    inactive_tab_connection_cue(connection_name)
+                    inactive_tab_connection_cue(connection_name, connection_database)
                 } else {
                     None
                 };
                 div()
                     .id(("query-tab", i))
+                    .debug_selector(move || format!("query-tab-{i}"))
+                    .w(px(Theme::scaled(QUERY_TAB_WIDTH)))
+                    .flex_shrink_0()
                     .px(px(Theme::scaled(8.0)))
                     .py(px(Theme::scaled(3.0)))
                     .group("query-tab")
                     .rounded(px(Theme::scaled(6.0)))
                     .border_1()
-                    .max_w(px(Theme::scaled(220.0)))
-                    .min_w(px(Theme::scaled(72.0)))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -5667,12 +5877,17 @@ impl AppView {
                             )
                             .into_any_element()
                     } else {
+                        // The title has priority over the connection cue
+                        // after it: it never gives up width to the cue (the
+                        // cue elides first) and only elides itself past
+                        // TAB_TITLE_MAX_WIDTH.
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(Theme::scaled(4.0)))
-                            .min_w_0()
+                            .flex_shrink_0()
+                            .max_w(px(Theme::scaled(TAB_TITLE_MAX_WIDTH)))
                             .overflow_hidden()
                             .when(is_notebook, |d| {
                                 d.child(
@@ -5685,29 +5900,43 @@ impl AppView {
                             })
                             .child(
                                 div()
+                                    .debug_selector(move || format!("query-tab-title-{i}"))
                                     .text_size(px(Theme::font_size_ratio(0.85)))
                                     .text_color(if chrome.dim {
                                         Theme::text_dim()
                                     } else {
                                         Theme::text()
                                     })
+                                    .min_w_0()
                                     .whitespace_nowrap()
                                     .overflow_hidden()
+                                    .text_ellipsis()
                                     .child(name.clone()),
                             )
                             .into_any_element()
                     })
-                    .children(cue.map(|server| {
-                        div()
-                            .text_size(px(Theme::font_size_ratio(0.85)))
-                            .text_color(Theme::text_dim())
-                            .whitespace_nowrap()
-                            .child(server)
-                    }))
+                    .when(!is_renaming, |d| {
+                        // Keep a flexible slot between the title and trailing
+                        // indicators/close button so the close button stays
+                        // pinned to the right edge whether or not a connection
+                        // cue is shown.
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(Theme::font_size_ratio(0.85)))
+                                .text_color(Theme::text_dim())
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .children(cue),
+                        )
+                    })
                     // When both apply, running wins: one marker per tab.
                     .when(dirty && !running && !is_renaming, |d| {
                         d.child(
                             div()
+                                .flex_none()
                                 .text_color(if dirty_dot_is_neutral() {
                                     Theme::text()
                                 } else {
@@ -5719,6 +5948,7 @@ impl AppView {
                     })
                     .children((!is_renaming).then_some(disk_badge).flatten().map(|glyph| {
                         div()
+                            .flex_none()
                             .text_color(Theme::text_dim())
                             .text_size(px(Theme::font_size_ratio(0.85)))
                             .child(glyph)
@@ -6774,7 +7004,11 @@ impl AppView {
                     this.convert_notebook_to_script(tab_idx, cx)
                 }),
             ));
-        } else if self.tabs.get(tab_idx).is_some_and(|t| t.ddl_view.is_none()) {
+        } else if self
+            .tabs
+            .get(tab_idx)
+            .is_some_and(|t| t.ddl_view.is_none() && t.security_simulator.is_none())
+        {
             rows.push(row(
                 "tab-menu-open-notebook",
                 crate::localization::text("notebook.shell.promote.open_menu"),
@@ -7157,6 +7391,12 @@ impl AppView {
             now,
         );
         status_state = status_state.with_read_only(read_only_chip);
+        status_state = status_state.with_redis_commands(
+            self.active_profile
+                .as_ref()
+                .filter(|p| p.database_type.is_command_engine())
+                .and_then(|p| self.redis_intellisense.command_source(p.id.0)),
+        );
 
         // A selected profile whose server failed to connect must not read as a
         // healthy connection: consult the schema tree's load state (the source
@@ -7277,6 +7517,7 @@ impl AppView {
         let editor = tab.editor.clone();
         let results = tab.results.clone();
         let ddl_view = tab.ddl_view.clone();
+        let security_simulator = tab.security_simulator.clone();
         let notebook = tab.notebook.clone();
         let ddl_split = keep_split_out_panel(tab.ddl_split);
         let ddl_panel = tab.ddl_panel.clone().filter(|_| ddl_split);
@@ -7306,6 +7547,19 @@ impl AppView {
                     .min_h_0()
                     .min_w_0()
                     .child(div().flex_1().min_h_0().child(ddl_view)),
+            );
+        }
+
+        if let Some(sim_view) = security_simulator {
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_h_0().child(sim_view)),
             );
         }
 
@@ -7756,8 +8010,8 @@ impl Render for AppView {
             self.open_import_from_clipboard(schema, window, cx);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(database) = self.overlays.pending_database_dump.take() {
-            self.open_database_dump_dialog(database, window, cx);
+        if let Some((database, schema)) = self.overlays.pending_database_dump.take() {
+            self.open_database_dump_dialog(database, schema, window, cx);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((database, schema)) = self.overlays.pending_table_export.take() {
@@ -7785,6 +8039,9 @@ impl Render for AppView {
         }
         if let Some((schema, name)) = self.overlays.pending_query_builder.take() {
             self.open_query_builder_with_table(&schema, &name, window, cx);
+        }
+        if let Some(request) = self.overlays.pending_view_design.take() {
+            self.open_view_designer(request, window, cx);
         }
         if let Some((tool, scope)) = self.overlays.pending_explorer_tool.take() {
             self.dispatch_explorer_tool(tool, scope, window, cx);
@@ -7835,6 +8092,8 @@ impl Render for AppView {
         self.ensure_file_watch_ticker(cx);
         #[cfg(not(target_arch = "wasm32"))]
         self.materialize_disk_change_prompt(window, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.materialize_rename_retry(window, cx);
 
         // Keep the long-summary word budget in sync with the editor width.
         // Render runs on every resize; this only stores the new ideal word
@@ -7892,9 +8151,13 @@ impl Render for AppView {
         let template_explorer_dialog = self.overlays.template_explorer_dialog.clone();
         let query_store_pane = self.overlays.query_store_pane.clone();
         let disk_usage_pane = self.overlays.disk_usage_pane.clone();
+        let graph_stats_pane = self.overlays.graph_stats_pane.clone();
+        let graph_index_advisor_pane = self.overlays.graph_index_advisor_pane.clone();
         let redis_memory_pane = self.overlays.redis_memory_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let redis_acl_pane = self.overlays.redis_acl_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let redis_command_helper = self.overlays.redis_command_helper.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let redis_key_view = self.overlays.redis_key_view.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -7958,10 +8221,11 @@ impl Render for AppView {
             Some(tab) => (tab.history_panel.clone(), tab.history_panel_width),
             None => (None, 300.0),
         };
-        let (results, ddl_view, ddl_panel) = match self.active_tab() {
+        let (results, ddl_view, security_simulator, ddl_panel) = match self.active_tab() {
             Some(tab) => (
                 Some(tab.results.clone()),
                 tab.ddl_view.clone(),
+                tab.security_simulator.clone(),
                 tab.ddl_panel.clone(),
             ),
             // Connected with every query tab closed: fall through to the
@@ -7970,7 +8234,7 @@ impl Render for AppView {
             // the "no query open" nudge. The early return below is reserved
             // for the disconnected welcome canvas, which owns the whole
             // window.
-            None if self.active_profile.is_some() => (None, None, None),
+            None if self.active_profile.is_some() => (None, None, None, None),
             None => {
                 tracing::trace!(
                     modal = modal.is_some(),
@@ -8065,6 +8329,7 @@ impl Render for AppView {
         // the workbench back, so write-first users keep their flow.
         let show_welcome = self.active_profile.is_none()
             && ddl_view.is_none()
+            && security_simulator.is_none()
             && self.active_tab().is_some_and(|tab| {
                 !tab.is_notebook() && tab.results.read(cx).is_pristine() && {
                     let text = tab.editor.read(cx).text().trim();
@@ -8114,6 +8379,19 @@ impl Render for AppView {
                     .flex_1()
                     .min_h_0()
                     .child(div().flex_1().min_h_0().child(ddl_view))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
+        } else if let Some(sim_view) = security_simulator.filter(|_| self.split.is_none()) {
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(sim_view))
                     .into_any_element(),
             ])
             .flex_1()
@@ -8648,6 +8926,8 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_open_keybindings))
             .on_action(cx.listener(Self::handle_open_external_editor))
             .on_action(cx.listener(Self::handle_sqlly_help))
+            .on_action(cx.listener(Self::handle_security_simulator))
+            .on_action(cx.listener(Self::handle_explain_query_access))
             .on_action(cx.listener(Self::handle_minimize_window))
             .on_action(cx.listener(Self::handle_zoom_window))
             .on_action(cx.listener(Self::handle_toggle_zoom_popover))
@@ -8764,12 +9044,22 @@ impl Render for AppView {
         if let Some(dup) = disk_usage_pane {
             stack = stack.child(dup);
         }
+        if let Some(gsp) = graph_stats_pane {
+            stack = stack.child(gsp);
+        }
+        if let Some(gia) = graph_index_advisor_pane {
+            stack = stack.child(gia);
+        }
         if let Some(rmp) = redis_memory_pane {
             stack = stack.child(rmp);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(acl) = redis_acl_pane {
             stack = stack.child(acl);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(helper) = redis_command_helper {
+            stack = stack.child(helper);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rkv) = redis_key_view {
@@ -8882,6 +9172,9 @@ impl Render for AppView {
         if let Some(row_editor) = row_editor_dialog {
             stack = stack.child(row_editor);
         }
+        if let Some(picker) = self.overlays.row_key_picker.clone() {
+            stack = stack.child(picker);
+        }
         if let Some(palette) = palette {
             stack = stack.child(palette);
         }
@@ -8930,6 +9223,8 @@ impl Render for AppView {
             let production_review = review.production;
             let ai_pending = review.ai_review_required && review.ai_explanation.is_none();
             let ai_explanation = review.ai_explanation.clone();
+            let redis_wholesale = review.redis_wholesale;
+            let skip_flush = review.skip_flush;
             stack = stack.child(
                 Dialog::new("mutation-review-confirm", |this: &mut Self| {
                     this.dialog_frames.get("mutation-review-confirm", || {
@@ -8974,6 +9269,23 @@ impl Render for AppView {
                         .child(crate::localization::text(
                             "shell.mutation_review.unbounded_warning",
                         ))
+                }))
+                .children_body(redis_wholesale.then(|| {
+                    let this = cx.entity();
+                    Checkbox::new("mutation-review-skip-redis-flush")
+                        .checked(skip_flush)
+                        .label(crate::localization::text(
+                            "shell.mutation_review.skip_redis_flush",
+                        ))
+                        .tab_stop(true)
+                        .on_click(move |_checked: &bool, _window, app| {
+                            this.update(app, |this, cx| {
+                                if let Some(review) = this.pending.mutation_review.as_mut() {
+                                    review.skip_flush = !review.skip_flush;
+                                    cx.notify();
+                                }
+                            });
+                        })
                 }))
                 // ADR-008: the generated review (or its in-progress state)
                 // above the buttons.
@@ -9450,6 +9762,9 @@ impl Render for AppView {
         }
         if let Some(er) = &self.overlays.er_diagram {
             stack = stack.child(er.clone());
+        }
+        if let Some(graph) = &self.overlays.graph_dialog {
+            stack = stack.child(graph.element());
         }
         if let Some(qb) = &self.overlays.query_builder {
             stack = stack.child(qb.clone());

@@ -5,7 +5,15 @@
 //! refresh is never issued while a run is in flight.
 
 /// Interval choices shown in the menu; `None` = off.
-pub const INTERVAL_CHOICES: [Option<u64>; 5] = [None, Some(5), Some(10), Some(30), Some(60)];
+pub const INTERVAL_CHOICES: [Option<u64>; 7] = [
+    None,
+    Some(5),
+    Some(10),
+    Some(30),
+    Some(60),
+    Some(300),
+    Some(900),
+];
 
 /// Everything the ticker needs to know at one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +38,10 @@ pub fn interval_label(secs: Option<u64>) -> String {
     match secs {
         None => crate::localization::text("query.auto_refresh.interval_off"),
         Some(60) => crate::localization::text("query.auto_refresh.interval_one_minute"),
+        Some(secs) if secs > 60 && secs % 60 == 0 => crate::localization::format(
+            "query.auto_refresh.interval_minutes",
+            &[("minutes", &(secs / 60).to_string())],
+        ),
         Some(secs) => crate::localization::format(
             "query.auto_refresh.interval_seconds",
             &[("seconds", &secs.to_string())],
@@ -137,6 +149,27 @@ mod tests {
         assert_eq!(interval_label(None), "Auto-refresh: off");
         assert_eq!(interval_label(Some(5)), "Auto-refresh: 5s");
         assert_eq!(interval_label(Some(60)), "Auto-refresh: 1m");
+        assert_eq!(interval_label(Some(300)), "Auto-refresh: 5m");
+        assert_eq!(interval_label(Some(900)), "Auto-refresh: 15m");
+        assert_eq!(interval_label(Some(90)), "Auto-refresh: 90s");
+    }
+
+    #[test]
+    fn menu_offers_multi_minute_intervals() {
+        assert!(INTERVAL_CHOICES.contains(&Some(300)));
+        assert!(INTERVAL_CHOICES.contains(&Some(900)));
+        assert_eq!(INTERVAL_CHOICES[0], None);
+        assert!(INTERVAL_CHOICES[1..].windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn five_minute_interval_waits_for_full_interval() {
+        let mut input = ready();
+        input.interval_secs = Some(300);
+        input.secs_since_last_completion = Some(299);
+        assert_eq!(tick_decision(input), TickDecision::Skip);
+        input.secs_since_last_completion = Some(300);
+        assert_eq!(tick_decision(input), TickDecision::Refresh);
     }
 
     #[test]

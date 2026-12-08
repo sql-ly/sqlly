@@ -1573,7 +1573,8 @@ const BOOLEAN_LABELS: &[(&str, &str)] = &[
 ];
 
 const BINARY_FORMATS: &[(&str, &str)] = &[
-    ("hex", "Hexadecimal digits."),
+    ("hex", "Uppercase hexadecimal digits."),
+    ("hex-lower", "Lowercase hexadecimal digits."),
     ("base64", "Base64 text."),
     ("uuid", "16-byte values as a UUID."),
     ("ulid", "16-byte values as a ULID."),

@@ -18,9 +18,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{
-    App, Bounds, Context, Entity, EventEmitter, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::calendar::Date as PickerDate;
@@ -29,7 +29,7 @@ use gpui_component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::select::{Select, SelectEvent, SelectState};
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::{Disableable as _, Selectable as _, Sizable as _};
 use sqlly_core::{CellValue, ConnectionProfile, StudioError};
 use sqlly_services::Services;
 use sqlly_services::row_editing::{
@@ -113,6 +113,18 @@ struct RelatedPanelResize {
     start_height: f32,
 }
 
+/// The error a failed save or delete shows. When the row was addressed by
+/// key columns the user picked, a "would have touched several rows" rollback
+/// says the picked columns are not unique instead of blaming the table's key
+/// metadata.
+fn write_error(err: StudioError, user_picked_key: bool) -> StudioError {
+    if user_picked_key {
+        sqlly_services::row_editing::rolled_back_for_chosen_key(err)
+    } else {
+        err
+    }
+}
+
 fn related_panel_height_for_drag(resize: RelatedPanelResize, pointer_y: f32) -> f32 {
     (resize.start_height + resize.start_y - pointer_y)
         .clamp(MIN_RELATED_PANEL_HEIGHT, MAX_RELATED_PANEL_HEIGHT)
@@ -134,6 +146,16 @@ pub enum RowEditorEvent {
     OpenQuery { sql: String },
     /// Re-open the editor in its own window without losing the current draft.
     PopOut(RowEditorPopOut),
+    /// The table has no primary key (or the user wants to change the columns
+    /// they picked): ask which columns identify a row, then open the editor
+    /// again from `request` with the same intent and mode.
+    NeedsRowKey {
+        choice: sqlly_services::row_editing::RowKeyChoice,
+        notice: String,
+        request: RowEditOpenRequest,
+        intent: RowEditorIntent,
+        mode: RowEditorMode,
+    },
 }
 
 /// The state transferred from a modal row editor into a standalone window.
@@ -223,7 +245,14 @@ pub struct RowEditor {
     _subscriptions: Vec<Subscription>,
     /// Floating-card geometry for the unified dialog chrome.
     frame: DialogFrame,
+    /// Held by the dialog card and focused on open, so keys typed while the
+    /// form is up (before any field is clicked) reach the form, never the
+    /// SQL editor behind it.
+    focus_handle: FocusHandle,
     presentation: RowEditorPresentation,
+    /// The request this editor opened with, kept so a row-key choice can
+    /// reopen it. `None` for an editor popped out into its own window.
+    open_request: Option<RowEditOpenRequest>,
 }
 
 impl EventEmitter<RowEditorEvent> for RowEditor {}
@@ -261,8 +290,11 @@ impl RowEditor {
             field_dates: Vec::new(),
             _subscriptions: Vec::new(),
             frame: DialogFrame::new(Theme::scaled(640.0), Theme::scaled(560.0)),
+            focus_handle: cx.focus_handle(),
             presentation: RowEditorPresentation::Modal,
+            open_request: Some(request.clone()),
         };
+        window.focus(&this.focus_handle, cx);
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<RowEditOpenOutcome, StudioError>>(1);
         cx.background_spawn(async move {
@@ -319,8 +351,11 @@ impl RowEditor {
             field_dates: Vec::new(),
             _subscriptions: Vec::new(),
             frame: DialogFrame::new(Theme::scaled(640.0), Theme::scaled(560.0)),
+            focus_handle: cx.focus_handle(),
             presentation: RowEditorPresentation::Window,
+            open_request: None,
         };
+        window.focus(&editor.focus_handle, cx);
         editor.rebuild_field_inputs(window, cx);
         if editor.intent == RowEditorIntent::Edit {
             editor.rebuild_related();
@@ -386,11 +421,36 @@ impl RowEditor {
                 // Insert forms have no persisted row, so no related children.
                 if self.intent == RowEditorIntent::Edit {
                     self.rebuild_related();
+                } else if self.focus_handle.is_focused(window)
+                    && let Some(index) = self.first_typeable_field()
+                {
+                    // A new row is typed straight away: start in its first
+                    // field, unless the user already moved focus.
+                    self.focus_field_input(index, window, cx);
                 }
             }
-            Ok(RowEditOpenOutcome::NotEditable { reason, message }) => {
-                let reason = crate::localization::stored_message_or(message.as_ref(), reason);
-                self.phase = Phase::NotEditable { reason };
+            Ok(outcome @ RowEditOpenOutcome::NotEditable { .. }) => {
+                // No primary key: ask the host for a row key (inserts need
+                // none, so they keep the plain refusal).
+                if !self.intent.is_insert()
+                    && let Some((choice, notice)) = crate::row_key_choices::key_request(&outcome)
+                    && let Some(request) = self.open_request.clone()
+                {
+                    cx.emit(RowEditorEvent::NeedsRowKey {
+                        choice,
+                        notice,
+                        request,
+                        intent: self.intent,
+                        mode: self.mode,
+                    });
+                }
+                if let RowEditOpenOutcome::NotEditable {
+                    reason, message, ..
+                } = outcome
+                {
+                    let reason = crate::localization::stored_message_or(message.as_ref(), reason);
+                    self.phase = Phase::NotEditable { reason };
+                }
             }
             Err(err) => {
                 self.phase = Phase::NotEditable {
@@ -410,6 +470,70 @@ impl RowEditor {
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(RowEditorEvent::Dismissed { saved: self.saved });
+    }
+
+    /// The columns the user picked as this table's row key, when the open
+    /// used them (the table has no primary key of its own).
+    fn user_picked_key(&self) -> Option<Vec<String>> {
+        let session = &self.model.as_ref()?.session;
+        if self.intent != RowEditorIntent::Edit
+            || session.columns.iter().any(|column| column.is_primary_key)
+        {
+            return None;
+        }
+        crate::row_key_choices::chosen_columns(&self.profile, &session.target)
+            .filter(|columns| columns == &session.key_columns)
+    }
+
+    /// Ask the host to let the user pick different key columns.
+    fn change_row_key(&mut self, cx: &mut Context<Self>) {
+        let (Some(model), Some(request)) = (&self.model, self.open_request.clone()) else {
+            return;
+        };
+        let session = &model.session;
+        let choice = sqlly_services::row_editing::key_choice_for(
+            &session.target,
+            &session.columns,
+            &[],
+            session.key_columns.clone(),
+        );
+        cx.emit(RowEditorEvent::NeedsRowKey {
+            choice,
+            notice: crate::localization::text("results.row_key_picker.change_notice"),
+            request,
+            intent: self.intent,
+            mode: self.mode,
+        });
+    }
+
+    /// "Rows are identified by the columns you picked" line with a Change
+    /// button, shown only when the open used a user-picked key.
+    fn render_user_key_note(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let columns = self.user_picked_key()?;
+        let s = Theme::scaled;
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(s(8.0)))
+            .py(px(s(6.0)))
+            .text_size(px(Theme::font_size_ratio(0.87)))
+            .text_color(Theme::text_dim())
+            .child(crate::localization::format(
+                "results.row_key_picker.editor_note",
+                &[("columns", &columns.join(", "))],
+            ));
+        if self.open_request.is_some() && !self.saved {
+            row = row.child(
+                Button::new("row-editor-change-key")
+                    .ghost()
+                    .small()
+                    .label(crate::localization::text(
+                        "results.row_key_picker.change_button",
+                    ))
+                    .on_click(cx.listener(|this, _, _window, cx| this.change_row_key(cx))),
+            );
+        }
+        Some(row.into_any_element())
     }
 
     fn pop_out(&mut self, cx: &mut Context<Self>) {
@@ -884,7 +1008,10 @@ impl RowEditor {
                 heading: crate::localization::format(
                     "results.row_editor.related_table_heading",
                     &[
-                        ("table_name", &fk.child.quoted()),
+                        (
+                            "table_name",
+                            &fk.child.quoted_for(self.profile.database_type),
+                        ),
                         ("constraint_name", &fk.constraint_name),
                     ],
                 ),
@@ -1005,6 +1132,42 @@ impl RowEditor {
             self.confirm_pending = false;
             self.banner_info = None;
             cx.notify();
+        }
+    }
+
+    /// Clicking a field's NULL placeholder starts typing a value there.
+    fn start_editing_null(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = &mut self.model else { return };
+        if !model
+            .fields
+            .get(index)
+            .is_some_and(|f| f.draft == FieldDraft::Null && f.is_editable())
+        {
+            return;
+        }
+        model.set_null(index, false);
+        self.sync_field_inputs(window, cx);
+        self.delete_pending = false;
+        self.confirm_pending = false;
+        self.banner_info = None;
+        self.focus_field_input(index, window, cx);
+        cx.notify();
+    }
+
+    /// The first editable field that takes typed text, if any.
+    fn first_typeable_field(&self) -> Option<usize> {
+        let model = self.model.as_ref()?;
+        model.fields.iter().enumerate().find_map(|(index, field)| {
+            (field.is_editable()
+                && field.draft != FieldDraft::Null
+                && self.field_inputs.get(index).is_some_and(Option::is_some))
+            .then_some(index)
+        })
+    }
+
+    fn focus_field_input(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Some(input)) = self.field_inputs.get(index) {
+            input.update(cx, |state, cx| state.focus(window, cx));
         }
     }
 
@@ -1382,7 +1545,10 @@ impl RowEditor {
                 },
                 &[
                     ("change_count", &request.changes.len().to_string()),
-                    ("table_name", &request.target.quoted()),
+                    (
+                        "table_name",
+                        &request.target.quoted_for(self.profile.database_type),
+                    ),
                 ],
             ));
             cx.notify();
@@ -1429,7 +1595,7 @@ impl RowEditor {
             cx.emit(RowEditorEvent::Dismissed { saved: false });
             return;
         }
-        let target = request.target.quoted();
+        let target = request.target.quoted_for(self.profile.database_type);
 
         let safety = SafetyFeatures::from_profile(&self.profile);
         if safety.use_confirmation_dialog && !self.confirm_pending {
@@ -1568,7 +1734,7 @@ impl RowEditor {
             cx.emit(RowEditorEvent::Dismissed { saved: false });
             return;
         }
-        let target = request.target.quoted();
+        let target = request.target.quoted_for(self.profile.database_type);
 
         if !self.delete_pending {
             self.delete_pending = true;
@@ -1582,7 +1748,7 @@ impl RowEditor {
                 let tables: Vec<String> = self
                     .related
                     .iter()
-                    .map(|child| child.table.quoted())
+                    .map(|child| child.table.quoted_for(self.profile.database_type))
                     .collect();
                 crate::localization::format(
                     "results.row_editor.confirm_delete_with_children",
@@ -1645,6 +1811,7 @@ impl RowEditor {
                 cx.notify();
             }
             Err(err) => {
+                let err = write_error(err, self.user_picked_key().is_some());
                 self.banner_error = Some(crate::localization::message(err.message()));
                 cx.notify();
             }
@@ -1717,6 +1884,7 @@ impl RowEditor {
                 }
             },
             Err(err) => {
+                let err = write_error(err, self.user_picked_key().is_some());
                 let raw = err.to_string();
                 let message = crate::localization::message(err.message());
                 // Attribute a constraint violation to the offending field(s)
@@ -2311,6 +2479,11 @@ impl RowEditor {
                         .into_any_element()
                 } else if show_null_placeholder {
                     div()
+                        .id(("row-edit-null-placeholder", index))
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_editing_null(index, window, cx);
+                        }))
                         .flex_1()
                         .px(px(s(8.0)))
                         .py(px(s(4.0)))
@@ -2368,36 +2541,26 @@ impl RowEditor {
                 let mut action_row = div()
                     .flex()
                     .flex_row()
+                    .flex_1()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(s(6.0)))
-                    .child(control);
+                    .gap(px(s(6.0)));
                 if actions.set_null && field.is_editable() {
                     action_row = action_row.child(
-                        div()
-                            .id(("row-edit-null", index))
-                            .px(px(s(6.0)))
-                            .py(px(s(2.0)))
-                            .rounded(px(s(2.0)))
-                            .text_size(px(Theme::font_size_ratio(0.85)))
-                            .bg(if is_null {
-                                Theme::accent()
-                            } else {
-                                Theme::panel_bg()
-                            })
-                            .text_color(Theme::text())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::accent()))
+                        Button::new(("row-edit-null", index))
+                            .small()
+                            .label("NULL")
+                            .selected(is_null)
+                            .disabled(saving)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_null(index, window, cx);
-                            }))
-                            .child("NULL"),
+                            })),
                     );
                 }
                 if actions.set_default && editable {
                     action_row = action_row.child(
                         Button::new(("row-edit-default", index))
-                            .ghost()
-                            .xsmall()
+                            .small()
                             .label(crate::localization::text(
                                 "results.row_editor.default_button",
                             ))
@@ -2415,8 +2578,7 @@ impl RowEditor {
                     if matches!(field.kind, FieldKind::Date) {
                         action_row = action_row.child(
                             Button::new(("row-edit-today", index))
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .label(crate::localization::text("results.row_editor.today_button"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.apply_quick_pick(index, window, cx);
@@ -2425,8 +2587,7 @@ impl RowEditor {
                     } else {
                         action_row = action_row.child(
                             Button::new(("row-edit-now", index))
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .label(crate::localization::text("results.row_editor.now_button"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.apply_quick_pick(index, window, cx);
@@ -2435,8 +2596,7 @@ impl RowEditor {
                     }
                     action_row = action_row.child(
                         Button::new(("row-edit-server-time", index))
-                            .ghost()
-                            .xsmall()
+                            .small()
                             .label(crate::localization::text(
                                 "results.row_editor.server_time_button",
                             ))
@@ -2607,8 +2767,17 @@ impl RowEditor {
                         div()
                             .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap(px(s(2.0)))
+                            .items_center()
+                            .gap(px(s(8.0)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(gpui::relative(0.58))
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(control),
+                            )
                             .child(action_row),
                     );
                 if let Some(error) = &field.error {
@@ -2659,7 +2828,7 @@ impl Render for RowEditor {
                 "results.row_editor.table_title",
                 &[
                     ("action_name", &verb),
-                    ("table_name", &model.session.target.quoted()),
+                    ("table_name", &model.table_display_name()),
                 ],
             ),
             _ => verb,
@@ -2694,6 +2863,7 @@ impl Render for RowEditor {
                 .gap(px(s(2.0)))
                 .px(px(s(16.0)))
                 .pb(px(s(10.0)))
+                .children(self.render_user_key_note(cx))
                 .children(self.render_field_rows(cx))
                 .into_any_element(),
         };
@@ -2926,6 +3096,7 @@ impl Render for RowEditor {
         // no pending edits; the chrome suspends it once the frame is dirty.
         self.frame.set_dirty(has_changes);
         let mut dialog = Dialog::new("row-editor", |this: &mut Self| &mut this.frame)
+            .track_focus(&self.focus_handle)
             .title(title_text)
             .easy_close(true)
             .bare_body()
@@ -2967,6 +3138,65 @@ mod tests {
     };
 
     use super::*;
+
+    fn rolled_back(key: &'static str, verb: &str) -> StudioError {
+        StudioError::QueryExecutionMessage(
+            sqlly_core::DisplayMessage::new(
+                key,
+                format!(
+                    "Query execution error: the {verb} 2 rows, so it was rolled back (the key metadata is inconsistent)"
+                ),
+            )
+            .with_arg("count", "2"),
+        )
+    }
+
+    #[test]
+    fn a_multi_row_rollback_blames_the_picked_columns_only_for_a_picked_key() {
+        for (key, verb) in [
+            (
+                "services.row_editing.errors.update_rolled_back",
+                "update would have changed",
+            ),
+            (
+                "services.row_editing.errors.delete_rolled_back",
+                "delete would have removed",
+            ),
+        ] {
+            let primary =
+                crate::localization::message(write_error(rolled_back(key, verb), false).message());
+            assert!(
+                primary.ends_with("(the key metadata is inconsistent)"),
+                "{primary}"
+            );
+            let picked =
+                crate::localization::message(write_error(rolled_back(key, verb), true).message());
+            assert!(picked.contains(&format!("the {verb} 2 rows")), "{picked}");
+            assert!(
+                picked.ends_with(
+                    "(the key columns you picked matched more than one row; pick columns that identify a single row)"
+                ),
+                "{picked}"
+            );
+        }
+        // A remote engine reports the same refusal as plain text.
+        let remote = StudioError::QueryExecution(
+            "row_edit delete_row: Query execution error: the delete would have removed 5 rows, so it was rolled back (the key metadata is inconsistent)"
+                .into(),
+        );
+        let picked = crate::localization::message(write_error(remote, true).message());
+        assert!(
+            picked.contains("the delete would have removed 5 rows")
+                && picked.contains("the key columns you picked"),
+            "{picked}"
+        );
+        // Other failures are untouched.
+        let other = StudioError::QueryExecution("deadlock".into());
+        assert_eq!(
+            write_error(other, true).to_string(),
+            "Query execution error: deadlock"
+        );
+    }
 
     /// gpui-component widgets read the library's global theme during render;
     /// windowed tests must install it (idempotently) before opening windows.
@@ -3080,6 +3310,7 @@ mod tests {
                 },
             ],
             row: vec![CellValue::I64(1), CellValue::String("Ada".into())],
+            chosen_keys: Vec::new(),
         }
     }
 
@@ -3236,7 +3467,8 @@ mod tests {
             RowEditorEvent::Dismissed { saved } => assert!(saved),
             RowEditorEvent::OpenQuery { .. }
             | RowEditorEvent::Staged { .. }
-            | RowEditorEvent::PopOut(_) => unreachable!(),
+            | RowEditorEvent::PopOut(_)
+            | RowEditorEvent::NeedsRowKey { .. } => unreachable!(),
         }
     }
 
@@ -3314,6 +3546,107 @@ mod tests {
             *dismissed.borrow(),
             Some(true),
             "Dismissed must report saved=true after a committed edit"
+        );
+    }
+
+    fn new_row_session() -> RowEditSession {
+        let mut session = person_session();
+        // Name is NOT NULL with no default; Note is nullable.
+        session.columns[1].nullable = false;
+        session.columns.push(edit_column("Note", "nvarchar"));
+        session.original_row = vec![CellValue::Null; 3];
+        session
+    }
+
+    fn open_new_row_form(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<RowEditor>, &mut gpui::VisualTestContext) {
+        let stub = StubRowEditingService {
+            session: new_row_session(),
+            update_outcome: UpdateRowOutcome::Conflict {
+                current_columns: Vec::new(),
+                current_row: None,
+            },
+            last_update: Arc::new(Mutex::new(None)),
+        };
+        let services = stub.services();
+        prepare_row_editor_windowed_test(cx);
+        let slot: Rc<RefCell<Option<gpui::Entity<RowEditor>>>> = Rc::new(RefCell::new(None));
+        let slot_in = slot.clone();
+        let (_root, vcx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| {
+                RowEditor::open_with(
+                    services,
+                    test_profile(),
+                    open_request(),
+                    RowEditorIntent::Insert,
+                    RowEditorMode::Commit,
+                    window,
+                    cx,
+                )
+            });
+            *slot_in.borrow_mut() = Some(editor.clone());
+            gpui_component::Root::new(editor, window, cx)
+        });
+        let view = slot.borrow().clone().expect("row editor created");
+        wait_until_session_ready(&view, vcx);
+        (view, vcx)
+    }
+
+    fn draft_of(
+        view: &gpui::Entity<RowEditor>,
+        cx: &mut gpui::VisualTestContext,
+        column: &str,
+    ) -> FieldDraft {
+        view.read_with(cx, |editor, _| {
+            let model = editor.model.as_ref().expect("session resolved");
+            model
+                .fields
+                .iter()
+                .find(|f| f.column.name == column)
+                .expect("column in form")
+                .draft
+                .clone()
+        })
+    }
+
+    /// Typing into a fresh Insert Row form lands in its first required field,
+    /// not in the SQL editor behind the dialog.
+    #[gpui::test]
+    fn new_row_form_keeps_typed_keys_and_starts_in_the_first_field(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_new_row_form(cx);
+        assert_eq!(draft_of(&view, cx, "Name"), FieldDraft::Text(String::new()));
+        cx.simulate_input("Bob");
+        cx.run_until_parked();
+        assert_eq!(draft_of(&view, cx, "Name"), FieldDraft::Text("Bob".into()));
+    }
+
+    /// Clicking a NULL placeholder starts an empty value in that field and
+    /// puts the cursor there.
+    #[gpui::test]
+    fn clicking_a_null_placeholder_starts_editing_the_field(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_new_row_form(cx);
+        assert_eq!(draft_of(&view, cx, "Note"), FieldDraft::Null);
+        view.update_in(cx, |editor, window, cx| {
+            let index = editor
+                .model
+                .as_ref()
+                .expect("session resolved")
+                .fields
+                .iter()
+                .position(|f| f.column.name == "Note")
+                .expect("Note");
+            editor.start_editing_null(index, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(draft_of(&view, cx, "Note"), FieldDraft::Text(String::new()));
+        cx.simulate_input("hi");
+        cx.run_until_parked();
+        assert_eq!(draft_of(&view, cx, "Note"), FieldDraft::Text("hi".into()));
+        assert_eq!(
+            draft_of(&view, cx, "Name"),
+            FieldDraft::Text(String::new()),
+            "the keys went to the clicked field only"
         );
     }
 
@@ -3462,6 +3795,27 @@ mod tests {
             &fk_actions,
             true
         ));
+    }
+
+    // https://github.com/dbgate/dbgate/issues/1216
+    #[test]
+    fn new_row_enum_select_offers_every_value() {
+        let db = sqlly_core::DatabaseType::MySql;
+        let mut field = text_field("enum");
+        field.column.nullable = false;
+        field.column.enum_values = (1..=40).map(|i| format!("status_{i:02}")).collect();
+        field.draft = FieldDraft::Text(String::new());
+        field.for_insert = true;
+        let actions = actions_for(db, &field.column, true);
+        let choices = RowEditor::select_choices(&field, &actions).expect("enum select");
+        assert_eq!(choices.values.len(), 40);
+        assert_eq!(choices.labels.len(), 40);
+        assert_eq!(
+            choices.labels.first().map(String::as_str),
+            Some("status_01")
+        );
+        assert_eq!(choices.labels.last().map(String::as_str), Some("status_40"));
+        assert_eq!(choices.selected, None, "a new row starts unselected");
     }
 
     #[test]

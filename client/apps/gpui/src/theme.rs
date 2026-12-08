@@ -1803,6 +1803,29 @@ mod tests {
         });
     }
 
+    // Regression: https://github.com/dbgate/dbgate/issues/1408
+    #[gpui::test]
+    fn dropdown_popovers_take_text_and_background_from_the_same_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+            for kind in [ThemeKind::Dark, ThemeKind::Light] {
+                set_kind(kind);
+                force_sync_component_theme(cx);
+                let colors = &gpui_component::Theme::global(cx).colors;
+                assert_eq!(colors.popover, Theme::popup_bg());
+                assert_eq!(colors.popover_foreground, Theme::text());
+                let ratio = contrast_ratio(colors.popover_foreground, colors.popover);
+                assert!(ratio >= 4.5, "{kind:?}: popover contrast {ratio:.2}");
+            }
+            set_kind(ThemeKind::Dark);
+        });
+    }
+
     #[test]
     fn set_and_get_kind() {
         let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2471,5 +2494,24 @@ mod wcag {
     fn chrome_bars_share_one_height() {
         assert_eq!(Theme::chrome_bar_height(), Theme::tab_strip_height());
         assert_eq!(Theme::chrome_bar_height(), Theme::bar_height(6.0));
+    }
+
+    // https://github.com/TablePlus/TablePlus/issues/3979
+    #[gpui::test]
+    fn component_popovers_paint_from_the_app_palette_in_both_modes(cx: &mut gpui::TestAppContext) {
+        let _guard = THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+            for kind in [ThemeKind::Light, ThemeKind::Dark] {
+                set_kind(kind);
+                force_sync_component_theme(cx);
+                let colors = &gpui_component::Theme::global(cx).colors;
+                assert_eq!(colors.popover, Theme::popup_bg(), "{kind:?}");
+                assert_eq!(colors.popover_foreground, Theme::text(), "{kind:?}");
+            }
+            set_kind(ThemeKind::Dark);
+        });
     }
 }

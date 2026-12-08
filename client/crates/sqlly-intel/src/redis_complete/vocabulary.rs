@@ -35,6 +35,12 @@ pub enum CommandBadge {
     /// Would never answer on a request/response connection (`SUBSCRIBE`,
     /// `BLPOP … 0`); carries the driver's refusal text.
     Blocking(String),
+    /// Reads keys or server state and changes nothing.
+    ReadOnly,
+    /// Changes server configuration or administration (users, clients,
+    /// replication, modules) rather than key data; the server flags it
+    /// `admin`.
+    Admin,
 }
 
 impl CommandBadge {
@@ -44,6 +50,8 @@ impl CommandBadge {
             CommandBadge::Destructive => "Destructive",
             CommandBadge::Write => "Write",
             CommandBadge::Blocking(_) => "Blocking",
+            CommandBadge::ReadOnly => "Read only",
+            CommandBadge::Admin => "Admin",
         }
     }
 }
@@ -65,10 +73,40 @@ pub fn badges_for(args: &[String]) -> Vec<CommandBadge> {
             badges.push(CommandBadge::Destructive)
         }
         crate::query::safety::redis::CommandAccess::Write => badges.push(CommandBadge::Write),
-        crate::query::safety::redis::CommandAccess::ReadOnly => {}
+        crate::query::safety::redis::CommandAccess::ReadOnly => badges.push(CommandBadge::ReadOnly),
     }
     if let Some(reason) = blocking_reason(&command) {
         badges.push(CommandBadge::Blocking(reason));
+    }
+    badges
+}
+
+/// Module commands that report the `readonly` flag but write: RediSearch
+/// mislabels these, so the server's word is not taken for them.
+const WRITES_DESPITE_READONLY_FLAG: &[&str] = &[
+    "FT.ALIASADD",
+    "FT.ALIASDEL",
+    "FT.ALIASUPDATE",
+    "FT.DICTADD",
+    "FT.DICTDEL",
+];
+
+/// Badges for a resolved command, combining the hand-written safety lists
+/// with the flags the server reports for it (`COMMAND INFO`): a command the
+/// lists do not know is read-only when the server flags it `readonly` and
+/// not `write`, and an admin command gets its own badge.
+pub fn badges_for_spec(spec: &CommandSpec, args: &[String]) -> Vec<CommandBadge> {
+    let mut badges = badges_for(args);
+    let has_flag = |flag: &str| spec.info.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
+    if matches!(badges.first(), Some(CommandBadge::Write))
+        && has_flag("readonly")
+        && !has_flag("write")
+        && !WRITES_DESPITE_READONLY_FLAG.contains(&spec.name.as_str())
+    {
+        badges[0] = CommandBadge::ReadOnly;
+    }
+    if has_flag("admin") {
+        badges.push(CommandBadge::Admin);
     }
     badges
 }
@@ -131,6 +169,21 @@ impl CommandVocabulary {
                     .or_insert_with(|| spec.clone());
             }
         }
+        // A module registers its commands with arity -1 ("any count"); the
+        // bundle knows the count their documented arguments need.
+        for (name, spec) in vocabulary.commands.iter_mut() {
+            if spec.info.arity == -1
+                && spec.info.has_flag("module")
+                && let Some(known) = bundled().commands.get(name)
+                && known.info.arity != -1
+                && known.info.arity != 0
+            {
+                spec.info.arity = known.info.arity;
+            }
+            if let Some(known) = bundled().commands.get(name) {
+                fill_missing_docs(spec, known);
+            }
+        }
         Some(vocabulary)
     }
 
@@ -159,6 +212,40 @@ impl CommandVocabulary {
 
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+}
+
+/// Fill what the server's `COMMAND DOCS` left out from the bundle's entry
+/// for the same command. Modules such as RediSearch, RedisTimeSeries and
+/// RedisBloom register many commands without docs, so the helper, hover
+/// and signature help would show no description or syntax for them.
+/// Anything the server did document wins.
+fn fill_missing_docs(spec: &mut CommandSpec, known: &CommandSpec) {
+    // Only an undocumented entry borrows: a documented command with no
+    // arguments really takes none.
+    if spec.summary.trim().is_empty() && !known.summary.trim().is_empty() {
+        spec.summary = known.summary.clone();
+        if spec.group.is_empty() || spec.group.eq_ignore_ascii_case("module") {
+            spec.group = known.group.clone();
+        }
+        if spec.since.is_none() {
+            spec.since = known.since.clone();
+        }
+        if spec.complexity.is_none() {
+            spec.complexity = known.complexity.clone();
+        }
+        if spec.arguments.is_empty() {
+            spec.arguments = known.arguments.clone();
+        }
+        if spec.deprecated_since.is_none() {
+            spec.deprecated_since = known.deprecated_since.clone();
+            spec.replaced_by = known.replaced_by.clone();
+        }
+    }
+    for (name, sub) in spec.subcommands.iter_mut() {
+        if let Some(known_sub) = known.subcommands.get(name) {
+            fill_missing_docs(sub, known_sub);
+        }
     }
 }
 
@@ -203,6 +290,14 @@ mod tests {
         assert!(!search.summary.is_empty());
         assert!(search.syntax().starts_with("FT.SEARCH index query"));
         assert!(vocab.get("JSON.GET").is_some());
+        // Redis 8: the vectorset module registers without docs, so its
+        // commands carry hand-written ones; hash-field expiration is core.
+        let vsim = vocab.get("VSIM").expect("VSIM");
+        assert!(!vsim.summary.is_empty());
+        assert!(vsim.syntax().starts_with("VSIM key"), "{}", vsim.syntax());
+        assert!(vsim.info.has_flag("readonly"));
+        assert!(vocab.get("VADD").expect("VADD").info.has_flag("write"));
+        assert!(vocab.get("HGETEX").is_some());
         assert!(vocab.get("SQLLY.KEYS").is_some());
     }
 
@@ -262,6 +357,114 @@ mod tests {
     }
 
     #[test]
+    fn a_live_module_command_takes_its_arity_from_the_bundle() {
+        let rows = vec![
+            (
+                "json.get",
+                r#"["group","module"]"#,
+                r#"["json.get",-1,["readonly","module"],1,1,1,[],[],[],[]]"#,
+            ),
+            (
+                "ping",
+                "{}",
+                r#"["ping",-1,["fast"],0,0,0,["@fast"],[],[],[]]"#,
+            ),
+        ];
+        let vocab = CommandVocabulary::from_server_rows(rows).expect("rows");
+        assert_eq!(vocab.get("JSON.GET").unwrap().info.arity, -2);
+        assert_eq!(
+            vocab.get("PING").unwrap().info.arity,
+            -1,
+            "core commands untouched"
+        );
+    }
+
+    #[test]
+    fn undocumented_module_commands_borrow_the_bundled_docs() {
+        // Redis Stack registers FT.DICTDEL and TS.CREATERULE without
+        // COMMAND DOCS: the helper, hover and signature help fall back to
+        // the bundle's summary and syntax. A command the server documents
+        // keeps the server's own words.
+        let rows = vec![
+            (
+                "ft.dictdel",
+                r#"["group","module","module","search"]"#,
+                r#"["ft.dictdel",-3,["write","module"],0,0,0,[],[],[],[]]"#,
+            ),
+            (
+                "ts.createrule",
+                "{}",
+                r#"["ts.createrule",-5,["write","module"],1,2,1,[],[],[],[]]"#,
+            ),
+            (
+                "get",
+                r#"["summary","Server words.","since","1.0.0","group","string","arguments",[["name","key","type","key"]]]"#,
+                r#"["get",2,["readonly","fast"],1,1,1,["@read"],[],[[]],[]]"#,
+            ),
+        ];
+        let vocab = CommandVocabulary::from_server_rows(rows).expect("rows");
+        let dictdel = vocab.get("FT.DICTDEL").expect("FT.DICTDEL");
+        assert_eq!(dictdel.summary, "Deletes terms from a dictionary.");
+        assert_eq!(dictdel.group, "search");
+        assert!(
+            dictdel.syntax().starts_with("FT.DICTDEL dict"),
+            "{}",
+            dictdel.syntax()
+        );
+        let rule = vocab.get("TS.CREATERULE").expect("TS.CREATERULE");
+        assert!(!rule.summary.is_empty());
+        assert!(
+            rule.syntax().starts_with("TS.CREATERULE sourceKey destKey"),
+            "{}",
+            rule.syntax()
+        );
+        assert_eq!(vocab.get("GET").unwrap().summary, "Server words.");
+    }
+
+    #[test]
+    fn badges_take_the_servers_word_for_commands_the_lists_do_not_know() {
+        let vocab = bundled();
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let json_get = vocab.get("JSON.GET").expect("JSON.GET");
+        assert_eq!(
+            badges_for_spec(json_get, &s(&["JSON.GET", "k"])),
+            vec![CommandBadge::ReadOnly]
+        );
+        let (config_get, consumed) = vocab.resolve(&s(&["CONFIG", "GET"])).expect("CONFIG GET");
+        assert_eq!(consumed, 2);
+        assert_eq!(
+            badges_for_spec(config_get, &s(&["CONFIG", "GET", "maxmemory"])),
+            vec![CommandBadge::ReadOnly, CommandBadge::Admin]
+        );
+        let set = vocab.get("SET").expect("SET");
+        assert_eq!(
+            badges_for_spec(set, &s(&["SET", "k", "v"])),
+            vec![CommandBadge::Write]
+        );
+        let flushall = vocab.get("FLUSHALL").expect("FLUSHALL");
+        assert_eq!(
+            badges_for_spec(flushall, &s(&["FLUSHALL"])),
+            vec![CommandBadge::Destructive]
+        );
+        let shutdown = vocab.get("SHUTDOWN").expect("SHUTDOWN");
+        assert_eq!(
+            badges_for_spec(shutdown, &s(&["SHUTDOWN"])),
+            vec![CommandBadge::Destructive, CommandBadge::Admin]
+        );
+        let dictadd = vocab.get("FT.DICTADD").expect("FT.DICTADD");
+        assert_eq!(
+            badges_for_spec(dictadd, &s(&["FT.DICTADD", "idx", "term"])),
+            vec![CommandBadge::Write]
+        );
+    }
+
+    #[test]
+    fn read_only_commands_say_so() {
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(badges_for(&s(&["GET", "k"])), vec![CommandBadge::ReadOnly]);
+    }
+
+    #[test]
     fn badges_follow_the_safety_classification() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
@@ -272,10 +475,10 @@ mod tests {
             badges_for(&s(&["SET", "k", "v"])),
             vec![CommandBadge::Write]
         );
-        assert!(badges_for(&s(&["GET", "k"])).is_empty());
+        assert_eq!(badges_for(&s(&["GET", "k"])), vec![CommandBadge::ReadOnly]);
         let blpop = badges_for(&s(&["BLPOP", "q", "0"]));
         assert!(matches!(blpop[1], CommandBadge::Blocking(_)), "{blpop:?}");
-        assert!(badges_for(&s(&["BLPOP", "q", "5"])).len() == 1);
+        assert_eq!(badges_for(&s(&["BLPOP", "q", "5"])).len(), 1);
         assert!(
             badges_for(&s(&["SUBSCRIBE", "news"]))
                 .iter()

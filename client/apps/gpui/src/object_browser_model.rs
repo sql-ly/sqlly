@@ -62,10 +62,57 @@ pub fn rows_from_outcome(outcome: &ToolQueryOutcome) -> Vec<InventoryRow> {
     rows
 }
 
-pub fn filter_rows<'a>(
+/// Objects whose descriptions matched a comment search, by lower-cased
+/// `(schema, name)`, with the matching column descriptions in catalog order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommentMatches {
+    by_object: HashMap<(String, String), Vec<ColumnComment>>,
+}
+
+/// `(column, description)`; no column for the object's own description.
+type ColumnComment = (Option<String>, String);
+
+impl CommentMatches {
+    /// Group the rows of one comment search.
+    pub fn from_rows(rows: Vec<sqlly_services::ObjectCommentRow>) -> Self {
+        let mut by_object: HashMap<(String, String), Vec<ColumnComment>> = HashMap::new();
+        for row in rows {
+            by_object
+                .entry((row.schema.to_lowercase(), row.table.to_lowercase()))
+                .or_default()
+                .push((row.column, row.comment));
+        }
+        Self { by_object }
+    }
+
+    fn get(&self, row: &InventoryRow) -> Option<&Vec<ColumnComment>> {
+        self.by_object
+            .get(&(row.schema.to_lowercase(), row.name.to_lowercase()))
+    }
+
+    /// The matching column descriptions of `row`, as `column: description`
+    /// lines (the table's own description shows in the Comment column).
+    pub fn column_text(&self, row: &InventoryRow) -> Option<String> {
+        let lines: Vec<String> = self
+            .get(row)?
+            .iter()
+            .filter_map(|(column, comment)| {
+                column.as_ref().map(|column| format!("{column}: {comment}"))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("; "))
+    }
+}
+
+/// Objects whose qualified name contains `needle` (ignoring case), of the
+/// ticked kinds. Under the Search comments scope (`comments` set), an
+/// object also matches when its own description contains the needle or
+/// the comment search found it (through a table or column description).
+pub fn filter_rows_with_comments<'a>(
     rows: &'a [InventoryRow],
     needle: &str,
     kinds: &[String],
+    comments: Option<&CommentMatches>,
 ) -> Vec<&'a InventoryRow> {
     let needle = needle.trim().to_lowercase();
     let kind_filter: Vec<String> = kinds
@@ -77,7 +124,14 @@ pub fn filter_rows<'a>(
         .filter(|row| {
             if !needle.is_empty() {
                 let haystack = row.qualified_name().to_lowercase();
-                if !haystack.contains(&needle) {
+                let by_comment = comments.is_some_and(|matches| {
+                    matches.get(row).is_some()
+                        || row
+                            .comment
+                            .as_ref()
+                            .is_some_and(|c| c.to_lowercase().contains(&needle))
+                });
+                if !haystack.contains(&needle) && !by_comment {
                     return false;
                 }
             }
@@ -91,8 +145,13 @@ pub fn filter_rows<'a>(
         .collect()
 }
 
-pub fn grid_set(rows: &[&InventoryRow]) -> ToolQuerySet {
-    let columns = vec![
+/// The inventory grid; under the Search comments scope it gains a column
+/// listing each object's matching column descriptions.
+pub fn grid_set_with_comments(
+    rows: &[&InventoryRow],
+    comments: Option<&CommentMatches>,
+) -> ToolQuerySet {
+    let mut columns = vec![
         col(
             &crate::localization::text("explorer.object_browser.column_kind"),
             "nvarchar",
@@ -126,10 +185,16 @@ pub fn grid_set(rows: &[&InventoryRow]) -> ToolQuerySet {
             "nvarchar",
         ),
     ];
+    if comments.is_some() {
+        columns.push(col(
+            &crate::localization::text("explorer.object_browser.column_matching_descriptions"),
+            "nvarchar",
+        ));
+    }
     let rows = rows
         .iter()
         .map(|row| {
-            vec![
+            let mut cells = vec![
                 CellValue::String(row.kind.clone()),
                 CellValue::String(row.schema.clone()),
                 CellValue::String(row.name.clone()),
@@ -138,7 +203,11 @@ pub fn grid_set(rows: &[&InventoryRow]) -> ToolQuerySet {
                 opt_string_cell(&row.created),
                 opt_string_cell(&row.modified),
                 opt_string_cell(&row.comment),
-            ]
+            ];
+            if let Some(comments) = comments {
+                cells.push(opt_string_cell(&comments.column_text(row)));
+            }
+            cells
         })
         .collect();
     ToolQuerySet { columns, rows }
@@ -352,11 +421,11 @@ mod tests {
             row("TABLE", "dbo", "Orders"),
             row("VIEW", "sales", "OpenOrders"),
         ];
-        let hits = filter_rows(&rows, "DBO.ord", &[]);
+        let hits = filter_rows_with_comments(&rows, "DBO.ord", &[], None);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "Orders");
         assert!(
-            filter_rows(&rows, "open", &[])
+            filter_rows_with_comments(&rows, "open", &[], None)
                 .iter()
                 .any(|r| r.name == "OpenOrders")
         );
@@ -369,16 +438,73 @@ mod tests {
             row("VIEW", "dbo", "vOrders"),
             row("PROCEDURE", "dbo", "usp_Orders"),
         ];
-        let hits = filter_rows(&rows, "", &["view".into(), "PROCEDURE".into()]);
+        let hits = filter_rows_with_comments(&rows, "", &["view".into(), "PROCEDURE".into()], None);
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|r| r.kind != "TABLE"));
+    }
+
+    fn comment_row(
+        schema: &str,
+        table: &str,
+        column: Option<&str>,
+        comment: &str,
+    ) -> sqlly_services::ObjectCommentRow {
+        sqlly_services::ObjectCommentRow {
+            schema: schema.into(),
+            table: table.into(),
+            column: column.map(str::to_string),
+            comment: comment.into(),
+        }
+    }
+
+    /// With Search comments on, a name miss still matches through the
+    /// object's own description or a column description the server found;
+    /// with it off, only names match.
+    #[test]
+    fn comment_scope_matches_table_and_column_descriptions() {
+        let mut described = row("TABLE", "dbo", "Orders");
+        described.comment = Some("Customer purchases".into());
+        let rows = vec![
+            described,
+            row("TABLE", "Sales", "Lines"),
+            row("TABLE", "dbo", "Audit"),
+        ];
+        let matches = CommentMatches::from_rows(vec![comment_row(
+            "sales",
+            "LINES",
+            Some("Amount"),
+            "Purchase amount",
+        )]);
+        let names =
+            |hits: Vec<&InventoryRow>| hits.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(filter_rows_with_comments(
+                &rows,
+                "purchase",
+                &[],
+                Some(&matches)
+            )),
+            ["Orders", "Lines"]
+        );
+        assert!(filter_rows_with_comments(&rows, "purchase", &[], None).is_empty());
+
+        let refs: Vec<&InventoryRow> = rows.iter().collect();
+        let set = grid_set_with_comments(&refs, Some(&matches));
+        assert_eq!(set.columns.len(), 9);
+        assert_eq!(set.columns[8].name, "Matching descriptions");
+        assert_eq!(
+            set.rows[1][8],
+            CellValue::String("Amount: Purchase amount".into())
+        );
+        assert_eq!(set.rows[0][8], CellValue::Null);
+        assert_eq!(grid_set_with_comments(&refs, None).columns.len(), 8);
     }
 
     #[test]
     fn grid_set_uses_int_cells_for_numbers() {
         let rows = [row("TABLE", "dbo", "Orders")];
         let refs: Vec<&InventoryRow> = rows.iter().collect();
-        let set = grid_set(&refs);
+        let set = grid_set_with_comments(&refs, None);
         assert_eq!(set.columns[3].name, "Rows (est.)");
         assert_eq!(set.columns[3].data_type, "int");
         assert_eq!(set.columns[4].name, "Size (KB)");

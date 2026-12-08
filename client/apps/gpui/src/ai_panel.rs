@@ -2775,6 +2775,36 @@ impl AiPanel {
         });
     }
 
+    fn confirm_delete_all_conversations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.entity();
+        let count = self.history_index.entries.len().to_string();
+        window.open_alert_dialog(cx, move |dialog, _window, _cx| {
+            let panel = panel.clone();
+            dialog
+                .title(crate::localization::text(
+                    "ai.panel.delete_all_conversations_title",
+                ))
+                .description(crate::localization::format(
+                    "ai.panel.delete_all_conversations_description",
+                    &[("count", &count)],
+                ))
+                .confirm()
+                .on_ok(move |_ev, window, app| {
+                    panel.update(app, |this, cx| this.delete_all_conversations(window, cx));
+                    true
+                })
+        });
+    }
+
+    /// Wipe the whole conversation history. The open chat is cleared first:
+    /// `clear_chat` autosaves it, and the wipe must not leave that copy behind.
+    fn delete_all_conversations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_chat(window, cx);
+        crate::ai_conversations::delete_all_conversations();
+        self.history_index = crate::ai_conversations::load_index();
+        cx.notify();
+    }
+
     fn export_conversation_markdown(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(conversation) = crate::ai_conversations::load_conversation(id) else {
             return;
@@ -2913,14 +2943,30 @@ impl AiPanel {
     ) {
         self.close_overflow_menu(cx);
         let panel = cx.entity();
+        let has_history = !self.history_index.entries.is_empty();
         let view = PopupMenu::build(window, cx, {
             let panel = panel.clone();
             move |menu, _window, _cx| {
-                menu.item(
+                let clear_panel = panel.clone();
+                let menu = menu.item(
                     PopupMenuItem::new(crate::localization::text("ai.panel.clear_chat_menu"))
                         .on_click(move |_ev, window, app| {
-                            panel.update(app, |this, cx| this.clear_chat(window, cx));
+                            clear_panel.update(app, |this, cx| this.clear_chat(window, cx));
                         }),
+                );
+                if !has_history {
+                    return menu;
+                }
+                let delete_panel = panel.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(crate::localization::text(
+                        "ai.panel.delete_all_conversations_menu",
+                    ))
+                    .on_click(move |_ev, window, app| {
+                        delete_panel.update(app, |this, cx| {
+                            this.confirm_delete_all_conversations(window, cx)
+                        });
+                    }),
                 )
             }
         });

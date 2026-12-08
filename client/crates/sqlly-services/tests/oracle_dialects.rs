@@ -1021,6 +1021,7 @@ async fn row_editing_round_trips_on_primary_keys_and_rowid() {
                 result_set_index: 0,
                 columns: vec![col("ID"), col("NAME"), col("EMAIL")],
                 row: vec![CellValue::I64(2), s("Grace"), CellValue::Null],
+                chosen_keys: Vec::new(),
             },
         )
         .await
@@ -1232,6 +1233,7 @@ async fn row_editing_round_trips_on_primary_keys_and_rowid() {
                 result_set_index: 0,
                 columns: vec![col("ROWID"), col("V"), col("D")],
                 row: vec![s(&rowid), s("a"), s("2024-03-04 00:00:00")],
+                chosen_keys: Vec::new(),
             },
         )
         .await
@@ -1290,6 +1292,7 @@ async fn row_editing_round_trips_on_primary_keys_and_rowid() {
                 result_set_index: 0,
                 columns: vec![col("V")],
                 row: vec![s("b")],
+                chosen_keys: Vec::new(),
             },
         )
         .await
@@ -1327,6 +1330,7 @@ async fn row_editing_round_trips_on_primary_keys_and_rowid() {
                     result_set_index: 0,
                     columns,
                     row,
+                    chosen_keys: Vec::new(),
                 },
             )
             .await

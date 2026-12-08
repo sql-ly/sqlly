@@ -266,6 +266,24 @@ async fn fetch_definition_document(
                         body,
                     });
                 }
+                None if dialect == MetadataDialect::SqlServer
+                    && let Some(options) = fetch_external_table_options(
+                        queries, profile, database, &schema, &name,
+                    )
+                    .await? =>
+                {
+                    let columns =
+                        fetch_table_columns(queries, profile, database, &schema, &name).await?;
+                    let mut body = ddl_sql::build_create_external_table_ddl(
+                        &schema, &name, &columns, &options,
+                    );
+                    body.push(';');
+                    document.sources.push(DdlSource {
+                        kind: DdlSourceKind::Generated,
+                        label: "Generated from catalog metadata".to_string(),
+                        body,
+                    });
+                }
                 None if dialect == MetadataDialect::SqlServer => {
                     let columns =
                         fetch_table_columns(queries, profile, database, &schema, &name).await?;
@@ -402,7 +420,9 @@ async fn fetch_snapshot_table_document(
         name,
     )
     .await?;
-    if snapshot.columns.is_empty() {
+    if snapshot.columns.is_empty()
+        && !pg_table_has_no_columns(queries, profile, database, schema, name).await
+    {
         document.error = Some(format!(
             "No metadata found for {schema}.{name}. The object may have been \
              dropped or you may lack permission to read its catalog entries."
@@ -425,6 +445,38 @@ async fn fetch_snapshot_table_document(
         body,
     });
     Ok(())
+}
+
+/// Whether `schema.name` is a PostgreSQL table that exists and has no
+/// columns (`CREATE TABLE t ()` is legal there), as opposed to one that was
+/// dropped or cannot be read. `to_regclass` answers NULL rather than
+/// failing for a missing table. Any error reads as "no".
+async fn pg_table_has_no_columns(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    name: &str,
+) -> bool {
+    if dialect_for(profile) != MetadataDialect::Postgres {
+        return false;
+    }
+    let db = profile.database_type;
+    let qualified = format!(
+        "{}.{}",
+        db.quote_identifier(schema),
+        db.quote_identifier(name)
+    );
+    let sql = format!(
+        "SELECT c.relkind::text AS zero_column_table FROM pg_catalog.pg_class c \
+         WHERE c.oid = pg_catalog.to_regclass({}) AND c.relkind IN ('r', 'p') \
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)",
+        db.string_literal(&qualified)
+    );
+    matches!(
+        collect_rows(queries, profile_with_db(profile, database), &sql).await,
+        Ok(rows) if !rows.is_empty()
+    )
 }
 
 /// End a stored definition with `;` unless it already ends with one, so
@@ -652,6 +704,39 @@ async fn fetch_object_source(
         return Ok(Some(text));
     }
     fetch_helptext(queries, profile, database, schema, name).await
+}
+
+/// The `WITH (…)` options of `schema.name` when it is an external table;
+/// `None` for an ordinary table (no `sys.external_tables` row).
+async fn fetch_external_table_options(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    name: &str,
+) -> StudioResult<Option<ddl_sql::ExternalTableOptions>> {
+    let sql = sqlly_intel::metadata::sql_for(&MetadataQuery::ExternalTableDefinition {
+        schema: schema.to_string(),
+        table: name.to_string(),
+    });
+    let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await?;
+    Ok(rows.into_iter().next().map(|row| {
+        let mut cells = row.into_iter();
+        let mut next = || cell_to_string(cells.next()).filter(|v| !v.is_empty());
+        ddl_sql::ExternalTableOptions {
+            location: next(),
+            data_source: next(),
+            file_format: next(),
+            reject_type: next(),
+            reject_value: next(),
+            reject_sample_value: next(),
+            rejected_row_location: next(),
+            distribution: next(),
+            sharding_column: next(),
+            remote_schema_name: next(),
+            remote_object_name: next(),
+        }
+    }))
 }
 
 async fn fetch_table_columns(
@@ -954,6 +1039,93 @@ async fn fetch_type_document(
         });
     }
     Ok(())
+}
+
+/// MySQL / MariaDB: the `DEFINER=… SQL SECURITY …` clause a view was created
+/// with, read from `information_schema.VIEWS`, so an altered view keeps them
+/// (`CREATE OR REPLACE VIEW` without them resets the definer to the current
+/// user and the security to DEFINER). On MariaDB, whose
+/// `information_schema.VIEWS` also has an `ALGORITHM` column, the clause
+/// starts with `ALGORITHM=…` too (a server too old for that column is read
+/// again without it). MySQL leaves the algorithm out of `information_schema`,
+/// so there it is not returned. `Ok(None)` when the view is not found or the
+/// row is empty.
+pub async fn fetch_mysql_view_create_options(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    name: &str,
+) -> StudioResult<Option<String>> {
+    let profile = profile_with_db(profile, database);
+    if profile.database_type == sqlly_core::DatabaseType::MariaDb {
+        let sql = mysql_view_create_options_sql(schema, name, true);
+        if let Ok(rows) = collect_rows(queries, profile.clone(), &sql).await {
+            return Ok(rows.into_iter().next().and_then(|row| {
+                let mut cells = row.into_iter();
+                let definer = cell_to_string(cells.next()).unwrap_or_default();
+                let security = cell_to_string(cells.next()).unwrap_or_default();
+                let algorithm = cell_to_string(cells.next()).unwrap_or_default();
+                mariadb_view_create_options(&algorithm, &definer, &security)
+            }));
+        }
+    }
+    let sql = mysql_view_create_options_sql(schema, name, false);
+    let rows = collect_rows(queries, profile, &sql).await?;
+    Ok(rows.into_iter().next().and_then(|row| {
+        let mut cells = row.into_iter();
+        let definer = cell_to_string(cells.next()).unwrap_or_default();
+        let security = cell_to_string(cells.next()).unwrap_or_default();
+        mysql_view_create_options(&definer, &security)
+    }))
+}
+
+fn mysql_view_create_options_sql(schema: &str, name: &str, with_algorithm: bool) -> String {
+    // A MySQL string literal: backslash is an escape character too.
+    let lit = |v: &str| v.replace('\\', "\\\\").replace('\'', "''");
+    let algorithm = if with_algorithm { ", ALGORITHM" } else { "" };
+    format!(
+        "SELECT DEFINER, SECURITY_TYPE{algorithm} FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}'",
+        lit(schema),
+        lit(name)
+    )
+}
+
+/// MariaDB: [`mysql_view_create_options`] led by `ALGORITHM=…` from the
+/// `information_schema.VIEWS.ALGORITHM` value (`UNDEFINED`, `MERGE` or
+/// `TEMPTABLE`; anything else is left out), in the order `CREATE VIEW`
+/// takes them.
+pub fn mariadb_view_create_options(
+    algorithm: &str,
+    definer: &str,
+    security: &str,
+) -> Option<String> {
+    let algorithm = algorithm.trim().to_ascii_uppercase();
+    let algorithm = matches!(algorithm.as_str(), "UNDEFINED" | "MERGE" | "TEMPTABLE")
+        .then(|| format!("ALGORITHM={algorithm}"));
+    match (algorithm, mysql_view_create_options(definer, security)) {
+        (Some(a), Some(rest)) => Some(format!("{a} {rest}")),
+        (a, rest) => a.or(rest),
+    }
+}
+
+/// `` DEFINER=`user`@`host` SQL SECURITY {DEFINER|INVOKER} `` from the
+/// `information_schema.VIEWS` values (`DEFINER` is `user@host`, unquoted;
+/// the host never contains `@`, so the last one splits). Either part is left
+/// out when its value is missing or unexpected.
+pub fn mysql_view_create_options(definer: &str, security: &str) -> Option<String> {
+    let tick = |v: &str| format!("`{}`", v.replace('`', "``"));
+    let mut parts = Vec::new();
+    if let Some((user, host)) = definer.trim().rsplit_once('@')
+        && !user.is_empty()
+    {
+        parts.push(format!("DEFINER={}@{}", tick(user), tick(host)));
+    }
+    let security = security.trim().to_ascii_uppercase();
+    if matches!(security.as_str(), "DEFINER" | "INVOKER") {
+        parts.push(format!("SQL SECURITY {security}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 #[cfg(test)]
@@ -1724,6 +1896,160 @@ mod tests {
         assert!(source.body.contains("CREATE OR REPLACE VIEW"));
     }
 
+    #[test]
+    fn mysql_view_create_options_quote_the_definer_and_keep_the_security() {
+        assert_eq!(
+            mysql_view_create_options("root@localhost", "DEFINER").as_deref(),
+            Some("DEFINER=`root`@`localhost` SQL SECURITY DEFINER")
+        );
+        assert_eq!(
+            mysql_view_create_options("app@%", "invoker").as_deref(),
+            Some("DEFINER=`app`@`%` SQL SECURITY INVOKER")
+        );
+        // A user name may hold `@` and backticks; the host never holds `@`.
+        assert_eq!(
+            mysql_view_create_options("we`ird@user@10.0.%", "").as_deref(),
+            Some("DEFINER=`we``ird@user`@`10.0.%`")
+        );
+        assert_eq!(
+            mysql_view_create_options("", "INVOKER").as_deref(),
+            Some("SQL SECURITY INVOKER")
+        );
+        assert_eq!(mysql_view_create_options("", ""), None);
+        assert_eq!(mysql_view_create_options("nohost", "bogus"), None);
+    }
+
+    #[test]
+    fn mariadb_view_create_options_lead_with_the_algorithm() {
+        assert_eq!(
+            mariadb_view_create_options("MERGE", "root@localhost", "DEFINER").as_deref(),
+            Some("ALGORITHM=MERGE DEFINER=`root`@`localhost` SQL SECURITY DEFINER")
+        );
+        assert_eq!(
+            mariadb_view_create_options("temptable", "", "INVOKER").as_deref(),
+            Some("ALGORITHM=TEMPTABLE SQL SECURITY INVOKER")
+        );
+        assert_eq!(
+            mariadb_view_create_options("UNDEFINED", "", "").as_deref(),
+            Some("ALGORITHM=UNDEFINED")
+        );
+        // An unknown or missing algorithm is left out.
+        assert_eq!(
+            mariadb_view_create_options("bogus", "app@%", "").as_deref(),
+            Some("DEFINER=`app`@`%`")
+        );
+        assert_eq!(mariadb_view_create_options("", "", ""), None);
+    }
+
+    #[tokio::test]
+    async fn mariadb_view_create_options_read_the_algorithm_column() {
+        let queries = FakeQueries::new(vec![(
+            "SECURITY_TYPE, ALGORITHM",
+            Ok(vec![vec![s("report@%"), s("INVOKER"), s("TEMPTABLE")]]),
+        )]);
+        let profile = profile_for(sqlly_core::DatabaseType::MariaDb);
+        let options = fetch_mysql_view_create_options(&queries, &profile, "app", "app", "v")
+            .await
+            .unwrap();
+        assert_eq!(
+            options.as_deref(),
+            Some("ALGORITHM=TEMPTABLE DEFINER=`report`@`%` SQL SECURITY INVOKER")
+        );
+        assert_eq!(queries.executed.lock().unwrap().len(), 1);
+
+        // A server without the column: read again without it.
+        let old = FakeQueries::new(vec![
+            (
+                "ALGORITHM",
+                Err("Unknown column 'ALGORITHM' in 'field list'".to_string()),
+            ),
+            ("SECURITY_TYPE", Ok(vec![vec![s("report@%"), s("DEFINER")]])),
+        ]);
+        let options = fetch_mysql_view_create_options(&old, &profile, "app", "app", "v")
+            .await
+            .unwrap();
+        assert_eq!(
+            options.as_deref(),
+            Some("DEFINER=`report`@`%` SQL SECURITY DEFINER")
+        );
+        assert_eq!(old.executed.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mysql_view_create_options_never_ask_for_the_algorithm() {
+        let queries = FakeQueries::new(vec![(
+            "SECURITY_TYPE",
+            Ok(vec![vec![s("report@%"), s("INVOKER")]]),
+        )]);
+        let profile = profile_for(sqlly_core::DatabaseType::MySql);
+        let options = fetch_mysql_view_create_options(&queries, &profile, "app", "app", "v")
+            .await
+            .unwrap();
+        assert_eq!(
+            options.as_deref(),
+            Some("DEFINER=`report`@`%` SQL SECURITY INVOKER")
+        );
+        let executed = queries.executed.lock().unwrap().clone();
+        assert_eq!(executed.len(), 1);
+        assert!(!executed[0].contains("ALGORITHM"), "{}", executed[0]);
+    }
+
+    #[tokio::test]
+    async fn mysql_view_create_options_read_information_schema() {
+        let queries = FakeQueries::new(vec![(
+            "SECURITY_TYPE",
+            Ok(vec![vec![s("report@%"), s("INVOKER")]]),
+        )]);
+        let profile = profile_for(sqlly_core::DatabaseType::MariaDb);
+        let options =
+            fetch_mysql_view_create_options(&queries, &profile, "app", "app", "o'neil\\v")
+                .await
+                .unwrap();
+        assert_eq!(
+            options.as_deref(),
+            Some("DEFINER=`report`@`%` SQL SECURITY INVOKER")
+        );
+        let first = queries.executed.lock().unwrap()[0].clone();
+        assert!(first.contains("TABLE_NAME = 'o''neil\\\\v'"), "{first}");
+
+        let missing = FakeQueries::new(vec![("SECURITY_TYPE", Ok(vec![]))]);
+        assert_eq!(
+            fetch_mysql_view_create_options(&missing, &profile, "app", "app", "v")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn mysql_view_union_body_keeps_its_spacing() {
+        // https://github.com/phpmyadmin/phpmyadmin/issues/19692
+        let body = "select `t`.`id` AS `id` from `app`.`t` where (`t`.`kind` = 3) union all select `u`.`id` AS `id` from `app`.`u`";
+        let queries = FakeQueries::new(vec![(
+            "information_schema.views",
+            Ok(vec![vec![s(&format!(
+                "CREATE OR REPLACE VIEW `app`.`both_ids` AS\n{body}"
+            ))]]),
+        )]);
+        let profile = profile_for(sqlly_core::DatabaseType::MySql);
+        let doc = fetch_ddl_document(
+            &queries,
+            &profile,
+            "app",
+            &table_target("both_ids", ClickedRole::View),
+        )
+        .await
+        .unwrap();
+        let source = doc.primary_source().unwrap();
+        assert!(source.body.contains(body), "{}", source.body);
+        assert!(
+            source.body.contains("= 3) union all select"),
+            "{}",
+            source.body
+        );
+        assert!(!source.body.contains("3)union"), "{}", source.body);
+    }
+
     #[tokio::test]
     async fn sqlite_table_definition_appends_index_ddl() {
         let queries = FakeQueries::new(vec![
@@ -1974,6 +2300,81 @@ mod tests {
         );
     }
 
+    /// A table with no columns exists (`to_regclass` finds it) and is
+    /// scripted as `CREATE TABLE t ();`, not reported as dropped (the VM
+    /// dump skipped `sales.no_cols` as "No metadata found").
+    #[tokio::test]
+    async fn pg_table_with_no_columns_is_scripted() {
+        let queries = FakeQueries::new(vec![
+            ("pg_get_functiondef", Ok(vec![])),
+            ("format_type", Ok(vec![])),
+            ("AS zero_column_table", Ok(vec![vec![s("r")]])),
+        ]);
+        let profile = profile_for(sqlly_core::DatabaseType::Postgres);
+        let mut target = table_target("no_cols", ClickedRole::Table);
+        if let NavigationTarget::Table { schema, .. } = &mut target {
+            *schema = "sales".into();
+        }
+        let doc = fetch_ddl_document(&queries, &profile, "appdb", &target)
+            .await
+            .unwrap();
+        assert!(doc.error.is_none(), "{:?}", doc.error);
+        let body = &doc.primary_source().unwrap().body;
+        assert!(
+            body.contains("CREATE TABLE \"sales\".\"no_cols\" ();"),
+            "{body}"
+        );
+        let executed = queries.executed.lock().unwrap().join("\n");
+        assert!(
+            executed.contains("to_regclass('\"sales\".\"no_cols\"')"),
+            "{executed}"
+        );
+    }
+
+    // https://github.com/dbeaver/dbeaver/issues/43135
+    #[tokio::test]
+    async fn pg_table_keeps_interval_zero_precision_from_format_type() {
+        let i = CellValue::I64;
+        let queries = FakeQueries::new(vec![
+            ("pg_get_functiondef", Ok(vec![])),
+            (
+                "format_type",
+                Ok(vec![
+                    vec![
+                        s("span"),
+                        s("interval(0)"),
+                        i(1),
+                        s(""),
+                        s(""),
+                        CellValue::Null,
+                        i(0),
+                    ],
+                    vec![
+                        s("secs"),
+                        s("interval second(0)"),
+                        i(1),
+                        s(""),
+                        s(""),
+                        CellValue::Null,
+                        i(0),
+                    ],
+                ]),
+            ),
+        ]);
+        let profile = profile_for(sqlly_core::DatabaseType::Postgres);
+        let mut target = table_target("spans", ClickedRole::Table);
+        if let NavigationTarget::Table { schema, .. } = &mut target {
+            *schema = "public".into();
+        }
+        let doc = fetch_ddl_document(&queries, &profile, "appdb", &target)
+            .await
+            .unwrap();
+        assert!(doc.error.is_none(), "{:?}", doc.error);
+        let body = &doc.primary_source().unwrap().body;
+        assert!(body.contains("\"span\" interval(0) NULL"), "{body}");
+        assert!(body.contains("\"secs\" interval second(0) NULL"), "{body}");
+    }
+
     /// A column whose default draws from a shared sequence is not a serial:
     /// only a sequence the column owns makes it one. The generated CREATE
     /// keeps that default, and carries the primary key, which the old
@@ -1994,6 +2395,7 @@ mod tests {
                         s(""),
                         s("nextval('orders_id_seq'::regclass)"),
                         i(1), // the column owns orders_id_seq: a serial
+                        i(1), // …exactly the sequence `serial` makes
                     ],
                     vec![
                         s("ticket"),
@@ -2032,15 +2434,101 @@ mod tests {
             !body.contains("\"ticket\" bigint GENERATED"),
             "a shared-sequence default is not an identity: {body}"
         );
-        assert!(
-            body.contains("\"id\" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL"),
-            "{body}"
-        );
+        // A serial stays a serial (it used to come out as an identity
+        // column, which a restore then numbered differently).
+        assert!(body.contains("\"id\" serial NOT NULL"), "{body}");
+        assert!(!body.contains("IDENTITY"), "{body}");
         assert!(
             body.contains("\"note\" text NULL DEFAULT 'n/a'::text"),
             "{body}"
         );
         assert!(body.contains("PRIMARY KEY (\"id\")"), "{body}");
+    }
+
+    /// Script As ▸ CREATE To and the SQL dump share this document. A table
+    /// with an enum, a domain, an array, a default, a primary key and an
+    /// `ON DELETE CASCADE` foreign key restates all of them (the column-list
+    /// script said `USER-DEFINED` and dropped the rest; the dump dropped the
+    /// cascade).
+    #[tokio::test]
+    async fn pg_table_script_keeps_user_types_defaults_key_and_fk_actions() {
+        let i = CellValue::I64;
+        let queries = FakeQueries::new(vec![
+            ("pg_get_functiondef", Ok(vec![])),
+            (
+                "format_type",
+                Ok(vec![
+                    vec![s("id"), s("integer"), i(0), s(""), s(""), CellValue::Null],
+                    vec![
+                        s("status"),
+                        s("order_status"),
+                        i(0),
+                        s(""),
+                        s(""),
+                        s("'new'::order_status"),
+                    ],
+                    vec![
+                        s("email"),
+                        s("email_address"),
+                        i(1),
+                        s(""),
+                        s(""),
+                        CellValue::Null,
+                    ],
+                    vec![s("tags"), s("text[]"), i(1), s(""), s(""), CellValue::Null],
+                    vec![s("total"), s("numeric(10,2)"), i(0), s(""), s(""), s("0")],
+                    vec![
+                        s("customer_id"),
+                        s("integer"),
+                        i(0),
+                        s(""),
+                        s(""),
+                        CellValue::Null,
+                    ],
+                ]),
+            ),
+            (
+                "con.contype = 'p'",
+                Ok(vec![vec![s("public"), s("orders"), s("id"), i(1)]]),
+            ),
+            (
+                "confdeltype",
+                Ok(vec![vec![s("orders_customer_fk"), s("c"), s("a")]]),
+            ),
+            (
+                "unnest(con.conkey",
+                Ok(vec![vec![
+                    s("orders_customer_fk"),
+                    s("public"),
+                    s("orders"),
+                    s("customer_id"),
+                    s("public"),
+                    s("customers"),
+                    s("id"),
+                ]]),
+            ),
+        ]);
+        let profile = profile_for(sqlly_core::DatabaseType::Postgres);
+        let mut target = table_target("orders", ClickedRole::Table);
+        if let NavigationTarget::Table { schema, .. } = &mut target {
+            *schema = "public".into();
+        }
+        let doc = fetch_ddl_document(&queries, &profile, "appdb", &target)
+            .await
+            .unwrap();
+        assert!(doc.error.is_none(), "{:?}", doc.error);
+        let body = &doc.primary_source().unwrap().body;
+        assert!(!body.contains("USER-DEFINED"), "{body}");
+        for expected in [
+            "\"status\" order_status NOT NULL DEFAULT 'new'::order_status",
+            "\"email\" email_address NULL",
+            "\"tags\" text[] NULL",
+            "\"total\" numeric(10,2) NOT NULL DEFAULT 0",
+            "PRIMARY KEY (\"id\")",
+            "REFERENCES \"public\".\"customers\" (\"id\") ON DELETE CASCADE",
+        ] {
+            assert!(body.contains(expected), "missing {expected}: {body}");
+        }
     }
 
     /// MySQL/MariaDB tables come from the server's own SHOW CREATE TABLE:
@@ -2115,6 +2603,120 @@ mod tests {
         assert!(body.contains("PRIMARY KEY (`id`)"), "{body}");
         assert!(body.contains("ENGINE=InnoDB"), "{body}");
         assert!(!body.contains("AUTO_INCREMENT=7"), "{body}");
+    }
+
+    // https://github.com/phpmyadmin/phpmyadmin/issues/19679
+    #[tokio::test]
+    async fn mysql_binary_default_keeps_the_hex_literal_from_show_create() {
+        let i = CellValue::I64;
+        let zeros = "00000000000000000000000000000000";
+        let show_create = format!(
+            "CREATE TABLE `tokens` (\n  `uid` binary(16) NOT NULL DEFAULT x'{zeros}',\n  PRIMARY KEY (`uid`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+        );
+        let queries = FakeQueries::new(vec![
+            ("information_schema.views", Ok(vec![])),
+            (
+                "SHOW CREATE TABLE",
+                Ok(vec![vec![s("tokens"), s(&show_create)]]),
+            ),
+            (
+                "c.column_type",
+                Ok(vec![vec![
+                    s("uid"),
+                    s("binary(16)"),
+                    s("binary"),
+                    i(0),
+                    s(""),
+                    s(&format!("0x{zeros}")),
+                    s(""),
+                ]]),
+            ),
+            (
+                "constraint_name = 'PRIMARY'",
+                Ok(vec![vec![s("app"), s("tokens"), s("uid"), i(1)]]),
+            ),
+        ]);
+        let profile = profile_for(sqlly_core::DatabaseType::MySql);
+        let mut target = table_target("tokens", ClickedRole::Table);
+        if let NavigationTarget::Table { schema, .. } = &mut target {
+            *schema = "app".into();
+        }
+        let doc = fetch_ddl_document(&queries, &profile, "app", &target)
+            .await
+            .unwrap();
+        assert!(doc.error.is_none(), "{:?}", doc.error);
+        let body = &doc.primary_source().unwrap().body;
+        assert!(
+            body.contains(&format!("`uid` binary(16) NOT NULL DEFAULT x'{zeros}'")),
+            "{body}"
+        );
+        assert!(!body.contains(" AS '"), "{body}");
+    }
+
+    // https://github.com/jakob/Postico/issues/798
+    #[tokio::test]
+    async fn table_ddl_is_refetched_after_a_foreign_key_changes_on_the_server() {
+        let i = CellValue::I64;
+        let profile = profile_for(sqlly_core::DatabaseType::MySql);
+        let mut target = table_target("orders", ClickedRole::Table);
+        if let NavigationTarget::Table { schema, .. } = &mut target {
+            *schema = "app".into();
+        }
+        let server_with = |parent: &str| {
+            let show_create = format!(
+                "CREATE TABLE `orders` (\n  `id` int NOT NULL,\n  `cid` int NOT NULL,\n  PRIMARY KEY (`id`),\n  CONSTRAINT `fk_c` FOREIGN KEY (`cid`) REFERENCES `{parent}` (`id`)\n) ENGINE=InnoDB"
+            );
+            FakeQueries::new(vec![
+                ("information_schema.views", Ok(vec![])),
+                (
+                    "SHOW CREATE TABLE",
+                    Ok(vec![vec![s("orders"), s(&show_create)]]),
+                ),
+                (
+                    "c.column_type",
+                    Ok(vec![
+                        vec![
+                            s("id"),
+                            s("int"),
+                            s("int"),
+                            i(0),
+                            s(""),
+                            CellValue::Null,
+                            s(""),
+                        ],
+                        vec![
+                            s("cid"),
+                            s("int"),
+                            s("int"),
+                            i(0),
+                            s(""),
+                            CellValue::Null,
+                            s(""),
+                        ],
+                    ]),
+                ),
+                (
+                    "constraint_name = 'PRIMARY'",
+                    Ok(vec![vec![s("app"), s("orders"), s("id"), i(1)]]),
+                ),
+            ])
+        };
+        let before = fetch_ddl_document(&server_with("old_table"), &profile, "app", &target)
+            .await
+            .unwrap();
+        assert!(
+            before
+                .primary_source()
+                .unwrap()
+                .body
+                .contains("REFERENCES `old_table`")
+        );
+        let after = fetch_ddl_document(&server_with("new_table"), &profile, "app", &target)
+            .await
+            .unwrap();
+        let body = &after.primary_source().unwrap().body;
+        assert!(body.contains("REFERENCES `new_table`"), "{body}");
+        assert!(!body.contains("old_table"), "stale DDL served: {body}");
     }
 
     fn pg_routine_doc_routes(privileges: Vec<Vec<CellValue>>) -> Vec<FakeRoute> {

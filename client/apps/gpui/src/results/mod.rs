@@ -60,12 +60,16 @@ use gpui_component::select::{Select, SelectEvent, SelectState};
 mod cell_copy;
 mod chrome;
 mod client_stats;
+mod column_comments;
 mod diff;
+mod enum_values;
 mod excel_export;
 mod export;
+mod export_all;
 mod fk_labels;
 mod formula_bar;
 mod lock;
+mod redis_ttl;
 mod render;
 mod result_settings;
 mod spill;
@@ -408,7 +412,21 @@ struct RowFormState {
     row_index: usize,
     row_count: usize,
     columns: Vec<ResultColumn>,
+    /// Each column's source-table description, shown dimmed under its name.
+    comments: Vec<Option<String>>,
     cells: Vec<CellValue>,
+}
+
+/// The dimmed description line under a column name in the record form.
+fn row_form_comment_line(comment: Option<&String>) -> Option<gpui::Div> {
+    let comment = comment?;
+    Some(
+        div()
+            .text_size(px(Theme::font_size_ratio(0.72)))
+            .text_color(Theme::text_dim())
+            .whitespace_normal()
+            .child(comment.clone()),
+    )
 }
 
 /// The native-window presentation of a popped-out row form. It keeps the
@@ -481,6 +499,9 @@ impl Render for PoppedOutRowForm {
                                     .truncate()
                                     .child(column.name.clone()),
                             )
+                            .children(row_form_comment_line(
+                                self.form.comments.get(i).and_then(Option::as_ref),
+                            ))
                             .child(
                                 div()
                                     .text_size(px(Theme::font_size_ratio(0.72)))
@@ -959,6 +980,8 @@ pub struct ResultsView {
     /// stacked card is allotted.
     layout_directives: crate::result_layout::LayoutDirectives,
     show_export_menu: bool,
+    /// The Export dropdown is choosing the format for Export All Result Tabs.
+    export_all_mode: bool,
     /// What the last toolbar export reported. Retained because the toast it
     /// is raised in cannot be observed from a test, and every other export
     /// outcome in this view is already inspectable.
@@ -1028,6 +1051,23 @@ pub struct ResultsView {
     result_set_names: BTreeMap<usize, String>,
     /// Fan-out labels keyed by remapped result-set index (`target * 1000 + local`).
     index_labels: BTreeMap<usize, String>,
+    /// One label per command line of a Redis script (the command name and
+    /// its first argument), so result set N is named after the command that
+    /// produced it. Empty for SQL queries.
+    command_labels: Vec<String>,
+    /// The script line of each entry of `command_labels`.
+    command_lines: Vec<usize>,
+    /// The command (index into `command_labels`) behind each result set
+    /// slot. A command a "Keep running" script skipped has no result set,
+    /// so slots and commands drift apart after one.
+    slot_commands: Vec<usize>,
+    /// The command the next result set belongs to.
+    next_command: usize,
+    /// Time each command of a Redis script took, keyed by result set slot.
+    result_durations: BTreeMap<usize, Duration>,
+    /// Started when the run begins and restarted whenever a result set
+    /// arrives, so the next set measures the command that made it.
+    command_clock: Option<Instant>,
     /// Collapsed state for each card in stacked layout. Index = result set slot.
     collapsed_cards: Vec<bool>,
     /// The engine of the connection that produced these results, so
@@ -1081,6 +1121,11 @@ pub struct ResultsView {
     fk_label_cache: crate::fk_labels::LabelCache,
     fk_labels_by_slot: Vec<Option<fk_labels::FkSlotState>>,
     fk_label_fetch_generation: Vec<u64>,
+    /// Per slot, the run it was loaded for and the Edit Cell ▸ Set Value
+    /// choices shared with that slot's menu provider.
+    enum_menus: Vec<Option<enum_values::EnumSlot>>,
+    /// Source-column descriptions looked up for this run's results.
+    column_comments: column_comments::ColumnCommentState,
     /// When true, track the previous query's result sets and show a diff
     /// tab after the next execution.
     track_difference: bool,
@@ -1227,6 +1272,8 @@ pub struct ResultsView {
     cell_detail: Option<Entity<crate::cell_detail_panel::CellDetailPanel>>,
     cell_detail_side: crate::cell_detail_model::DockSide,
     cell_detail_size: f32,
+    /// Graph result view docked beside the tabbed grid (graph features 10-14).
+    pub(crate) graph_panel: Option<crate::graph::result_view::GraphPanel>,
     last_focus: Option<(usize, crate::cell_detail_model::FocusedCell)>,
     pane_maximized: bool,
     hydration_requested: Option<(usize, usize, usize)>,
@@ -1447,6 +1494,14 @@ pub enum ResultsViewEvent {
     /// Row-header context menu asked to edit, insert, or duplicate a row. The
     /// host (`AppView`) owns the connection profile and `Services`, so it opens
     /// the modal.
+    /// Row ▸ Change Row Key Columns… asked to reopen the key picker for a
+    /// table without a primary key, with the current choice ticked.
+    ChangeRowKeyRequested {
+        choice: sqlly_services::row_editing::RowKeyChoice,
+        /// The connection the result came from (choices are kept per
+        /// connection and database).
+        profile: Box<sqlly_core::ConnectionProfile>,
+    },
     EditRowRequested {
         /// Query result-set index (`ResultSet::index`, not the display slot).
         result_set_index: usize,
@@ -1552,6 +1607,8 @@ pub enum ResultsViewEvent {
     ExecutionPlanPasteRequested,
     /// Open generated finding SQL in a new editor tab without running it.
     ExecutionPlanOpenSqlInNewTab(String),
+    /// The plan's Graph hops strip asked for index advice.
+    GraphIndexAdvice(crate::graph::plan_overlay::HopEvidence),
     /// The plan pane finished analysing a plan (or its analysis failed).
     /// A large plan is analysed in the background, so the status bar's
     /// finding count is only known now.
@@ -1915,6 +1972,7 @@ impl ResultsView {
             canvas_layout: None,
             layout_directives: crate::result_layout::LayoutDirectives::default(),
             show_export_menu: false,
+            export_all_mode: false,
             last_export_notice: None,
             grid_views: Vec::new(),
             grid_zoom: crate::editor_zoom::DEFAULT_ZOOM,
@@ -1938,6 +1996,12 @@ impl ResultsView {
             total_row_counts: HashMap::new(),
             result_set_names: BTreeMap::new(),
             index_labels: BTreeMap::new(),
+            command_labels: Vec::new(),
+            command_lines: Vec::new(),
+            slot_commands: Vec::new(),
+            next_command: 0,
+            result_durations: BTreeMap::new(),
+            command_clock: None,
             collapsed_cards: Vec::new(),
             source_db_type: None,
             layout_scope: None,
@@ -1965,6 +2029,8 @@ impl ResultsView {
             fk_label_cache: crate::fk_labels::LabelCache::default(),
             fk_labels_by_slot: Vec::new(),
             fk_label_fetch_generation: Vec::new(),
+            enum_menus: Vec::new(),
+            column_comments: Default::default(),
             track_difference: false,
             previous_result_sets: Vec::new(),
             diff: None,
@@ -2023,6 +2089,7 @@ impl ResultsView {
             cell_detail: None,
             cell_detail_side: crate::cell_detail_model::DockSide::Right,
             cell_detail_size: crate::workspace_session::DEFAULT_CELL_DETAIL_WIDTH,
+            graph_panel: None,
             pane_maximized: false,
             last_focus: None,
             hydration_requested: None,
@@ -2496,6 +2563,10 @@ impl ResultsView {
         let assignments = crate::result_set_names::parse(sql);
         self.result_set_names = crate::result_set_names::resolved_names(&assignments);
         self.index_labels.clear();
+        (self.command_lines, self.command_labels) =
+            Self::command_entries_for(sql).into_iter().unzip();
+        self.slot_commands.clear();
+        self.next_command = 0;
         self.query_sql = Some(sql.to_string());
         self.format_hints = crate::query_format::parse(sql);
         self.grid_directives = crate::grid_directive::parse(sql);
@@ -2640,6 +2711,11 @@ impl ResultsView {
             columns,
             self.query_sql.as_deref(),
         );
+        // ...and what the source column means, once its table's
+        // descriptions have been looked up.
+        if let Some(comments) = self.column_comments.for_slot(slot) {
+            crate::result_column_comments::apply_comment_tooltips(&mut config, comments);
+        }
         config
     }
 
@@ -3810,6 +3886,9 @@ impl ResultsView {
             ExecutionPlanViewEvent::OpenSqlInNewTab(sql) => {
                 cx.emit(ResultsViewEvent::ExecutionPlanOpenSqlInNewTab(sql.clone()));
             }
+            ExecutionPlanViewEvent::GraphIndexAdvice(evidence) => {
+                cx.emit(ResultsViewEvent::GraphIndexAdvice(evidence.clone()));
+            }
             ExecutionPlanViewEvent::AnalysisFinished { failed } => {
                 // The Plan tab caption shows the finding count.
                 cx.notify();
@@ -4693,23 +4772,153 @@ impl ResultsView {
         self.diff.as_ref()
     }
 
+    /// A short label for every command line of a Redis script: the command
+    /// name and its first argument. `SQLLY.ON <target>` is skipped so the
+    /// label names the command that ran on that node.
+    #[cfg(test)]
+    pub(crate) fn command_labels_for(sql: &str) -> Vec<String> {
+        Self::command_entries_for(sql)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
+    }
+
+    /// [`Self::command_labels_for`] with each command's script line. The
+    /// `EXEC` closing a `MULTI` is named for the transaction it runs
+    /// (`EXEC (3 commands)`).
+    fn command_entries_for(sql: &str) -> Vec<(usize, String)> {
+        let Ok(commands) = sqlly_intel::query::safety::redis::parse_script(sql) else {
+            return Vec::new();
+        };
+        let mut multi_at: Option<usize> = None;
+        commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                match command.name().as_str() {
+                    "MULTI" if multi_at.is_none() => multi_at = Some(index),
+                    "DISCARD" => multi_at = None,
+                    "EXEC" => {
+                        if let Some(start) = multi_at.take() {
+                            let count = index - start - 1;
+                            let label = if count == 1 {
+                                crate::localization::text("results.result_set.redis_exec_label_one")
+                            } else {
+                                crate::localization::format(
+                                    "results.result_set.redis_exec_label",
+                                    &[("count", count.to_string())],
+                                )
+                            };
+                            return (command.line, label);
+                        }
+                    }
+                    _ => {}
+                }
+                (command.line, Self::command_label(command))
+            })
+            .collect()
+    }
+
+    fn command_label(command: &sqlly_intel::query::safety::redis::RedisCommand) -> String {
+        let words: Vec<String> = command
+            .args
+            .iter()
+            .map(|arg| String::from_utf8_lossy(arg).to_string())
+            .collect();
+        let words = match words.as_slice() {
+            [name, _target, rest @ ..] if name.eq_ignore_ascii_case("SQLLY.ON") => rest.to_vec(),
+            _ => words,
+        };
+        let mut label = words
+            .first()
+            .map(|name| name.to_ascii_uppercase())
+            .unwrap_or_default();
+        if let Some(arg) = words.get(1)
+            && !arg.is_empty()
+        {
+            label.push(' ');
+            label.push_str(arg);
+        }
+        const MAX_CHARS: usize = 40;
+        if label.chars().count() > MAX_CHARS {
+            let cut = label
+                .char_indices()
+                .nth(MAX_CHARS)
+                .map(|(i, _)| i)
+                .unwrap_or(label.len());
+            label.truncate(cut);
+            label.push('…');
+        }
+        label
+    }
+
+    /// The command index behind result set `slot_index` (the slot itself
+    /// when the run reported no skipped command).
+    fn command_index_for_slot(&self, slot_index: usize) -> usize {
+        self.slot_commands
+            .get(slot_index)
+            .copied()
+            .unwrap_or(slot_index)
+    }
+
+    /// A "Keep running" Redis script skipped the command on the line this
+    /// message names: it made no result set, so the next set belongs to the
+    /// command after it, and its time is not the next command's.
+    fn skip_failed_command(&mut self, message: &str) {
+        if !self.source_db_type().is_command_engine() {
+            return;
+        }
+        let Some(line) = sqlly_intel::query::safety::redis::failed_command_line(message) else {
+            return;
+        };
+        let Some(index) = self.command_lines.iter().position(|l| *l == line) else {
+            return;
+        };
+        if index >= self.next_command {
+            self.next_command = index + 1;
+            if self.command_clock.is_some() {
+                self.command_clock = Some(Instant::now());
+            }
+        }
+    }
+
+    /// How long the command behind a result set took, when the run measured
+    /// it (Redis scripts only).
+    pub(crate) fn command_duration_ms(&self, slot_index: usize) -> Option<u128> {
+        self.result_durations
+            .get(&slot_index)
+            .map(|took| took.as_millis().max(1))
+    }
+
+    /// "12 ms" for the result set's own command, when it was timed.
+    fn command_duration_text(&self, slot_index: usize) -> Option<String> {
+        self.command_duration_ms(slot_index).map(|took| {
+            crate::localization::format(
+                "results.result_set.command_duration",
+                &[("elapsed_ms", &took.to_string())],
+            )
+        })
+    }
+
     /// The display label for a result set: the parsed name if available,
-    /// otherwise "Results {n}".
+    /// then the Redis command that made it, otherwise "Results {n}".
     fn result_set_label(&self, slot_index: usize) -> String {
         if let Some(rs) = self.result_sets.get(slot_index)
             && let Some(label) = self.index_labels.get(&rs.index)
         {
             return label.clone();
         }
-        self.result_set_names
-            .get(&slot_index)
-            .cloned()
-            .unwrap_or_else(|| {
-                crate::localization::format(
-                    "results.result_set.default_label",
-                    &[("result_number", &(slot_index + 1).to_string())],
-                )
-            })
+        if let Some(label) = self.result_set_names.get(&slot_index).or(self
+            .command_labels
+            .get(self.command_index_for_slot(slot_index))
+            .filter(|_| self.source_db_type().is_command_engine()))
+        {
+            return label.clone();
+        }
+        crate::localization::format(
+            "results.result_set.default_label",
+            &[("result_number", &(slot_index + 1).to_string())],
+        )
     }
 
     /// Public accessor for a result set by slot index. Used by the
@@ -5524,6 +5733,36 @@ impl ResultsView {
         });
     }
 
+    /// Emits [`ResultsViewEvent::ChangeRowKeyRequested`] for the grid's
+    /// Row ▸ Change Row Key Columns… item.
+    pub fn request_change_row_key(
+        &mut self,
+        choice: sqlly_services::row_editing::RowKeyChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if self.historical_banner.is_some() {
+            return;
+        }
+        let Some(profile) = self.fk_label_profile.clone() else {
+            return;
+        };
+        cx.emit(ResultsViewEvent::ChangeRowKeyRequested {
+            choice,
+            profile: Box::new(profile),
+        });
+    }
+
+    /// How the grid menu reads the key the user picked for a table on this
+    /// view's connection and database.
+    fn picked_key_lookup(&self) -> crate::result_grid_menu::PickedKeyLookup {
+        let profile = self.fk_label_profile.clone();
+        std::rc::Rc::new(move |target| {
+            profile
+                .as_ref()
+                .and_then(|profile| crate::row_key_choices::chosen_columns(profile, target))
+        })
+    }
+
     /// Emits [`ResultsViewEvent::CellActionRequested`] for a cell-menu action.
     /// `source_row_index` is the grid source index (mapped through plan 214's
     /// `source_index` when paging from memory), or the absolute spill row for
@@ -5613,6 +5852,13 @@ impl ResultsView {
                 .next(),
             _ => self.source_row_for_slot(slot, source_row_index, cx),
         };
+        // A blank insert needs no existing row: an empty result (a query
+        // that matched nothing, a fresh table) stages from an all-NULL
+        // template, which the insert form ignores anyway.
+        let row = row.or_else(|| {
+            (intent == crate::row_editor::RowEditorIntent::Insert)
+                .then(|| vec![CellValue::Null; rs.columns.len()])
+        });
         let Some(row) = row else {
             return;
         };
@@ -6048,6 +6294,7 @@ impl ResultsView {
         self.pending.unstage_key(&key);
         if self.pending.is_empty() {
             self.pending_slot = None;
+            self.leave_preview_sql_when_nothing_staged(cx);
         }
         self.schedule_preview_sql_refresh(cx);
         self.rebuild_slot_with_pending_markers(slot, cx);
@@ -6219,6 +6466,7 @@ impl ResultsView {
             }
             if self.pending.is_empty() {
                 self.pending_slot = None;
+                self.leave_preview_sql_when_nothing_staged(cx);
             }
             self.schedule_preview_sql_refresh(cx);
             cx.notify();
@@ -6248,7 +6496,17 @@ impl ResultsView {
         if let Some(slot) = slot {
             self.rebuild_slot_with_pending_markers(slot, cx);
         }
+        self.leave_preview_sql_when_nothing_staged(cx);
         cx.notify();
+    }
+
+    /// The Preview SQL tab exists only while something is staged. Once the
+    /// batch is saved, discarded, or undone to nothing, a pane still showing
+    /// it would sit on a view with no tab in the bar; go back to Results.
+    fn leave_preview_sql_when_nothing_staged(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_empty() && self.show_preview_sql {
+            self.select_output_tab(OutputPanelTab::Results, cx);
+        }
     }
 
     pub fn preview_staged_sql(&mut self, cx: &mut Context<Self>) {
@@ -6584,11 +6842,13 @@ impl ResultsView {
         let Some(cells) = self.form_row(slot, row_index, cx) else {
             return;
         };
+        let comments = self.slot_column_comments(slot);
         self.row_form = Some(RowFormState {
             slot,
             row_index,
             row_count,
             columns,
+            comments,
             cells,
         });
         cx.notify();
@@ -6789,7 +7049,19 @@ impl ResultsView {
             (ordered.into_iter().take(cap).collect(), truncated)
         };
         let source_row_count = rows.len();
-        let (t_columns, t_rows, _) = crate::grid_transpose::transpose(&columns, &rows, cap);
+        let (mut t_columns, mut t_rows, _) = crate::grid_transpose::transpose(&columns, &rows, cap);
+        // Source-column descriptions sit dimmed beside each column name.
+        let comment_column = crate::grid_transpose::insert_comment_column(
+            &mut t_columns,
+            &mut t_rows,
+            &self.slot_column_comments(slot),
+        );
+        let mut t_config = sqlly_datatable::GridConfig::default();
+        if let Some(name) = comment_column {
+            t_config.cell_text_styler = Some(sqlly_datatable::CellStyler::new(
+                crate::result_column_comments::MutedColumnStyler::new(name, Theme::text_dim()),
+            ));
+        }
         let data =
             build_grid_data(self.classification_db(), &t_columns, &t_rows).unwrap_or_else(|_| {
                 build_grid_data(self.classification_db(), &t_columns, &[]).unwrap_or_else(|_| {
@@ -6803,7 +7075,7 @@ impl ResultsView {
             .with_columns(t_columns.clone(), 0)
             .with_source_db(self.classification_db());
         let view = SqllyDataTable::builder(data)
-            .config(sqlly_datatable::GridConfig::default())
+            .config(t_config)
             .context_menu_provider(provider)
             .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy)
             .theme(theme)
@@ -8265,6 +8537,9 @@ impl ResultsView {
                                     .truncate()
                                     .child(column.name.clone()),
                             )
+                            .children(row_form_comment_line(
+                                form.comments.get(i).and_then(Option::as_ref),
+                            ))
                             .child(
                                 div()
                                     .text_size(px(Theme::font_size_ratio(0.72)))
@@ -8845,8 +9120,6 @@ impl ResultsView {
                             .label(crate::localization::text(
                                 "results.filters.apply_expression_button",
                             ))
-                            .ghost()
-                            .xsmall()
                             .on_click(cx.listener(|this, _ev, _w, cx| {
                                 this.filter_builder_apply_expression(cx);
                             })),
@@ -8875,14 +9148,16 @@ impl ResultsView {
                 .py(px(s(4.0)))
                 .flex_wrap();
             if let Some(select) = &saved_select {
-                line = line.child(div().w(px(s(170.0))).child(Select::new(select)));
+                line = line.child(
+                    div()
+                        .w(px(s(210.0)))
+                        .child(Select::new(select).menu_width(px(s(360.0)))),
+                );
                 line = line.child(
                     Button::new("filter-saved-apply")
                         .label(crate::localization::text(
                             "results.filters.apply_saved_button",
                         ))
-                        .ghost()
-                        .xsmall()
                         .on_click(cx.listener(|this, _ev, _w, cx| {
                             this.filter_builder_apply_saved(cx);
                         })),
@@ -8893,8 +9168,6 @@ impl ResultsView {
                             .label(crate::localization::text(
                                 "results.filters.toggle_default_button",
                             ))
-                            .ghost()
-                            .xsmall()
                             .on_click(cx.listener(|this, _ev, _w, cx| {
                                 this.filter_builder_set_default_saved(cx);
                             })),
@@ -8905,8 +9178,6 @@ impl ResultsView {
                         .label(crate::localization::text(
                             "results.filters.rename_saved_button",
                         ))
-                        .ghost()
-                        .xsmall()
                         .on_click(cx.listener(|this, _ev, _w, cx| {
                             this.filter_builder_rename_saved(cx);
                         })),
@@ -8916,25 +9187,29 @@ impl ResultsView {
                         .label(crate::localization::text(
                             "results.filters.delete_saved_button",
                         ))
-                        .ghost()
-                        .xsmall()
+                        .danger()
+                        .outline()
                         .on_click(cx.listener(|this, _ev, _w, cx| {
                             this.filter_builder_delete_saved(cx);
                         })),
                 );
             }
             if let Some(name_input) = &saved_name_input {
-                line = line.child(div().w(px(s(130.0))).child(Input::new(name_input)));
                 line = line.child(
-                    Button::new("filter-saved-save")
-                        .label(crate::localization::text(
-                            "results.filters.save_named_button",
-                        ))
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|this, _ev, _w, cx| {
-                            this.filter_builder_save_named(cx);
-                        })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(s(6.0)))
+                        .child(div().w(px(s(130.0))).child(Input::new(name_input)))
+                        .child(
+                            Button::new("filter-saved-save")
+                                .label(crate::localization::text(
+                                    "results.filters.save_named_button",
+                                ))
+                                .on_click(cx.listener(|this, _ev, _w, cx| {
+                                    this.filter_builder_save_named(cx);
+                                })),
+                        ),
                 );
             }
             let mut block = div().flex().flex_col().child(line);
@@ -8979,8 +9254,6 @@ impl ResultsView {
                 .label(crate::localization::text(
                     "results.filters.add_condition_button",
                 ))
-                .ghost()
-                .xsmall()
                 .on_click(cx.listener(|this, _ev, _w, cx| this.filter_builder_add_row(cx))),
         )
         .button(
@@ -8988,8 +9261,6 @@ impl ResultsView {
                 .label(crate::localization::text(
                     "results.filters.add_group_button",
                 ))
-                .ghost()
-                .xsmall()
                 .on_click(cx.listener(|this, _ev, _w, cx| this.filter_builder_add_group(cx))),
         )
         // Clear sits in the footer's far-left utility slot, apart from the
@@ -8998,7 +9269,6 @@ impl ResultsView {
             Button::new("filter-clear")
                 .label(crate::localization::text("results.filters.clear_button"))
                 .ghost()
-                .xsmall()
                 .on_click(cx.listener(|this, _ev, _w, cx| this.filter_builder_clear_rows(cx))),
         )
         .button(
@@ -9006,8 +9276,6 @@ impl ResultsView {
                 .label(crate::localization::text(
                     "results.filters.apply_to_query_button",
                 ))
-                .ghost()
-                .xsmall()
                 .disabled(!can_apply_query)
                 .on_click(cx.listener(|this, _ev, _w, cx| this.apply_filter_builder_to_query(cx))),
         )
@@ -9017,7 +9285,6 @@ impl ResultsView {
                     "results.filters.apply_grid_button",
                 ))
                 .primary()
-                .xsmall()
                 .disabled(spill_backed)
                 .on_click(cx.listener(|this, _ev, _w, cx| this.apply_filter_builder(cx))),
         )
@@ -9804,6 +10071,7 @@ impl ResultsView {
     /// Toggle the export dropdown menu.
     pub fn toggle_export_menu(&mut self, cx: &mut Context<Self>) {
         self.show_export_menu = !self.show_export_menu;
+        self.export_all_mode = false;
         cx.notify();
     }
 
@@ -10661,6 +10929,7 @@ impl ResultsView {
         self.transpose_active.clear();
         self.transpose_truncated.clear();
         self.transpose_row_count.clear();
+        self.column_comments.reset();
         self.filter_limitations.clear();
         self.default_filter_consulted.clear();
         // A scan of the old result would copy values from a result that is
@@ -10691,6 +10960,8 @@ impl ResultsView {
         self.execution_error_offset = None;
         self.elapsed_ms = None;
         self.query_start = None;
+        self.command_clock = None;
+        self.result_durations.clear();
         self.first_response_ms = None;
         self.response_finished_ms = None;
         self.completed_at = None;
@@ -11723,6 +11994,10 @@ impl ResultsView {
         match event {
             QueryEvent::Started => {
                 self.is_running = true;
+                self.command_clock = self
+                    .source_db_type
+                    .filter(|db| db.is_command_engine())
+                    .map(|_| Instant::now());
                 self.set_pivot_loading(true, cx);
             }
             QueryEvent::ResultSet { index, columns } => {
@@ -11750,6 +12025,16 @@ impl ResultsView {
                     row_count_hint: 0,
                     ..Default::default()
                 });
+                if let Some(clock) = self.command_clock.take() {
+                    // Set N arrives when its command has finished, so the
+                    // time since the last set or skipped command (or the
+                    // start of the run) is the time that command took.
+                    let slot = self.result_sets.len() - 1;
+                    self.result_durations.insert(slot, clock.elapsed());
+                    self.command_clock = Some(Instant::now());
+                }
+                self.slot_commands.push(self.next_command);
+                self.next_command += 1;
                 self.active_tab = self.result_sets.len() - 1;
                 // `-- sqlly focus: <n>` keeps result n in view: its tab stays
                 // selected once it has arrived, and its stacked card is
@@ -11863,6 +12148,7 @@ impl ResultsView {
             }
             QueryEvent::Message { text } => {
                 self.record_first_response();
+                self.skip_failed_command(&text);
                 self.messages.push(text);
             }
             QueryEvent::DatabaseChanged { name } => {
@@ -12523,6 +12809,7 @@ impl ResultsView {
             result_set_index,
             columns,
             row: rows.first().cloned().unwrap_or_default(),
+            chosen_keys: crate::row_key_choices::chosen_keys_for(&profile),
         };
         self.grid_find.replace_generation = self.grid_find.replace_generation.wrapping_add(1);
         let generation = self.grid_find.replace_generation;
@@ -12558,6 +12845,7 @@ impl ResultsView {
                     Ok(Ok(sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
                         reason,
                         message,
+                        ..
                     })) => {
                         let reason =
                             crate::localization::stored_message_or(message.as_ref(), reason);
@@ -12955,9 +13243,8 @@ impl ResultsView {
                 "results.messages.query_started",
                 &[("timestamp", &render::format_run_stamp(started))],
             ));
-            // Two blank lines keep the start stamp visually apart from the
-            // run's output, mirroring the gap before the completion stamp.
-            lines.push(String::new());
+            // One blank line keeps the start stamp apart from the run's
+            // output, mirroring the gap before the completion stamp.
             lines.push(String::new());
         }
         lines.extend(self.diagnostics.iter().map(|d| {
@@ -12987,7 +13274,6 @@ impl ResultsView {
 
         if let Some(completed) = self.completed_wall {
             let clock = render::format_run_stamp(completed);
-            lines.push(String::new());
             lines.push(String::new());
             lines.push(match self.elapsed_ms {
                 // Same integer formatting as the row counts above, so a long
@@ -13201,7 +13487,9 @@ impl ResultsView {
                     .unwrap_or_default(),
             )
             .with_source_db(self.classification_db())
-            .with_relay_route(self.results_via_relay());
+            .with_relay_route(self.results_via_relay())
+            .with_enum_menu(self.enum_menu_for_slot(slot))
+            .with_row_key_menu(self.keyless_table_for_slot(slot), self.picked_key_lookup());
 
         let configured_pivot = self.pivot_config_for_slot(slot);
         let auto_pivot = self
@@ -13294,7 +13582,9 @@ impl ResultsView {
         }
         self.grid_views[slot] = Some(entity);
         self.apply_grid_directives(slot, &state, cx);
-        self.maybe_start_fk_labels(slot, cx);
+        let fk_read_started = self.maybe_start_fk_labels(slot, cx);
+        self.maybe_start_enum_values(slot, fk_read_started, cx);
+        self.maybe_start_column_comments(slot, cx);
         // The initial build embedded every row currently in the result set, so
         // record that count as the sync watermark for incremental appends.
         let synced = self
@@ -13456,7 +13746,12 @@ impl ResultsView {
             .with_column_types(column_types)
             .with_columns(result_columns, marker)
             .with_source_db(self.classification_db())
-            .with_relay_route(self.results_via_relay());
+            .with_relay_route(self.results_via_relay())
+            .with_enum_menu(self.enum_menu_for_slot(slot_idx))
+            .with_row_key_menu(
+                self.keyless_table_for_slot(slot_idx),
+                self.picked_key_lookup(),
+            );
         let previous_tab = view.read(cx).active_tab();
         let pivot_config = self.pivot_config_for_slot(slot_idx).unwrap_or_default();
         // Carry the old grid's theme through the builder (not a post-build

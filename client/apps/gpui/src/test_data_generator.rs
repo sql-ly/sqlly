@@ -1222,6 +1222,7 @@ impl Render for TestDataGeneratorPane {
             .flex()
             .flex_col()
             .gap(px(s(2.0)))
+            .py(px(s(4.0)))
             .px(px(s(10.0)));
         if let Some(err) = &self.error {
             column_list = column_list.child(
@@ -1329,6 +1330,7 @@ impl Render for TestDataGeneratorPane {
                             .border_1()
                             .border_color(Theme::border())
                             .rounded(px(s(6.0)))
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .child(column_list),

@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use sqlly_core::{CellValue, DatabaseType, MaterializedResultSet, SqlParam, StudioResult};
 use std::collections::HashMap;
 
+use crate::row_editing::staged::{StagedBatch, StagedOp, StagedStatement, ordered_ops};
 use crate::row_editing::{
     CheckConstraintSpec, DeleteRowRequest, DescribeColumn, FkColumnRow, IncomingFkColumnRow,
     InsertRowRequest, LoadedTable, RelatedRowsRequest, RowEditColumn, TableTarget,
@@ -50,6 +51,20 @@ pub(crate) struct PgTableColumn {
     pub is_identity: bool,
     pub is_computed: bool,
     pub default_definition: Option<String>,
+    /// For a domain, its base type's `typname` (e.g. `text` for
+    /// `CREATE DOMAIN email AS text`); `None` for every other type.
+    pub base_type_name: Option<String>,
+}
+
+impl PgTableColumn {
+    /// The type the row editor classifies the column by: a domain edits as
+    /// its base type (the `CAST` to the domain still enforces its checks);
+    /// everything else, enums included, keeps its own name.
+    pub(crate) fn editor_data_type(&self) -> String {
+        self.base_type_name
+            .clone()
+            .unwrap_or_else(|| self.type_name.clone())
+    }
 }
 
 /// Types the driver decodes natively on the extended-protocol read path
@@ -147,6 +162,190 @@ fn push_typed_predicate(
     }
 }
 
+/// Typed guarded UPDATE: every placeholder carries the type of the column it
+/// meets (see [`param_expr`]), so a string bound for an enum or domain column
+/// goes through `CAST($n::text AS <type>)` instead of a bare `$n` the server
+/// would infer as the enum type — a type the driver cannot serialize a string
+/// into ("error serializing parameter").
+pub(crate) fn typed_update_sql(
+    db: DatabaseType,
+    request: &UpdateRowRequest,
+    types: &[PgTableColumn],
+) -> (String, Vec<SqlParam>) {
+    let mut params: Vec<SqlParam> = Vec::new();
+    let mut assignments: Vec<String> = Vec::new();
+    for (column, value) in &request.changes {
+        if matches!(value, CellValue::Null) {
+            assignments.push(format!("{} = NULL", db.quote_identifier(column)));
+        } else {
+            params.push(SqlParam::from(value));
+            let info = types.iter().find(|c| &c.name == column);
+            assignments.push(format!(
+                "{} = {}",
+                db.quote_identifier(column),
+                param_expr(db, params.len(), value, info)
+            ));
+        }
+    }
+    for (column, expr) in &request.expressions {
+        assignments.push(format!(
+            "{} = {}",
+            db.quote_identifier(column),
+            dialect::expression_sql(db, *expr)
+        ));
+    }
+    let mut predicates: Vec<String> = Vec::new();
+    for (column, value) in &request.key {
+        push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+    }
+    match &request.rowversion {
+        Some((column, value)) => {
+            push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+        }
+        None => {
+            for (column, value) in &request.original_values {
+                push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+            }
+        }
+    }
+    let sql = format!(
+        "UPDATE {} SET {} WHERE {}",
+        dialect::quote_table(db, &request.target),
+        assignments.join(", "),
+        predicates.join(" AND ")
+    );
+    (sql, params)
+}
+
+/// Typed guarded DELETE (key plus original values), placeholders typed as in
+/// [`typed_update_sql`].
+pub(crate) fn typed_delete_sql(
+    db: DatabaseType,
+    request: &DeleteRowRequest,
+    types: &[PgTableColumn],
+) -> (String, Vec<SqlParam>) {
+    let mut params: Vec<SqlParam> = Vec::new();
+    let mut predicates: Vec<String> = Vec::new();
+    for (column, value) in &request.key {
+        push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+    }
+    match &request.rowversion {
+        Some((column, value)) => {
+            push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+        }
+        None => {
+            for (column, value) in &request.original_values {
+                push_typed_predicate(db, &mut predicates, &mut params, column, value, types);
+            }
+        }
+    }
+    let sql = format!(
+        "DELETE FROM {} WHERE {}",
+        dialect::quote_table(db, &request.target),
+        predicates.join(" AND ")
+    );
+    (sql, params)
+}
+
+/// Typed INSERT, with `RETURNING <returning>` when given. With nothing to
+/// write it is `DEFAULT VALUES` (PostgreSQL has no `() VALUES ()` form).
+pub(crate) fn typed_insert_sql(
+    db: DatabaseType,
+    request: &InsertRowRequest,
+    types: &[PgTableColumn],
+    returning: Option<&str>,
+) -> (String, Vec<SqlParam>) {
+    let table = dialect::quote_table(db, &request.target);
+    let returning = returning
+        .map(|list| format!(" RETURNING {list}"))
+        .unwrap_or_default();
+    if request.values.is_empty() && request.expressions.is_empty() {
+        return (
+            format!("INSERT INTO {table} DEFAULT VALUES{returning}"),
+            Vec::new(),
+        );
+    }
+    let mut params: Vec<SqlParam> = Vec::new();
+    let mut columns: Vec<String> = Vec::new();
+    let mut exprs: Vec<String> = Vec::new();
+    for (column, value) in &request.values {
+        columns.push(db.quote_identifier(column));
+        if matches!(value, CellValue::Null) {
+            exprs.push("NULL".to_string());
+        } else {
+            params.push(SqlParam::from(value));
+            let info = types.iter().find(|c| &c.name == column);
+            exprs.push(param_expr(db, params.len(), value, info));
+        }
+    }
+    for (column, expr) in &request.expressions {
+        columns.push(db.quote_identifier(column));
+        exprs.push(dialect::expression_sql(db, *expr).to_string());
+    }
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({}){returning}",
+        columns.join(", "),
+        exprs.join(", ")
+    );
+    (sql, params)
+}
+
+/// A staged batch as typed statements, in the shared delete → update →
+/// insert order. `types` holds each touched table's columns, keyed by
+/// `(schema, table)`; a table missing from it falls back to `$n::text`
+/// placeholders, which still serialize.
+pub(crate) fn typed_batch_statements(
+    db: DatabaseType,
+    batch: &StagedBatch,
+    types: &HashMap<(String, String), Vec<PgTableColumn>>,
+) -> Vec<StagedStatement> {
+    let columns_of = |target: &TableTarget| -> &[PgTableColumn] {
+        types
+            .get(&(target.schema.clone(), target.table.clone()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    };
+    ordered_ops(batch)
+        .into_iter()
+        .map(|op| match op {
+            StagedOp::Delete { request, .. } => {
+                let (sql, params) = typed_delete_sql(db, request, columns_of(&request.target));
+                StagedStatement {
+                    sql,
+                    params,
+                    expect_affected: Some(1),
+                }
+            }
+            StagedOp::Update(request) => {
+                let (sql, params) = typed_update_sql(db, request, columns_of(&request.target));
+                StagedStatement {
+                    sql,
+                    params,
+                    expect_affected: Some(1),
+                }
+            }
+            StagedOp::Insert(request) => {
+                let (sql, params) =
+                    typed_insert_sql(db, request, columns_of(&request.target), None);
+                StagedStatement {
+                    sql,
+                    params,
+                    expect_affected: None,
+                }
+            }
+        })
+        .collect()
+}
+
+/// The table a staged op writes to.
+fn op_target(op: &StagedOp) -> &TableTarget {
+    match op {
+        StagedOp::Update(request) => &request.target,
+        StagedOp::Insert(request) => &request.target,
+        StagedOp::Delete { request, .. } => &request.target,
+    }
+}
+
 pub(crate) struct PgEngine<'a> {
     client: &'a sqlly_engines::pg::PgClient,
     db: DatabaseType,
@@ -190,12 +389,14 @@ impl<'a> PgEngine<'a> {
                  (NOT a.attnotnull) AS nullable, \
                  (a.attidentity <> '') AS is_identity, \
                  (a.attgenerated <> '') AS is_computed, \
-                 pg_get_expr(d.adbin, d.adrelid) AS default_definition \
+                 pg_get_expr(d.adbin, d.adrelid) AS default_definition, \
+                 CASE WHEN t.typtype = 'd' THEN bt.typname::text ELSE NULL END AS base_type \
                  FROM pg_attribute a \
                  JOIN pg_class c ON c.oid = a.attrelid \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
                  JOIN pg_type t ON t.oid = a.atttypid \
                  JOIN pg_namespace tn ON tn.oid = t.typnamespace \
+                 LEFT JOIN pg_type bt ON bt.oid = t.typbasetype \
                  LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
                  WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
                  ORDER BY a.attnum",
@@ -220,6 +421,7 @@ impl<'a> PgEngine<'a> {
                     is_identity: cell_bool(row.get(7)),
                     is_computed: cell_bool(row.get(8)),
                     default_definition: cell_str(row.get(9)),
+                    base_type_name: cell_str(row.get(10)),
                 })
             })
             .collect();
@@ -428,7 +630,7 @@ impl RowEditEngine for PgEngine<'_> {
             .iter()
             .map(|c| RowEditColumn {
                 name: c.name.clone(),
-                data_type: c.type_name.clone(),
+                data_type: c.editor_data_type(),
                 char_max_length: c.char_max_length,
                 precision: c.precision,
                 scale: c.scale,
@@ -565,9 +767,35 @@ impl RowEditEngine for PgEngine<'_> {
             .collect();
         let incoming_foreign_keys = group_incoming_foreign_keys(&incoming_rows);
 
+        // First unique index other than the primary key: only a suggestion
+        // for the key picker, so a catalog that cannot answer leaves it empty.
+        let unique_rows: Vec<(String, Option<String>)> = self
+            .run_query(
+                "SELECT i.indexrelid::text, a.attname::text FROM pg_index i \
+                 JOIN pg_class c ON c.oid = i.indrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+                 LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+                 AND k.attnum > 0 \
+                 WHERE n.nspname = $1 AND c.relname = $2 AND i.indisunique AND NOT i.indisprimary \
+                 AND i.indisvalid AND i.indpred IS NULL AND k.ord <= i.indnkeyatts \
+                 ORDER BY i.indexrelid, k.ord",
+                &name_params,
+            )
+            .await
+            .map(|set| {
+                set.rows
+                    .iter()
+                    .filter_map(|row| Some((cell_str(row.first())?, cell_str(row.get(1)))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unique_key_columns = crate::row_editing::first_unique_index(&unique_rows);
+
         Ok(Ok(LoadedTable {
             columns,
             key_columns,
+            unique_key_columns,
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,
@@ -623,49 +851,7 @@ impl RowEditEngine for PgEngine<'_> {
         request: &UpdateRowRequest,
     ) -> StudioResult<(String, Vec<SqlParam>)> {
         let types = self.table_types(&request.target).await?;
-        let mut params: Vec<SqlParam> = Vec::new();
-        let mut assignments: Vec<String> = Vec::new();
-        for (column, value) in &request.changes {
-            if matches!(value, CellValue::Null) {
-                assignments.push(format!("{} = NULL", self.db.quote_identifier(column)));
-            } else {
-                params.push(SqlParam::from(value));
-                let info = types.iter().find(|c| &c.name == column);
-                assignments.push(format!(
-                    "{} = {}",
-                    self.db.quote_identifier(column),
-                    param_expr(self.db, params.len(), value, info)
-                ));
-            }
-        }
-        let mut predicates: Vec<String> = Vec::new();
-        for (column, value) in &request.key {
-            push_typed_predicate(self.db, &mut predicates, &mut params, column, value, &types);
-        }
-        match &request.rowversion {
-            Some((column, value)) => {
-                push_typed_predicate(self.db, &mut predicates, &mut params, column, value, &types);
-            }
-            None => {
-                for (column, value) in &request.original_values {
-                    push_typed_predicate(
-                        self.db,
-                        &mut predicates,
-                        &mut params,
-                        column,
-                        value,
-                        &types,
-                    );
-                }
-            }
-        }
-        let sql = format!(
-            "UPDATE {} SET {} WHERE {}",
-            dialect::quote_table(self.db, &request.target),
-            assignments.join(", "),
-            predicates.join(" AND ")
-        );
-        Ok((sql, params))
+        Ok(typed_update_sql(self.db, request, &types))
     }
 
     async fn build_delete(
@@ -673,34 +859,23 @@ impl RowEditEngine for PgEngine<'_> {
         request: &DeleteRowRequest,
     ) -> StudioResult<(String, Vec<SqlParam>)> {
         let types = self.table_types(&request.target).await?;
-        let mut params: Vec<SqlParam> = Vec::new();
-        let mut predicates: Vec<String> = Vec::new();
-        for (column, value) in &request.key {
-            push_typed_predicate(self.db, &mut predicates, &mut params, column, value, &types);
-        }
-        match &request.rowversion {
-            Some((column, value)) => {
-                push_typed_predicate(self.db, &mut predicates, &mut params, column, value, &types);
-            }
-            None => {
-                for (column, value) in &request.original_values {
-                    push_typed_predicate(
-                        self.db,
-                        &mut predicates,
-                        &mut params,
-                        column,
-                        value,
-                        &types,
-                    );
-                }
+        Ok(typed_delete_sql(self.db, request, &types))
+    }
+
+    async fn batch_statements(
+        &mut self,
+        batch: &StagedBatch,
+    ) -> StudioResult<Vec<StagedStatement>> {
+        let mut types: HashMap<(String, String), Vec<PgTableColumn>> = HashMap::new();
+        for op in &batch.ops {
+            let target = op_target(op);
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                types.entry((target.schema.clone(), target.table.clone()))
+            {
+                slot.insert(self.table_types(target).await?);
             }
         }
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            dialect::quote_table(self.db, &request.target),
-            predicates.join(" AND ")
-        );
-        Ok((sql, params))
+        Ok(typed_batch_statements(self.db, batch, &types))
     }
 
     async fn build_related(
@@ -762,35 +937,7 @@ impl RowEditEngine for PgEngine<'_> {
     ) -> StudioResult<(Vec<String>, Vec<CellValue>)> {
         let types = self.table_types(&request.target).await?;
         let returning = self.projection_list(&request.target).await?;
-        let table = dialect::quote_table(self.db, &request.target);
-        let (sql, params) = if request.values.is_empty() {
-            (
-                format!("INSERT INTO {table} DEFAULT VALUES RETURNING {returning}"),
-                Vec::new(),
-            )
-        } else {
-            let mut params: Vec<SqlParam> = Vec::new();
-            let mut columns: Vec<String> = Vec::with_capacity(request.values.len());
-            let mut exprs: Vec<String> = Vec::with_capacity(request.values.len());
-            for (column, value) in &request.values {
-                columns.push(self.db.quote_identifier(column));
-                if matches!(value, CellValue::Null) {
-                    exprs.push("NULL".to_string());
-                } else {
-                    params.push(SqlParam::from(value));
-                    let info = types.iter().find(|c| &c.name == column);
-                    exprs.push(param_expr(self.db, params.len(), value, info));
-                }
-            }
-            (
-                format!(
-                    "INSERT INTO {table} ({}) VALUES ({}) RETURNING {returning}",
-                    columns.join(", "),
-                    exprs.join(", ")
-                ),
-                params,
-            )
-        };
+        let (sql, params) = typed_insert_sql(self.db, request, &types, Some(&returning));
         let set = self.run_query(&sql, &params).await?;
         expect_single_inserted_row(set)
     }
@@ -812,6 +959,7 @@ mod tests {
             is_identity: false,
             is_computed: false,
             default_definition: None,
+            base_type_name: None,
         }
     }
 
@@ -859,6 +1007,20 @@ mod tests {
         );
     }
 
+    // https://github.com/antares-sql/antares/issues/850
+    #[test]
+    fn jsonb_edits_bind_the_json_text_instead_of_escaping_it_into_sql() {
+        let db = DatabaseType::Postgres;
+        let json = CellValue::String(r#"[{"foo":"bar"}]"#.into());
+        let expr = param_expr(db, 1, &json, Some(&column("goals", "jsonb")));
+        assert_eq!(expr, "CAST($1::text AS \"pg_catalog\".\"jsonb\")");
+        assert_eq!(
+            SqlParam::from(&json),
+            SqlParam::String(r#"[{"foo":"bar"}]"#.into()),
+            "the JSON travels verbatim as the parameter"
+        );
+    }
+
     #[test]
     fn projection_casts_only_non_native_types() {
         let db = DatabaseType::Postgres;
@@ -871,6 +1033,174 @@ mod tests {
             projection_item(db, &column("doc", "jsonb")),
             "CAST(\"doc\" AS TEXT) AS \"doc\""
         );
+    }
+
+    #[test]
+    fn array_columns_load_as_text_instead_of_null() {
+        // https://github.com/vrana/adminer/issues/1300
+        let db = DatabaseType::Postgres;
+        for array_type in ["_jsonb", "_int4", "_text"] {
+            assert!(!is_native_decode(array_type), "{array_type}");
+            assert_eq!(
+                projection_item(db, &column("tags", array_type)),
+                "CAST(\"tags\" AS TEXT) AS \"tags\"",
+                "{array_type}"
+            );
+        }
+    }
+
+    fn orders_types() -> Vec<PgTableColumn> {
+        let mut status = column("status", "order_status");
+        status.type_schema = "docs_demo".into();
+        let mut tags = column("tags", "_order_status");
+        tags.type_schema = "docs_demo".into();
+        let mut email = column("email", "email_address");
+        email.type_schema = "docs_demo".into();
+        email.base_type_name = Some("text".into());
+        vec![
+            column("id", "int4"),
+            column("total", "numeric"),
+            status,
+            tags,
+            email,
+        ]
+    }
+
+    fn orders() -> TableTarget {
+        TableTarget {
+            schema: "docs_demo".into(),
+            table: "orders".into(),
+        }
+    }
+
+    fn orders_type_map() -> HashMap<(String, String), Vec<PgTableColumn>> {
+        HashMap::from([(("docs_demo".into(), "orders".into()), orders_types())])
+    }
+
+    /// Grid "Edit Cell ▸ Set Value" on an enum column, then Save Changes,
+    /// failed with "error serializing parameter 0": the staged batch bound a
+    /// bare `$1` that the server inferred as the enum type, and the driver
+    /// cannot serialize a Rust string into an enum OID it doesn't know.
+    #[test]
+    fn staged_enum_update_casts_the_text_parameter_to_the_enum_type() {
+        let batch = StagedBatch {
+            target: Some(orders()),
+            key_columns: vec!["id".into()],
+            ops: vec![StagedOp::Update(UpdateRowRequest {
+                target: orders(),
+                key: vec![("id".into(), CellValue::I64(103))],
+                rowversion: None,
+                changes: vec![("status".into(), CellValue::String("shipped".into()))],
+                original_values: vec![("status".into(), CellValue::String("pending".into()))],
+                expressions: Vec::new(),
+            })],
+        };
+        let statements = typed_batch_statements(DatabaseType::Postgres, &batch, &orders_type_map());
+        assert_eq!(statements.len(), 1);
+        assert_eq!(
+            statements[0].sql,
+            "UPDATE \"docs_demo\".\"orders\" SET \"status\" = CAST($1::text AS \"docs_demo\".\"order_status\") \
+             WHERE \"id\" = $2::int8 AND \"status\" = CAST($3::text AS \"docs_demo\".\"order_status\")"
+        );
+        assert_eq!(
+            statements[0].params,
+            vec![
+                SqlParam::String("shipped".into()),
+                SqlParam::I64(103),
+                SqlParam::String("pending".into()),
+            ]
+        );
+        assert_eq!(statements[0].expect_affected, Some(1));
+    }
+
+    #[test]
+    fn staged_batch_types_enum_arrays_domains_inserts_and_deletes() {
+        let batch = StagedBatch {
+            target: Some(orders()),
+            key_columns: vec!["id".into()],
+            ops: vec![
+                StagedOp::Insert(InsertRowRequest {
+                    target: orders(),
+                    values: vec![
+                        ("status".into(), CellValue::String("paid".into())),
+                        ("tags".into(), CellValue::String("{paid,shipped}".into())),
+                        ("email".into(), CellValue::String("a@b.c".into())),
+                        ("total".into(), CellValue::Null),
+                    ],
+                    expressions: Vec::new(),
+                }),
+                StagedOp::Delete {
+                    request: DeleteRowRequest {
+                        target: orders(),
+                        key: vec![("id".into(), CellValue::I64(7))],
+                        rowversion: None,
+                        original_values: vec![("status".into(), CellValue::String("paid".into()))],
+                    },
+                    original_row: Vec::new(),
+                },
+            ],
+        };
+        let statements = typed_batch_statements(DatabaseType::Postgres, &batch, &orders_type_map());
+        // Deletes run first, as in the generic builder.
+        assert_eq!(
+            statements[0].sql,
+            "DELETE FROM \"docs_demo\".\"orders\" WHERE \"id\" = $1::int8 \
+             AND \"status\" = CAST($2::text AS \"docs_demo\".\"order_status\")"
+        );
+        assert_eq!(
+            statements[1].sql,
+            "INSERT INTO \"docs_demo\".\"orders\" (\"status\", \"tags\", \"email\", \"total\") VALUES (\
+             CAST($1::text AS \"docs_demo\".\"order_status\"), \
+             CAST($2::text AS \"docs_demo\".\"_order_status\"), \
+             CAST($3::text AS \"docs_demo\".\"email_address\"), NULL)"
+        );
+        assert_eq!(statements[1].expect_affected, None);
+    }
+
+    #[test]
+    fn staged_insert_with_nothing_to_write_uses_default_values() {
+        let batch = StagedBatch {
+            target: Some(orders()),
+            key_columns: vec!["id".into()],
+            ops: vec![StagedOp::Insert(InsertRowRequest {
+                target: orders(),
+                values: Vec::new(),
+                expressions: Vec::new(),
+            })],
+        };
+        let statements = typed_batch_statements(DatabaseType::Postgres, &batch, &orders_type_map());
+        assert_eq!(
+            statements[0].sql,
+            "INSERT INTO \"docs_demo\".\"orders\" DEFAULT VALUES"
+        );
+    }
+
+    #[test]
+    fn typed_update_keeps_server_expressions() {
+        let request = UpdateRowRequest {
+            target: orders(),
+            key: vec![("id".into(), CellValue::I64(1))],
+            rowversion: None,
+            changes: vec![("status".into(), CellValue::String("paid".into()))],
+            original_values: Vec::new(),
+            expressions: vec![(
+                "total".into(),
+                crate::row_editing::ColumnExpression::Default,
+            )],
+        };
+        let (sql, _) = typed_update_sql(DatabaseType::Postgres, &request, &orders_types());
+        assert_eq!(
+            sql,
+            "UPDATE \"docs_demo\".\"orders\" SET \"status\" = CAST($1::text AS \"docs_demo\".\"order_status\"), \
+             \"total\" = DEFAULT WHERE \"id\" = $2::int8"
+        );
+    }
+
+    #[test]
+    fn domains_edit_as_their_base_type_and_enums_keep_their_name() {
+        let types = orders_types();
+        assert_eq!(types[4].editor_data_type(), "text");
+        assert_eq!(types[2].editor_data_type(), "order_status");
     }
 
     fn live_pg_profile() -> Option<sqlly_core::ConnectionProfile> {
@@ -936,6 +1266,7 @@ mod tests {
             result_set_index: 0,
             columns: set.columns,
             row: set.rows[0].clone(),
+            chosen_keys: Vec::new(),
         };
 
         // Open: provenance via prepared-statement column origins; the
@@ -1012,5 +1343,60 @@ mod tests {
         sqlly_engines::pg::execute_batch_on_client(&client, "DROP TABLE sqlly_rowedit_live")
             .await
             .unwrap();
+    }
+
+    /// Live: a staged batch writing an enum column commits (it used to fail
+    /// with "error serializing parameter 0"). Same env vars as above; skips
+    /// silently without them.
+    #[tokio::test]
+    async fn live_pg_staged_enum_batch_commits() {
+        use crate::row_editing::{
+            BatchOutcome, BatchRequest, DefaultRowEditingService, RowEditingService,
+        };
+
+        let Some(profile) = live_pg_profile() else {
+            eprintln!("skipping: SQLLY_PG_* env vars not set");
+            return;
+        };
+        let client = sqlly_engines::pg::open_client(&profile).await.unwrap();
+        sqlly_engines::pg::execute_batch_on_client(
+            &client,
+            "DROP TABLE IF EXISTS sqlly_rowedit_enum; \
+             DROP TYPE IF EXISTS sqlly_rowedit_status; \
+             CREATE TYPE sqlly_rowedit_status AS ENUM ('pending', 'shipped'); \
+             CREATE TABLE sqlly_rowedit_enum (id int PRIMARY KEY, status sqlly_rowedit_status); \
+             INSERT INTO sqlly_rowedit_enum VALUES (1, 'pending');",
+        )
+        .await
+        .unwrap();
+
+        let target = TableTarget {
+            schema: "public".into(),
+            table: "sqlly_rowedit_enum".into(),
+        };
+        let batch = StagedBatch {
+            target: Some(target.clone()),
+            key_columns: vec!["id".into()],
+            ops: vec![StagedOp::Update(UpdateRowRequest {
+                target,
+                key: vec![("id".into(), CellValue::I64(1))],
+                rowversion: None,
+                changes: vec![("status".into(), CellValue::String("shipped".into()))],
+                original_values: vec![("status".into(), CellValue::String("pending".into()))],
+                expressions: Vec::new(),
+            })],
+        };
+        let outcome = DefaultRowEditingService::default()
+            .apply_batch(&profile, BatchRequest { batch })
+            .await
+            .unwrap();
+        assert_eq!(outcome, BatchOutcome::Committed { statements: 1 });
+
+        sqlly_engines::pg::execute_batch_on_client(
+            &client,
+            "DROP TABLE sqlly_rowedit_enum; DROP TYPE sqlly_rowedit_status;",
+        )
+        .await
+        .unwrap();
     }
 }

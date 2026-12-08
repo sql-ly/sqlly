@@ -301,3 +301,29 @@ async fn raise_notice_reaches_messages_in_order() {
     assert!(result.is_err(), "the exception fails the run");
     assert_eq!(outcome.messages, vec!["NOTICE: before".to_string()]);
 }
+
+// https://github.com/antares-sql/antares/issues/861
+#[tokio::test]
+async fn comment_only_and_empty_statements_complete_without_an_error() {
+    let profile = live_or_skip!();
+    let client = open_client(&profile).await.expect("open");
+    for sql in ["-- nothing to run", ";", "SELECT 1 AS a; ; -- trailing"] {
+        let (result, outcome) = run_streaming(|bus| {
+            let client = &client;
+            let profile = &profile;
+            async move { execute_on_client(client, profile, sql, &bus, None).await }
+        })
+        .await;
+        result.unwrap_or_else(|e| panic!("{sql:?} failed: {e:?}"));
+        assert!(outcome.errors.is_empty(), "{sql:?}: {:?}", outcome.errors);
+    }
+    // The client is still usable afterwards.
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move { execute_on_client(client, profile, "SELECT 2 AS b", &bus, None).await }
+    })
+    .await;
+    result.expect("follow-up runs");
+    assert_stream_shape(&outcome, &[(&["b"], 1)]);
+}

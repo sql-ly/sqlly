@@ -26,6 +26,13 @@ pub(crate) struct PendingMutationReview {
     pub(crate) notebook_target: Option<crate::notebook::connection::CellRunTarget>,
     /// When set, confirming runs on these connection ids instead of the active profile.
     pub(crate) multi_targets: Option<Vec<uuid::Uuid>>,
+    /// The reviewed Redis script discards every key of a database, so the
+    /// dialog offers to stop asking for that on the connection.
+    pub(crate) redis_wholesale: bool,
+    /// The "don't ask again on this connection" box of that dialog.
+    pub(crate) skip_flush: bool,
+    /// The connection whose setting that box changes.
+    pub(crate) profile_id: Option<uuid::Uuid>,
 }
 
 /// Pending resume-connection confirmation, mirroring the Swift

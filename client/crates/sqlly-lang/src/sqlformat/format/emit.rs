@@ -1,19 +1,23 @@
 //! The formatter core: walks statements, clauses, and nodes, driving the
 //! writer while applying every layout, casing, and quoting option.
 
+use super::FormatDecline;
 use super::Options;
 use super::casing::{
     CAT_CLAUSES, CAT_DDL, CAT_DML, CAT_JOINS, CAT_SET_OPS, CAT_TRANSACTION, CAT_WORD_OPERATORS,
-    TYPE_WORDS, apply_keyword_case, plain_identifier_ok, quote_plain, reserved_needs_quotes,
-    safe_to_unquote, word_in,
+    TYPE_WORDS, apply_keyword_case, is_keyword_anywhere, plain_identifier_ok, quote_plain,
+    reserved_needs_quotes, safe_to_unquote, word_in,
 };
+use super::limits::{FormatLimits, Nesting, measure_nesting};
 use super::procedural::{Layout, Scanner};
 use super::segment::{
-    BatchSeparator, Clause, ClauseKind, Statement, control_comment_state, find_alias_pos,
+    BatchSeparator, Clause, ClauseKind, Statement, collapse_control_regions, find_alias_pos,
     find_case_end, segment_clauses, split_commas, split_statements_items,
 };
 use super::tree::{Item, Node, ParenKind, build_tree, word_text};
-use super::writer::{AlignTag, LastTok, Writer, push_multiline, reindent_block_comment};
+use super::writer::{
+    AlignTag, LastTok, Writer, push_multiline, push_verbatim, reindent_block_comment,
+};
 use crate::sqlformat::prefs::{
     BooleanOperatorPlacement, CaseExpressionStyle, ClauseBodyPlacement, CommaStyle, CommentStyle,
     CteStyle, DdlStyle, DmlStyle, FunctionArgStyle, FunctionCase, IdentifierQuoting, InListStyle,
@@ -61,8 +65,6 @@ pub(super) struct Formatter<'a, 'o, 'p> {
     src: &'a str,
     o: &'o Options<'p>,
     w: Writer<'o, 'p>,
-    /// `formatter:off` state.
-    enabled: bool,
     /// Depth of CREATE TABLE bodies — unquoted idents matching a type word
     /// get data-type casing there.
     ddl_body_depth: usize,
@@ -73,6 +75,17 @@ pub(super) struct Formatter<'a, 'o, 'p> {
     after_dot: bool,
     /// Open `BEGIN` / `IF` / `LOOP` blocks, carried across statements.
     scanner: Scanner,
+    /// The nesting and output-size limits the run stops at (see
+    /// [`super::limits`]).
+    limits: FormatLimits,
+    /// Set when a unit nested past `limits.max_depth`; nothing after it is
+    /// laid out.
+    too_deep: Option<Nesting>,
+    /// While set, a compact rendering stops once its text passes this many
+    /// bytes, or at a line comment, and is abandoned (see
+    /// [`Self::render_compact_within`]).
+    compact_cap: Option<usize>,
+    compact_abandoned: bool,
 }
 
 impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
@@ -81,18 +94,46 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             src,
             o,
             w: Writer::new(o),
-            enabled: true,
             ddl_body_depth: 0,
             after_cast_op: false,
             after_dot: false,
             scanner: Scanner::new(o.dialect),
+            limits: FormatLimits::DEFAULT,
+            too_deep: None,
+            compact_cap: None,
+            compact_abandoned: false,
         }
     }
 
-    pub(super) fn run(mut self, items: &[Item<'a>]) -> String {
+    /// Make [`Self::run`] stop with `Err` when a procedural unit nests deeper
+    /// than `limits.max_depth` (its block indent plus its own parentheses
+    /// and `CASE`, checked before the unit is laid out) or the output would
+    /// be longer than `limits.max_output_bytes`.
+    pub(super) fn with_limits(mut self, limits: FormatLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Lay out `items`; `Err` when a limit stopped the run.
+    pub(super) fn run(mut self, items: &[Item<'a>]) -> Result<String, FormatDecline> {
         // `GO` batch separators are T-SQL (other dialects keep `go` a word);
         // a lone `/` line ends a PL/SQL block in Oracle scripts.
-        let statements = split_statements_items(items, self.o.dialect);
+        let mut items = if self.o.p.respect_control_comments {
+            collapse_control_regions(self.src, items.to_vec(), &self.o.p.control_comment_prefix)
+        } else {
+            items.to_vec()
+        };
+        if !self.o.p.keep_inline_comments_inline {
+            // Every line comment goes on a line of its own, so read each one
+            // as if it already stood alone: the statement and block layout
+            // then comes out the same as when the output is formatted again.
+            for item in items.iter_mut().skip(1) {
+                if item.tok.kind == TokenKind::Comment(CommentShape::Line) && !item.verbatim {
+                    item.newlines_before = item.newlines_before.max(1);
+                }
+            }
+        }
+        let statements = split_statements_items(&items, self.o.dialect);
         let multi = statements.len() > 1;
         for (si, stmt) in statements.iter().enumerate() {
             if stmt.items.is_empty() && stmt.semicolon.is_none() && stmt.separator.is_none() {
@@ -112,8 +153,21 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 self.w.blank_lines(blanks.min(max));
             }
             self.emit_statement(stmt, multi);
+            if let Some(nesting) = self.too_deep {
+                return Err(FormatDecline::TooDeep {
+                    depth: nesting.depth,
+                    limit: self.limits.max_depth,
+                    offset: nesting.over_at.unwrap_or(0),
+                });
+            }
         }
-        self.w.finish()
+        let max_output = self.limits.max_output_bytes;
+        self.w
+            .finish(max_output)
+            .map_err(|bytes| FormatDecline::OutputTooLarge {
+                bytes,
+                limit: max_output,
+            })
     }
 
     // -- statement level ---------------------------------------------------
@@ -142,18 +196,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             self.w.last = LastTok::Operand;
             return;
         }
-        let verbatim = !self.enabled;
         self.w.newline(0, 0);
         if after_body {
             let blanks = (sep.go.newlines_before.saturating_sub(1) as usize)
                 .min(self.o.p.max_consecutive_blank_lines() as usize);
             self.w.blank_lines(blanks);
         }
-        let go = if verbatim {
-            sep.go.tok.text.to_string()
-        } else {
-            self.cased_word(&sep.go, WordRole::Keyword)
-        };
+        let go = self.cased_word(&sep.go, WordRole::Keyword);
         self.w.push(&go);
         if let Some(count) = &sep.count {
             self.w.space();
@@ -161,34 +210,40 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
         for c in &sep.trailing_comments {
             self.w.space();
-            push_multiline(&mut self.w, c.tok.text.trim_end());
-            if self.o.p.respect_control_comments
-                && let Some(state) =
-                    control_comment_state(c.tok.text, &self.o.p.control_comment_prefix)
-            {
-                self.enabled = state;
+            self.push_comment_text(c);
+            if matches!(c.tok.kind, TokenKind::Comment(CommentShape::Line)) {
+                self.w.cur.ends_in_line_comment = true;
             }
         }
         self.w.last = LastTok::Operand;
     }
 
     fn emit_statement_body(&mut self, stmt: &Statement<'a>, multi_statement: bool) {
-        // Control-comment toggles in the statement's *leading* comments take
-        // effect for this statement; toggles later in it (trailing comments)
-        // affect the following statements.
-        let first_code = stmt
-            .items
-            .iter()
-            .position(|i| !matches!(i.tok.kind, TokenKind::Comment(_)))
-            .unwrap_or(stmt.items.len());
-        if self.o.p.respect_control_comments {
-            for item in &stmt.items[..first_code] {
-                if let Some(state) =
-                    control_comment_state(item.tok.text, &self.o.p.control_comment_prefix)
-                {
-                    self.enabled = state;
+        if stmt.verbatim
+            && let [item] = stmt.items.as_slice()
+            && item.tok.kind == TokenKind::Comment(CommentShape::ClientLine)
+        {
+            // A client-tool line leaves the blocks the scanner tracks open.
+            // `COPY … FROM stdin; -- note` rows start on the `;` line, and
+            // that text must stay there.
+            if item.newlines_before == 0 && self.w.cur.text.is_empty() {
+                let text: Vec<&str> = item
+                    .tok
+                    .text
+                    .split('\n')
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l))
+                    .collect();
+                let line_break = if self.o.crlf { "\r\n" } else { "\n" };
+                if self.w.append_to_previous_line(&text.join(line_break), None) {
+                    self.w.last = LastTok::Operand;
+                    return;
                 }
             }
+            self.w.newline(0, 0);
+            push_verbatim(&mut self.w, item.tok.text);
+            self.w.cur.ends_in_line_comment = true;
+            self.w.last = LastTok::Operand;
+            return;
         }
         if stmt.verbatim {
             self.scanner.reset();
@@ -198,33 +253,24 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             self.w.last = LastTok::Operand;
             return;
         }
-        let started_enabled = self.enabled;
-        // The scanner sees every statement, formatted or not: it tracks the
-        // blocks open across the statements of a batch.
+        // The scanner tracks the blocks open across the statements of a
+        // batch. `formatter:off` regions reach it folded into one comment.
         let mut items = stmt.items.clone();
         let units = self.scanner.scan(&mut items);
-        if self.o.p.respect_control_comments {
-            for item in &stmt.items[first_code..] {
-                if let TokenKind::Comment(_) = item.tok.kind
-                    && let Some(state) =
-                        control_comment_state(item.tok.text, &self.o.p.control_comment_prefix)
-                {
-                    self.enabled = state;
-                }
+
+        // A unit's block indent plus its own parentheses and `CASE`, checked
+        // before any unit of the statement is laid out: the layout recurses
+        // once per level, so this is what keeps it off the end of the stack.
+        for unit in &units {
+            let nesting = measure_nesting(
+                items[unit.start..unit.end].iter().map(|i| &i.tok),
+                unit.indent,
+                self.limits.max_depth,
+            );
+            if nesting.over_at.is_some() {
+                self.too_deep = Some(nesting);
+                return;
             }
-        }
-        if !started_enabled {
-            // Verbatim: the original slice, trailing spaces trimmed per line.
-            let slice = &self.src[stmt.src_start..stmt.src_end];
-            self.w.newline(0, 0);
-            for (i, line) in slice.split('\n').enumerate() {
-                if i > 0 {
-                    self.w.newline(0, 0);
-                }
-                self.w.push(line.trim_end());
-            }
-            self.w.last = LastTok::Operand;
-            return;
         }
 
         if units.is_empty() {
@@ -300,10 +346,42 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             DmlStyle::Expanded => None,
         };
         let lead = indent * self.o.indent_unit_width();
+        // One-line block comments standing on their own line(s) above the
+        // statement stay there; only the statement itself becomes a
+        // one-liner (`/* x */` then `SELECT 1;`, never `/* x */ SELECT 1;`).
+        let own_line_comments = nodes
+            .iter()
+            .take_while(|n| {
+                n.is_comment()
+                    && !n.contains_line_comment()
+                    && matches!(n, Node::Tok(it) if !it.tok.text.contains('\n'))
+            })
+            .count();
+        let peel = own_line_comments > 0
+            && nodes
+                .get(own_line_comments)
+                .is_some_and(|n| n.newlines_before() > 0);
+        let body = if peel {
+            &nodes[own_line_comments..]
+        } else {
+            &nodes[..]
+        };
         if let Some(limit) = compact_limit
-            && let Some(compact) = self.render_compact(&nodes)
+            && let Some(compact) = self
+                .render_compact_within(body, limit.saturating_sub(lead + usize::from(semicolon)))
             && lead + compact.chars().count() + usize::from(semicolon) <= limit
         {
+            if peel {
+                let ctx = Ctx {
+                    clause_indent: indent,
+                    clause_extra: 0,
+                    top_level: true,
+                };
+                for comment in &nodes[..own_line_comments] {
+                    self.emit_node(comment, &ctx);
+                }
+                self.w.newline(indent, 0);
+            }
             self.w.push(&compact);
             return;
         }
@@ -325,6 +403,41 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         if nodes.iter().any(|n| n.contains_line_comment()) {
             return None;
         }
+        self.render_compact_unchecked(nodes)
+    }
+
+    /// [`Self::render_compact`] for a caller that only uses the text when it
+    /// is at most `max_chars` characters: `None` as soon as the rendering
+    /// passes that (or meets a line comment), without rendering the rest.
+    ///
+    /// Each level of a nested subquery or list measures its contents this
+    /// way before laying them out; rendering the whole subtree every time
+    /// made formatting cost the size of the SQL times its depth (2,000
+    /// chains of 200 nested subqueries, 11 MB, took 15 seconds).
+    fn render_compact_within(&mut self, nodes: &[Node<'a>], max_chars: usize) -> Option<String> {
+        if max_chars == usize::MAX || self.compact_cap.is_some() {
+            return self.render_compact(nodes);
+        }
+        let saved_dot = self.after_dot;
+        let saved_cast = self.after_cast_op;
+        // A character is at most 4 bytes, so more than 4 bytes a character
+        // is more than `max_chars` characters.
+        self.compact_cap = Some(max_chars.saturating_mul(4));
+        self.compact_abandoned = false;
+        let text = self.render_compact_unchecked(nodes);
+        self.compact_cap = None;
+        let text = if std::mem::take(&mut self.compact_abandoned) {
+            // Stopped part way: the flags describe a token in the middle.
+            self.after_dot = saved_dot;
+            self.after_cast_op = saved_cast;
+            None
+        } else {
+            text
+        };
+        text.filter(|t| t.chars().count() <= max_chars)
+    }
+
+    fn render_compact_unchecked(&mut self, nodes: &[Node<'a>]) -> Option<String> {
         let saved_lines = std::mem::take(&mut self.w.lines);
         let saved_cur = std::mem::take(&mut self.w.cur);
         let saved_started = self.w.started;
@@ -402,8 +515,45 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             ClauseKind::MergeWhen => self.emit_merge_when_clause(clause.nodes, ctx),
             ClauseKind::Values => self.emit_values_clause(clause.nodes, ctx),
             ClauseKind::With => self.emit_with_clause(clause.nodes, ctx),
+            ClauseKind::Into => self.emit_into_clause(clause.nodes, ctx),
             _ => self.emit_flow(clause.nodes, ctx),
         }
+    }
+
+    // -- SELECT … INTO / FETCH … INTO ----------------------------------------
+
+    /// `[BULK COLLECT] INTO [STRICT]` then the target list, laid out like the
+    /// SELECT list. A single target (one variable, or T-SQL's new table)
+    /// stays on the keyword line.
+    fn emit_into_clause(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
+        let mut i = 0;
+        while i < nodes.len() {
+            if nodes[i].is_comment()
+                || ["bulk", "collect", "into", "strict"]
+                    .iter()
+                    .any(|w| nodes[i].is_word(w))
+            {
+                self.emit_node(&nodes[i], ctx);
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        let list = &nodes[i..];
+        if list.is_empty() {
+            return;
+        }
+        let several = list.iter().any(|n| n.is_kind(TokenKind::Comma));
+        self.emit_list(
+            list,
+            select_layout(self.o.p.select_column_layout),
+            ctx,
+            ListOpts {
+                break_before_first: self.o.p.break_after_select && several,
+                align_aliases: false,
+                align_assign: false,
+            },
+        );
     }
 
     // -- SELECT --------------------------------------------------------------
@@ -643,16 +793,15 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             }
 
             if wrap_run {
+                // The inserted parentheses are written exactly as the next
+                // pass will lay out the parenthesized group it then reads (a
+                // plain `( … )` flowing inline), so a second format changes
+                // nothing.
+                let run = range.start..groups[run_end - 1].1.end;
                 self.w.push("(");
                 self.w.join();
-                for (rk, (rop, rrange)) in groups[k..run_end].iter().cloned().enumerate() {
-                    if rk > 0
-                        && let Some(op_idx) = rop
-                    {
-                        self.emit_boolean_op(&cond[op_idx], placement, item_indent + 1, ctx);
-                    }
-                    self.emit_condition_group(&cond[rrange], ctx, item_indent + 1);
-                }
+                self.w.last = LastTok::Open;
+                self.emit_flow(&cond[run], ctx);
                 self.w.join();
                 self.w.push(")");
                 self.w.last = LastTok::Operand;
@@ -1029,6 +1178,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
     fn emit_with_clause(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
         let mut i = 0;
+        // Comments right before `WITH` belong to the clause: they print
+        // ahead of it, not as the first CTE (which indented `WITH` itself
+        // into the CTE list).
+        while i < nodes.len() && nodes[i].is_comment() {
+            self.emit_node(&nodes[i], ctx);
+            i += 1;
+        }
         while i < nodes.len() && (nodes[i].is_word("with") || nodes[i].is_word("recursive")) {
             self.emit_node(&nodes[i], ctx);
             i += 1;
@@ -1070,7 +1226,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     /// it has no line comment and fits the line length. False when it
     /// doesn't, so the caller falls back to the stacked layout.
     fn emit_cte_inline(&mut self, elem: &[Node<'a>]) -> bool {
-        let Some(text) = self.render_compact(elem) else {
+        let Some(text) = self.render_compact_within(elem, self.o.max_line()) else {
             return false;
         };
         let sep = usize::from(!self.w.cur.text.is_empty());
@@ -1104,6 +1260,18 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     /// must have been excluded by the caller.
     fn emit_flow_compact(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
         for n in nodes {
+            if let Some(cap) = self.compact_cap {
+                // `render_compact_within`: past the cap, or a line comment
+                // (which ends its line), means no one-liner; stop here.
+                if self.compact_abandoned
+                    || self.w.cur.text.len() > cap
+                    || !self.w.lines.is_empty()
+                    || matches!(n, Node::Tok(i) if i.tok.kind == TokenKind::Comment(CommentShape::Line))
+                {
+                    self.compact_abandoned = true;
+                    return;
+                }
+            }
             self.emit_node_compact(n, ctx);
         }
     }
@@ -1120,7 +1288,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 compact_possible && !nodes.iter().skip(1).any(|n| n.newlines_before() > 0)
             }
         };
-        if try_compact && let Some(text) = self.render_compact(nodes) {
+        // Preserve-existing keeps a one-line CASE whatever its length.
+        let cap = if style == CaseExpressionStyle::PreserveExisting {
+            usize::MAX
+        } else {
+            self.o.max_line()
+        };
+        if try_compact && let Some(text) = self.render_compact_within(nodes, cap) {
             let fits = style == CaseExpressionStyle::PreserveExisting
                 || self.w.cur_width() + 1 + text.chars().count() <= self.o.max_line();
             if fits {
@@ -1242,7 +1416,10 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     fn emit_subquery(&mut self, children: &[Node<'a>], has_close: bool, _ctx: &Ctx) {
         // Small subqueries may inline.
         if self.o.p.keep_short_queries_on_one_line
-            && let Some(text) = self.render_compact(children)
+            && let Some(text) = self.render_compact_within(
+                children,
+                (self.o.p.short_query_max_length().max(0) as usize).min(self.o.max_line()),
+            )
         {
             let projected = self.w.cur_width() + 2 + text.chars().count();
             if text.chars().count() <= self.o.p.short_query_max_length().max(0) as usize
@@ -1486,7 +1663,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
     fn emit_ddl_body_inner(&mut self, children: &[Node<'a>], has_close: bool, ctx: &Ctx) {
         if self.o.p.ddl_style == DdlStyle::Compact
-            && let Some(text) = self.render_compact(children)
+            && let Some(text) = self.render_compact_within(children, self.o.max_line())
         {
             let projected = self.w.cur_width() + 2 + text.chars().count();
             if projected <= self.o.max_line() {
@@ -1668,11 +1845,23 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     fn emit_item(&mut self, item: &Item<'a>, ctx: &Ctx, compact: bool) {
         match item.tok.kind {
             TokenKind::Comment(shape) => {
-                if compact {
-                    // Line comments were excluded by render_compact; block
-                    // comments inline with spaces.
+                // A line comment always ends its line, compact or not: joined
+                // inline it would swallow the code after it.
+                if compact && shape == CommentShape::Block {
                     self.w.space();
-                    self.w.push(item.tok.text);
+                    self.push_comment_text(item);
+                    self.w.space();
+                } else if compact
+                    && shape == CommentShape::Template
+                    // One the source had on a line of its own keeps it:
+                    // a `{{ … }}` heading a statement only reads as a tag
+                    // while it stands alone.
+                    && item.newlines_before == 0
+                    && self.w.started
+                    && !self.w.cur.text.is_empty()
+                {
+                    self.w.space();
+                    push_verbatim(&mut self.w, item.tok.text);
                     self.w.space();
                 } else {
                     self.emit_comment(item, shape, ctx);
@@ -1698,21 +1887,41 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             (ctx.clause_indent, ctx.clause_extra)
         };
         match shape {
+            // Inside a statement (`VALUES (\n:r rows.sql\n)`): a line of
+            // its own at column zero.
+            CommentShape::ClientLine => {
+                self.w.newline(0, 0);
+                push_verbatim(&mut self.w, item.tok.text);
+                self.w.cur.ends_in_line_comment = true;
+                self.w.newline(ind, ext);
+            }
+            CommentShape::Template => {
+                if standalone {
+                    let blanks = (item.newlines_before.saturating_sub(1) as usize)
+                        .min(self.o.p.max_consecutive_blank_lines() as usize);
+                    self.w.newline(ind, ext);
+                    self.w.blank_lines(blanks);
+                    push_verbatim(&mut self.w, item.tok.text);
+                    self.w.newline(ind, ext);
+                } else {
+                    self.w.space();
+                    push_verbatim(&mut self.w, item.tok.text);
+                    self.w.space();
+                }
+            }
             CommentShape::Line => {
-                // `move_trailing_comments_with_expression`: a comment that
-                // trailed code on its source line, where the formatter has
-                // since broken the line, stays at the end of that code's line.
+                // `keep_inline_comments_inline` (with or without
+                // `move_trailing_comments_with_expression`): a comment that
+                // trailed code on its source line stays at the end of that
+                // code's line, wherever the formatter broke the line after
+                // the code (before the next list item, clause, or statement).
                 if item.newlines_before == 0
                     && self.w.cur.text.is_empty()
-                    && self.o.p.move_trailing_comments_with_expression
                     && self.o.p.keep_inline_comments_inline
                 {
                     let tag = (self.o.p.comment_style == CommentStyle::Align)
                         .then_some(AlignTag::Comment);
-                    if self
-                        .w
-                        .append_to_previous_line(item.tok.text.trim_end(), tag)
-                    {
+                    if self.w.append_to_previous_line(comment_text(item), tag) {
                         return;
                     }
                 }
@@ -1721,15 +1930,15 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                         .min(self.o.p.max_consecutive_blank_lines() as usize);
                     self.w.newline(ind, ext);
                     self.w.blank_lines(blanks);
-                    self.w.push(item.tok.text.trim_end());
+                    self.w.push(comment_text(item));
                     self.w.cur.ends_in_line_comment = true;
                     self.w.newline(ind, ext);
-                } else if self.o.p.keep_inline_comments_inline {
+                } else if self.o.p.keep_inline_comments_inline || item.verbatim {
                     if self.o.p.comment_style == CommentStyle::Align {
                         self.w.mark(AlignTag::Comment);
                     }
                     self.w.space();
-                    self.w.push(item.tok.text.trim_end());
+                    self.w.push(comment_text(item));
                     self.w.cur.ends_in_line_comment = true;
                     let indent = self.w.cur.indent;
                     let extra = self.w.cur.extra;
@@ -1737,37 +1946,80 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 } else {
                     // Own line, after the content it followed.
                     self.w.newline(ind, ext);
-                    self.w.push(item.tok.text.trim_end());
+                    self.w.push(comment_text(item));
                     self.w.cur.ends_in_line_comment = true;
                     self.w.newline(ind, ext);
                 }
             }
+            CommentShape::Block if item.verbatim => {
+                if standalone {
+                    self.w.newline(ind, ext);
+                }
+                self.w.space();
+                self.w.push(item.tok.text);
+                self.w.space();
+            }
+            // A one-line block comment at the end of a code line, where the
+            // formatter broke the line after that code: it stays on the
+            // code's line, like a trailing line comment.
+            CommentShape::Block
+                if item.newlines_before == 0
+                    && item.ends_line
+                    && self.w.cur.text.is_empty()
+                    && !item.tok.text.contains('\n')
+                    && self.w.append_to_previous_line(item.tok.text, None) => {}
             CommentShape::Block => {
-                let text = if self.o.p.format_inside_block_comments && item.tok.text.contains('\n')
-                {
-                    reindent_block_comment(
-                        item.tok.text,
-                        self.w.cur.indent,
-                        self.w.cur.extra,
-                        self.o,
-                    )
-                } else {
-                    item.tok.text.to_string()
-                };
+                let multiline = item.tok.text.contains('\n');
+                let reflow = self.o.p.format_inside_block_comments && multiline;
                 if standalone {
                     let blanks = (item.newlines_before.saturating_sub(1) as usize)
                         .min(self.o.p.max_consecutive_blank_lines() as usize);
                     self.w.newline(ind, ext);
                     self.w.blank_lines(blanks);
-                    push_multiline(&mut self.w, &text);
+                    if reflow {
+                        let text = reindent_block_comment(item.tok.text, ind, ext, self.o);
+                        push_multiline(&mut self.w, &text, None);
+                    } else {
+                        let prefix = multiline
+                            .then(|| self.source_line_prefix(item.tok.span.start))
+                            .flatten();
+                        push_multiline(&mut self.w, item.tok.text, prefix);
+                    }
                     self.w.newline(ind, ext);
                 } else {
                     self.w.space();
-                    push_multiline(&mut self.w, &text);
+                    if reflow {
+                        let (indent, extra) = (self.w.cur.indent, self.w.cur.extra);
+                        let text = reindent_block_comment(item.tok.text, indent, extra, self.o);
+                        push_multiline(&mut self.w, &text, None);
+                    } else {
+                        push_multiline(&mut self.w, item.tok.text, None);
+                    }
                     self.w.space();
                 }
             }
         }
+    }
+
+    /// Write a comment's text where the writer is: a `formatter:off` region
+    /// byte for byte, anything else with its line ends trimmed.
+    fn push_comment_text(&mut self, item: &Item<'a>) {
+        if item.verbatim {
+            self.w.push(item.tok.text);
+        } else {
+            push_multiline(&mut self.w, item.tok.text.trim_end(), None);
+        }
+    }
+
+    /// The whitespace before `offset` on its source line, when nothing else
+    /// is on the line before it.
+    fn source_line_prefix(&self, offset: usize) -> Option<&'a str> {
+        let head = &self.src[..offset];
+        let prefix = &head[head.rfind('\n').map_or(0, |i| i + 1)..];
+        prefix
+            .chars()
+            .all(|c| c == ' ' || c == '\t')
+            .then_some(prefix)
     }
 
     fn emit_plain_token(&mut self, item: &Item<'a>) {
@@ -2031,14 +2283,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             IdentifierQuoting::AlwaysQuote => {
                 if quoted {
                     t.text.to_string()
-                } else if plain_identifier_ok(inner)
-                    && (self.after_dot
-                        || !(matches!(t.kind, TokenKind::Keyword)
-                            || reserved_needs_quotes(inner, self.o.dialect)))
-                {
-                    // A bare reserved word outside a qualified name is a
-                    // keyword or niladic function (`USER`, `CURRENT_USER`),
-                    // which quoting would turn into a column reference.
+                } else if plain_identifier_ok(inner) && self.is_proven_name(item, inner) {
                     quote_plain(inner, self.o.dialect)
                 } else {
                     t.text.to_string()
@@ -2047,20 +2292,52 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
     }
 
+    /// Whether the unquoted word `item` (spelled `inner`) is certainly a
+    /// name, so `AlwaysQuote` may quote it. The member of a qualified name
+    /// (`o.type`) always is, and so is a qualifier (`merge.t`) that is not a
+    /// keyword to the lexer. Anything else qualifies only when no dialect
+    /// uses the word as grammar: a bare `MERGE`, `UNBOUNDED`, `DAY`,
+    /// `SYSDATE` or `USER` may be a keyword or niladic function, which
+    /// quoting would turn into a column reference. Mirrored by the safety
+    /// check (`verify::quoting_proves_name`).
+    fn is_proven_name(&self, item: &Item<'a>, inner: &str) -> bool {
+        if self.after_dot {
+            return true;
+        }
+        if matches!(item.tok.kind, TokenKind::Keyword)
+            || reserved_needs_quotes(inner, self.o.dialect)
+        {
+            return false;
+        }
+        item.is_qualifier || !is_keyword_anywhere(inner)
+    }
+
     /// User-defined names (tables, columns, aliases, functions, procedures,
     /// types) are never re-cased: the spelling is the user's.
     fn cased_plain_identifier(&self, text: &str) -> String {
         text.to_string()
     }
 
+    /// Width of `nodes` on one line. Every caller compares it with the line
+    /// length, so anything longer than that (or impossible on one line)
+    /// comes back as one huge width.
     fn measure_nodes(&mut self, nodes: &[Node<'a>]) -> usize {
-        self.render_compact(nodes)
+        self.render_compact_within(nodes, self.o.max_line())
             .map(|s| s.chars().count())
             .unwrap_or(usize::MAX / 4)
     }
 }
 
-/// The statement is INSERT / UPDATE / DELETE / MERGE (by its first word).
+/// A line comment's text as printed: a `formatter:off` region exactly as
+/// written, any other comment without trailing whitespace.
+fn comment_text<'t>(item: &Item<'t>) -> &'t str {
+    if item.verbatim {
+        item.tok.text
+    } else {
+        item.tok.text.trim_end()
+    }
+}
+
 /// Column options the keyword tables leave as plain names. Only consulted
 /// behind a column's name and type, where a bare name cannot stand.
 const COLUMN_MODIFIERS: &[&str] = &[
@@ -2109,6 +2386,7 @@ fn is_clauseless_select(nodes: &[Node]) -> bool {
     })
 }
 
+/// The statement is INSERT / UPDATE / DELETE / MERGE (by its first word).
 fn is_dml_statement(nodes: &[Node]) -> bool {
     nodes.iter().find(|n| !n.is_comment()).is_some_and(|n| {
         ["insert", "update", "delete", "merge"]
@@ -2159,7 +2437,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             let threshold = self.o.p.inline_column_threshold() as usize;
             let fits_count = threshold == 0 || count <= threshold;
             let fits_line = self
-                .render_compact(list)
+                .render_compact_within(list, self.o.max_line())
                 .map(|s| self.w.cur_width() + 1 + s.chars().count() <= self.o.max_line())
                 .unwrap_or(false);
             if fits_count && fits_line {

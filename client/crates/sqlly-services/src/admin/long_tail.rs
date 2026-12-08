@@ -297,4 +297,35 @@ mod tests {
         assert!(custom_report_manifest_supported("RDL"));
         assert!(!custom_report_manifest_supported("txt"));
     }
+
+    // https://github.com/jakob/Postico/issues/865
+    #[test]
+    fn partial_unique_indexes_on_one_column_keep_the_names_typed() {
+        let first = IndexDesignerModel {
+            schema: "public".to_string(),
+            table: "accounts".to_string(),
+            name: "ux_accounts_email_active".to_string(),
+            columns: vec!["email".to_string()],
+            include_columns: vec![],
+            unique: true,
+            filter: Some("deleted_at IS NULL".to_string()),
+            fill_factor: None,
+            clustered: false,
+        };
+        let second = IndexDesignerModel {
+            name: "ux_accounts_email_deleted".to_string(),
+            filter: Some("deleted_at IS NOT NULL".to_string()),
+            ..first.clone()
+        };
+        let a = first.create_index_sql();
+        let b = second.create_index_sql();
+        assert!(
+            a.starts_with("CREATE UNIQUE INDEX [ux_accounts_email_active] ON"),
+            "{a}"
+        );
+        assert!(
+            b.starts_with("CREATE UNIQUE INDEX [ux_accounts_email_deleted] ON"),
+            "{b}"
+        );
+    }
 }

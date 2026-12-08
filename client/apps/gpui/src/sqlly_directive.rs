@@ -907,7 +907,7 @@ pub static DIRECTIVES: &[DirectiveDoc] = &[
                 "Text to show for true / false, e.g. Yes/No.",
             ),
             (
-                "binary=<hex|base64|uuid|ulid>",
+                "binary=<hex|hex-lower|base64|uuid|ulid>",
                 "How to render binary/varbinary values; uuid and ulid show 16-byte ids as \
                  UUID or ULID text (other lengths as hex).",
             ),
@@ -1811,6 +1811,21 @@ mod tests {
                    -- sqlly pivot: row:Region; column:Year; value:Sales:sum\n\
                    -- just a note\n\
                    SELECT 'sqlly text -- sqlly nonsense' FROM t;";
+        assert!(directive_diagnostics(sql).is_empty());
+    }
+
+    // https://github.com/mtxr/vscode-sqltools/issues/1386
+    #[test]
+    fn diagnostics_stay_quiet_on_goose_migration_directives() {
+        let sql = "-- +goose Up\n\
+                   -- +goose StatementBegin\n\
+                   CREATE PROCEDURE dbo.a AS SELECT 1;\n\
+                   -- +goose StatementEnd\n\
+                   -- +goose StatementBegin\n\
+                   CREATE PROCEDURE dbo.b AS SELECT 2;\n\
+                   -- +goose StatementEnd\n\
+                   -- +goose Down\n\
+                   DROP PROCEDURE dbo.a;";
         assert!(directive_diagnostics(sql).is_empty());
     }
 

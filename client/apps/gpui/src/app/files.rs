@@ -1820,6 +1820,7 @@ impl AppView {
                     let mut cx = async_cx.clone();
                     weak_self
                         .update(&mut cx, |this, cx| {
+                            this.announce_dbt_project_folder(&folder);
                             this.project_file_picker_root = Some(folder);
                             this.overlays.project_file_picker = None;
                             this.save_workspace_session(cx);
@@ -2268,6 +2269,36 @@ impl AppView {
                 }
             })
             .detach();
+        }
+    }
+
+    /// Export All Result Tabs to Files: open the active query tab's Export
+    /// dropdown in its every-tab mode, where picking a format asks for the
+    /// folder and writes one file per result tab.
+    pub(super) fn export_all_result_tabs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.set_status(
+                StatusLevel::Error,
+                crate::localization::text("shell.files.export_all_tabs_browser_unavailable"),
+            );
+            cx.notify();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(results) = self
+                .tabs
+                .get(self.active_tab)
+                .map(|tab| tab.results.clone())
+            else {
+                return;
+            };
+            if !results.read(cx).has_result_sets() {
+                self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
+                cx.notify();
+                return;
+            }
+            results.update(cx, |view, cx| view.open_export_all_menu(cx));
         }
     }
 
@@ -3095,6 +3126,9 @@ impl AppView {
         use crate::file_watch::{DiskState, settle, snapshot};
         use std::path::PathBuf;
 
+        // Picks up dbt projects behind restored or renamed tabs and reloads
+        // a project whose files changed on disk.
+        self.sync_dbt_contexts(cx);
         let paths: Vec<PathBuf> = self
             .tabs
             .iter()

@@ -102,7 +102,8 @@ impl MapView {
         let current = current.map(str::to_ascii_lowercase);
         Button::new(id)
             .outline()
-            .xsmall()
+            .small()
+            .icon(gpui_component::IconName::ChevronDown)
             .label(label)
             .dropdown_menu(move |menu, _window, _cx| {
                 let this_none = this.clone();
@@ -268,7 +269,8 @@ impl MapView {
                 tr("map_view.panel.locations"),
                 Button::new("map-panel-source")
                     .outline()
-                    .xsmall()
+                    .small()
+                    .icon(gpui_component::IconName::ChevronDown)
                     .label(current_label.clone().unwrap_or_else(|| auto_label.clone()))
                     .dropdown_menu(move |menu, _w, _cx| {
                         let t = this.clone();
@@ -324,7 +326,8 @@ impl MapView {
                 tr("map_view.panel.tooltip"),
                 Button::new("map-panel-tooltip")
                     .outline()
-                    .xsmall()
+                    .small()
+                    .icon(gpui_component::IconName::ChevronDown)
                     .label(tooltip_label)
                     .dropdown_menu(move |menu, _w, _cx| {
                         let mut menu = menu;

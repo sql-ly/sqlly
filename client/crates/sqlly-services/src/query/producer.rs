@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use sqlly_core::{ConnectionProfile, EventBus, EventSubscription, StudioResult};
+use sqlly_core::{ConnectionProfile, EventBus, EventSubscription, StudioError, StudioResult};
 
 use crate::query::manual_tx::{self, PinnedClient};
 use crate::tds_pool::{MySqlPool, PgPool, TdsPool};
@@ -36,11 +36,16 @@ pub type CancelSlot = Arc<Mutex<Option<CancelHook>>>;
 /// (opening fresh on a miss), checks the client back in on clean completion,
 /// and drops it on any error — an errored or aborted TDS stream is in an
 /// indeterminate state and must never be reused (see
-/// [`sqlly_engines::tds::execute_on_client`]). A warm client that fails *before any
-/// event was published* is provably stale pre-execution (nothing reached the
-/// server), so it is retried once on a fresh connection; once an event has
-/// been emitted there is no retry, guaranteeing no duplicated rows or side
-/// effects.
+/// [`sqlly_engines::tds::execute_on_client`]). A warm client whose run fails
+/// *before any event was published* AND whose driver reports the connection
+/// as lost before the server answered (see
+/// [`sqlly_engines::driver::connection_lost`]) is stale, so the run is retried
+/// once on a fresh connection. A server error (permission denied, syntax, a
+/// constraint, a deadlock) is never retried, even when it produced no
+/// event: the server may have run part of the batch, and the fresh
+/// connection would lack the lane's session state (`SET ROLE`,
+/// `EXECUTE AS`, temp tables, `USE`). Once an event has been emitted there is
+/// no retry either.
 /// Returns the first batch-level SQL error, when the drivers surface one
 /// out-of-band (TDS). Callers that only consume the event stream can ignore
 /// it; the CLI engine uses it to pick its terminal frame.
@@ -202,11 +207,25 @@ async fn run_query_producer_unlimited(
     }
 }
 
-/// The stale-warm retry contract shared by every pooled backend: a probe
-/// subscription created BEFORE the warm execution attempt has seen zero
-/// events on failure ⟺ nothing reached the server ⟺ safe to retry the query
-/// on a fresh connection without duplicating rows or side effects.
-fn warm_failure_was_pre_execution(probe: &mut EventSubscription) -> bool {
+/// The stale-warm retry contract shared by every pooled backend. A warm run
+/// may be repeated on a fresh connection only when both hold:
+///
+/// - the probe subscription, created BEFORE the warm attempt, saw zero
+///   events (the run produced nothing anyone could have seen), and
+/// - the driver classified the failure as the connection being gone before
+///   the server answered ([`sqlly_engines::driver::is_connection_lost`]).
+///
+/// Zero events alone is not enough: a MySQL server error on the batch's
+/// first statement also arrives before any event, and rerunning it on a
+/// fresh connection repeats work that reached the server, under a session
+/// without the lane's `SET ROLE` / `EXECUTE AS` / temp tables / `USE`.
+fn warm_failure_is_retryable(probe: &mut EventSubscription, error: &StudioError) -> bool {
+    warm_attempt_was_silent(probe) && sqlly_engines::driver::is_connection_lost(error)
+}
+
+/// Whether the attempt watched by `probe` (subscribed before it started)
+/// published no event at all.
+fn warm_attempt_was_silent(probe: &mut EventSubscription) -> bool {
     matches!(
         probe.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
@@ -254,12 +273,20 @@ async fn run_on_pinned_tds(
             }
             Ok(outcome.first_error)
         }
-        Err(err) if warm_failure_was_pre_execution(&mut probe) => {
-            pinned.mark_lost(key);
+        // Server errors come back inside `Ok`; an `Err` that left nothing on
+        // the wire is a client-side refusal (an empty query), and the session
+        // is untouched.
+        Err(err)
+            if !sqlly_engines::driver::is_connection_lost(&err)
+                && warm_attempt_was_silent(&mut probe) =>
+        {
+            pinned.put_back(key, client);
             Err(err)
         }
+        // Any other failure is the socket or the protocol stream breaking:
+        // the client is in an unknown state and its transaction is gone.
         Err(err) => {
-            pinned.put_back(key, client);
+            pinned.mark_lost(key);
             Err(err)
         }
     }
@@ -280,17 +307,19 @@ async fn run_on_pinned_pg(
             "pinned client kind mismatch".to_string(),
         ));
     };
-    let mut probe = events.subscribe();
     register_pg_cancel(cancel_slot, warm);
     match sqlly_engines::pg::execute_on_client(warm, profile, sql, events, Some(rows_tx)).await {
         Ok(()) => {
             pinned.put_back(key, client);
             Ok(None)
         }
-        Err(err) if warm_failure_was_pre_execution(&mut probe) => {
+        // The session ended under the transaction (terminated, socket gone).
+        Err(err) if sqlly_engines::driver::is_connection_lost(&err) || warm.is_closed() => {
             pinned.mark_lost(key);
             Err(err)
         }
+        // A server error (or a policy refusal) leaves the session and its
+        // transaction in place for the user to roll back or retry.
         Err(err) => {
             pinned.put_back(key, client);
             Err(err)
@@ -313,7 +342,6 @@ async fn run_on_pinned_mysql(
             "pinned client kind mismatch".to_string(),
         ));
     };
-    let mut probe = events.subscribe();
     register_mysql_cancel(warm, profile, cancel_slot).await;
     match sqlly_engines::mysql::execute_on_client(warm, profile, sql, events, Some(rows_tx)).await {
         Ok(outcome) => {
@@ -324,7 +352,10 @@ async fn run_on_pinned_mysql(
             }
             Ok(None)
         }
-        Err(err) if warm_failure_was_pre_execution(&mut probe) => {
+        // The session ended under the transaction. A server error on the
+        // first statement (permission denied, syntax) is not this: the
+        // session and its transaction are still there.
+        Err(err) if sqlly_engines::driver::is_connection_lost(&err) => {
             pinned.mark_lost(key);
             Err(err)
         }
@@ -356,12 +387,6 @@ pub fn register_tds_cancel(cancel_slot: &CancelSlot, handle: sqlly_engines::tds:
     }));
 }
 
-/// Checks out the lane's warm TDS client and runs the sub-millisecond
-/// `@@SPID` probe, which doubles as a liveness check: a warm client that
-/// fails it is provably stale before any of the user's SQL ran, so it is
-/// dropped here and the caller's fresh path takes over (same guarantee as
-/// the zero-events retry contract). On success the cancel hook is already
-/// registered.
 /// How long a warm SQL Server client gets to answer the `SELECT @@SPID`
 /// probe. A healthy server answers in milliseconds; a client whose network
 /// went away (Wi-Fi switch, VPN reconnect, sleep) never answers, and without
@@ -393,6 +418,11 @@ async fn within_warm_probe_timeout<T>(
     }
 }
 
+/// Checks out the lane's warm TDS client and runs the sub-millisecond
+/// `@@SPID` probe, which doubles as a liveness check: a warm client that
+/// fails it is stale before any of the user's SQL ran, so it is dropped here
+/// and the caller's fresh path takes over. On success the cancel hook is
+/// already registered.
 async fn checkout_probed_tds_client(
     pool: &TdsPool,
     key: &str,
@@ -493,8 +523,8 @@ async fn run_tds_query(
     let warm = checkout_probed_tds_client(pool, &key, profile, cancel_slot).await;
     if let Some(mut warm) = warm {
         // Probe subscription created BEFORE execution: any event the
-        // warm attempt publishes lands here. Zero events on failure
-        // ⟺ nothing reached the server ⟺ safe to retry fresh.
+        // warm attempt publishes lands here (see
+        // `warm_failure_is_retryable`).
         let mut probe = events.subscribe();
         match sqlly_engines::tds::execute_on_client(&mut warm, profile, sql, events, Some(rows_tx))
             .await
@@ -508,7 +538,7 @@ async fn run_tds_query(
                 }
                 return Ok(outcome.first_error);
             }
-            Err(err) if warm_failure_was_pre_execution(&mut probe) => {
+            Err(err) if warm_failure_is_retryable(&mut probe, &err) => {
                 tracing::debug!(
                     error = %err,
                     "warm TDS client was stale pre-execution; retrying on a fresh connection"
@@ -591,8 +621,8 @@ async fn run_pg_query(
     }
     let key = PgPool::pool_key(session, profile);
     if let Some(warm) = pg_pool.checkout(&key) {
-        // Same stale-warm retry contract as TDS: zero events on
-        // failure ⟺ nothing reached the server ⟺ safe to retry fresh.
+        // Same stale-warm retry contract as TDS: only a connection lost
+        // before the server answered is retried.
         let mut probe = events.subscribe();
         register_pg_cancel(cancel_slot, &warm);
         match sqlly_engines::pg::execute_on_client(&warm, profile, sql, events, Some(rows_tx)).await
@@ -601,7 +631,7 @@ async fn run_pg_query(
                 pg_pool.checkin(key, warm);
                 return Ok(None);
             }
-            Err(err) if warm_failure_was_pre_execution(&mut probe) => {
+            Err(err) if warm_failure_is_retryable(&mut probe, &err) => {
                 tracing::debug!(
                     error = %err,
                     "warm PG client was stale pre-execution; retrying on a fresh connection"
@@ -677,8 +707,8 @@ async fn run_mysql_query(
     }
     let key = MySqlPool::pool_key(session, profile);
     if let Some(warm) = mysql_pool.checkout(&key) {
-        // Same stale-warm retry contract as TDS/PG: zero events on
-        // failure ⟺ nothing reached the server ⟺ safe to retry fresh.
+        // Same stale-warm retry contract as TDS/PG: only a connection lost
+        // before the server answered is retried.
         let mut probe = events.subscribe();
         register_mysql_cancel(&warm, profile, cancel_slot).await;
         match sqlly_engines::mysql::execute_on_client(&warm, profile, sql, events, Some(rows_tx))
@@ -692,7 +722,7 @@ async fn run_mysql_query(
                 }
                 return Ok(None);
             }
-            Err(err) if warm_failure_was_pre_execution(&mut probe) => {
+            Err(err) if warm_failure_is_retryable(&mut probe, &err) => {
                 tracing::debug!(
                     error = %err,
                     "warm MySQL client was stale pre-execution; retrying on a fresh connection"
@@ -896,8 +926,70 @@ mod tests {
         assert_eq!(result.unwrap(), 42);
     }
 
+    fn lost() -> StudioError {
+        sqlly_engines::driver::connection_lost("connection reset by peer")
+    }
+
+    // https://github.com/dbeaver/dbeaver/issues/42013
+    #[test]
+    fn a_server_rejected_statement_is_never_retried() {
+        let bus = EventBus::new(8);
+        let mut untouched = bus.subscribe();
+        assert!(
+            warm_failure_is_retryable(&mut untouched, &lost()),
+            "the connection was gone before the server answered: the retry is safe"
+        );
+        let mut rejected = bus.subscribe();
+        bus.publish(sqlly_core::EventPayload::Error {
+            error: "current transaction is aborted (SQLSTATE 25P02)".into(),
+        })
+        .unwrap();
+        assert!(
+            !warm_failure_is_retryable(&mut rejected, &lost()),
+            "the server saw the statement: it must not be sent twice"
+        );
+    }
+
+    // A server error on a batch's first statement arrives before any event
+    // (MySQL answers `query_iter` with it). Retrying it on a fresh connection
+    // reran work that reached the server, without the lane's `SET ROLE`, so a
+    // denied statement could come back as success.
+    #[test]
+    fn a_silent_server_error_is_never_retried() {
+        let bus = EventBus::new(8);
+        for error in [
+            StudioError::QueryExecution(
+                "Server error: `ERROR 42000 (1142): INSERT command denied'".into(),
+            ),
+            StudioError::QueryExecution("Server error: `ERROR 40001 (1213): Deadlock'".into()),
+            StudioError::PermissionDenied("SELECT-only connection".into()),
+            StudioError::InvalidInput("Empty query".into()),
+        ] {
+            let mut silent = bus.subscribe();
+            assert!(
+                !warm_failure_is_retryable(&mut silent, &error),
+                "{error} reached the server or is not a dead connection"
+            );
+        }
+    }
+
     #[test]
     fn the_warm_probe_limit_is_short() {
         assert!(WARM_PROBE_TIMEOUT <= std::time::Duration::from_secs(5));
+    }
+
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/2318
+    #[test]
+    fn a_dead_warm_client_is_retried_only_when_nothing_reached_the_server() {
+        let bus = EventBus::new(8);
+        let mut silent = bus.subscribe();
+        assert!(warm_failure_is_retryable(&mut silent, &lost()));
+
+        let mut after_output = bus.subscribe();
+        bus.publish(sqlly_core::EventPayload::ConnectionOpened {
+            connection_id: sqlly_core::ConnectionId::new(),
+        })
+        .unwrap();
+        assert!(!warm_failure_is_retryable(&mut after_output, &lost()));
     }
 }

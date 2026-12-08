@@ -14,7 +14,7 @@ use sqlly_services::row_editing::{RowEditColumn, RowEditSession, render_preview_
 use crate::dialog::{Dialog, DialogFrame};
 use crate::pending_changes::PendingChanges;
 use crate::row_editor_model::{
-    FieldDraft, FieldKind, cell_to_draft, coerce_text, field_kind_for, validate_text,
+    FieldDraft, FieldKind, cell_to_draft, coerce_text, field_kind_for_column, validate_text,
 };
 use crate::test_data_generator::{
     Rng, ValueGenerator, generated_cell, infer_generator, type_limits,
@@ -127,7 +127,7 @@ impl BatchInsertModel {
                     ));
                 }
                 ColumnSource::Constant(text) => {
-                    let kind = field_kind_for(self.database_type, &col.data_type);
+                    let kind = field_kind_for_column(self.database_type, col);
                     if let Some(reason) = validate_text(text, kind, col) {
                         return Err(crate::localization::format(
                             "results.batch_insert.column_validation_failed",
@@ -155,7 +155,7 @@ impl BatchInsertModel {
                         row.push((col.name.clone(), CellValue::Null));
                     }
                     ColumnSource::Constant(text) => {
-                        let kind = field_kind_for(self.database_type, &col.data_type);
+                        let kind = field_kind_for_column(self.database_type, col);
                         row.push((col.name.clone(), coerce_text(text, kind)));
                     }
                     ColumnSource::Sequence { start, step } => {
@@ -209,7 +209,7 @@ fn source_for_column(
     if db_generated {
         return ColumnSource::Skip;
     }
-    let kind = field_kind_for(db, &col.data_type);
+    let kind = field_kind_for_column(db, col);
     if col.is_primary_key && matches!(kind, FieldKind::Integer { .. }) {
         let start = template
             .and_then(|row| row.get(ordinal))
@@ -540,7 +540,14 @@ impl Render for BatchInsertDialog {
         );
         let title = crate::localization::format(
             "results.batch_insert.dialog_title",
-            &[("table_name", &self.model.session.target.quoted())],
+            &[(
+                "table_name",
+                &self
+                    .model
+                    .session
+                    .target
+                    .quoted_for(self.model.database_type),
+            )],
         );
 
         let mut column_rows = div()

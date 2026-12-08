@@ -393,7 +393,8 @@ fn temp_table_keeps_its_hash_under_auto_detect() {
     a INT
 );
 SELECT
-    * INTO ##g
+    *
+INTO ##g
 FROM
     #t"#,
     );

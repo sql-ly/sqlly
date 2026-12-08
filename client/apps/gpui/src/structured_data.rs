@@ -4382,6 +4382,22 @@ mod tests {
         assert!(!n.is_branch());
     }
 
+    // https://github.com/RedisInsight/RedisInsight/issues/4208
+    #[test]
+    fn json_tree_shows_a_long_stored_as_a_string_exactly() {
+        let text = r#"{"id":"1234567890123456789012","n":1234567890123456789}"#;
+        let root = build_tree(text, StructuredDataKind::Json).unwrap();
+        // Quoted, every digit kept: never re-typed as a (rounded) number.
+        assert_eq!(
+            find(&root, "id").value_preview.as_deref(),
+            Some("\"1234567890123456789012\"")
+        );
+        assert_eq!(
+            find(&root, "n").value_preview.as_deref(),
+            Some("1234567890123456789")
+        );
+    }
+
     #[test]
     fn json_tree_quotes_non_identifier_keys() {
         let text = r#"{"odd key":1}"#;

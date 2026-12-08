@@ -13,7 +13,7 @@ use sqlly_engines::tds::{
 
 use super::introspect::{
     FkColumnRow, IncomingFkColumnRow, LoadedTable, Provenance, analyze_provenance,
-    declared_char_length, fill_enum_values_from_checks, group_foreign_keys,
+    declared_char_length, fill_enum_values_from_tsql_checks, group_foreign_keys,
     group_incoming_foreign_keys, parse_describe_result,
 };
 use super::sql::{
@@ -34,8 +34,9 @@ use super::types::{
 /// set 2), a base-table check (result set 3), outgoing foreign keys with a
 /// display column per referenced table (result set 4), enabled `CHECK`
 /// constraints (result set 5), and incoming foreign keys — child tables that
-/// reference this one (result set 6) — for `@P1` = a two-part quoted table
-/// name.
+/// reference this one (result set 6) — plus the columns of every unique,
+/// unfiltered non-primary index (result set 7, used to suggest a row key for a
+/// table without a primary key) for `@P1` = a two-part quoted table name.
 const TABLE_METADATA_SQL: &str = "\
 SELECT c.name, t.name AS type_name, CONVERT(bigint, c.max_length) AS max_length, \
 CONVERT(int, c.precision) AS precision, CONVERT(int, c.scale) AS scale, \
@@ -87,7 +88,14 @@ JOIN sys.objects co ON co.object_id = fk.parent_object_id \
 JOIN sys.columns cpc ON cpc.object_id = fkc.parent_object_id AND cpc.column_id = fkc.parent_column_id \
 JOIN sys.columns rpc ON rpc.object_id = fkc.referenced_object_id AND rpc.column_id = fkc.referenced_column_id \
 WHERE fk.referenced_object_id = OBJECT_ID(@P1) \
-ORDER BY fk.name, fkc.constraint_column_id;";
+ORDER BY fk.name, fkc.constraint_column_id;\n\
+SELECT CONVERT(nvarchar(20), i.index_id) AS index_id, col.name \
+FROM sys.indexes i \
+JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id \
+WHERE i.object_id = OBJECT_ID(@P1) AND i.is_unique = 1 AND i.is_primary_key = 0 \
+AND i.has_filter = 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 AND ic.is_included_column = 0 \
+ORDER BY i.is_unique_constraint DESC, i.index_id, ic.key_ordinal;";
 
 /// Default row-editing service backed by `sqlly-tds`. Runs on a dedicated
 /// warm-client lane (`tds_pool::ROW_EDIT_LANE`) so row operations skip the
@@ -883,7 +891,7 @@ fn parse_table_metadata(
         })
         .collect();
 
-    fill_enum_values_from_checks(&mut columns, &check_constraints);
+    fill_enum_values_from_tsql_checks(&mut columns, &check_constraints);
 
     let incoming_rows: Vec<IncomingFkColumnRow> = sets[5]
         .rows
@@ -901,9 +909,23 @@ fn parse_table_metadata(
         .collect();
     let incoming_foreign_keys = group_incoming_foreign_keys(&incoming_rows);
 
+    // Optional seventh set: the first unique index (pre-ticks the key picker
+    // for a table without a primary key).
+    let unique_rows: Vec<(String, Option<String>)> = sets
+        .get(6)
+        .map(|set| {
+            set.rows
+                .iter()
+                .filter_map(|row| Some((cell_str(row.first())?, cell_str(row.get(1)))))
+                .collect()
+        })
+        .unwrap_or_default();
+    let unique_key_columns = crate::row_editing::first_unique_index(&unique_rows);
+
     Ok(LoadedTable {
         columns,
         key_columns,
+        unique_key_columns,
         foreign_keys,
         check_constraints,
         incoming_foreign_keys,
@@ -946,6 +968,7 @@ impl DefaultRowEditingService {
         let LoadedTable {
             mut columns,
             key_columns,
+            unique_key_columns,
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,
@@ -953,12 +976,20 @@ impl DefaultRowEditingService {
             Ok(loaded) => loaded,
             Err(reason) => return not_editable(reason),
         };
-        if key_columns.is_empty() {
-            return not_editable(crate::row_editing::not_editable::no_primary_key(
-                &provenance.target.quoted(),
-            ));
-        }
         assign_result_ordinals(&mut columns, &provenance);
+        // No primary key: use the columns the user picked for this table, or
+        // ask for them.
+        let (key_columns, user_key) = match crate::row_editing::resolve_or_ask(
+            &provenance.target,
+            &provenance.target.quoted(),
+            &key_columns,
+            &unique_key_columns,
+            &columns,
+            &request.chosen_keys,
+        ) {
+            Ok(resolved) => resolved,
+            Err(ask) => return Ok(ask),
+        };
 
         // 3. The full key must be present in the projection, with usable values.
         let key = match key_from_projection(&columns, &key_columns, &request.row) {
@@ -976,7 +1007,14 @@ impl DefaultRowEditingService {
             }
             1 => fetched_rows.into_iter().next().expect("length checked"),
             n => {
-                return not_editable(crate::row_editing::not_editable::key_matched_many_rows(n));
+                return Ok(crate::row_editing::many_rows_outcome(
+                    n,
+                    user_key,
+                    &provenance.target,
+                    &key_columns,
+                    &unique_key_columns,
+                    &columns,
+                ));
             }
         };
 
@@ -1035,6 +1073,7 @@ impl DefaultRowEditingService {
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,
+            ..
         } = match self.load_table(client, &provenance.target).await? {
             Ok(loaded) => loaded,
             Err(reason) => return not_editable(reason),

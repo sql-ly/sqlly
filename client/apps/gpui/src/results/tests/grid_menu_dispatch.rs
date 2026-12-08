@@ -191,6 +191,35 @@ fn click_menu_item(
     true
 }
 
+// https://github.com/microsoft/vscode-mssql/issues/22806
+#[gpui::test]
+fn a_secondary_button_gesture_keeps_a_multi_cell_selection(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = hosted_results(cx);
+    let state = grid_state_of(&view, cx);
+    let picked = sqlly_datatable::Selection::Cells(vec![(0, 0), (2, 0), (4, 0)]);
+    state.update(cx, |s, cx| {
+        s.selection = picked.clone();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // A right press that wanders across rows before release, the way an
+    // RDP client delivers a secondary click.
+    let from = cell_point(&view, 2, cx);
+    let to = cell_point(&view, 5, cx);
+    cx.simulate_mouse_down(from, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    state.read_with(cx, |s, _| {
+        assert_eq!(
+            s.selection, picked,
+            "the secondary button never drags a selection"
+        );
+    });
+}
+
 /// "Filter Rows…" from the grid's context menu opened the builder inline
 /// inside the grid's own update and crashed the app ("cannot read
 /// SqllyDataTable while it is already being updated"). Once it opens, the

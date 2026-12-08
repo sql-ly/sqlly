@@ -736,6 +736,11 @@ fn apply_setting(settings_dir: &Path, change: &LocalChange, report: &mut ApplyRe
         LocalChange::Upsert { payload, .. } => write_setting(&path, file, payload),
     };
     if ok {
+        // The formatter settings are cached in memory; drop the stale copy
+        // so the next Format SQL reads what sync just wrote.
+        if file.file_name == "sql-formatting.json" {
+            crate::preferences::invalidate_sql_formatting_cache();
+        }
         report.applied += 1;
         report.settings_changed = true;
     } else {

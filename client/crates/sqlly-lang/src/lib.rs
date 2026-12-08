@@ -17,8 +17,12 @@
 //!   lexer's own boundaries go through it.
 //! * `fsmodel` and `sqlmodel` are pure data models with no behaviour, so
 //!   everything above them can depend on them freely.
+//! * `graph` is the property-graph language layer (model, path-pattern AST
+//!   and parsers for SQL/PGQ, SQL Server MATCH and Cypher). Pure and
+//!   dialect-parameterised; it never feeds the dialect-invariant surfaces.
 
 pub mod fsmodel;
+pub mod graph;
 pub mod message;
 pub mod seclex;
 pub mod sqlformat;

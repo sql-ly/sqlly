@@ -39,6 +39,27 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             let tree = sqlly_lang::sqlparse::parse(&req.text, req.dialect);
             let cursor_stmt =
                 super::scope::cursor_statement_index(&tree, &req.text, req.cursor, req.dialect);
+            // A non-catalog source whose columns the parser knows (the
+            // `distance` of a VECTOR_SEARCH result alias).
+            let derived = tree.derived_sources.iter().find(|d| {
+                super::scope::use_in_scope(d.statement_index, cursor_stmt)
+                    && d.alias.eq_ignore_ascii_case(alias)
+            });
+            if let Some(derived) = derived {
+                for column in &derived.columns {
+                    if let Some(score) = fuzzy::score(prefix, column) {
+                        let mut item = CompletionItem::symbol(
+                            column.clone(),
+                            column.clone(),
+                            CompletionItemKind::Column,
+                        );
+                        item.replace_span = Some(*replace);
+                        item.alias = Some(alias.clone());
+                        item.why = Some(Cow::Borrowed("alias"));
+                        items.push((item, score));
+                    }
+                }
+            }
             let source = tree
                 .references
                 .iter()
@@ -63,7 +84,9 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                         req.dialect,
                         false,
                     )))
-                });
+                })
+                // A derived source's alias names no catalog object.
+                .filter(|_| derived.is_none());
             if let Some(reference) = source
                 && let Some(entry) = snapshot
                     .resolve(
@@ -643,6 +666,35 @@ fn scope_columns(
             } else {
                 "scope"
             }));
+            items.push((item, score));
+        }
+    }
+    // Known columns of non-catalog sources (a VECTOR_SEARCH result's
+    // `distance`), always alias-qualified.
+    for source in &tree.derived_sources {
+        if !super::scope::use_in_scope(source.statement_index, cursor_stmt) {
+            continue;
+        }
+        for column in &source.columns {
+            let key = format!(
+                "{}@{}",
+                source.alias.to_ascii_lowercase(),
+                column.to_ascii_lowercase()
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(score) = fuzzy::score(prefix, column) else {
+                continue;
+            };
+            let qualified = format!("{}.{}", source.alias, column);
+            let mut item =
+                CompletionItem::symbol(qualified.clone(), qualified, CompletionItemKind::Column);
+            item.replace_span = Some(replace);
+            item.match_text = Some(column.clone());
+            item.name = column.clone();
+            item.alias = Some(source.alias.clone());
+            item.why = Some(Cow::Borrowed("alias"));
             items.push((item, score));
         }
     }

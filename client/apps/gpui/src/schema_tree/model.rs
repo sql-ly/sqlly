@@ -24,6 +24,8 @@ pub enum PinnedKind {
     Constraint,
     Index,
     Type,
+    Package,
+    ExternalTable,
 }
 
 /// One favorited schema object, persisted across sessions.
@@ -238,6 +240,8 @@ fn node_favorite_key(kind: &NodeKind) -> Option<(Option<String>, String, PinnedK
         | NodeKind::Type { schema, name }
         | NodeKind::Sequence { schema, name }
         | NodeKind::Event { schema, name }
+        | NodeKind::Package { schema, name }
+        | NodeKind::ExternalTable { schema, name }
         | NodeKind::MaterializedView { schema, name }
         | NodeKind::Synonym { schema, name, .. }
         | NodeKind::Index { schema, name, .. }
@@ -264,6 +268,8 @@ pub(crate) fn pinned_kind_from_node(kind: &NodeKind) -> Option<PinnedKind> {
         NodeKind::Constraint { .. } => PinnedKind::Constraint,
         NodeKind::Index { .. } => PinnedKind::Index,
         NodeKind::Type { .. } => PinnedKind::Type,
+        NodeKind::Package { .. } => PinnedKind::Package,
+        NodeKind::ExternalTable { .. } => PinnedKind::ExternalTable,
         _ => return None,
     })
 }
@@ -360,6 +366,13 @@ pub enum NodeKind {
         schema: String,
         table: String,
     },
+    /// "Partitions" folder under a PostgreSQL partitioned table. Its `Table`
+    /// children (each possibly partitioned again) are built with the Tables
+    /// listing that found them; a refresh re-reads that listing.
+    PartitionsFolder {
+        schema: String,
+        table: String,
+    },
     /// Database-level folders; shown only on engines that have the concept.
     DatabaseTriggersFolder,
     SequencesFolder,
@@ -367,6 +380,11 @@ pub enum NodeKind {
     ExtensionsFolder,
     EventsFolder,
     MaterializedViewsFolder,
+    /// MariaDB packages (`CREATE PACKAGE`); lazy-loads `Package` children.
+    PackagesFolder,
+    /// SQL Server / Azure SQL external tables, kept out of Tables;
+    /// lazy-loads `ExternalTable` children.
+    ExternalTablesFolder,
     Table {
         schema: String,
         name: String,
@@ -440,6 +458,19 @@ pub enum NodeKind {
         schema: String,
         name: String,
     },
+    /// One MariaDB package (specification plus body). A leaf: its routines
+    /// live in its source, which Script as CREATE opens.
+    Package {
+        schema: String,
+        name: String,
+    },
+    /// One SQL Server / Azure SQL external table (PolyBase, data
+    /// virtualization, elastic query). Expands to its columns; it has no
+    /// indexes, keys, triggers or editable rows.
+    ExternalTable {
+        schema: String,
+        name: String,
+    },
     Column,
     Parameter {
         data_type: String,
@@ -490,6 +521,33 @@ pub enum NodeKind {
     RedisIndex {
         name: String,
     },
+    /// "Property Graphs" folder under a database on a graph-capable engine
+    /// (`crate::graph::schema_tree`). Lazy-loads `PropertyGraph` children.
+    PropertyGraphsFolder,
+    /// One property graph; its subtree is preloaded.
+    PropertyGraph {
+        graph: std::sync::Arc<sqlly_lang::graph::PropertyGraph>,
+    },
+    /// A row inside a property graph's subtree (element folders, vertex and
+    /// edge tables, properties, notes).
+    PropertyGraphPart {
+        graph: std::sync::Arc<sqlly_lang::graph::PropertyGraph>,
+        part: crate::graph::schema_tree::GraphPart,
+    },
+    /// Redis key browser: the "Graphs" folder under a database on a server
+    /// with the FalkorDB module (`GRAPH.LIST` answered with graphs).
+    RedisGraphsFolder,
+    /// One FalkorDB graph; expanding it samples its labels and types.
+    RedisGraph {
+        name: String,
+    },
+    /// A node label (or, with `relationship`, a relationship type) of a
+    /// FalkorDB graph, with its sampled properties as the detail.
+    RedisGraphLabel {
+        graph: String,
+        label: String,
+        relationship: bool,
+    },
 }
 
 impl NodeKind {
@@ -511,13 +569,18 @@ impl NodeKind {
             NodeKind::TypesFolder => "explorer.schema_tree.types_folder",
             NodeKind::TriggersFolder { .. } => "explorer.schema_tree.table_triggers_folder",
             NodeKind::ConstraintsFolder { .. } => "explorer.schema_tree.constraints_folder",
+            NodeKind::PartitionsFolder { .. } => "explorer.schema_tree.partitions_folder",
             NodeKind::DatabaseTriggersFolder => "explorer.schema_tree.database_triggers_folder",
             NodeKind::SequencesFolder => "explorer.schema_tree.sequences_folder",
             NodeKind::SynonymsFolder => "explorer.schema_tree.synonyms_folder",
             NodeKind::ExtensionsFolder => "explorer.schema_tree.extensions_folder",
             NodeKind::EventsFolder => "explorer.schema_tree.events_folder",
             NodeKind::MaterializedViewsFolder => "explorer.schema_tree.materialized_views_folder",
+            NodeKind::PackagesFolder => "explorer.schema_tree.packages_folder",
+            NodeKind::ExternalTablesFolder => "explorer.schema_tree.external_tables_folder",
             NodeKind::RedisIndexesFolder => "explorer.schema_redis.indexes_folder",
+            NodeKind::PropertyGraphsFolder => "graph.schema_tree.folder",
+            NodeKind::RedisGraphsFolder => "graph.engines.falkordb.graphs_folder",
             _ => return None,
         })
     }
@@ -554,13 +617,17 @@ impl NodeKind {
             NodeKind::TypesFolder => "TY",
             NodeKind::TriggersFolder { .. } => "",
             NodeKind::ConstraintsFolder { .. } => "",
+            NodeKind::PartitionsFolder { .. } => "",
             NodeKind::DatabaseTriggersFolder
             | NodeKind::SequencesFolder
             | NodeKind::SynonymsFolder
             | NodeKind::ExtensionsFolder
             | NodeKind::EventsFolder
-            | NodeKind::MaterializedViewsFolder => "",
+            | NodeKind::MaterializedViewsFolder
+            | NodeKind::PackagesFolder
+            | NodeKind::ExternalTablesFolder => "",
             NodeKind::Table { .. } => "T",
+            NodeKind::ExternalTable { .. } => "XT",
             NodeKind::View { .. } => "V",
             NodeKind::Procedure { .. } => "SP",
             NodeKind::Function { .. } => "FN",
@@ -585,6 +652,7 @@ impl NodeKind {
             NodeKind::Extension { .. } => "EXT",
             NodeKind::Event { .. } => "EV",
             NodeKind::MaterializedView { .. } => "MV",
+            NodeKind::Package { .. } => "PKG",
             NodeKind::Column => "C",
             NodeKind::Parameter { .. } => "@",
             NodeKind::Error => "!",
@@ -597,6 +665,17 @@ impl NodeKind {
             NodeKind::RedisNote { .. } => "i",
             NodeKind::RedisIndexesFolder => "",
             NodeKind::RedisIndex { .. } => "IX",
+            NodeKind::PropertyGraphsFolder | NodeKind::PropertyGraphPart { .. } => "",
+            NodeKind::PropertyGraph { .. } => "PG",
+            NodeKind::RedisGraphsFolder => "",
+            NodeKind::RedisGraph { .. } => "G",
+            NodeKind::RedisGraphLabel { relationship, .. } => {
+                if *relationship {
+                    "\u{2192}"
+                } else {
+                    "L"
+                }
+            }
         }
     }
 
@@ -615,9 +694,13 @@ impl NodeKind {
             NodeKind::Database(_) | NodeKind::AzureDatabase(_) => {
                 Some(crate::icon_catalog::AppIcon::Database.path())
             }
-            NodeKind::Table { .. } => Some(crate::icon_catalog::AppIcon::Table.path()),
+            NodeKind::Table { .. } | NodeKind::ExternalTable { .. } => {
+                Some(crate::icon_catalog::AppIcon::Table.path())
+            }
             NodeKind::View { .. } => Some(crate::icon_catalog::AppIcon::View.path()),
-            NodeKind::Procedure { .. } => Some(crate::icon_catalog::AppIcon::Procedure.path()),
+            NodeKind::Procedure { .. } | NodeKind::Package { .. } => {
+                Some(crate::icon_catalog::AppIcon::Procedure.path())
+            }
             NodeKind::Function { .. } => Some(crate::icon_catalog::AppIcon::Function.path()),
             NodeKind::Column => Some(crate::icon_catalog::AppIcon::Column.path()),
             NodeKind::Index { .. } => Some(crate::icon_catalog::AppIcon::Index.path()),
@@ -636,7 +719,7 @@ impl NodeKind {
             NodeKind::RedisKey { kind, .. } => Some(match kind.as_str() {
                 "hash" => crate::icon_catalog::AppIcon::Table.path(),
                 "list" => crate::icon_catalog::AppIcon::Sequence.path(),
-                "set" => crate::icon_catalog::AppIcon::View.path(),
+                "set" | "vectorset" => crate::icon_catalog::AppIcon::View.path(),
                 "zset" => crate::icon_catalog::AppIcon::Statistics.path(),
                 "stream" => crate::icon_catalog::AppIcon::History.path(),
                 "ReJSON-RL" | "json" => crate::icon_catalog::AppIcon::Inspect.path(),
@@ -645,6 +728,16 @@ impl NodeKind {
             }),
             NodeKind::RedisNote { .. } => Some(crate::icon_catalog::AppIcon::Info.path()),
             NodeKind::RedisIndex { .. } => Some(crate::icon_catalog::AppIcon::Index.path()),
+            NodeKind::PropertyGraph { .. } => Some(crate::icon_catalog::AppIcon::PlanMap.path()),
+            NodeKind::PropertyGraphPart { part, .. } => part.glyph_icon(),
+            NodeKind::RedisGraph { .. } => Some(crate::icon_catalog::AppIcon::PlanMap.path()),
+            NodeKind::RedisGraphLabel {
+                relationship: false,
+                ..
+            } => Some(crate::icon_catalog::AppIcon::Table.path()),
+            NodeKind::RedisGraphLabel {
+                relationship: true, ..
+            } => Some(crate::icon_catalog::AppIcon::Constraint.path()),
             _ => None,
         }
     }
@@ -669,13 +762,17 @@ impl NodeKind {
                 | NodeKind::TypesFolder
                 | NodeKind::TriggersFolder { .. }
                 | NodeKind::ConstraintsFolder { .. }
+                | NodeKind::PartitionsFolder { .. }
                 | NodeKind::DatabaseTriggersFolder
                 | NodeKind::SequencesFolder
                 | NodeKind::SynonymsFolder
                 | NodeKind::ExtensionsFolder
                 | NodeKind::EventsFolder
                 | NodeKind::MaterializedViewsFolder
+                | NodeKind::PackagesFolder
+                | NodeKind::ExternalTablesFolder
                 | NodeKind::Table { .. }
+                | NodeKind::ExternalTable { .. }
                 | NodeKind::View { .. }
                 | NodeKind::MaterializedView { .. }
                 | NodeKind::Procedure { .. }
@@ -685,7 +782,11 @@ impl NodeKind {
                 | NodeKind::AzureSqlServer
                 | NodeKind::RedisKeyFolder { .. }
                 | NodeKind::RedisIndexesFolder
-        )
+                | NodeKind::RedisGraphsFolder
+                | NodeKind::RedisGraph { .. }
+                | NodeKind::PropertyGraphsFolder
+                | NodeKind::PropertyGraph { .. }
+        ) || matches!(self, NodeKind::PropertyGraphPart { part, .. } if part.is_expandable())
     }
 }
 

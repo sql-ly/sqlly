@@ -229,8 +229,7 @@ impl ResultsView {
                                     Icon::empty()
                                         .path(crate::icon_catalog::AppIcon::ChevronUp.path()),
                                 )
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .app_tooltip_text(crate::localization::text(
                                     "results.find_replace.previous_match_tooltip",
                                 ))
@@ -245,8 +244,7 @@ impl ResultsView {
                                     Icon::empty()
                                         .path(crate::icon_catalog::AppIcon::ChevronDown.path()),
                                 )
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .app_tooltip_text(crate::localization::text(
                                     "results.find_replace.next_match_tooltip",
                                 ))
@@ -288,8 +286,7 @@ impl ResultsView {
                         )
                         .child(
                             Button::new("grid-find-replace")
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .label(crate::localization::text(
                                     "results.find_replace.replace_button",
                                 ))
@@ -303,8 +300,7 @@ impl ResultsView {
                         )
                         .child(
                             Button::new("grid-find-replace-all")
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .label(crate::localization::text(
                                     "results.find_replace.replace_all_button",
                                 ))
@@ -567,6 +563,7 @@ impl Render for ResultsView {
                         .children(self.chart_suggestion_chip(cx.entity(), cx))
                         .children(self.save_chart_chip(cx.entity(), cx))
                         .children(self.masked_toolbar_chip(cx.entity()))
+                        .children(self.render_graph_control(cx))
                         .child(self.render_result_layout_control(cx))
                         .child(self.render_export_control(cx))
                         .child(self.render_pane_layout_buttons(cx))
@@ -624,6 +621,9 @@ impl Render for ResultsView {
                     // tiny JSON only loads while the menu is actually open.
                     let export_prefs = crate::preferences::ExportPreferences::load();
                     let (standard, programming) = toolbar_export_formats(&export_prefs);
+                    // Export All Result Tabs: the same format list, but a pick
+                    // saves every result tab to a folder.
+                    let export_all = self.export_all_mode;
                     let item = |fmt: ExportFormat, cx: &mut Context<Self>| {
                         div()
                             .px(px(s(12.0)))
@@ -640,14 +640,33 @@ impl Render for ResultsView {
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    this.copy_as(fmt, ev.modifiers.shift, window, cx);
+                                    if export_all {
+                                        this.export_all_to_folder(fmt, window, cx);
+                                    } else {
+                                        this.copy_as(fmt, ev.modifiers.shift, window, cx);
+                                    }
                                 }),
                             )
                             .into_any_element()
                     };
                     let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                    if export_all {
+                        rows.push(
+                            div()
+                                .px(px(s(12.0)))
+                                .py(px(s(4.0)))
+                                .font(Theme::ui_font())
+                                .text_size(px(Theme::font_size()))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "results.export_menu.export_all_heading",
+                                ))
+                                .into_any_element(),
+                        );
+                    }
                     // "Send this to Excel" without the save dialog: export to
                     // a temp file and open it in the OS default spreadsheet app.
+                    if !export_all {
                     rows.push(
                         div()
                             .px(px(s(12.0)))
@@ -668,6 +687,33 @@ impl Render for ResultsView {
                             )
                             .into_any_element(),
                     );
+                    }
+                    // Every result tab to its own file, in a format picked
+                    // next (the menu stays open in export-all mode).
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !export_all && self.has_result_sets() {
+                        rows.push(
+                            div()
+                                .px(px(s(12.0)))
+                                .py(px(s(4.0)))
+                                .font(Theme::ui_font())
+                                .text_size(px(Theme::font_size()))
+                                .text_color(Theme::text())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::completion_selected()))
+                                .child(crate::localization::text(
+                                    "results.export_menu.export_all_tabs",
+                                ))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |this, _ev: &MouseDownEvent, _window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_export_all_menu(cx);
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                     if !standard.is_empty() {
                         rows.push(
                             div()
@@ -694,7 +740,11 @@ impl Render for ResultsView {
                     }
                     // Model / type definitions from the column metadata alone
                     // (no row data): same language switches as the snippets.
-                    let models = toolbar_model_languages(&export_prefs);
+                    let models = if export_all {
+                        Vec::new()
+                    } else {
+                        toolbar_model_languages(&export_prefs)
+                    };
                     if !rows.is_empty() && !models.is_empty() {
                         rows.push(
                             div()
@@ -739,7 +789,7 @@ impl Render for ResultsView {
                     }
                     let menu = div()
                         .occlude()
-                        .w(px(s(150.0)))
+                        .w(px(s(210.0)))
                         .bg(Theme::popup_bg())
                         .border_1()
                         .border_color(Theme::popup_border())
@@ -752,6 +802,7 @@ impl Render for ResultsView {
                             dismiss.update(app, |this, cx| {
                                 if this.show_export_menu {
                                     this.show_export_menu = false;
+                                    this.export_all_mode = false;
                                     cx.notify();
                                 }
                             });
@@ -890,7 +941,8 @@ impl Render for ResultsView {
                                         .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
                                     |this, delta| this.opacity(delta),
                                 );
-                            self.wrap_with_cell_detail(grid.into_any_element(), cx)
+                            let grid = self.wrap_with_graph_panel(grid.into_any_element(), cx);
+                            self.wrap_with_cell_detail(grid, cx)
                         } else {
                             loading_placeholder(
                                 crate::localization::text("results.loading.preparing_active_grid"),
@@ -931,6 +983,7 @@ impl Render for ResultsView {
                 |d| {
                 d.children(self.selection_stats_text(cx).map(|text| {
                     div()
+                        .debug_selector(|| "results-selection-stats".to_string())
                         .flex()
                         .flex_row()
                         .h(px(Theme::bar_height(1.55)))
@@ -949,6 +1002,7 @@ impl Render for ResultsView {
                 d.child({
                     let fmt = self.formatting.clone().unwrap_or_default();
                     div()
+                        .debug_selector(|| "results-status-bar".to_string())
                         .flex()
                         .flex_row()
                         .h(px(Theme::bar_height(2.0)))
@@ -2389,6 +2443,12 @@ impl ResultsView {
                                 }),
                             ),
                     )
+                    .children(self.command_duration_text(slot_idx).map(|took| {
+                        div()
+                            .ml(px(s(8.0)))
+                            .text_color(Theme::text_dim())
+                            .child(took)
+                    }))
                     .child(div().ml(px(s(8.0))).text_color(Theme::text_dim()).child(
                         crate::localization::format(
                             "results.stacked_cards.row_count",
@@ -2601,7 +2661,11 @@ impl ResultsView {
                     .child(crate::localization::format(
                         "results.canvas.row_count",
                         &[("row_count", &self.row_count_for_slot(slot).to_string())],
-                    ));
+                    ))
+                    .children(
+                        self.command_duration_text(slot)
+                            .map(|took| div().child(took)),
+                    );
                 let body = match grid {
                     Some(g) => div()
                         .flex_1()

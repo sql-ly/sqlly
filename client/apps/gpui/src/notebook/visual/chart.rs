@@ -398,7 +398,18 @@ impl VisualCellView {
                 .into_any_element();
         };
         if cell.chart.y.is_empty() && cell.chart.x.is_none() {
-            root = root.child(self.render_suggestion_strip(cx));
+            return root
+                .child(self.render_suggestion_strip(cx))
+                .child(
+                    div()
+                        .min_h(px(s(60.0)))
+                        .px(px(s(12.0)))
+                        .flex()
+                        .items_center()
+                        .text_color(Theme::text())
+                        .child(t("notebook.report.chart_errors.missing_x")),
+                )
+                .into_any_element();
         }
         let live = if cell.anomaly.is_some() {
             Err(StaticReason::Setting)

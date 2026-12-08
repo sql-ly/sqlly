@@ -466,6 +466,8 @@ impl RowEditEngine for OracleEngine<'_> {
         Ok(Ok(LoadedTable {
             columns,
             key_columns,
+            // Not reported for this engine; the key picker starts unticked.
+            unique_key_columns: Vec::new(),
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,

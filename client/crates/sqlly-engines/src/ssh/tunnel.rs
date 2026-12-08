@@ -950,6 +950,27 @@ mod tests {
     use super::*;
     use sqlly_core::{SecretProvider, SecretRef};
 
+    // Regression (pgweb #739, https://github.com/sosedoff/pgweb/issues/739):
+    // a passphrase-protected PKCS#8 key ("ENCRYPTED PRIVATE KEY", here from
+    // `openssl genpkey -algorithm ed25519 -aes-256-cbc`, a throwaway test key)
+    // loads through the same call the KeyFile auth path makes.
+    #[test]
+    fn encrypted_pkcs8_ssh_key_loads_with_its_passphrase() {
+        const KEY: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----\n\
+MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBAEy+HAuiOEnt/14zn\n\
+UA9AAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQqrRHoA65D6jrt/uA\n\
+rLwF0wRAyf8hCrqxCATGy3/xUDw6ZQVakt7BosnwBrzmFWdypk5+BZ+8/R6+ZlPt\n\
+YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
+-----END ENCRYPTED PRIVATE KEY-----\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("id_ed25519_pkcs8");
+        std::fs::write(&path, KEY).unwrap();
+        let key = load_secret_key(&path, Some("sqlly-test")).expect("decrypts with passphrase");
+        assert_eq!(key.algorithm(), russh::keys::Algorithm::Ed25519);
+        assert!(load_secret_key(&path, None).is_err());
+        assert!(load_secret_key(&path, Some("wrong")).is_err());
+    }
+
     fn profile_without_tunnel() -> ConnectionProfile {
         ConnectionProfile::sql_login(
             "t",
@@ -1061,6 +1082,40 @@ mod tests {
         assert!(manager.node_tunnels.lock().is_empty());
         assert_eq!(manager.forward_count(&a), 0);
         assert_eq!(manager.forward_count(&b), 1);
+    }
+
+    // Regression: https://github.com/mtxr/vscode-sqltools/issues/1529
+    #[tokio::test]
+    async fn tunnel_stays_open_across_requests_until_the_connection_closes() {
+        let manager = TunnelManager::new();
+        let id = ConnectionId::new();
+        let opened = manager
+            .reuse_or_open((id, 8123), async {
+                let (shutdown, _) = watch::channel(false);
+                Ok(TunnelHandle {
+                    local_port: 40100,
+                    shutdown,
+                    task: tokio::spawn(std::future::pending::<()>()),
+                    child: None,
+                    closed: None,
+                    kill_tree: false,
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(opened, ("127.0.0.1".to_string(), 40100));
+        for _ in 0..3 {
+            let again = manager
+                .reuse_or_open((id, 8123), async {
+                    Err(StudioError::Connection("must not reopen".into()))
+                })
+                .await
+                .expect("the first request must not close the tunnel");
+            assert_eq!(again, opened);
+        }
+        assert!(!manager.take_reestablished(&id));
+        manager.close(&id);
+        assert_eq!(manager.forward_count(&id), 0);
     }
 
     #[tokio::test]

@@ -308,6 +308,11 @@ pub fn validate_model(
         if matches!(use_.use_kind, UseKind::Column | UseKind::ColumnBare) {
             continue;
         }
+        // An unqualified source naming a CTE of its own statement reads the
+        // CTE, not a model object.
+        if use_.use_kind == UseKind::TableSource && names_statement_cte(tree, use_) {
+            continue;
+        }
         let exempt = ctx
             .mode
             .exemptions()
@@ -424,6 +429,19 @@ pub fn validate_model(
     (issues, resolutions)
 }
 
+/// Whether `use_` is an unqualified source named after a CTE that its own
+/// statement's `WITH` clause defines.
+fn names_statement_cte(tree: &ParsedTree, use_: &sqlly_lang::sqlparse::SymbolUse) -> bool {
+    use_.reference.namespace.is_none()
+        && use_.reference.catalog.is_none()
+        && tree.cte_definitions.iter().any(|cte| {
+            cte.statement_index == use_.statement_index
+                && cte
+                    .name
+                    .eq_ignore_ascii_case(use_.reference.name.spelling())
+        })
+}
+
 /// Flag qualified column references (`alias.column`) whose qualifier matches no
 /// table source in the statement. The set of valid qualifiers is the union of
 /// every table-source alias and every table name brought into scope by a
@@ -452,6 +470,11 @@ fn validate_column_qualifiers(
         }
         // The bare table name is also a valid qualifier when no alias is used.
         known.insert(use_.reference.name.fold_key().to_string());
+    }
+    // Derived tables, table-valued functions, PIVOTs and VECTOR_SEARCH
+    // results define their aliases too, though no model object backs them.
+    for source in &tree.derived_sources {
+        known.insert(source.alias.to_ascii_lowercase());
     }
 
     // If there are no table sources at all, we cannot meaningfully resolve

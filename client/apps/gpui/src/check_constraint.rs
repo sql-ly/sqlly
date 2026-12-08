@@ -618,4 +618,31 @@ mod tests {
         assert_eq!(r(50), CheckOutcome::Violated);
         assert_eq!(r(150), CheckOutcome::Satisfied);
     }
+
+    // https://github.com/pawelsalawa/letos/issues/5372
+    #[test]
+    fn an_or_ending_in_equals_null_never_reports_a_violation() {
+        // `x = NULL` is UNKNOWN, so the whole OR is never FALSE: SQL lets any
+        // value through, and the prevalidator must not claim otherwise.
+        let def = "([Installation]='BIRCH' OR [Installation]='local' OR [Installation]=NULL)";
+        for value in ["BIRCH", "local", "anything else"] {
+            assert_ne!(
+                evaluate_check(
+                    def,
+                    &resolver(&[("Installation", CellValue::String(value.into()))])
+                ),
+                CheckOutcome::Violated,
+                "{value}"
+            );
+        }
+        // Written with IS NULL, the check is decidable and does reject.
+        let fixed = "([Installation]='BIRCH' OR [Installation]='local' OR [Installation] IS NULL)";
+        assert_eq!(
+            evaluate_check(
+                fixed,
+                &resolver(&[("Installation", CellValue::String("other".into()))])
+            ),
+            CheckOutcome::Violated
+        );
+    }
 }

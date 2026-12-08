@@ -86,6 +86,25 @@ fn t(s: &str) -> Value {
     Value::Text(s.into())
 }
 
+// Regression: https://github.com/RedisInsight/RedisInsight/issues/5081 (a
+// keyword list holding a bare `*` was joined into a regex that failed to
+// compile and took the editor down).
+#[test]
+fn search_patterns_with_regex_metacharacters_never_fail_to_compile() {
+    assert_eq!(
+        eval("=SEARCH(\"(SCORER|*|AS\",\"a (SCORER|xyz|AS b\")"),
+        n(3.0)
+    );
+    assert_eq!(eval("=SEARCH(\"*\",\"abc\")"), n(1.0));
+    assert_eq!(eval("=SEARCH(\"~*\",\"a*b\")"), n(2.0));
+    assert_eq!(eval("=SEARCH(\"[\",\"a[b\")"), n(2.0));
+    assert_eq!(eval("=SEARCH(\"\\\\\",\"a\\\\b\")"), n(2.0));
+    assert_eq!(
+        eval("=SEARCH(\"+?\",\"abc\")"),
+        Value::Error(ErrorKind::Value)
+    );
+}
+
 #[test]
 fn precedence_and_associativity_match_excel() {
     assert_eq!(eval("=-2^2"), n(4.0));

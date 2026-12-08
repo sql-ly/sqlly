@@ -288,6 +288,127 @@ async fn valid_query_passes() {
     assert!(report.resolved.iter().any(|r| r.resolved_to.is_some()));
 }
 
+fn error_issues(report: &sqlly_intel::modelengine::QueryValidationReport) -> Vec<String> {
+    report
+        .issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .map(|i| format!("line {}: {}", i.line, i.message))
+        .collect()
+}
+
+// https://github.com/microsoft/vscode-mssql/issues/23022 — the MSSQL extension
+// flagged valid SQL Server 2025 vector T-SQL: a float16 VECTOR(3072) and
+// VECTORPROPERTY were reported as an invalid type and an unknown built-in.
+#[tokio::test]
+async fn float16_vector_and_vectorproperty_raise_no_errors() {
+    let engine = validation_fixture().await;
+    let text = "DECLARE @big VECTOR(3072, float16);\n\
+                DECLARE @v VECTOR(3) = '[1,2,3]';\n\
+                SELECT VECTORPROPERTY(@v, 'Dimensions');";
+    let report = engine.validate_query(model_request(text));
+    let errors = error_issues(&report);
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+// https://github.com/microsoft/vscode-mssql/issues/23022 — VECTOR_SEARCH
+// result columns read through a CTE. SQLly had this bug too: the validator
+// did not take `VECTOR_SEARCH(TABLE = … AS t, …) AS r` as a table source, so
+// it reported `t` and `r` as undefined aliases and the CTE `v` as missing.
+#[tokio::test]
+async fn valid_vector_tsql_raises_no_errors() {
+    let engine = validation_fixture().await;
+    let text = "DECLARE @big VECTOR(3072, float16);\n\
+                DECLARE @v VECTOR(3) = '[1,2,3]';\n\
+                SELECT VECTORPROPERTY(@v, 'Dimensions');\n\
+                DECLARE @qv VECTOR(1536);\n\
+                WITH v AS (\n\
+                    SELECT TOP (10) t.Id, r.distance\n\
+                    FROM VECTOR_SEARCH(TABLE = dbo.Person AS t, COLUMN = Name, SIMILAR_TO = @qv,\n\
+                                       METRIC = 'cosine', TOP_N = 10) AS r\n\
+                    ORDER BY r.distance)\n\
+                SELECT v.Id, v.distance FROM v;";
+    let report = engine.validate_query(model_request(text));
+    let errors = error_issues(&report);
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+// vscode-mssql #23022: the table inside VECTOR_SEARCH is a real table
+// source, so a misspelled one is still reported.
+#[tokio::test]
+async fn vector_search_inner_table_is_still_resolved() {
+    let engine = validation_fixture().await;
+    let text = "DECLARE @qv VECTOR(3) = '[1,2,3]';\n\
+                SELECT TOP (5) WITH APPROXIMATE t.Id, r.distance\n\
+                FROM VECTOR_SEARCH(TABLE = dbo.Persn AS t, COLUMN = Name, SIMILAR_TO = @qv,\n\
+                                   METRIC = 'cosine') AS r\n\
+                ORDER BY r.distance;";
+    let report = engine.validate_query(model_request(text));
+    let unresolved: Vec<&str> = report
+        .issues
+        .iter()
+        .filter(|i| i.class == IssueClass::UnresolvedObject)
+        .map(|i| &text[i.span.start..i.span.end])
+        .collect();
+    assert_eq!(unresolved, vec!["dbo.Persn"], "{:#?}", report.issues);
+    // `t` and `r` are still defined aliases.
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|i| i.class == IssueClass::UnresolvedColumn),
+        "{:#?}",
+        report.issues
+    );
+}
+
+// vscode-mssql #23022: VECTOR_SEARCH defines exactly `t` and `r`; any other
+// qualifier is still an undefined alias.
+#[tokio::test]
+async fn vector_search_unknown_qualifier_is_still_flagged() {
+    let engine = validation_fixture().await;
+    let text = "SELECT x.Id, r.distance FROM VECTOR_SEARCH(TABLE = dbo.Person AS t, \
+                COLUMN = Name, SIMILAR_TO = @qv, METRIC = 'dot', TOP_N = 3) AS r";
+    let report = engine.validate_query(model_request(text));
+    let flagged: Vec<&str> = report
+        .issues
+        .iter()
+        .filter(|i| i.class == IssueClass::UnresolvedColumn)
+        .map(|i| &text[i.span.start..i.span.end])
+        .collect();
+    assert_eq!(flagged, vec!["x"], "{:#?}", report.issues);
+}
+
+// A CTE name used as a source is not a model object, and a derived table's
+// alias is a defined qualifier (the same binder gap as vscode-mssql #23022).
+#[tokio::test]
+async fn cte_and_derived_table_aliases_raise_no_errors() {
+    let engine = validation_fixture().await;
+    let text = "WITH adults AS (SELECT x.Id, x.Name\n\
+                  FROM (SELECT p.Id, p.Name FROM dbo.Person p WHERE p.Age > 17) x)\n\
+                SELECT a.Id, d.Plate FROM adults a\n\
+                JOIN (SELECT c.Id, c.Plate FROM dbo.Car c) d ON d.Id = a.Id;";
+    let report = engine.validate_query(model_request(text));
+    let errors = error_issues(&report);
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+// A CTE name only stands in for an unqualified source: `dbo.adults` is
+// still a missing table.
+#[tokio::test]
+async fn schema_qualified_name_matching_a_cte_is_still_resolved() {
+    let engine = validation_fixture().await;
+    let text = "WITH adults AS (SELECT Id FROM dbo.Person) SELECT * FROM dbo.adults;";
+    let report = engine.validate_query(model_request(text));
+    let unresolved: Vec<&str> = report
+        .issues
+        .iter()
+        .filter(|i| i.class == IssueClass::UnresolvedObject)
+        .map(|i| &text[i.span.start..i.span.end])
+        .collect();
+    assert_eq!(unresolved, vec!["dbo.adults"], "{:#?}", report.issues);
+}
+
 #[tokio::test]
 async fn unresolved_table_is_classified_with_span() {
     let engine = validation_fixture().await;
@@ -725,6 +846,32 @@ async fn symbol_mode_columns_after_alias_dot() {
         .find(|i| i.label == "Name")
         .unwrap();
     assert_eq!(name.detail.as_deref(), Some("nvarchar(100)"));
+}
+
+// vscode-mssql #23022: with VECTOR_SEARCH, `t.` lists the searched table's
+// columns and `r.` lists the result's `distance` column.
+#[tokio::test]
+async fn symbol_mode_vector_search_alias_dot() {
+    let engine = validation_fixture().await;
+    let head = "SELECT TOP (5) WITH APPROXIMATE ";
+    let tail = " FROM VECTOR_SEARCH(TABLE = dbo.Person AS t, COLUMN = Name, \
+                SIMILAR_TO = @qv, METRIC = 'cosine') AS r ORDER BY r.distance";
+    for (alias, want, not_want) in [("t", "Name", "distance"), ("r", "distance", "Name")] {
+        let text = format!("{head}{alias}.{tail}");
+        let completions = engine
+            .complete(CompletionRequest {
+                text: text.clone(),
+                cursor: head.len() + alias.len() + 1,
+                dialect: Dialect::SqlServer,
+                default_catalog: None,
+                default_namespace: Some(SqlName::new("dbo", Dialect::SqlServer, false)),
+                mode: CompletionMode::Symbol,
+            })
+            .await;
+        let labels: Vec<&str> = completions.items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&want), "{alias}.: {labels:?}");
+        assert!(!labels.contains(&not_want), "{alias}.: {labels:?}");
+    }
 }
 
 #[tokio::test]
@@ -1206,6 +1353,45 @@ async fn retrigger_invalidates_and_refetches() {
         "re-trigger must refetch and include the new row, got {labels:?}"
     );
     assert_eq!(second.items.len(), 4);
+}
+
+// Regression: https://github.com/pgadmin-org/pgadmin4/issues/10819 (with any
+// text after the cursor the cached completion was never reused, so every
+// keystroke fired a new database request).
+#[tokio::test]
+async fn keystroke_reuses_the_cache_when_text_follows_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = sqlite_fixture(dir.path());
+    let engine = default_engine();
+    add_sqlite_source(&engine, &db);
+    engine.rebuild().await;
+
+    let tail = " and c.Id > 0\norder by c.Id";
+    let primed = format!("select * from Car c where c.ModelId = ''{tail}");
+    let cursor = primed.len() - tail.len() - 1;
+    engine
+        .complete(fk_value_request(&primed, cursor, true))
+        .await;
+    assert_eq!(engine.value_cache_len(), 1, "trigger primed the slot");
+
+    // A row added after priming is only visible to a fresh query; a keystroke
+    // served from the cache must not see it.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("INSERT INTO Model (Id, Name) VALUES (4, 'Aardwolf')", [])
+        .unwrap();
+    let typed = format!("select * from Car c where c.ModelId = 'Aa'{tail}");
+    let cursor = typed.len() - tail.len() - 1;
+    let keystroke = engine
+        .complete(fk_value_request(&typed, cursor, false))
+        .await;
+    let labels: Vec<&str> = keystroke.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["Aardvark"],
+        "the keystroke must filter the cached rows, not re-query, got {labels:?}"
+    );
+    assert_eq!(engine.value_cache_len(), 1);
 }
 
 #[tokio::test]

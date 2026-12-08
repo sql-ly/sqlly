@@ -81,13 +81,32 @@ fn option_from_profile(p: &ConnectionProfile) -> ConnectionOption {
     }
 }
 
+/// Whether the engine has several databases to choose between. File engines
+/// and a libSQL server hold exactly one, so "all databases" would be noise.
+fn has_database_choice(db: DatabaseType) -> bool {
+    use sqlly_lang::sqlmodel::ConnectionKind;
+    !matches!(
+        db.connection_kind(),
+        ConnectionKind::SqliteFile
+            | ConnectionKind::HranaHttp
+            | ConnectionKind::DuckDbFile
+            | ConnectionKind::Odbc
+    )
+}
+
 fn detail_for(p: &ConnectionProfile) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !p.server.trim().is_empty() {
         parts.push(p.server.trim().to_string());
     }
-    if let Some(db) = p.database.as_ref().filter(|d| !d.trim().is_empty()) {
-        parts.push(db.trim().to_string());
+    match p.database.as_ref().filter(|d| !d.trim().is_empty()) {
+        Some(db) => parts.push(db.trim().to_string()),
+        // No database is the connection editor's "all" tick: the explorer
+        // lists every database on the server.
+        None if has_database_choice(p.database_type) => parts.push(crate::localization::text(
+            "connections.editor.database_all_detail",
+        )),
+        None => {}
     }
     if !matches!(
         p.environment,
@@ -215,7 +234,47 @@ mod tests {
         p.environment = ConnectionEnvironment::Unset;
         let opts = connection_options(&[p]);
         assert!(!opts[0].detail.contains("Unset"));
-        assert_eq!(opts[0].detail, "host");
+        assert_eq!(opts[0].detail, "host / all databases");
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1281 — a profile with
+    // no database lists every database; say so instead of saying nothing.
+    #[test]
+    fn detail_says_all_databases_when_no_database_is_set() {
+        let mut pg = profile("Cluster", "pg.example.com", None);
+        pg.database_type = DatabaseType::Postgres;
+        assert_eq!(
+            connection_options(&[pg])[0].detail,
+            "pg.example.com / all databases"
+        );
+        let blank = profile("Blank", "sql.example.com", Some("  "));
+        assert_eq!(
+            connection_options(&[blank])[0].detail,
+            "sql.example.com / all databases"
+        );
+        let one = profile("One", "sql.example.com", Some("Orders"));
+        assert!(
+            !connection_options(&[one])[0]
+                .detail
+                .contains("all databases")
+        );
+    }
+
+    #[test]
+    fn detail_never_says_all_databases_for_single_database_engines() {
+        for db in [
+            DatabaseType::Sqlite,
+            DatabaseType::DuckDb,
+            DatabaseType::LibSql,
+        ] {
+            let mut file = profile("File", "/data/app.db", None);
+            file.database_type = db;
+            assert_eq!(
+                connection_options(&[file])[0].detail,
+                "/data/app.db",
+                "{db:?}"
+            );
+        }
     }
 
     #[test]

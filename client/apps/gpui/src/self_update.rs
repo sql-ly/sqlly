@@ -1520,7 +1520,10 @@ fn unix_script(update: &PreparedUpdate, pid: u32, log: &Path, failure: &Path, ma
     let launch = if mac {
         format!("/usr/bin/open {}", q(&update.relaunch))
     } else {
-        format!("nohup {} >/dev/null 2>&1 &", q(&update.relaunch))
+        format!(
+            "(trap '' HUP; exec {} </dev/null >/dev/null 2>&1) &",
+            q(&update.relaunch)
+        )
     };
     let mut s = String::new();
     s.push_str("#!/bin/sh\n# SQLLY updater: installs a downloaded build once SQLLY exits.\n");
@@ -2746,6 +2749,8 @@ mod tests {
             Path::new("/tmp/fail"),
             false,
         );
+        assert!(s.contains("(trap '' HUP; exec "));
+        assert!(!s.contains("nohup "));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("install.sh");
         std::fs::write(&path, s).unwrap();
@@ -2769,7 +2774,7 @@ mod tests {
         let launcher = root.join("launch.sh");
         std::fs::write(
             &launcher,
-            format!("#!/bin/sh\ntouch {}\n", marker.display()),
+            format!("#!/bin/sh\n: > {}\n", sh_quote(&marker.to_string_lossy())),
         )
         .unwrap();
         let prepared = PreparedUpdate {
@@ -2798,13 +2803,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("app")).unwrap(), "new");
         assert!(!root.join("app.sqlly-old").exists());
         assert!(!root.join("scratch").exists());
-        for _ in 0..50 {
+        for _ in 0..400 {
             if marker.exists() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(marker.exists(), "relaunched");
+        let log = std::fs::read_to_string(root.join("log")).unwrap_or_default();
+        assert!(marker.exists(), "relaunched (log: {log})");
     }
 
     #[cfg(unix)]

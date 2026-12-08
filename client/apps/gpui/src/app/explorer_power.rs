@@ -380,6 +380,9 @@ impl AppView {
             notebook_cell: None,
             notebook_target: None,
             multi_targets: None,
+            redis_wholesale: false,
+            skip_flush: false,
+            profile_id: None,
         });
         self.set_status(
             StatusLevel::Info,

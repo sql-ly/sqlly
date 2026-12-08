@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CloudAuthError {
-    #[error("no AWS credentials found{0}; run `aws sso login` or `aws configure` and try again")]
+    #[error(
+        "no AWS credentials found{0}; run `aws login`, `aws sso login` or `aws configure` and try again"
+    )]
     AwsNoCredentials(String),
     #[error("AWS signing failed: {0}")]
     AwsSigning(String),
@@ -33,7 +35,7 @@ impl CloudAuthError {
         match self {
             Self::AwsNoCredentials(detail) => DisplayMessage::new(
                 "services.cloud_auth.errors.aws_no_credentials",
-                format!("no AWS credentials found{detail}; run `aws sso login` or `aws configure` and try again"),
+                format!("no AWS credentials found{detail}; run `aws login`, `aws sso login` or `aws configure` and try again"),
             )
             .with_arg("detail", detail),
             Self::AwsSigning(detail) => DisplayMessage::new(

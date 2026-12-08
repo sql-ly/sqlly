@@ -112,6 +112,28 @@ pub(crate) fn key_matched_many_rows(count: usize) -> DisplayMessage {
     .with_arg("count", count.to_string())
 }
 
+pub(crate) fn chosen_key_not_unique(count: usize, columns: &str) -> DisplayMessage {
+    keyed(
+        "services.row_editing.not_editable.chosen_key_not_unique",
+        format!(
+            "the key columns you picked ({columns}) matched {count} rows; pick columns that \
+             identify exactly one row"
+        ),
+    )
+    .with_arg("count", count.to_string())
+    .with_arg("columns", columns)
+}
+
+pub(crate) fn chosen_key_stale(table: &str) -> DisplayMessage {
+    keyed(
+        "services.row_editing.not_editable.chosen_key_stale",
+        format!(
+            "the key columns you picked for {table} no longer match the table; pick them again"
+        ),
+    )
+    .with_arg("table_name", table)
+}
+
 pub(crate) fn not_base_table(table: &str) -> DisplayMessage {
     keyed(
         "services.row_editing.not_editable.not_base_table",

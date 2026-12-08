@@ -267,6 +267,47 @@ pub fn supports_kind(database_type: DatabaseType, kind: &str) -> bool {
     }
 }
 
+/// On MySQL and MariaDB a schema is a whole database and the collector reads
+/// one database per side, so `app_dev` against `app_prod` is the normal case.
+/// When each side holds exactly one database and the names differ, rename the
+/// source objects (and the backquoted qualifiers `information_schema` writes
+/// into view bodies) to the target database, so objects match by name, an
+/// unchanged view does not diff on its embedded database name, and the deploy
+/// script names the database it runs against. Other engines keep their
+/// schemas, which are real namespaces inside one database.
+pub fn align_single_database_names(
+    source: &mut [SchemaObject],
+    target: &[SchemaObject],
+    source_type: DatabaseType,
+    target_type: DatabaseType,
+) {
+    if source_type.connection_kind() != ConnectionKind::MySqlWire
+        || target_type.connection_kind() != ConnectionKind::MySqlWire
+    {
+        return;
+    }
+    let (Some(from), Some(to)) = (single_schema(source), single_schema(target)) else {
+        return;
+    };
+    if from == to {
+        return;
+    }
+    let quoted_from = format!("`{}`.", from.replace('`', "``"));
+    let quoted_to = format!("`{}`.", to.replace('`', "``"));
+    for object in source.iter_mut() {
+        object.schema = to.clone();
+        object.definition = object.definition.replace(&quoted_from, &quoted_to);
+    }
+}
+
+fn single_schema(objects: &[SchemaObject]) -> Option<String> {
+    let first = &objects.first()?.schema;
+    objects
+        .iter()
+        .all(|object| &object.schema == first)
+        .then(|| first.clone())
+}
+
 pub fn compare_objects(
     source: &[SchemaObject],
     target: &[SchemaObject],
@@ -2012,6 +2053,37 @@ mod tests {
     }
 
     #[test]
+    fn equal_definitions_are_not_listed_as_differences() {
+        // https://github.com/pgadmin-org/pgadmin4/issues/10446
+        let table_src = obj(
+            "public",
+            "orders",
+            "TABLE",
+            "id integer NOT NULL,\n customer_id integer",
+        );
+        let table_tgt = obj(
+            "public",
+            "orders",
+            "TABLE",
+            "id integer NOT NULL, customer_id integer",
+        );
+        let fk_src = obj(
+            "public",
+            "orders.orders_customer_fk",
+            "FOREIGN KEY",
+            "FOREIGN KEY (customer_id) REFERENCES customers(id)",
+        );
+        let fk_tgt = fk_src.clone();
+        let diffs = compare_objects(
+            &[table_src, fk_src],
+            &[table_tgt, fk_tgt],
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+        );
+        assert!(diffs.is_empty(), "{diffs:?}");
+    }
+
+    #[test]
     fn signature_kinds_diff_like_any_object() {
         let a = obj(
             "dbo",
@@ -2028,6 +2100,123 @@ mod tests {
         let diffs = compare_objects(&[a], &[b], DatabaseType::SqlServer, DatabaseType::SqlServer);
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].status, DifferenceStatus::Changed);
+    }
+
+    // Regression: https://github.com/pgadmin-org/pgadmin4/issues/10786
+    #[test]
+    fn foreign_key_pointing_at_another_schema_is_a_change() {
+        let fk = |referenced: &str| {
+            obj(
+                "app",
+                "orders.orders_user_fk",
+                "FOREIGN KEY",
+                &format!("FOREIGN KEY (user_id) REFERENCES {referenced}.users(id)"),
+            )
+        };
+        let diffs = compare_objects(
+            &[fk("common_a")],
+            &[fk("common_b")],
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+        );
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].status, DifferenceStatus::Changed);
+        assert!(
+            compare_objects(
+                &[fk("common_a")],
+                &[fk("common_a")],
+                DatabaseType::Postgres,
+                DatabaseType::Postgres,
+            )
+            .is_empty()
+        );
+    }
+
+    /// MySQL's schema is the database, and `information_schema` writes the
+    /// database name into every view body. Comparing `app_dev` with
+    /// `app_prod` must match objects by name and ignore that qualifier, and
+    /// the deploy script must name the target database.
+    #[test]
+    fn mysql_databases_with_different_names_compare_by_object() {
+        let mut source = vec![
+            obj(
+                "app_dev",
+                "active_users",
+                "VIEW",
+                "CREATE VIEW `app_dev`.`active_users` AS select `app_dev`.`users`.`id` AS `id` from `app_dev`.`users` where `app_dev`.`users`.`active` = 1",
+            ),
+            obj(
+                "app_dev",
+                "users",
+                "TABLE",
+                "id int NOT NULL, active tinyint NULL",
+            ),
+            obj("app_dev", "audit", "TABLE", "id int NOT NULL"),
+        ];
+        let target = vec![
+            obj(
+                "app_prod",
+                "active_users",
+                "VIEW",
+                "CREATE VIEW `app_prod`.`active_users` AS select `app_prod`.`users`.`id` AS `id` from `app_prod`.`users` where `app_prod`.`users`.`active` = 1",
+            ),
+            obj(
+                "app_prod",
+                "users",
+                "TABLE",
+                "id int NOT NULL, active tinyint NULL",
+            ),
+        ];
+        align_single_database_names(
+            &mut source,
+            &target,
+            DatabaseType::MySql,
+            DatabaseType::MySql,
+        );
+        let diffs = compare_objects(&source, &target, DatabaseType::MySql, DatabaseType::MySql);
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert_eq!(diffs[0].status, DifferenceStatus::MissingInTarget);
+        assert_eq!(diffs[0].object.schema, "app_prod");
+        assert_eq!(diffs[0].object.name, "audit");
+
+        // A real body change still shows, and is reported against the target.
+        let mut changed = vec![obj(
+            "app_dev",
+            "active_users",
+            "VIEW",
+            "CREATE VIEW `app_dev`.`active_users` AS select `app_dev`.`users`.`id` AS `id` from `app_dev`.`users`",
+        )];
+        align_single_database_names(
+            &mut changed,
+            &target,
+            DatabaseType::MySql,
+            DatabaseType::MariaDb,
+        );
+        assert!(
+            changed[0]
+                .definition
+                .starts_with("CREATE VIEW `app_prod`.`active_users`")
+        );
+        assert!(!changed[0].definition.contains("app_dev"));
+        let diffs = compare_objects(
+            &changed,
+            &target[..1],
+            DatabaseType::MySql,
+            DatabaseType::MariaDb,
+        );
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert_eq!(diffs[0].status, DifferenceStatus::Changed);
+
+        // Other engines keep real schemas; nothing is renamed.
+        let mut pg = vec![obj("sales", "v", "VIEW", "CREATE VIEW sales.v AS SELECT 1")];
+        let pg_target = vec![obj("hr", "v", "VIEW", "CREATE VIEW hr.v AS SELECT 1")];
+        align_single_database_names(
+            &mut pg,
+            &pg_target,
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+        );
+        assert_eq!(pg[0].schema, "sales");
     }
 
     #[test]
@@ -2664,6 +2853,47 @@ mod tests {
         assert!(plan.steps[0].sql.contains("MANUAL REVIEW"));
     }
 
+    // Regression (pgAdmin #10816, https://github.com/pgadmin-org/pgadmin4/issues/10816):
+    // a changed PostgreSQL (partitioned) table never deploys as a copy-swap
+    // rebuild that would drop its foreign keys, triggers, policies and grants.
+    #[test]
+    fn changed_postgres_table_never_scripts_a_rebuild_or_drop() {
+        let diffs = vec![ComparedDifference {
+            status: DifferenceStatus::Changed,
+            object: obj(
+                "public",
+                "measurements",
+                "TABLE",
+                "id bigint, region text, taken_at timestamptz",
+            ),
+            target_definition: Some("id bigint, region text".into()),
+            note: String::new(),
+        }];
+        let plan = plan_deploy(
+            &diffs,
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+            DeployOptions::default(),
+        );
+        assert_eq!(plan.steps.len(), 1);
+        assert!(!plan.steps[0].runnable);
+        let script = deploy_script(&plan, "");
+        let upper = script.to_ascii_uppercase();
+        for forbidden in [
+            "INCLUDING ALL",
+            "DROP TABLE",
+            "INSERT INTO",
+            "ALTER TABLE",
+            " LIKE ",
+        ] {
+            let runnable = upper
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("--"))
+                .any(|line| line.contains(forbidden));
+            assert!(!runnable, "{forbidden} in {script}");
+        }
+    }
+
     #[test]
     fn rollback_is_reverse_of_deploy() {
         let diffs = vec![
@@ -2794,5 +3024,30 @@ mod tests {
             plan.warnings[0].key(),
             Some("services.schema_compare.warnings.postgres_trigger_unknown_version")
         );
+    }
+
+    // https://github.com/pgadmin-org/pgadmin4/issues/10815
+    #[test]
+    fn foreign_key_delete_action_column_list_difference_is_detected() {
+        let scoped = obj(
+            "public",
+            "orders.orders_customer_fk",
+            "FOREIGN KEY",
+            "FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id) ON DELETE SET NULL (customer_id)",
+        );
+        let widened = obj(
+            "public",
+            "orders.orders_customer_fk",
+            "FOREIGN KEY",
+            "FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id) ON DELETE SET NULL",
+        );
+        let diffs = compare_objects(
+            &[scoped],
+            &[widened],
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+        );
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].status, DifferenceStatus::Changed);
     }
 }

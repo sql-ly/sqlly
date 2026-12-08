@@ -14,11 +14,10 @@ impl PreferencesWindow {
     /// could never bind.
     pub(super) const PROSE_MAX_W: f32 = 520.;
 
-    /// Formerly the pane's in-body title. Since the migration to the
-    /// gpui-component `Settings` element, the pane name is supplied by the
-    /// `SettingPage` / `SettingGroup` title in the sidebar and group header, so
-    /// an in-body heading would duplicate it. Kept as a no-op (rather than
-    /// deleting the ~22 call sites) so each pane body reads unchanged.
+    /// Formerly the pane's in-body title. The pane's name is already in the
+    /// sidebar tree and the breadcrumb, so an in-body heading would repeat it.
+    /// Kept as a no-op (rather than deleting the ~22 call sites) so each pane
+    /// body reads unchanged.
     pub(super) fn heading(&self, _text: &str) -> AnyElement {
         div().into_any_element()
     }
@@ -34,27 +33,43 @@ impl PreferencesWindow {
     }
 
     /// A section header owns the group beneath it, so it sits far from the
-    /// previous group and close to its own children. The pane's uniform 4px gap
-    /// used to put it 4px below the last control and 8px above its first — the
-    /// grouping read backwards, which is why the long panes scanned as one
-    /// undifferentiated wall. The big `pt` here is what buys the separation.
+    /// previous group and close to its own children. Every section after the
+    /// first opens with a hairline across the content, which is what lets a
+    /// long pane scan as groups; the first goes without because the header
+    /// strip's own rule already opens the pane. It is a size step below the
+    /// breadcrumb's title and a weight step above a row label: at the title's
+    /// size and color the two read as rivals, and at a row label's weight the
+    /// headers vanished into the rows. [`Self::section_index`] says which
+    /// section this is.
     pub(super) fn section_header(&self, title: &str) -> AnyElement {
+        let index = self.section_index.get();
+        self.section_index.set(index + 1);
         div()
-            .text_color(Theme::text())
-            .text_size(px(Theme::font_size()))
+            .text_color(Theme::text_dim())
+            .text_size(px(Theme::font_size_ratio(0.92)))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .pt(px(Theme::scaled(20.)))
+            .mt(px(Theme::scaled(12.)))
             .pb(px(Theme::scaled(2.)))
+            .when(index > 0, |header| {
+                header
+                    .border_t_1()
+                    .border_color(Theme::border())
+                    .pt(px(Theme::scaled(8.)))
+            })
             .child(self.match_text(title))
             .into_any_element()
     }
 
+    /// A paragraph of help under the row it explains. It pulls toward that
+    /// row and keeps clear of the next one, so it reads as the row's note and
+    /// not as text floating between two rows.
     pub(super) fn hint(&self, text: &str) -> AnyElement {
         div()
             .text_color(Theme::text_dim())
             .text_size(px(Theme::font_size_ratio(0.92)))
             .max_w(px(Theme::scaled(Self::PROSE_MAX_W)))
-            .pb(px(Theme::scaled(2.)))
+            .mt(px(-Theme::scaled(2.)))
+            .pb(px(Theme::scaled(6.)))
             .child(self.match_text(text))
             .into_any_element()
     }
@@ -70,9 +85,10 @@ impl PreferencesWindow {
     }
 
     pub(super) fn pane_container(&self, children: Vec<AnyElement>) -> AnyElement {
-        // No outer padding: each pane body is now the single item of a
-        // gpui-component `SettingGroup` `GroupBox`, which supplies the frame
-        // and inset. The 4px inter-row gap is the pane's own responsibility.
+        // No frame or inset of its own: the pane's padding comes from the
+        // scroll area in `layout.rs`, and the separation between sections from
+        // each `section_header`'s margin and rule. The 4px inter-row gap is
+        // the pane's own responsibility.
         let mut c = div().flex().flex_col().gap(px(Theme::scaled(4.)));
         for ch in children {
             c = c.child(ch);
@@ -178,9 +194,10 @@ impl PreferencesWindow {
     }
 
     /// A labeled text input plus, when the value does not parse, the complaint
-    /// about it — rendered under the control it belongs to, indented to line up
-    /// with it rather than with the label. Errors shown anywhere else make the
-    /// user hunt for which of five numeric fields they fumbled.
+    /// about it — rendered under the control it belongs to, in a box the width
+    /// of the field so its first word starts where the typed text does.
+    /// Errors shown anywhere else make the user hunt for which of five
+    /// numeric fields they fumbled.
     pub(super) fn input_row(&self, label: &str, id: &'static str) -> AnyElement {
         let input = self.prefs_input(id);
         let mut col = div()
@@ -190,10 +207,15 @@ impl PreferencesWindow {
         if let Some(message) = self.field_errors.get(id) {
             col = col.child(
                 div()
-                    // Aligns the message with the input, not the label.
-                    .pl(px(crate::form_controls::control_column_inset()))
+                    .flex()
+                    .justify_end()
+                    .mt(px(-Theme::scaled(2.)))
                     .pb(px(Theme::scaled(4.)))
-                    .child(self.warning(message)),
+                    .child(
+                        div()
+                            .w(px(Theme::scaled(crate::form_controls::FIELD_MIN_W)))
+                            .child(self.warning(message)),
+                    ),
             );
         }
         col.into_any_element()
@@ -250,29 +272,7 @@ impl PreferencesWindow {
     where
         F: Fn(&mut Self, &mut Context<Self>) + 'static,
     {
-        let this = cx.entity();
-        // `checkbox_row` sizes the checkbox to its label (see its docs).
-        // The gpui-component `Checkbox` themes itself from the global theme
-        // (synced from the app palette at startup) and carries its own focus
-        // and Space/Enter handling; `.tab_stop(true)` puts it in tab order.
-        crate::form_controls::checkbox_row(
-            Checkbox::new(id)
-                .checked(value)
-                // Label passed as a child (not `.label`) so search
-                // matches inside it can be highlighted in place; the
-                // accessibility label keeps the screen-reader name.
-                .accessibility_label(label.to_string())
-                .child(self.match_text(label))
-                .tab_stop(true)
-                .on_click(move |_new_checked: &bool, _window, app| {
-                    // Borrow rather than move: `on_click` is `Fn` and may
-                    // fire many times, so `handler` has to survive each
-                    // call. The handlers flip the store field themselves,
-                    // so the new checked state itself is not needed.
-                    this.update(app, |this, cx| handler(this, cx));
-                }),
-        )
-        .into_any_element()
+        self.checkbox_in_row(id, label, value, false, cx, handler)
     }
 
     /// A `checkbox` that can be disabled (greyed out, non-interactive) — used
@@ -290,15 +290,96 @@ impl PreferencesWindow {
     where
         F: Fn(&mut Self, &mut Context<Self>) + 'static,
     {
+        self.checkbox_in_row(id, label, value, disabled, cx, handler)
+    }
+
+    /// One checkbox row: the label on the left, the box on the row's right
+    /// edge, so a checkbox ends where the dropdowns and inputs around it do.
+    /// The label is drawn here rather than handed to the `Checkbox` as its
+    /// child text: beside an indicator that sits at the right edge, it would
+    /// read as trailing text, and search matches are highlighted in place
+    /// either way. The label toggles like a `<label>`; the box is still the
+    /// keyboard and screen-reader control and keeps the label as its
+    /// accessibility name.
+    fn checkbox_in_row<F>(
+        &self,
+        id: &'static str,
+        label: &str,
+        value: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        handler: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
         let this = cx.entity();
+        // Shared because both click handlers are `Fn` and may fire many times.
+        let handler = std::rc::Rc::new(handler);
+        let on_label_click = handler.clone();
+        let label_el = div()
+            .id((id, 0u32))
+            .when(!disabled, |label| {
+                label.cursor_pointer().on_click(cx.listener(
+                    move |this, _ev: &gpui::ClickEvent, _window, cx| on_label_click(this, cx),
+                ))
+            })
+            .when(disabled, |label| label.text_color(Theme::text_dim()))
+            .child(self.match_text(label));
+        // The gpui-component `Checkbox` themes itself from the global theme
+        // (synced from the app palette at startup) and carries its own focus
+        // and Space/Enter handling; `.tab_stop(true)` puts it in tab order.
+        // `checkbox_row` keeps the wrapper from stretching (see its docs);
+        // `trailing_row` fills it so the box reaches the right edge.
+        crate::form_controls::checkbox_row(crate::form_controls::trailing_row(
+            label_el,
+            Checkbox::new(id)
+                .checked(value)
+                .accessibility_label(label.to_string())
+                .disabled(disabled)
+                .tab_stop(!disabled)
+                .on_click(move |_new_checked: &bool, _window, app| {
+                    // Borrow rather than move: `on_click` is `Fn` and
+                    // may fire many times, so `handler` has to survive
+                    // each call. The handlers flip the store field
+                    // themselves, so the new checked state itself is
+                    // not needed.
+                    this.update(app, |this, cx| handler(this, cx));
+                }),
+        ))
+        .into_any_element()
+    }
+
+    /// A checkbox that belongs to a radio list: the sub-option under one of
+    /// the choices. Its box leads its label the way the radios around it do,
+    /// instead of ending on the right rail far from the group it depends on.
+    pub(super) fn nested_checkbox<F>(
+        &self,
+        id: &'static str,
+        label: &str,
+        value: bool,
+        cx: &mut Context<Self>,
+        handler: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Context<Self>) + 'static,
+    {
+        let this = cx.entity();
+        // The gpui-component `Checkbox` themes itself from the global theme
+        // (synced from the app palette at startup) and carries its own focus
+        // and Space/Enter handling; `.tab_stop(true)` puts it in tab order.
+        // The label is passed as a child so search matches inside it can be
+        // highlighted in place; the accessibility label keeps the
+        // screen-reader name.
         crate::form_controls::checkbox_row(
             Checkbox::new(id)
                 .checked(value)
                 .accessibility_label(label.to_string())
                 .child(self.match_text(label))
-                .disabled(disabled)
-                .tab_stop(!disabled)
+                .tab_stop(true)
                 .on_click(move |_new_checked: &bool, _window, app| {
+                    // Borrow rather than move: `on_click` is `Fn`; the
+                    // handlers flip the store field themselves.
                     this.update(app, |this, cx| handler(this, cx));
                 }),
         )

@@ -895,6 +895,8 @@ pub struct SqlFormattingPreferences {
     // §15 Comments
     pub comment_style: CommentStyle,
     pub keep_inline_comments_inline: bool,
+    /// No longer changes anything: trailing comments always stay on the
+    /// line of the code they follow. Kept so existing settings files load.
     pub move_trailing_comments_with_expression: bool,
     pub format_inside_block_comments: bool,
 
@@ -991,7 +993,7 @@ impl Default for SqlFormattingPreferences {
             control_comment_prefix: "formatter".to_string(),
             format_as_you_go: false,
             format_on_save: false,
-            format_on_paste: false,
+            format_on_paste: true,
             use_editor_indentation: true,
             indent_style: IndentStyle::Spaces,
             indent_width_raw: 4,

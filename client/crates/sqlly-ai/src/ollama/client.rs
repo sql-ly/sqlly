@@ -37,6 +37,10 @@ pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 15;
 /// Environment variable overriding the Ollama base URL.
 pub const BASE_URL_ENV: &str = "SQLLY_OLLAMA_BASE_URL";
 
+/// Ollama's own host variable, read when [`BASE_URL_ENV`] is unset so a
+/// runtime moved off loopback for the `ollama` CLI is found here too.
+pub const OLLAMA_HOST_ENV: &str = "OLLAMA_HOST";
+
 /// Environment variable overriding the per-request timeout (seconds).
 pub const TIMEOUT_SECS_ENV: &str = "SQLLY_OLLAMA_TIMEOUT_SECS";
 
@@ -70,10 +74,7 @@ impl OllamaConfig {
     /// defaults. Never fails: malformed values are ignored in favor of the
     /// default so a misconfigured environment cannot wedge engine startup.
     pub fn from_env() -> Self {
-        let base_url = std::env::var(BASE_URL_ENV)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+        let base_url = base_url_from_env();
         let timeout = duration_from_env(TIMEOUT_SECS_ENV, DEFAULT_TIMEOUT_SECS);
         let probe_timeout = duration_from_env(PROBE_TIMEOUT_SECS_ENV, DEFAULT_PROBE_TIMEOUT_SECS);
         Self {
@@ -82,6 +83,76 @@ impl OllamaConfig {
             probe_timeout,
         }
     }
+}
+
+/// The Ollama base URL every on-device feature uses: [`BASE_URL_ENV`] when
+/// set, else Ollama's own [`OLLAMA_HOST_ENV`], else the loopback default. One
+/// resolver so Ask/Generate, autocomplete, query summaries, AI review and the
+/// Settings endpoint all reach the same runtime.
+pub fn base_url_from_env() -> String {
+    resolve_base_url(
+        std::env::var(BASE_URL_ENV).ok().as_deref(),
+        std::env::var(OLLAMA_HOST_ENV).ok().as_deref(),
+    )
+}
+
+/// Pure form of [`base_url_from_env`]. `sqlly_base_url` is a full URL used as
+/// given; `ollama_host` follows Ollama's `OLLAMA_HOST` convention, where the
+/// scheme, host and port may each be left out (`0.0.0.0`, `:11500`,
+/// `gpu-box`, `https://ollama.corp`).
+pub fn resolve_base_url(sqlly_base_url: Option<&str>, ollama_host: Option<&str>) -> String {
+    if let Some(url) = sqlly_base_url.map(str::trim).filter(|v| !v.is_empty()) {
+        return normalize_base_url(url);
+    }
+    ollama_host
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ollama_host_to_url)
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+}
+
+/// Turn an `OLLAMA_HOST` value into a client base URL the way the Ollama CLI
+/// does: no scheme means `http` on port 11434, an explicit `http`/`https`
+/// scheme defaults to 80/443, an empty host is loopback, and a bind-all
+/// address (`0.0.0.0`, `::`) is reached through loopback.
+fn ollama_host_to_url(value: &str) -> String {
+    let (scheme, rest, default_port) = match value.split_once("://") {
+        Some((scheme, rest)) => {
+            let scheme = scheme.to_ascii_lowercase();
+            let port = if scheme == "https" { "443" } else { "80" };
+            (scheme, rest, port)
+        }
+        None => ("http".to_string(), value, "11434"),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], rest[i..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        match bracketed.split_once(']') {
+            Some((host, tail)) => (host, tail.strip_prefix(':')),
+            None => (bracketed, None),
+        }
+    } else if authority.matches(':').count() > 1 {
+        // A bare IPv6 address without brackets carries no port.
+        (authority, None)
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    let host = match host {
+        "" | "0.0.0.0" | "::" => "127.0.0.1",
+        other => other,
+    };
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = port.filter(|p| !p.is_empty()).unwrap_or(default_port);
+    format!("{scheme}://{host}:{port}{path}")
 }
 
 /// Parse a positive-seconds duration from `var`, falling back to `default_secs`.
@@ -477,6 +548,7 @@ mod tests {
         // restores the host values on drop.
         let mut env = sqlly_testkit::EnvGuard::acquire();
         env.remove(BASE_URL_ENV);
+        env.remove(OLLAMA_HOST_ENV);
         env.remove(TIMEOUT_SECS_ENV);
         env.remove(PROBE_TIMEOUT_SECS_ENV);
 
@@ -496,5 +568,45 @@ mod tests {
 
         let config = OllamaConfig::from_env();
         assert_eq!(config.probe_timeout, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn sqlly_base_url_wins_over_ollama_host() {
+        assert_eq!(
+            resolve_base_url(Some(" http://gpu-box:11434/ "), Some("other:1")),
+            "http://gpu-box:11434"
+        );
+        assert_eq!(resolve_base_url(Some("  "), None), DEFAULT_BASE_URL);
+        assert_eq!(resolve_base_url(None, Some("")), DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn ollama_host_follows_the_ollama_cli_convention() {
+        let r = |host| resolve_base_url(None, Some(host));
+        assert_eq!(r("gpu-box"), "http://gpu-box:11434");
+        assert_eq!(r("gpu-box:11500"), "http://gpu-box:11500");
+        assert_eq!(r("10.0.0.5:11434"), "http://10.0.0.5:11434");
+        assert_eq!(r("0.0.0.0"), "http://127.0.0.1:11434");
+        assert_eq!(r("0.0.0.0:11434"), "http://127.0.0.1:11434");
+        assert_eq!(r(":11500"), "http://127.0.0.1:11500");
+        assert_eq!(r("http://ollama.corp:8080"), "http://ollama.corp:8080");
+        assert_eq!(r("https://ollama.corp"), "https://ollama.corp:443");
+        assert_eq!(
+            r("http://proxy.corp/ollama/"),
+            "http://proxy.corp:80/ollama"
+        );
+        assert_eq!(r("[::1]:11500"), "http://[::1]:11500");
+        assert_eq!(r("::"), "http://127.0.0.1:11434");
+        assert_eq!(r("fe80::1"), "http://[fe80::1]:11434");
+    }
+
+    #[test]
+    fn from_env_falls_back_to_ollama_host() {
+        let mut env = sqlly_testkit::EnvGuard::acquire();
+        env.remove(BASE_URL_ENV);
+        env.set(OLLAMA_HOST_ENV, "0.0.0.0:11500");
+        assert_eq!(OllamaConfig::from_env().base_url, "http://127.0.0.1:11500");
+        env.set(BASE_URL_ENV, "http://gpu-box:11434");
+        assert_eq!(OllamaConfig::from_env().base_url, "http://gpu-box:11434");
     }
 }

@@ -372,6 +372,7 @@ impl AppView {
                 // it cached would keep routing (and holding the bridge open)
                 // for a connection that no longer exists.
                 self.clear_remote_services(&sqlly_core::ConnectionId(*id));
+                self.redis_intellisense.forget_profile(*id);
                 if self.active_profile.as_ref().map(|p| p.id.0) == Some(*id) {
                     if let Some(profile) = self.active_profile.take() {
                         // Drop warm clients for the deleted connection now —
@@ -884,6 +885,7 @@ impl AppView {
             return;
         }
         self.rollback_all_for_profile(profile_id, cx);
+        self.redis_intellisense.disconnected(profile_id);
         let is_active = self
             .active_profile
             .as_ref()
@@ -916,6 +918,7 @@ impl AppView {
             } else {
                 !tab.snapshot_only
                     && tab.ddl_view.is_none()
+                    && tab.security_simulator.is_none()
                     && tab
                         .connection_target
                         .as_ref()
@@ -1270,6 +1273,7 @@ impl AppView {
         // Same eviction as the management workspace's delete: a deleted
         // profile's relay session must not stay cached.
         self.clear_remote_services(&sqlly_core::ConnectionId(pending.id));
+        self.redis_intellisense.forget_profile(pending.id);
         self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
         if self.active_profile.as_ref().map(|p| p.id.0) == Some(pending.id) {
             self.active_profile = None;

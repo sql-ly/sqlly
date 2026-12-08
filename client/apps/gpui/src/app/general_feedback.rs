@@ -121,6 +121,8 @@ impl AppView {
                 "notebook"
             } else if tab.ddl_view.is_some() {
                 "ddl-viewer"
+            } else if tab.security_simulator.is_some() {
+                "security-simulator"
             } else if tab.snapshot_only {
                 "result-snapshot"
             } else {

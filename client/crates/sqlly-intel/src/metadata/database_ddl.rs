@@ -29,6 +29,16 @@ pub struct DropDatabaseSpec {
     pub if_exists: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenameDatabaseSpec {
+    pub name: String,
+    pub new_name: String,
+    /// End the other sessions on the database first: PostgreSQL
+    /// `pg_terminate_backend` over `pg_stat_activity`; SQL Server
+    /// `SET SINGLE_USER WITH ROLLBACK IMMEDIATE` (and back to MULTI_USER).
+    pub disconnect_others: bool,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum DatabaseDdlError {
     #[error("SQLite databases are files — create one from New Connection")]
@@ -37,6 +47,8 @@ pub enum DatabaseDdlError {
     EmptyName,
     #[error("{0}")]
     InvalidOption(String),
+    #[error("Enter a different name")]
+    SameName,
 }
 
 impl DatabaseDdlError {
@@ -57,6 +69,10 @@ impl DatabaseDdlError {
             .with_arg(
                 "option",
                 detail.strip_prefix("Invalid option: ").unwrap_or(detail),
+            ),
+            Self::SameName => sqlly_core::DisplayMessage::new(
+                "services.database_ddl.errors.same_name",
+                self.to_string(),
             ),
         }
     }
@@ -85,6 +101,119 @@ pub fn drop_database_sql(
         ConnectionKind::Tds => drop_tds(db, spec),
         ConnectionKind::SqliteFile => Err(DatabaseDdlError::Unsupported),
         _ => Err(DatabaseDdlError::Unsupported),
+    }
+}
+
+/// Whether [`rename_database_sql`] can rename a database on this engine.
+/// MySQL/MariaDB have no RENAME DATABASE.
+pub fn supports_rename_database(db: DatabaseType) -> bool {
+    matches!(
+        db.connection_kind(),
+        ConnectionKind::PostgresWire | ConnectionKind::Tds
+    )
+}
+
+/// `ALTER DATABASE … RENAME TO …` (PostgreSQL) / `ALTER DATABASE … MODIFY
+/// NAME = …` (SQL Server). Both refuse while other sessions use the database,
+/// so `disconnect_others` ends them first. Run it from another database
+/// ([`rename_maintenance_database`]): PostgreSQL never renames the database
+/// the session is connected to.
+pub fn rename_database_sql(
+    db: DatabaseType,
+    spec: &RenameDatabaseSpec,
+) -> Result<String, DatabaseDdlError> {
+    if !supports_rename_database(db) {
+        return Err(DatabaseDdlError::Unsupported);
+    }
+    let old = validate_name(&spec.name)?;
+    let new = validate_name(&spec.new_name)?;
+    if old == new {
+        return Err(DatabaseDdlError::SameName);
+    }
+    let (old_q, new_q) = (db.quote_identifier(old), db.quote_identifier(new));
+    let mut sql = String::new();
+    match db.connection_kind() {
+        ConnectionKind::Tds => {
+            if spec.disconnect_others {
+                sql.push_str(&format!(
+                    "ALTER DATABASE {old_q} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n"
+                ));
+            }
+            sql.push_str(&format!("ALTER DATABASE {old_q} MODIFY NAME = {new_q};\n"));
+            if spec.disconnect_others {
+                sql.push_str(&format!("ALTER DATABASE {new_q} SET MULTI_USER;\n"));
+            }
+        }
+        _ => {
+            if spec.disconnect_others {
+                sql.push_str(&format!(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}' AND pid <> pg_backend_pid();\n",
+                    escape_literal(old)
+                ));
+            }
+            sql.push_str(&format!("ALTER DATABASE {old_q} RENAME TO {new_q};\n"));
+        }
+    }
+    Ok(sql)
+}
+
+/// Whether a failed rename was refused only because other sessions are using
+/// the database: PostgreSQL SQLSTATE 55006 ("is being accessed by other
+/// users"), SQL Server 5030 ("could not be exclusively locked") or 5070
+/// ("while other users are using the database"). Retrying with
+/// `disconnect_others` fixes exactly these.
+pub fn is_database_in_use_error(db: DatabaseType, message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    match db.connection_kind() {
+        ConnectionKind::PostgresWire => {
+            contains_code(&lower, "55006") || lower.contains("is being accessed by other users")
+        }
+        ConnectionKind::Tds => {
+            contains_code(&lower, "5030")
+                || contains_code(&lower, "5070")
+                || lower.contains("could not be exclusively locked")
+                || lower.contains("while other users are using the database")
+        }
+        _ => false,
+    }
+}
+
+/// `code` appears in `text` as a whole number, not inside a longer one.
+fn contains_code(text: &str, code: &str) -> bool {
+    text.match_indices(code).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + code.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// The same rename with the other sessions ended first: what "Retry and
+/// disconnect other sessions" runs after an in-use refusal.
+pub fn rename_retry_disconnecting(
+    db: DatabaseType,
+    spec: &RenameDatabaseSpec,
+) -> Result<String, DatabaseDdlError> {
+    rename_database_sql(
+        db,
+        &RenameDatabaseSpec {
+            disconnect_others: true,
+            ..spec.clone()
+        },
+    )
+}
+
+/// The database a rename runs from: the engine's maintenance database, or
+/// PostgreSQL's `template1` when the maintenance database is the one being
+/// renamed.
+pub fn rename_maintenance_database(db: DatabaseType, renaming: &str) -> Option<&'static str> {
+    let maintenance = maintenance_database(db)?;
+    if maintenance == renaming.trim() {
+        match db.connection_kind() {
+            ConnectionKind::PostgresWire => Some("template1"),
+            _ => None,
+        }
+    } else {
+        Some(maintenance)
     }
 }
 
@@ -364,6 +493,137 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sql, "DROP DATABASE \"app\" WITH (FORCE);\n");
+    }
+
+    fn rename(
+        db: DatabaseType,
+        old: &str,
+        new: &str,
+        disconnect: bool,
+    ) -> Result<String, DatabaseDdlError> {
+        rename_database_sql(
+            db,
+            &RenameDatabaseSpec {
+                name: old.into(),
+                new_name: new.into(),
+                disconnect_others: disconnect,
+            },
+        )
+    }
+
+    #[test]
+    fn pg_rename_quotes_both_names() {
+        assert_eq!(
+            rename(DatabaseType::Postgres, "old", "New \"Shop\"", false).unwrap(),
+            "ALTER DATABASE \"old\" RENAME TO \"New \"\"Shop\"\"\";\n"
+        );
+    }
+
+    #[test]
+    fn pg_rename_can_end_other_sessions_first() {
+        assert_eq!(
+            rename(DatabaseType::Postgres, "o'ld", "new", true).unwrap(),
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'o''ld' AND pid <> pg_backend_pid();\nALTER DATABASE \"o'ld\" RENAME TO \"new\";\n"
+        );
+    }
+
+    #[test]
+    fn tds_rename_uses_modify_name_and_single_user_when_asked() {
+        assert_eq!(
+            rename(DatabaseType::SqlServer, "old", "ne]w", false).unwrap(),
+            "ALTER DATABASE [old] MODIFY NAME = [ne]]w];\n"
+        );
+        assert_eq!(
+            rename(DatabaseType::SqlServer, "old", "new", true).unwrap(),
+            "ALTER DATABASE [old] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\nALTER DATABASE [old] MODIFY NAME = [new];\nALTER DATABASE [new] SET MULTI_USER;\n"
+        );
+    }
+
+    #[test]
+    fn rename_rejects_mysql_empty_and_unchanged_names() {
+        assert!(!supports_rename_database(DatabaseType::MySql));
+        assert!(!supports_rename_database(DatabaseType::MariaDb));
+        assert_eq!(
+            rename(DatabaseType::MySql, "a", "b", false).unwrap_err(),
+            DatabaseDdlError::Unsupported
+        );
+        assert_eq!(
+            rename(DatabaseType::Postgres, "a", "  ", false).unwrap_err(),
+            DatabaseDdlError::EmptyName
+        );
+        assert_eq!(
+            rename(DatabaseType::Postgres, "a", " a ", false).unwrap_err(),
+            DatabaseDdlError::SameName
+        );
+    }
+
+    #[test]
+    fn in_use_rename_errors_are_recognised_per_engine() {
+        let pg = DatabaseType::Postgres;
+        let ms = DatabaseType::SqlServer;
+        assert!(is_database_in_use_error(
+            pg,
+            "ERROR: database \"shop\" is being accessed by other users\nDETAIL: There is 1 other session using the database."
+        ));
+        assert!(is_database_in_use_error(pg, "db error: SQLSTATE 55006"));
+        assert!(!is_database_in_use_error(
+            pg,
+            "ERROR: database \"shop_v2\" already exists (SQLSTATE 42P04)"
+        ));
+        assert!(!is_database_in_use_error(pg, "port 155006 refused"));
+        assert!(is_database_in_use_error(
+            ms,
+            "Token error: 'The database could not be exclusively locked to perform the operation.' on server db executing  on line 1 (code: 5030, state: 2, class: 16)"
+        ));
+        assert!(is_database_in_use_error(ms, "Msg 5070, Level 16"));
+        assert!(is_database_in_use_error(
+            ms,
+            "Database state cannot be changed while other users are using the database 'shop'"
+        ));
+        assert!(!is_database_in_use_error(
+            ms,
+            "The database 'shop_v2' already exists. (code: 1801)"
+        ));
+        assert!(!is_database_in_use_error(ms, "error 50301"));
+        // MySQL has no rename to retry.
+        assert!(!is_database_in_use_error(
+            DatabaseType::MySql,
+            "is being accessed by other users"
+        ));
+    }
+
+    #[test]
+    fn in_use_retry_adds_the_disconnect_prefix_and_keeps_the_names() {
+        let spec = RenameDatabaseSpec {
+            name: "shop".into(),
+            new_name: "shop_v2".into(),
+            disconnect_others: false,
+        };
+        assert_eq!(
+            rename_retry_disconnecting(DatabaseType::Postgres, &spec).unwrap(),
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'shop' AND pid <> pg_backend_pid();\nALTER DATABASE \"shop\" RENAME TO \"shop_v2\";\n"
+        );
+        assert_eq!(
+            rename_retry_disconnecting(DatabaseType::SqlServer, &spec).unwrap(),
+            "ALTER DATABASE [shop] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\nALTER DATABASE [shop] MODIFY NAME = [shop_v2];\nALTER DATABASE [shop_v2] SET MULTI_USER;\n"
+        );
+        assert!(!spec.disconnect_others, "the original spec is untouched");
+    }
+
+    #[test]
+    fn rename_runs_from_another_database() {
+        assert_eq!(
+            rename_maintenance_database(DatabaseType::Postgres, "shop"),
+            Some("postgres")
+        );
+        assert_eq!(
+            rename_maintenance_database(DatabaseType::Postgres, "postgres"),
+            Some("template1")
+        );
+        assert_eq!(
+            rename_maintenance_database(DatabaseType::SqlServer, "shop"),
+            Some("master")
+        );
     }
 
     #[test]

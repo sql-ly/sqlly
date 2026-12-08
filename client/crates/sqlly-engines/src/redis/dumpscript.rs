@@ -450,6 +450,32 @@ mod tests {
     }
 
     #[test]
+    fn dumpscript_rebuilds_with_plain_writes_never_restore() {
+        // https://github.com/qishibo/AnotherRedisDesktopManager/issues/1413
+        let dumps = [
+            KeyDump::String(b"v".to_vec()),
+            KeyDump::Hash(vec![(b"f".to_vec(), b"v".to_vec())]),
+            KeyDump::List(vec![b"a".to_vec()]),
+            KeyDump::Set(vec![b"a".to_vec()]),
+            KeyDump::ZSet(vec![(b"1".to_vec(), b"m".to_vec())]),
+            KeyDump::Stream(vec![(
+                b"1-1".to_vec(),
+                vec![(b"f".to_vec(), b"v".to_vec())],
+            )]),
+            KeyDump::Json(b"{}".to_vec()),
+        ];
+        for dump in &dumps {
+            for args in reparse(&dump_lines(b"k", dump, Some(1000))) {
+                let command = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
+                assert!(
+                    !matches!(command.as_str(), "RESTORE" | "DUMP" | "MIGRATE"),
+                    "{dump:?} exported as {command}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dumpscript_budget_matches_the_import_cap() {
         assert_eq!(SCRIPT_BYTE_BUDGET, 8 * 1024 * 1024);
     }

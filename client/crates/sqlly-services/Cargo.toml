@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.45.0"
+version = "1.49.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -20,6 +20,8 @@ uuid = { workspace = true }
 base64 = "0.23"
 rand = { workspace = true }
 sha2 = { workspace = true }
+# Security Simulator snapshot manifests (already in the lockfile via other crates).
+hmac = "0.13"
 # Notebook assertion patterns; linear-time matching with compile size limits.
 regex = "1"
 # Markdown cells in notebook reports, parsed to a tree and re-emitted safely.
@@ -48,7 +50,7 @@ tempfile = "3"
 reqwest = { workspace = true }
 rustls = { workspace = true }
 url = "2"
-aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls", "sso", "credentials-process"] }
+aws-config = { version = "1.12", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio", "sso", "credentials-process", "credentials-login"] }
 aws-credential-types = "1"
 aws-sigv4 = "1"
 aws-types = "1"
@@ -101,3 +103,7 @@ tokio = { workspace = true }
 uuid = { workspace = true }
 calamine = { workspace = true }
 lopdf = { workspace = true }
+
+# Lets the AWS credential tests point the SDK at a fixture HOME.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aws-config = { version = "1.12", default-features = false, features = ["test-util"] }

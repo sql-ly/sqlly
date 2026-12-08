@@ -597,7 +597,7 @@ fn relative_path(path: &Path) -> String {
         .replace('\\', "/")
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct TranslationCall {
     keys: BTreeSet<String>,
     location: String,
@@ -661,6 +661,9 @@ fn local_key_bindings(tokens: &[Token], include_let: bool) -> BTreeMap<String, B
         if !(include_let && tokens[at].ident("let") || tokens[at].ident("const")) {
             continue;
         }
+        if at > 0 && (tokens[at - 1].ident("if") || tokens[at - 1].ident("while")) {
+            continue;
+        }
         let Some(equals) = (at + 1..tokens.len()).find(|index| tokens[*index].symbol('=')) else {
             continue;
         };
@@ -677,12 +680,10 @@ fn local_key_bindings(tokens: &[Token], include_let: bool) -> BTreeMap<String, B
                 _ => None,
             })
             .collect();
-        let end = (equals + 1..tokens.len())
-            .find(|index| tokens[*index].symbol(';'))
-            .unwrap_or(tokens.len());
-        let values: BTreeSet<String> = tokens[equals + 1..end]
-            .iter()
-            .filter_map(|token| match &token.kind {
+        let end = statement_end(tokens, equals + 1);
+        let values: BTreeSet<String> = expression_token_indices(tokens, equals + 1, end)
+            .into_iter()
+            .filter_map(|index| match &tokens[index].kind {
                 TokenKind::String(value) if looks_like_catalog_key(value) => Some(value.clone()),
                 _ => None,
             })
@@ -2171,10 +2172,15 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
             helper("menu.file.close");
             let key = if ready { "editor.status.ready" } else { "editor.status.busy" };
             crate::localization::text(key);
-            crate::localization::text(match state {
-                State::Open => "editor.state.open",
-                State::Closed => "editor.state.closed",
-            });
+            let state_key = match state {
+                State::Open => return crate::localization::format("editor.state.failed", &[("line", "1")]),
+                State::Closed => {
+                    let _ = 1;
+                    "editor.state.closed"
+                }
+            };
+            crate::localization::text(state_key);
+            crate::localization::text("editor.state.open");
         }
         "#,
     );
@@ -2213,17 +2219,29 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
 
     let (calls, violations) = translation_calls(&tokens, "fixture.rs");
     assert!(violations.is_empty(), "{violations:?}");
-    let keys: BTreeSet<String> = calls.into_iter().flat_map(|call| call.keys).collect();
+    let keys: BTreeSet<String> = calls
+        .iter()
+        .flat_map(|call| call.keys.iter().cloned())
+        .collect();
     assert_eq!(
         keys,
         BTreeSet::from([
             "editor.state.closed".to_string(),
+            "editor.state.failed".to_string(),
             "editor.state.open".to_string(),
             "editor.status.busy".to_string(),
             "editor.status.ready".to_string(),
             "menu.file.close".to_string(),
             "menu.file.open".to_string(),
         ])
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.keys.contains("editor.state.failed"))
+            .count(),
+        1,
+        "diverging return inside a let-bound match must not duplicate the returned call's key onto the binding: {calls:?}"
     );
 
     let tokens = lex_rust(
@@ -2390,11 +2408,6 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "re-resolves an UpdateError DisplayMessage's own key and arguments",
     ),
     (
-        "src/server_dashboard.rs",
-        "update_tiles",
-        "tile label keys come from the static tile spec table and are read through text()",
-    ),
-    (
         "src/sql_agent.rs",
         "render_editor",
         "field label keys come from the editor's field table and are read through text()",
@@ -2454,6 +2467,10 @@ const TEXT_LITERAL_BRACES: &[(&str, &str)] = &[
     (
         "editor.template_explorer.body_help",
         "help text documenting the template variables {server}/{database}/{schema}/{object}/{kind}",
+    ),
+    (
+        "help.tip_of_the_day.tips.notebook_references_body",
+        "tip text showing the notebook's {{orders}} cell reference syntax",
     ),
     (
         "help.tip_of_the_day.tips.variables_body",
@@ -2581,12 +2598,76 @@ fn statement_end(tokens: &[Token], at: usize) -> usize {
     tokens.len()
 }
 
+/// Token index past a `return …` expression starting at `return_at` (past a
+/// terminating `;` or `,` at depth 0, or before an enclosing closing bracket).
+fn return_end(tokens: &[Token], return_at: usize) -> usize {
+    let mut depth = 0i32;
+    for (index, token) in tokens.iter().enumerate().skip(return_at + 1) {
+        if is_open(token) {
+            depth += 1;
+        } else if is_close(token) {
+            depth -= 1;
+            if depth < 0 {
+                return index;
+            }
+        } else if depth == 0 && (token.symbol(';') || token.symbol(',')) {
+            return index + 1;
+        }
+    }
+    tokens.len()
+}
+
+/// Token index past a direct `localization::*`, `sqlly_i18n::*`, or
+/// `DisplayMessage::new` call starting at `at`. Such a call consumes its own
+/// key and produces translated output rather than a catalog key.
+fn direct_translation_call_end(tokens: &[Token], at: usize) -> Option<usize> {
+    if !tokens.get(at + 1).is_some_and(|token| token.symbol(':'))
+        || !tokens.get(at + 2).is_some_and(|token| token.symbol(':'))
+        || !tokens.get(at + 4).is_some_and(|token| token.symbol('('))
+    {
+        return None;
+    }
+    let consumes_key = (tokens[at].ident("localization")
+        && (tokens[at + 3].ident("text")
+            || tokens[at + 3].ident("format")
+            || KEYED_LOCALIZATION_HELPERS
+                .iter()
+                .any(|helper| tokens[at + 3].ident(helper))))
+        || (tokens[at].ident("sqlly_i18n")
+            && (tokens[at + 3].ident("text") || tokens[at + 3].ident("format")))
+        || (tokens[at].ident("DisplayMessage") && tokens[at + 3].ident("new"));
+    consumes_key.then(|| call_end(tokens, at + 4))
+}
+
+/// Token indices in `start..end` that can contribute to the expression's
+/// value, skipping diverging `return …` arms and direct translation calls that
+/// consume their own key.
+fn expression_token_indices(tokens: &[Token], start: usize, end: usize) -> Vec<usize> {
+    let mut indices = Vec::new();
+    let mut index = start;
+    while index < end {
+        if tokens[index].ident("return") {
+            index = return_end(tokens, index).min(end);
+            continue;
+        }
+        if let Some(after_call) = direct_translation_call_end(tokens, index) {
+            index = after_call.min(end);
+            continue;
+        }
+        indices.push(index);
+        index += 1;
+    }
+    indices
+}
+
 /// `("name", value)` tuple names inside a token range: a placeholder-shaped
 /// literal opening a tuple that starts an array element.
 fn tuple_argument_names(tokens: &[Token], start: usize, end: usize) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    for at in start.max(2)..end.saturating_sub(1) {
-        if let TokenKind::String(name) = &tokens[at].kind
+    for at in expression_token_indices(tokens, start, end) {
+        if at >= 2
+            && at + 1 < end
+            && let TokenKind::String(name) = &tokens[at].kind
             && tokens[at - 1].symbol('(')
             && (tokens[at - 2].symbol('[') || tokens[at - 2].symbol(','))
             && tokens[at + 1].symbol(',')
@@ -2755,14 +2836,41 @@ fn single_ident(tokens: &[Token], start: usize, end: usize) -> Option<String> {
         .then(|| name.clone())
 }
 
-/// Catalog keys written as literals in a token range.
+/// Catalog keys written as literals in a token range, ignoring nested direct
+/// translation calls that consume their own key.
 fn catalog_literals(
     tokens: &[Token],
     start: usize,
     end: usize,
     catalog: &BTreeMap<String, String>,
 ) -> Vec<(usize, String)> {
-    (start..end)
+    let mut out = Vec::new();
+    let mut index = start;
+    while index < end {
+        if let Some(after_call) = direct_translation_call_end(tokens, index) {
+            index = after_call.min(end);
+            continue;
+        }
+        if let TokenKind::String(value) = &tokens[index].kind
+            && catalog.contains_key(value)
+        {
+            out.push((index, value.clone()));
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Catalog keys an expression in `start..end` can evaluate to, ignoring
+/// diverging `return …` arms as well as nested direct translation calls.
+fn expression_catalog_literals(
+    tokens: &[Token],
+    start: usize,
+    end: usize,
+    catalog: &BTreeMap<String, String>,
+) -> Vec<(usize, String)> {
+    expression_token_indices(tokens, start, end)
+        .into_iter()
         .filter_map(|index| match &tokens[index].kind {
             TokenKind::String(value) if catalog.contains_key(value) => Some((index, value.clone())),
             _ => None,
@@ -3070,7 +3178,8 @@ impl<'a> CallContext<'a> {
     /// Keys returned by key functions called, or read from key tables, in a
     /// token range.
     fn called_keys(&self, start: usize, end: usize) -> Vec<String> {
-        (start..end)
+        expression_token_indices(self.tokens, start, end)
+            .into_iter()
             .filter_map(|index| match &self.tokens[index].kind {
                 TokenKind::Ident(name)
                     if self
@@ -3107,7 +3216,7 @@ impl<'a> CallContext<'a> {
     }
 
     fn keys(&self, (start, end): (usize, usize)) -> Resolved<Keys> {
-        let literals = catalog_literals(self.tokens, start, end, self.catalog);
+        let literals = expression_catalog_literals(self.tokens, start, end, self.catalog);
         if !literals.is_empty() {
             return Resolved::Value(Keys {
                 keys: literals.into_iter().map(|(_, key)| key).collect(),
@@ -3125,11 +3234,15 @@ impl<'a> CallContext<'a> {
             return Resolved::Unresolved("key expression".into());
         };
         if let Some(binding) = let_binding(self.tokens, self.scope_start(), self.at, &name) {
-            let mut keys: Vec<String> =
-                catalog_literals(self.tokens, binding.equals + 1, binding.end, self.catalog)
-                    .into_iter()
-                    .map(|(_, key)| key)
-                    .collect();
+            let mut keys: Vec<String> = expression_catalog_literals(
+                self.tokens,
+                binding.equals + 1,
+                binding.end,
+                self.catalog,
+            )
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
             if keys.is_empty() {
                 keys = self.called_keys(binding.equals + 1, binding.end);
             }
@@ -3146,10 +3259,11 @@ impl<'a> CallContext<'a> {
             return Resolved::Param(index);
         }
         if let Some((from, to)) = for_binding(self.tokens, self.scope_start(), self.at, &name) {
-            let mut keys: Vec<String> = catalog_literals(self.tokens, from, to, self.catalog)
-                .into_iter()
-                .map(|(_, key)| key)
-                .collect();
+            let mut keys: Vec<String> =
+                expression_catalog_literals(self.tokens, from, to, self.catalog)
+                    .into_iter()
+                    .map(|(_, key)| key)
+                    .collect();
             if keys.is_empty() {
                 keys = self.called_keys(from, to);
             }
@@ -3168,10 +3282,11 @@ impl<'a> CallContext<'a> {
         if let Some((from, to)) =
             inline_closure_source(self.tokens, self.scope_start(), self.at, &name)
         {
-            let mut keys: Vec<String> = catalog_literals(self.tokens, from, to, self.catalog)
-                .into_iter()
-                .map(|(_, key)| key)
-                .collect();
+            let mut keys: Vec<String> =
+                expression_catalog_literals(self.tokens, from, to, self.catalog)
+                    .into_iter()
+                    .map(|(_, key)| key)
+                    .collect();
             if keys.is_empty() {
                 keys = self.called_keys(from, to);
             }
@@ -3287,7 +3402,7 @@ impl<'a> CallContext<'a> {
         if key_binding != argument_binding || !key_binding.destructures {
             return None;
         }
-        let literals = catalog_literals(
+        let literals = expression_catalog_literals(
             self.tokens,
             key_binding.equals + 1,
             key_binding.end,
@@ -3966,6 +4081,21 @@ fn placeholder_contract_scanner_resolves_bindings_pairs_and_wrappers() {
         }
         fn layout(key: &'static str, arguments: &[(&str, &str)]) -> String {
             crate::localization::format(key, arguments)
+        }
+        fn early_return_in_binding(kind: u8) -> String {
+            let key = match kind {
+                0 => "t.one",
+                1 => {
+                    let name = "a";
+                    return crate::localization::format(
+                        "t.named",
+                        &[("name", name), ("server", "b")],
+                    );
+                }
+                2 => return layout("t.many", &[("count", "2")]),
+                _ => "t.plain",
+            };
+            crate::localization::text(key)
         }
         fn uses() {
             layout("t.named", &[("name", "a"), ("server", "b")]);

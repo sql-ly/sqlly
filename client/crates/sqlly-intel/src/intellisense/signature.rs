@@ -411,6 +411,23 @@ mod tests {
         assert_eq!(h.active_parameter, Some(1));
     }
 
+    // Azure Data Studio #25921: typing `select datefromparts(` showed no
+    // signature at all. Lowercase, unterminated, cursor right after `(`.
+    #[test]
+    fn datefromparts_shows_its_three_arguments_as_typed() {
+        let h = help("select datefromparts(|", &[]);
+        assert_eq!(h.parameters, vec!["year", "month", "day"]);
+        assert_eq!(h.active_parameter, Some(0));
+        assert_eq!(h.kind, RoutineKind::Function);
+        assert!(
+            h.label.to_ascii_uppercase().starts_with("DATEFROMPARTS("),
+            "{}",
+            h.label
+        );
+        let h = help("select datefromparts(2024, 12, |", &[]);
+        assert_eq!(h.active_parameter, Some(2));
+    }
+
     #[test]
     fn dialects_resolve_their_own_builtins() {
         let (text, cursor) = pipe("SELECT NVL(a, |");

@@ -19,27 +19,44 @@ use sqlly_datatable::{ContextMenuItem, ContextMenuRequest, GridState, Selection}
 
 use super::ResultGridMenuProvider;
 
+/// View Key…: opens the first selected key in the key view.
+pub(crate) const VIEW: &str = "redis_view_selected_key";
 /// Delete Selected Keys….
 pub(crate) const DELETE: &str = "redis_delete_selected_keys";
 /// Set TTL on Selected Keys….
 pub(crate) const SET_TTL: &str = "redis_set_ttl_selected_keys";
 /// Remove Expiry from Selected Keys….
 pub(crate) const PERSIST: &str = "redis_persist_selected_keys";
+/// Analyze Memory Under This Prefix: the memory analyzer scoped to the
+/// first selected key's namespace.
+pub(crate) const ANALYZE_PREFIX: &str = "redis_analyze_selected_key_prefix";
+/// Copy as UNLINK Command: the selected keys as a delete script to review.
+pub(crate) const COPY_UNLINK: &str = "redis_copy_selected_keys_unlink";
+
+/// The deepest namespace the key-table actions look through: far more
+/// levels than any real key name has.
+const PARENT_PREFIX_MAX_DEPTH: usize = 64;
 
 /// What the user asked to do with the selected keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SelectedKeysAction {
+    View,
     Delete,
     SetTtl,
     Persist,
+    AnalyzePrefix,
+    CopyUnlink,
 }
 
 impl SelectedKeysAction {
     pub(crate) fn from_action_id(id: &str) -> Option<Self> {
         match id {
+            VIEW => Some(Self::View),
             DELETE => Some(Self::Delete),
             SET_TTL => Some(Self::SetTtl),
             PERSIST => Some(Self::Persist),
+            ANALYZE_PREFIX => Some(Self::AnalyzePrefix),
+            COPY_UNLINK => Some(Self::CopyUnlink),
             _ => None,
         }
     }
@@ -118,6 +135,124 @@ pub(crate) fn keys_in_rows(
         .collect()
 }
 
+/// The glob for every key in `key`'s own namespace — everything up to and
+/// including its last delimiter (`user:42:profile` → `user:42:*`), glob
+/// characters in the name escaped. `None` for a key with no delimiter.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn key_parent_pattern(key: &[u8], delimiters: &[String]) -> Option<String> {
+    let text = String::from_utf8_lossy(key);
+    let prefix =
+        sqlly_core::redis_keys::namespace_prefix(&text, delimiters, PARENT_PREFIX_MAX_DEPTH)?;
+    Some(crate::schema_tree::redis::prefix_pattern(&prefix))
+}
+
+/// The selected keys as a script that deletes them, for review before it
+/// runs anywhere. One `UNLINK` with every key on a single server; one per
+/// key on a cluster, where a multi-key `UNLINK` across hash slots fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unlink_script(keys: &[Vec<u8>], cluster: bool) -> String {
+    if cluster {
+        keys.iter()
+            .map(|key| crate::redis_bulk::unlink_line(std::slice::from_ref(key)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        crate::redis_bulk::unlink_line(keys)
+    }
+}
+
+/// What double-clicking a key table cell edits in place: the row's key and
+/// its current TTL (seconds, `None` when it never expires) when the cell is
+/// the TTL or expiry-time column of a Redis key listing; `None` for any
+/// other cell, which keeps the ordinary double-click (copy the value).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ttl_edit_target(
+    db: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    columns: &[ResultColumn],
+    row: &[CellValue],
+    column: usize,
+) -> Option<(Vec<u8>, Option<i64>)> {
+    let key_col = key_column(db, columns)?;
+    let name = columns.get(column)?.name.as_str();
+    if name != "ttl_seconds" && name != "expires_at" {
+        return None;
+    }
+    let key = match row.get(key_col)? {
+        CellValue::String(s) => s.clone().into_bytes(),
+        CellValue::Bytes(b) => b.clone(),
+        _ => return None,
+    };
+    let ttl = columns
+        .iter()
+        .position(|c| c.name == "ttl_seconds")
+        .and_then(|at| match row.get(at) {
+            Some(CellValue::I64(n)) if *n >= 0 => Some(*n),
+            _ => None,
+        });
+    Some((key, ttl))
+}
+
+/// The `ttl_seconds` and `expires_at` cells for a key whose expiry was just
+/// set to `ttl` seconds (`None` = removed), in the key listing's own forms.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ttl_cells(
+    ttl: Option<i64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (CellValue, CellValue) {
+    match ttl {
+        Some(seconds) => (
+            CellValue::I64(seconds),
+            chrono::Duration::try_seconds(seconds)
+                .map(|d| CellValue::String((now + d).format("%Y-%m-%dT%H:%M:%SZ").to_string()))
+                .unwrap_or(CellValue::Null),
+        ),
+        None => (CellValue::Null, CellValue::Null),
+    }
+}
+
+/// Rewrite the TTL and expiry-time cells of the rows holding `keys` in a
+/// Redis key listing after their expiry changed, so the table shows what
+/// the server now has without a rescan. Returns how many rows changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn patch_ttl_rows(
+    db: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    columns: &[ResultColumn],
+    rows: &mut [Vec<CellValue>],
+    keys: &[Vec<u8>],
+    ttl: Option<i64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> usize {
+    let Some(key_col) = key_column(db, columns) else {
+        return 0;
+    };
+    let ttl_col = columns.iter().position(|c| c.name == "ttl_seconds");
+    let expires_col = columns.iter().position(|c| c.name == "expires_at");
+    if ttl_col.is_none() && expires_col.is_none() {
+        return 0;
+    }
+    let wanted: std::collections::HashSet<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    let (ttl_cell, expires_cell) = ttl_cells(ttl, now);
+    let mut changed = 0;
+    for row in rows.iter_mut() {
+        let hit = match row.get(key_col) {
+            Some(CellValue::String(s)) => wanted.contains(s.as_bytes()),
+            Some(CellValue::Bytes(b)) => wanted.contains(b.as_slice()),
+            _ => false,
+        };
+        if !hit {
+            continue;
+        }
+        if let Some(cell) = ttl_col.and_then(|at| row.get_mut(at)) {
+            *cell = ttl_cell.clone();
+        }
+        if let Some(cell) = expires_col.and_then(|at| row.get_mut(at)) {
+            *cell = expires_cell.clone();
+        }
+        changed += 1;
+    }
+    changed
+}
+
 /// The Redis Keys submenu (after a divider, for the grid's Tools menu), or
 /// nothing when the result is not a key listing.
 pub(crate) fn menu_items(
@@ -133,6 +268,19 @@ pub(crate) fn menu_items(
         ContextMenuItem::submenu(
             crate::localization::text("results.grid_menu.redis_keys.submenu"),
             vec![
+                act(
+                    VIEW,
+                    crate::localization::text("results.grid_menu.redis_keys.view"),
+                ),
+                act(
+                    ANALYZE_PREFIX,
+                    crate::localization::text("results.grid_menu.redis_keys.analyze_prefix"),
+                ),
+                act(
+                    COPY_UNLINK,
+                    crate::localization::text("results.grid_menu.redis_keys.copy_unlink"),
+                ),
+                ContextMenuItem::separator(),
                 act(
                     SET_TTL,
                     crate::localization::text("results.grid_menu.redis_keys.set_ttl"),
@@ -236,6 +384,152 @@ mod tests {
         assert_eq!(key_column(None, &keys), None);
         assert!(menu_items(Some(DatabaseType::Postgres), &keys).is_empty());
         assert_eq!(menu_items(Some(DatabaseType::Redis), &keys).len(), 2);
+    }
+
+    #[test]
+    fn a_keys_namespace_becomes_an_escaped_prefix_glob() {
+        let colon = vec![":".to_string()];
+        assert_eq!(
+            key_parent_pattern(b"user:42:profile", &colon).as_deref(),
+            Some("user:42:*")
+        );
+        assert_eq!(
+            key_parent_pattern(b"cache[eu]:x", &colon).as_deref(),
+            Some("cache\\[eu\\]:*")
+        );
+        let both = vec![":".to_string(), "|".to_string()];
+        assert_eq!(
+            key_parent_pattern(b"a|b:c", &both).as_deref(),
+            Some("a|b:*")
+        );
+        assert_eq!(key_parent_pattern(b"plain", &colon), None);
+    }
+
+    #[test]
+    fn unlink_scripts_are_binary_safe_and_split_per_key_on_a_cluster() {
+        let keys = vec![b"a".to_vec(), b"with space".to_vec(), vec![0xff]];
+        assert_eq!(
+            unlink_script(&keys, false),
+            "UNLINK a \"with space\" \"\\xff\""
+        );
+        assert_eq!(
+            unlink_script(&keys, true),
+            "UNLINK a\nUNLINK \"with space\"\nUNLINK \"\\xff\""
+        );
+        let parsed =
+            sqlly_intel::query::safety::redis::parse_script(&unlink_script(&keys, true)).unwrap();
+        assert_eq!(parsed[2].args[1], vec![0xff]);
+    }
+
+    #[test]
+    fn only_ttl_and_expiry_cells_of_a_key_listing_edit_in_place() {
+        let columns = cols(&[
+            "key",
+            "type",
+            "ttl_seconds",
+            "complete",
+            "cursor",
+            "encoding",
+            "length",
+            "memory_bytes",
+            "expires_at",
+        ]);
+        let row = vec![
+            CellValue::String("session:1".into()),
+            CellValue::String("string".into()),
+            CellValue::I64(90),
+            CellValue::Bool(true),
+            CellValue::String("0".into()),
+            CellValue::Null,
+            CellValue::Null,
+            CellValue::Null,
+            CellValue::String("2026-12-04T10:01:30Z".into()),
+        ];
+        let redis = Some(DatabaseType::Redis);
+        assert_eq!(
+            ttl_edit_target(redis, &columns, &row, 2),
+            Some((b"session:1".to_vec(), Some(90)))
+        );
+        assert_eq!(
+            ttl_edit_target(redis, &columns, &row, 8),
+            Some((b"session:1".to_vec(), Some(90)))
+        );
+        // Any other cell keeps the ordinary double-click.
+        assert_eq!(ttl_edit_target(redis, &columns, &row, 0), None);
+        assert_eq!(ttl_edit_target(redis, &columns, &row, 1), None);
+        // A SQL result is never a key listing.
+        assert_eq!(
+            ttl_edit_target(Some(DatabaseType::Postgres), &columns, &row, 2),
+            None
+        );
+        // A key that never expires starts from a blank TTL.
+        let mut persistent = row.clone();
+        persistent[2] = CellValue::Null;
+        assert_eq!(
+            ttl_edit_target(redis, &columns, &persistent, 2),
+            Some((b"session:1".to_vec(), None))
+        );
+    }
+
+    #[test]
+    fn a_ttl_change_rewrites_only_the_changed_keys_rows() {
+        let columns = cols(&[
+            "key",
+            "type",
+            "ttl_seconds",
+            "complete",
+            "cursor",
+            "expires_at",
+        ]);
+        let row = |key: CellValue| {
+            vec![
+                key,
+                CellValue::String("string".into()),
+                CellValue::Null,
+                CellValue::Bool(true),
+                CellValue::String("0".into()),
+                CellValue::Null,
+            ]
+        };
+        let mut rows = vec![
+            row(CellValue::String("a".into())),
+            row(CellValue::Bytes(vec![0xff])),
+            row(CellValue::String("b".into())),
+        ];
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let redis = Some(DatabaseType::Redis);
+        let changed = patch_ttl_rows(
+            redis,
+            &columns,
+            &mut rows,
+            &[b"a".to_vec(), vec![0xff]],
+            Some(3600),
+            now,
+        );
+        assert_eq!(changed, 2);
+        assert_eq!(rows[0][2], CellValue::I64(3600));
+        assert_eq!(rows[0][5], CellValue::String("2026-12-04T11:00:00Z".into()));
+        assert_eq!(rows[1][2], CellValue::I64(3600));
+        assert_eq!(rows[2][2], CellValue::Null);
+        // Removing the expiry clears both cells.
+        let changed = patch_ttl_rows(redis, &columns, &mut rows, &[b"a".to_vec()], None, now);
+        assert_eq!(changed, 1);
+        assert_eq!(rows[0][2], CellValue::Null);
+        assert_eq!(rows[0][5], CellValue::Null);
+        // Not a key listing: nothing is touched.
+        assert_eq!(
+            patch_ttl_rows(
+                Some(DatabaseType::Postgres),
+                &columns,
+                &mut rows,
+                &[b"b".to_vec()],
+                Some(5),
+                now
+            ),
+            0
+        );
     }
 
     #[test]

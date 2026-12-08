@@ -35,11 +35,13 @@ pub(in crate::notebook) fn icon_button(
 
 /// A compact text button with its accessible name.
 pub(in crate::notebook) fn text_button(id: impl Into<SharedString>, label: String) -> Button {
+    action_button(id, label).ghost().xsmall()
+}
+
+pub(in crate::notebook) fn action_button(id: impl Into<SharedString>, label: String) -> Button {
     #[cfg(test)]
     super::perf_counters::bump(super::perf_counters::Pass::Button);
     Button::new(gpui::ElementId::Name(id.into()))
-        .ghost()
-        .xsmall()
         .label(label.clone())
         .accessibility_label(label)
 }

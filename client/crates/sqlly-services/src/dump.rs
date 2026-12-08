@@ -16,10 +16,17 @@ use sqlly_intel::intellisense::{ClickedRole, NavigationTarget, RoutineKind};
 use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 
 use crate::ddl::{DdlOptions, fetch_ddl_document_with};
+use crate::dump_catalog::{
+    PG_DEPENDENCIES_SQL, PG_EXTENSIONS_SQL, PG_USER_TYPES_SQL, PgDependencies, PgExtension,
+    PgPrelude, PgPreludeParts, PgSequence, PgUserType, dependency_order, dump_schemas,
+    engine_owned_labels, engine_owned_objects_sql, parse_pg_dependencies, parse_pg_extensions,
+    parse_pg_sequences, parse_pg_user_types, pg_sequences_sql, pg_structure_prelude,
+    pg_zero_column_insert, pg_zero_column_rows_sql,
+};
 use crate::dump_render::{
-    DumpContent, DumpLayout, DumpOptions, batch_separator, drop_statement, dump_header,
-    identity_guard, order_tables, render_insert_batch, script_definition, session_epilogue,
-    session_prelude, table_key,
+    DatabaseDefaults, DumpContent, DumpLayout, DumpOptions, batch_end, drop_statement, dump_header,
+    guard_batches, identity_guard, order_tables, render_insert_batch, script_closing,
+    script_definition, script_opening, table_key,
 };
 use crate::metadata::{BulkColumnRow, profile_with_db};
 use crate::query::QueryEvent;
@@ -73,6 +80,8 @@ struct TableDumpInfo {
 struct DumpWriter {
     db: DatabaseType,
     layout: DumpLayout,
+    /// A wrapped SQL Server dump: every `GO` is followed by the batch guard.
+    guarded: bool,
     output: PathBuf,
     files: Vec<PathBuf>,
     writer: Option<BufWriter<File>>,
@@ -93,6 +102,7 @@ impl DumpWriter {
         Ok(Self {
             db,
             layout,
+            guarded: false,
             output,
             files: Vec::new(),
             writer: None,
@@ -147,34 +157,35 @@ impl DumpWriter {
         Ok(())
     }
 
-    fn write_header_file(&mut self, header: &str) -> StudioResult<()> {
+    /// Write the header comments and `opening` (see [`script_opening`]).
+    fn write_header_file(&mut self, header: &str, opening: &str) -> StudioResult<()> {
         match self.layout {
             DumpLayout::SingleFile => {
                 self.open_single()?;
                 self.write_str(header)?;
-                self.write_str(&session_prelude(self.db))?;
+                self.write_str(opening)?;
             }
             DumpLayout::FilePerObject => {
                 let path = self.output.join("00_header.sql");
                 let mut file = BufWriter::new(File::create(&path)?);
                 file.write_all(header.as_bytes())?;
-                file.write_all(session_prelude(self.db).as_bytes())?;
+                file.write_all(opening.as_bytes())?;
                 file.flush()?;
                 file.get_ref().sync_all()?;
                 self.files.push(path.clone());
                 self.manifest_lines
                     .insert(0, format!(":r {}", path.display()));
-                self.bytes_written += (header.len() + session_prelude(self.db).len()) as u64;
+                self.bytes_written += (header.len() + opening.len()) as u64;
             }
         }
         Ok(())
     }
 
-    fn finish(&mut self) -> StudioResult<()> {
-        let epilogue = session_epilogue(self.db);
+    /// Write `epilogue` (see [`script_closing`]) and close the output.
+    fn finish(&mut self, epilogue: &str) -> StudioResult<()> {
         match self.layout {
             DumpLayout::SingleFile => {
-                self.write_str(&epilogue)?;
+                self.write_str(epilogue)?;
                 self.close_current()?;
             }
             DumpLayout::FilePerObject => {
@@ -218,13 +229,6 @@ fn apply_structure_order(objects: &mut [DumpObject], order: &[String]) {
             .position(|label| label == &obj.label)
             .unwrap_or(usize::MAX)
     });
-}
-
-fn schema_allowed(schema: &str, opts: &DumpOptions) -> bool {
-    match &opts.schemas {
-        None => true,
-        Some(list) => list.iter().any(|s| s == schema),
-    }
 }
 
 fn navigation_target(obj: &DumpObject) -> NavigationTarget {
@@ -330,13 +334,15 @@ pub async fn run_database_dump(
         bytes_written: 0,
     });
 
-    let schemas = services
-        .metadata
-        .list_schemas(profile, database)
-        .await?
-        .into_iter()
-        .filter(|s| schema_allowed(s, opts))
-        .collect::<Vec<_>>();
+    // The catalog's schema list includes the engine's own schemas (the
+    // explorer shows them in its System Schemas folder); a dump leaves them
+    // out unless the caller asked for one by name.
+    let schemas = dump_schemas(
+        db,
+        database,
+        services.metadata.list_schemas(profile, database).await?,
+        opts.schemas.as_deref(),
+    );
 
     let mut tables = Vec::new();
     let mut views = Vec::new();
@@ -397,6 +403,17 @@ pub async fn run_database_dump(
         routines.retain(in_scope);
     }
 
+    // Objects an extension or the engine itself put in a user schema
+    // (PostGIS's `spatial_ref_sys`, SQL Server's ms-shipped objects) come
+    // back with the extension, not from the dump.
+    let engine_owned = load_engine_owned(services, profile, database, &mut warnings).await;
+    if !engine_owned.is_empty() {
+        let user_object = |obj: &DumpObject| !engine_owned.contains(&obj.label);
+        tables.retain(user_object);
+        views.retain(user_object);
+        routines.retain(user_object);
+    }
+
     let fks = match services.metadata.list_foreign_keys(profile, database).await {
         Ok(fks) => fks,
         Err(StudioError::NotImplemented(_)) => {
@@ -451,18 +468,56 @@ pub async fn run_database_dump(
     } else {
         HashMap::new()
     };
+    let writes_structure = matches!(
+        opts.content,
+        DumpContent::StructureOnly | DumpContent::StructureAndData
+    );
+    let writes_data = matches!(
+        opts.content,
+        DumpContent::DataOnly | DumpContent::StructureAndData
+    );
+    // PostgreSQL (CockroachDB has none of these catalogs): what views and
+    // routines depend on, and the sequences, read once for the whole dump.
+    // `None` means the catalog could not be read, and the dump falls back
+    // to its plain order.
+    let pg =
+        db.connection_kind() == ConnectionKind::PostgresWire && db != DatabaseType::CockroachDb;
+    let pg_deps = if pg && (!views.is_empty() || !routines.is_empty()) {
+        load_pg_dependencies(services, profile, database, &mut warnings).await
+    } else if pg {
+        Some(PgDependencies::default())
+    } else {
+        None
+    };
+    let pg_sequences = if pg && (writes_structure || (writes_data && opts.include_sequences)) {
+        load_pg_sequences(services, profile, database, &mut warnings).await
+    } else {
+        None
+    };
     let structure_objects = {
         let mut ordered = Vec::new();
-        for key in &table_order.order {
-            if let Some(obj) = tables.iter().find(|t| t.label == *key) {
-                ordered.push(obj.clone());
-            }
-        }
         views.sort_by(|a, b| a.label.cmp(&b.label));
         routines.sort_by(|a, b| a.label.cmp(&b.label));
         sort_triggers_by_firing_order(&mut routines, &trigger_order);
-        ordered.extend(views.clone());
-        ordered.extend(routines.clone());
+        let mut ordered_tables = Vec::new();
+        for key in &table_order.order {
+            if let Some(obj) = tables.iter().find(|t| t.label == *key) {
+                ordered_tables.push(obj.clone());
+            }
+        }
+        match &pg_deps {
+            Some(deps) => ordered.extend(pg_creation_order(
+                ordered_tables,
+                views.clone(),
+                routines.clone(),
+                deps,
+            )),
+            None => {
+                ordered.extend(ordered_tables);
+                ordered.extend(views.clone());
+                ordered.extend(routines.clone());
+            }
+        }
         if let Some(order) = &opts.structure_order {
             apply_structure_order(&mut ordered, order);
         }
@@ -484,18 +539,26 @@ pub async fn run_database_dump(
         DumpContent::StructureAndData => structure_objects.len() + data_tables.len(),
     };
 
-    let mut writer = DumpWriter::new(db, opts.layout, output.to_path_buf())?;
+    let defaults = if opts.creates_database(db) {
+        load_database_defaults(services, profile, database, &mut warnings).await
+    } else {
+        DatabaseDefaults::default()
+    };
+    let guarded = opts.wraps_in_transaction(db);
     let header = dump_header(db, database, Utc::now(), opts);
-    writer.write_header_file(&header)?;
+    let opening = script_opening(db, database, opts, &defaults);
 
-    let cyclic = cyclic_tables_from_warnings(&warnings);
-
-    if matches!(
-        opts.content,
-        DumpContent::StructureOnly | DumpContent::StructureAndData
-    ) {
+    // Every definition is read before anything is written, so a DROP is
+    // only ever written for an object whose CREATE follows (a definition
+    // that cannot be read must not cost the target its copy), and on
+    // PostgreSQL all the DROPs can go first, in reverse dependency order.
+    let mut fetched: Vec<(DumpObject, Definition)> = Vec::new();
+    if writes_structure {
         for (index, obj) in structure_objects.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
+                let mut writer = DumpWriter::new(db, opts.layout, output.to_path_buf())?;
+                writer.guarded = guarded;
+                writer.write_header_file(&header, &opening)?;
                 writer.write_str("-- CANCELLED\n")?;
                 writer.flush()?;
                 return Ok(DumpReport {
@@ -513,23 +576,8 @@ pub async fn run_database_dump(
                 objects_done: index,
                 objects_total,
                 rows_written,
-                bytes_written: writer.bytes_written,
+                bytes_written: 0,
             });
-
-            if opts.layout == DumpLayout::FilePerObject {
-                writer.close_current()?;
-                writer.open_part("structure", &obj.label)?;
-            } else {
-                writer.open_single()?;
-            }
-
-            if opts.drop_if_exists {
-                let drop = drop_statement(db, obj.kind.clone(), Some(&obj.schema), &obj.name);
-                writer.write_str(&drop)?;
-                writer.write_str("\n")?;
-                write_separator_to_writer(&mut writer, db)?;
-            }
-
             let doc = fetch_ddl_document_with(
                 services.queries.as_ref(),
                 profile,
@@ -540,7 +588,7 @@ pub async fn run_database_dump(
                 },
             )
             .await?;
-            if let Some(err) = doc.error {
+            let definition = if let Some(err) = doc.error {
                 warnings.push(
                     sqlly_core::DisplayMessage::new(
                         "services.dump.warnings.definition_unavailable",
@@ -549,16 +597,127 @@ pub async fn run_database_dump(
                     .with_arg("object_name", obj.label.clone())
                     .with_arg("detail", err.clone()),
                 );
-                writer.write_str(&format!("-- SKIPPED: {err}\n"))?;
+                Definition::Skipped(err)
             } else if let Some(source) = doc.primary_source() {
-                let text = script_definition(db, &obj.kind, &source.body);
-                writer.write_str(&text)?;
+                Definition::Defined(guard_batches(
+                    db,
+                    &script_definition(db, &obj.kind, &source.body),
+                    guarded,
+                ))
+            } else {
+                Definition::Missing
+            };
+            fetched.push((obj.clone(), definition));
+        }
+    }
+
+    let no_deps = PgDependencies::default();
+    let deps = pg_deps.as_ref().unwrap_or(&no_deps);
+    // The sequences the dump creates itself; a serial's and an identity
+    // column's come with their table.
+    let explicit_sequences: Vec<PgSequence> = match (&pg_sequences, &opts.objects) {
+        (Some(seqs), None) if writes_structure => seqs
+            .iter()
+            .filter(|s| s.is_explicit() && schemas.contains(&s.schema))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let prelude = if writes_structure && db.connection_kind() == ConnectionKind::PostgresWire {
+        let types = if opts.objects.is_none() {
+            load_pg_user_types(services, profile, database, &schemas, &mut warnings).await
+        } else {
+            Vec::new()
+        };
+        let extensions = if pg && opts.objects.is_none() {
+            load_pg_extensions(services, profile, database, &mut warnings).await
+        } else {
+            Vec::new()
+        };
+        let created_schemas: Vec<String> = match &opts.objects {
+            None => schemas.clone(),
+            Some(_) => {
+                let mut used: Vec<String> = Vec::new();
+                for obj in &structure_objects {
+                    if !used.contains(&obj.schema) {
+                        used.push(obj.schema.clone());
+                    }
+                }
+                used
+            }
+        };
+        let object_drops = if opts.drop_if_exists {
+            pg_object_drops(db, &fetched, deps)
+        } else {
+            Vec::new()
+        };
+        let routines_created = fetched.iter().any(|(obj, def)| {
+            matches!(def, Definition::Defined(_))
+                && obj.kind != ObjectKind::Table
+                && obj.kind != ObjectKind::View
+                && obj.kind != ObjectKind::Trigger
+        });
+        pg_structure_prelude(
+            db,
+            PgPreludeParts {
+                schemas: &created_schemas,
+                extensions: &extensions,
+                types: &types,
+                sequences: &explicit_sequences,
+                object_drops: &object_drops,
+                drop: opts.drop_if_exists,
+                routines: routines_created,
+            },
+        )
+    } else {
+        PgPrelude::default()
+    };
+
+    let mut writer = DumpWriter::new(db, opts.layout, output.to_path_buf())?;
+    writer.guarded = guarded;
+    writer.write_header_file(&header, &format!("{opening}{}", prelude.sql))?;
+
+    let cyclic = cyclic_tables_from_warnings(&warnings);
+    let drops_up_front = db.connection_kind() == ConnectionKind::PostgresWire;
+
+    for (obj, definition) in &fetched {
+        if opts.layout == DumpLayout::FilePerObject {
+            writer.close_current()?;
+            writer.open_part("structure", &obj.label)?;
+        } else {
+            writer.open_single()?;
+        }
+        match definition {
+            Definition::Defined(text) => {
+                if opts.drop_if_exists && !drops_up_front {
+                    let drop = drop_statement(db, obj.kind.clone(), Some(&obj.schema), &obj.name);
+                    writer.write_str(&drop)?;
+                    writer.write_str("\n")?;
+                    write_separator_to_writer(&mut writer)?;
+                }
+                writer.write_str(text)?;
                 if !text.ends_with('\n') {
                     writer.write_str("\n")?;
                 }
+                if obj.kind == ObjectKind::Table {
+                    // An explicit sequence a column owns: once the table
+                    // exists, hand the sequence to it as the source had it.
+                    for sequence in &explicit_sequences {
+                        if let Some(owner) = &sequence.owner
+                            && owner.schema == obj.schema
+                            && owner.table == obj.name
+                            && let Some(sql) = sequence.owned_by_sql(db)
+                        {
+                            writer.write_str(&sql)?;
+                            writer.write_str("\n")?;
+                        }
+                    }
+                }
             }
-            write_separator_to_writer(&mut writer, db)?;
+            Definition::Skipped(err) => writer.write_str(&format!("-- SKIPPED: {err}\n"))?,
+            Definition::Missing => {}
         }
+        write_separator_to_writer(&mut writer)?;
     }
 
     if matches!(
@@ -593,6 +752,40 @@ pub async fn run_database_dump(
                 writer.open_part("data", &table.label)?;
             } else {
                 writer.open_single()?;
+            }
+
+            // A PostgreSQL table really can have no columns, and still rows.
+            if table.columns.is_empty()
+                && db.connection_kind() == ConnectionKind::PostgresWire
+                && let Some(rows) =
+                    pg_zero_column_row_count(services, profile, database, table).await
+            {
+                writer.write_str(&pg_zero_column_insert(db, &table.schema, &table.name, rows))?;
+                rows_written += rows;
+                write_separator_to_writer(&mut writer)?;
+                continue;
+            }
+
+            // No column list means no INSERT this engine would accept (the
+            // catalog returned no columns for the table): say so instead of
+            // writing `INSERT INTO t () VALUES …`.
+            if table.columns.is_empty() {
+                warnings.push(
+                    sqlly_core::DisplayMessage::new(
+                        "services.dump.warnings.no_columns",
+                        format!(
+                            "{}: no columns were found, so its rows are not exported",
+                            table.label
+                        ),
+                    )
+                    .with_arg("table_name", table.label.clone()),
+                );
+                writer.write_str(&format!(
+                    "-- SKIPPED: {} data (no columns were found)\n",
+                    table.label
+                ))?;
+                write_separator_to_writer(&mut writer)?;
+                continue;
             }
 
             if cyclic.contains(&table.label) {
@@ -698,20 +891,30 @@ pub async fn run_database_dump(
             }
 
             if opts.include_sequences && db.connection_kind() == ConnectionKind::PostgresWire {
-                for col in &table.identity_columns {
-                    let q = match table.schema.is_empty() {
-                        true => db.quote_identifier(&table.name),
-                        false => format!(
-                            "{}.{}",
-                            db.quote_identifier(&table.schema),
-                            db.quote_identifier(&table.name)
-                        ),
+                // The sequences this table's columns own (serial or
+                // identity) go back to the source's value; one that could
+                // not be read, or a column the catalog did not list, is
+                // moved past the highest restored value instead.
+                let mut covered: Vec<&str> = Vec::new();
+                for sequence in pg_sequences.iter().flatten() {
+                    let Some(owner) = &sequence.owner else {
+                        continue;
                     };
-                    let col_q = db.quote_identifier(col);
-                    let stmt = format!(
-                        "SELECT setval(pg_get_serial_sequence('{q}', '{col}'), COALESCE(MAX({col_q}), 1)) FROM {q};\n"
-                    );
-                    writer.write_str(&stmt)?;
+                    if owner.schema != table.schema || owner.table != table.name {
+                        continue;
+                    }
+                    covered.push(owner.column.as_str());
+                    if let Some(sql) = sequence.setval_sql(db) {
+                        writer.write_str(&sql)?;
+                        writer.write_str("\n")?;
+                    } else if !sequence.readable {
+                        writer.write_str(&pg_setval_from_max(db, table, &owner.column))?;
+                    }
+                }
+                for col in &table.identity_columns {
+                    if !covered.contains(&col.as_str()) {
+                        writer.write_str(&pg_setval_from_max(db, table, col))?;
+                    }
                 }
             }
             if opts.include_sequences && db.connection_kind() == ConnectionKind::DuckDbFile {
@@ -733,7 +936,7 @@ pub async fn run_database_dump(
                 }
             }
 
-            write_separator_to_writer(&mut writer, db)?;
+            write_separator_to_writer(&mut writer)?;
         }
     }
 
@@ -746,7 +949,40 @@ pub async fn run_database_dump(
         bytes_written: writer.bytes_written,
     });
 
-    writer.finish()?;
+    // After all the rows: the sequences no column owns go back to their
+    // values, and materialized views (created empty, before the data) are
+    // filled.
+    let mut post_data = String::new();
+    if writes_data && db.connection_kind() == ConnectionKind::PostgresWire {
+        if opts.include_sequences {
+            for sequence in pg_sequences.iter().flatten() {
+                if sequence.owner.is_none()
+                    && schemas.contains(&sequence.schema)
+                    && let Some(sql) = sequence.setval_sql(db)
+                {
+                    post_data.push_str(&sql);
+                    post_data.push('\n');
+                }
+            }
+        }
+        for obj in &structure_objects {
+            let created = !writes_structure
+                || fetched
+                    .iter()
+                    .any(|(o, d)| o.label == obj.label && matches!(d, Definition::Defined(_)));
+            if obj.kind == ObjectKind::View && deps.matviews.contains(&obj.label) && created {
+                post_data.push_str(&format!(
+                    "REFRESH MATERIALIZED VIEW {}.{};\n",
+                    db.quote_identifier(&obj.schema),
+                    db.quote_identifier(&obj.name)
+                ));
+            }
+        }
+        if !post_data.is_empty() {
+            post_data.push('\n');
+        }
+    }
+    writer.finish(&format!("{post_data}{}", script_closing(db, opts)))?;
 
     Ok(DumpReport {
         files: writer.files,
@@ -758,13 +994,337 @@ pub async fn run_database_dump(
     })
 }
 
-fn write_separator_to_writer(writer: &mut DumpWriter, db: DatabaseType) -> StudioResult<()> {
-    let sep = batch_separator(db);
-    if sep.is_empty() {
-        writer.write_str("\n")
-    } else {
-        writer.write_str(sep)?;
-        writer.write_str("\n")
+/// One structure object's definition, read before anything is written.
+enum Definition {
+    /// The script text, ready to write.
+    Defined(String),
+    /// The definition could not be read; written as a `-- SKIPPED:` note.
+    Skipped(String),
+    /// Nothing to write.
+    Missing,
+}
+
+/// PostgreSQL's creation order: functions and procedures that name no
+/// relation first (their bodies are not checked at creation, and a table
+/// default or a trigger may call them), then the tables, then views and
+/// the routines whose signature or body names a relation, each after what
+/// it depends on, then triggers. Without dependencies the views keep their
+/// order, before those routines.
+fn pg_creation_order(
+    tables: Vec<DumpObject>,
+    views: Vec<DumpObject>,
+    routines: Vec<DumpObject>,
+    deps: &PgDependencies,
+) -> Vec<DumpObject> {
+    let (triggers, routines): (Vec<_>, Vec<_>) = routines
+        .into_iter()
+        .partition(|r| r.kind == ObjectKind::Trigger);
+    let (late_routines, early_routines): (Vec<_>, Vec<_>) = routines
+        .into_iter()
+        .partition(|r| deps.relation_routines.contains(&r.label));
+    let late: Vec<DumpObject> = views.into_iter().chain(late_routines).collect();
+    let labels: Vec<String> = late.iter().map(|o| o.label.clone()).collect();
+    let mut out = early_routines;
+    out.extend(tables);
+    out.extend(
+        dependency_order(&labels, &deps.edges)
+            .into_iter()
+            .map(|i| late[i].clone()),
+    );
+    out.extend(triggers);
+    out
+}
+
+/// PostgreSQL's object DROPs, in reverse creation order (dependents first:
+/// views before the tables they read, tables before the functions their
+/// defaults and triggers call), for the objects whose CREATE the dump
+/// writes. Triggers are left out: they go with their table.
+fn pg_object_drops(
+    db: DatabaseType,
+    fetched: &[(DumpObject, Definition)],
+    deps: &PgDependencies,
+) -> Vec<String> {
+    fetched
+        .iter()
+        .rev()
+        .filter(|(obj, def)| {
+            matches!(def, Definition::Defined(_)) && obj.kind != ObjectKind::Trigger
+        })
+        .map(|(obj, _)| {
+            if obj.kind == ObjectKind::View && deps.matviews.contains(&obj.label) {
+                format!(
+                    "DROP MATERIALIZED VIEW IF EXISTS {}.{};",
+                    db.quote_identifier(&obj.schema),
+                    db.quote_identifier(&obj.name)
+                )
+            } else {
+                drop_statement(db, obj.kind.clone(), Some(&obj.schema), &obj.name)
+            }
+        })
+        .collect()
+}
+
+/// The old fallback for a column's sequence: past the highest value
+/// restored (1 for an empty table).
+fn pg_setval_from_max(db: DatabaseType, table: &TableDumpInfo, column: &str) -> String {
+    let q = match table.schema.is_empty() {
+        true => db.quote_identifier(&table.name),
+        false => format!(
+            "{}.{}",
+            db.quote_identifier(&table.schema),
+            db.quote_identifier(&table.name)
+        ),
+    };
+    format!(
+        "SELECT setval(pg_get_serial_sequence({}, {}), COALESCE(MAX({}), 1)) FROM {q};\n",
+        db.string_literal(&q),
+        db.string_literal(column),
+        db.quote_identifier(column)
+    )
+}
+
+/// The row count of a PostgreSQL table that really has no columns; `None`
+/// when it has columns after all (the catalog listing missed them) or the
+/// read fails, so the caller skips it with a warning as before.
+async fn pg_zero_column_row_count(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    table: &TableDumpInfo,
+) -> Option<u64> {
+    let sql = pg_zero_column_rows_sql(profile.database_type, &table.schema, &table.name);
+    let rows = crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        &sql,
+    )
+    .await
+    .ok()?;
+    let row = rows.first()?;
+    let number = |cell: Option<&CellValue>| match cell? {
+        CellValue::I64(n) => u64::try_from(*n).ok(),
+        CellValue::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    let count = number(row.first())?;
+    (number(row.get(1))? == 0).then_some(count)
+}
+
+/// PostgreSQL's installed extensions. A failed read degrades to a
+/// warning: the restore then needs them created by hand first.
+async fn load_pg_extensions(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> Vec<PgExtension> {
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        PG_EXTENSIONS_SQL,
+    )
+    .await
+    {
+        Ok(rows) => parse_pg_extensions(&rows),
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.extensions_unavailable",
+                    format!(
+                        "installed extensions unavailable, create them before restoring: {err}"
+                    ),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// PostgreSQL's sequences (see [`pg_sequences_sql`]). `None` on a failed
+/// read, with a warning: the dump then moves column sequences past the
+/// highest restored value, as before, and creates no sequences itself.
+async fn load_pg_sequences(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> Option<Vec<PgSequence>> {
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        &pg_sequences_sql(),
+    )
+    .await
+    {
+        Ok(rows) => Some(parse_pg_sequences(&rows)),
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.sequences_unavailable",
+                    format!(
+                        "sequences unavailable, create them and set their values by hand: {err}"
+                    ),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            None
+        }
+    }
+}
+
+/// What PostgreSQL's views and routines depend on. `None` on a failed
+/// read, with a warning: the dump then keeps its plain order (tables,
+/// views by name, routines by name).
+async fn load_pg_dependencies(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> Option<PgDependencies> {
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        PG_DEPENDENCIES_SQL,
+    )
+    .await
+    {
+        Ok(rows) => Some(parse_pg_dependencies(&rows)),
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.dependencies_unavailable",
+                    format!(
+                        "object dependencies unavailable, views and routines are written by name: {err}"
+                    ),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            None
+        }
+    }
+}
+
+fn write_separator_to_writer(writer: &mut DumpWriter) -> StudioResult<()> {
+    let end = batch_end(writer.db, writer.guarded);
+    writer.write_str(&end)
+}
+
+/// The source database's character set and collation (MySQL/MariaDB) or
+/// collation (SQL Server), for CREATE DATABASE. Read from server functions
+/// and variables so no catalog query is needed; a failed read degrades to a
+/// warning and the server defaults.
+async fn load_database_defaults(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> DatabaseDefaults {
+    let sql = match profile.database_type.connection_kind() {
+        ConnectionKind::MySqlWire => "SELECT @@character_set_database, @@collation_database",
+        ConnectionKind::Tds => {
+            "SELECT NULL, CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))"
+        }
+        _ => return DatabaseDefaults::default(),
+    };
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        sql,
+    )
+    .await
+    {
+        Ok(rows) => {
+            let text = |i: usize| match rows.first().and_then(|row| row.get(i)) {
+                Some(CellValue::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            };
+            DatabaseDefaults {
+                charset: text(0),
+                collation: text(1),
+            }
+        }
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.database_defaults_unavailable",
+                    format!(
+                        "database character set and collation unavailable, CREATE DATABASE uses the server defaults: {err}"
+                    ),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            DatabaseDefaults::default()
+        }
+    }
+}
+
+/// Labels of the objects an extension or the engine owns inside user
+/// schemas (see [`engine_owned_objects_sql`]). A failed read degrades to a
+/// warning and an unfiltered dump.
+async fn load_engine_owned(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> BTreeSet<String> {
+    let Some(sql) = engine_owned_objects_sql(profile.database_type) else {
+        return BTreeSet::new();
+    };
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        sql,
+    )
+    .await
+    {
+        Ok(rows) => engine_owned_labels(&rows),
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.engine_objects_unavailable",
+                    format!(
+                        "could not tell extension and system objects apart, the dump may include some: {err}"
+                    ),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            BTreeSet::new()
+        }
+    }
+}
+
+/// PostgreSQL's user-defined types in the dumped `schemas`. A failed read
+/// degrades to a warning: the tables are still written, and a restore
+/// needs the types created by hand first.
+async fn load_pg_user_types(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+    schemas: &[String],
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> Vec<PgUserType> {
+    match crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, database),
+        PG_USER_TYPES_SQL,
+    )
+    .await
+    {
+        Ok(rows) => parse_pg_user_types(&rows)
+            .into_iter()
+            .filter(|t| schemas.contains(&t.schema))
+            .collect(),
+        Err(err) => {
+            warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.dump.warnings.user_types_unavailable",
+                    format!("user-defined types unavailable, create them before restoring: {err}"),
+                )
+                .with_arg("detail", err.to_string()),
+            );
+            Vec::new()
+        }
     }
 }
 

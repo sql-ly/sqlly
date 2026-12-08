@@ -444,6 +444,7 @@ fn format_offers_the_column_then_each_rule_and_option() {
             "-- sqlly format: column=Total; date=%Y-%m-%d %H:%M:%S",
             "-- sqlly format: column=Total; boolean=Yes/No",
             "-- sqlly format: column=Total; binary=hex",
+            "-- sqlly format: column=Total; binary=hex-lower",
             "-- sqlly format: column=Total; binary=base64",
             "-- sqlly format: column=Total; binary=uuid",
             "-- sqlly format: column=Total; binary=ulid",

@@ -309,7 +309,7 @@ impl EntityManagement {
             color_picker: None,
             color_picker_subscription: None,
             show_color_picker: false,
-            frame: DialogFrame::new(Theme::scaled(760.0), Theme::scaled(520.0)),
+            frame: DialogFrame::new(Theme::scaled(760.0), Theme::scaled(780.0)),
             _subscriptions: subscriptions,
         };
         view.load_rows();
@@ -617,6 +617,7 @@ impl EntityManagement {
         div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(Theme::scaled(6.0)))
             .child(
                 div()
@@ -699,6 +700,8 @@ impl EntityManagement {
             )
             .child(
                 div()
+                    .pl(px(Theme::scaled(22.0)))
+                    .whitespace_normal()
                     .text_size(px(Theme::font_size_ratio(0.82)))
                     .text_color(Theme::text_dim())
                     .child(field.description()),
@@ -963,7 +966,7 @@ impl Render for EntityManagement {
                     .child(Self::kit_button(
                         "em_add",
                         crate::localization::text("connections.entities.add_button"),
-                        ButtonVariant::Secondary,
+                        ButtonVariant::Default,
                         true,
                         cx,
                         Self::handle_add,
@@ -1040,6 +1043,7 @@ impl Render for EntityManagement {
         let form_body = div()
             .id("em_form")
             .flex_1()
+            .min_w(px(0.0))
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.form_scroll)
@@ -1067,6 +1071,7 @@ impl Render for EntityManagement {
         // bar renders disabled (dim, inert) when the form fits its viewport.
         let right_pane = div()
             .flex_1()
+            .min_w(px(0.0))
             .h_full()
             .min_h(px(0.0))
             .flex()

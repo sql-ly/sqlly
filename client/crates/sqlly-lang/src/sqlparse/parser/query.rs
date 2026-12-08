@@ -8,7 +8,9 @@ use crate::sqlmodel::{Dialect, ObjectRef, Span, SqlName};
 
 use super::StatementParser;
 use super::support::{is_clause_keyword, is_keyword_arg_function, is_tsql_table_hint};
-use crate::sqlparse::tree::{CteDef, QueryNode, StatementNode, SymbolUse, TableSource, UseKind};
+use crate::sqlparse::tree::{
+    CteDef, DerivedSource, QueryNode, StatementNode, SymbolUse, TableSource, UseKind,
+};
 
 /// What a parsed source name stands for (see `Parser::source_ref_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,17 +349,31 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         }
         self.cur.advance();
         let mut depth: u32 = 1;
+        // Depths of open paren-headed sources (`FROM (SELECT …) d`), so the
+        // alias after each one's closing paren is recorded.
+        let mut source_parens: Vec<u32> = Vec::new();
+        let mut source_paren_next = false;
         while let Some(t) = self.cur.peek().copied() {
             match t.kind {
                 TokenKind::LParen => {
                     depth += 1;
+                    if std::mem::take(&mut source_paren_next) {
+                        source_parens.push(depth);
+                    }
                     self.cur.advance();
                 }
                 TokenKind::RParen => {
+                    let closes_source = source_parens.last() == Some(&depth);
                     depth -= 1;
                     self.cur.advance();
                     if depth == 0 {
                         return;
+                    }
+                    if closes_source {
+                        source_parens.pop();
+                        let alias = self.take_source_alias();
+                        let mut scratch = QueryNode::default();
+                        self.record_derived_source(&mut scratch, alias, Vec::new());
                     }
                 }
                 _ if t.is_word()
@@ -384,6 +400,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     {
                         // A paren-headed source here is handled by the depth
                         // counter on the next iteration.
+                        source_paren_next = true;
                         continue;
                     }
                     let mut scratch = QueryNode::default();
@@ -417,6 +434,13 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             Some(t) if t.is_word() => *t,
             _ => return false,
         };
+        // `t. FROM …` while the member is still being typed: a keyword set
+        // apart from the dot starts the next clause, so it must not be eaten
+        // as the member (that would hide the FROM and every source after it).
+        let dot_end = self.cur.peek_n(1).map(|t| t.span.end).unwrap_or(0);
+        if member.kind == TokenKind::Keyword && member.span.start != dot_end {
+            return false;
+        }
         // A third dot means `schema.table.column`: a full path, not an alias.
         if self.cur.peek_n(3).map(|t| t.kind) == Some(TokenKind::Dot) {
             return false;
@@ -565,8 +589,114 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             }
             self.skip_balanced_parens();
             let alias = self.take_source_alias();
-            node.derived_aliases.push(alias.unwrap_or_default());
+            self.record_derived_source(node, alias, Vec::new());
         }
+    }
+
+    /// Record a source whose columns no catalog object describes: on the
+    /// statement node (so per-statement checks stay conservative) and, when
+    /// aliased, tree-wide (so the alias counts as a defined qualifier even
+    /// inside a CTE or derived-table body).
+    fn record_derived_source(
+        &mut self,
+        node: &mut QueryNode,
+        alias: Option<String>,
+        columns: Vec<String>,
+    ) {
+        if let Some(alias) = alias.as_deref().filter(|a| !a.is_empty()) {
+            self.derived.push(DerivedSource {
+                alias: alias.to_string(),
+                columns,
+                statement_index: 0,
+            });
+        }
+        node.derived_aliases.push(alias.unwrap_or_default());
+    }
+
+    /// T-SQL (SQL Server 2025) `VECTOR_SEARCH(…)` in source position.
+    fn source_ref_is_vector_search(&self, reference: &ObjectRef) -> bool {
+        self.dialect == Dialect::SqlServer
+            && reference.namespace.is_none()
+            && reference.catalog.is_none()
+            && reference
+                .name
+                .spelling()
+                .eq_ignore_ascii_case("vector_search")
+            && self.cur.peek().is_some_and(|t| t.kind == TokenKind::LParen)
+    }
+
+    /// `VECTOR_SEARCH(TABLE = object [AS t], COLUMN = …, SIMILAR_TO = …,
+    /// METRIC = …[, TOP_N = k]) [AS r] [WITH (FORCE_ANN_ONLY)]`, with the
+    /// cursor on the opening paren. The searched table is an ordinary table
+    /// source under its own alias, which stays in scope for the outer query;
+    /// the result alias exposes only the `distance` column (Microsoft Learn,
+    /// "VECTOR_SEARCH (Transact-SQL)": base-table columns are read through
+    /// the inner alias, never through the result alias).
+    fn parse_vector_search_into(&mut self, node: &mut QueryNode) {
+        self.cur.advance(); // (
+        let mut inner: Option<(ObjectRef, Span, Option<String>)> = None;
+        let mut depth = 1usize;
+        while let Some(t) = self.cur.peek().copied() {
+            match t.kind {
+                TokenKind::LParen => {
+                    depth += 1;
+                    self.cur.advance();
+                }
+                TokenKind::RParen => {
+                    depth -= 1;
+                    self.cur.advance();
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ if depth == 1
+                    && inner.is_none()
+                    && t.is_word()
+                    && t.text.eq_ignore_ascii_case("table")
+                    && self.cur.peek_n(1).is_some_and(|n| n.text == "=") =>
+                {
+                    self.cur.advance();
+                    self.cur.advance();
+                    if let Some((reference, span)) = self.parse_object_ref() {
+                        let alias = self.take_source_alias();
+                        inner = Some((reference, span, alias));
+                    }
+                }
+                _ => {
+                    // `SIMILAR_TO = q.embedding` may read an outer source.
+                    if !self.try_record_column_qualifier(false) {
+                        self.cur.advance();
+                    }
+                }
+            }
+        }
+        let alias = self.take_source_alias();
+        // `… AS r WITH (FORCE_ANN_ONLY)`: a hint on the result.
+        if self.cur.peek().is_some_and(|t| t.keyword_eq("with"))
+            && self
+                .cur
+                .peek_n(1)
+                .is_some_and(|t| t.kind == TokenKind::LParen)
+        {
+            self.cur.advance();
+            self.skip_balanced_parens();
+        }
+        if let Some((reference, span, inner_alias)) = inner {
+            self.references.push(SymbolUse {
+                reference: reference.clone(),
+                use_kind: UseKind::TableSource,
+                span,
+                via_alias: inner_alias.clone(),
+                statement_index: 0,
+                in_predicate: false,
+            });
+            node.tables.push(TableSource {
+                reference,
+                alias: inner_alias,
+                span,
+            });
+        }
+        self.record_derived_source(node, alias, vec!["distance".to_string()]);
     }
 
     pub(crate) fn parse_table_source_into(&mut self, node: &mut QueryNode) {
@@ -585,10 +715,14 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             // PostgreSQL 16+ allows the subquery without an alias; it is
             // just as opaque, so it is recorded either way.
             let alias = self.take_source_alias();
-            node.derived_aliases.push(alias.unwrap_or_default());
+            self.record_derived_source(node, alias, Vec::new());
             return;
         }
         if let Some((reference, span)) = self.parse_object_ref() {
+            if self.source_ref_is_vector_search(&reference) {
+                self.parse_vector_search_into(node);
+                return;
+            }
             let kind = self.source_ref_kind(&reference);
             if kind == SourceKind::Nothing {
                 self.take_source_alias();
@@ -617,7 +751,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             if !is_table {
                 // A function source marks an opaque source, alias or not, so
                 // per-statement checks stay conservative.
-                node.derived_aliases.push(alias.unwrap_or_default());
+                self.record_derived_source(node, alias, Vec::new());
                 return;
             }
             self.references.push(SymbolUse {

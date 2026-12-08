@@ -556,6 +556,33 @@ mod tests {
         );
     }
 
+    // https://github.com/antares-sql/antares/issues/964
+    #[test]
+    fn mysql_update_binds_a_value_with_an_apostrophe_instead_of_splicing_it() {
+        let request = UpdateRowRequest {
+            target: target("shop", "people"),
+            key: vec![("id".to_string(), CellValue::I64(1))],
+            rowversion: None,
+            changes: vec![("name".to_string(), CellValue::String("O'Brien".into()))],
+            original_values: vec![("name".to_string(), CellValue::String("D'Arcy".into()))],
+            expressions: Vec::new(),
+        };
+        let (sql, params) = build_update_sql_for(DatabaseType::MySql, &request);
+        assert_eq!(
+            sql,
+            "UPDATE `shop`.`people` SET `name` = ? WHERE `id` = ? AND `name` = ?"
+        );
+        assert!(!sql.contains('\''), "{sql}");
+        assert_eq!(
+            params,
+            vec![
+                SqlParam::String("O'Brien".into()),
+                SqlParam::I64(1),
+                SqlParam::String("D'Arcy".into()),
+            ]
+        );
+    }
+
     fn target(schema: &str, table: &str) -> TableTarget {
         TableTarget {
             schema: schema.to_string(),
@@ -710,6 +737,26 @@ mod tests {
         assert_eq!(params, vec![SqlParam::I64(3), SqlParam::String("x".into())]);
     }
 
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/2207
+    #[test]
+    fn delete_by_uuid_primary_key_binds_the_key_as_a_parameter() {
+        let uuid = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+        let request = DeleteRowRequest {
+            target: target("app", "devices"),
+            key: vec![("id".to_string(), CellValue::String(uuid.into()))],
+            rowversion: None,
+            original_values: vec![],
+        };
+        for db in [DatabaseType::MariaDb, DatabaseType::MySql] {
+            let (sql, params) = build_delete_sql_for(db, &request);
+            assert_eq!(sql, "DELETE FROM `app`.`devices` WHERE `id` = ?", "{db:?}");
+            assert_eq!(params, vec![SqlParam::String(uuid.into())], "{db:?}");
+        }
+        let (sql, params) = build_delete_sql_for(DatabaseType::Postgres, &request);
+        assert_eq!(sql, "DELETE FROM \"app\".\"devices\" WHERE \"id\" = $1");
+        assert_eq!(params, vec![SqlParam::String(uuid.into())]);
+    }
+
     #[test]
     fn select_row_sql_binds_key_in_order() {
         let key = vec![
@@ -774,6 +821,22 @@ mod tests {
         let (sql, params) = build_insert_plain_sql_for(DatabaseType::MySql, &with_values);
         assert_eq!(sql, "INSERT INTO `app`.`t` (`name`) VALUES (?)");
         assert_eq!(params, vec![SqlParam::String("Ada".into())]);
+    }
+
+    // https://github.com/phpmyadmin/phpmyadmin/issues/19623
+    #[test]
+    fn insert_binds_enum_text_and_spells_defaults_as_the_keyword() {
+        let request = InsertRowRequest {
+            target: target("app", "reservations"),
+            values: vec![("space_type".to_string(), CellValue::String("room".into()))],
+            expressions: vec![("status".to_string(), ColumnExpression::Default)],
+        };
+        let (sql, params) = build_insert_plain_sql_for(DatabaseType::MySql, &request);
+        assert_eq!(
+            sql,
+            "INSERT INTO `app`.`reservations` (`space_type`, `status`) VALUES (?, DEFAULT)"
+        );
+        assert_eq!(params, vec![SqlParam::String("room".into())]);
     }
 
     #[test]
@@ -1060,5 +1123,50 @@ mod tests {
         let (sql, params) = build_fk_labels_sql_for(DatabaseType::Postgres, &request).expect("sql");
         assert!(sql.is_empty());
         assert!(params.is_empty());
+    }
+
+    // https://github.com/antares-sql/antares/issues/1017
+    #[test]
+    fn delete_by_binary_primary_key_binds_raw_bytes() {
+        let key_bytes: Vec<u8> = (0u8..16).collect();
+        let request = DeleteRowRequest {
+            target: target("app", "blobs"),
+            key: vec![("id".to_string(), CellValue::Bytes(key_bytes.clone()))],
+            rowversion: None,
+            original_values: Vec::new(),
+        };
+        let (sql, params) = build_delete_sql_for(DatabaseType::MySql, &request);
+        assert_eq!(sql, "DELETE FROM `app`.`blobs` WHERE `id` = ?");
+        assert_eq!(params, vec![SqlParam::Bytes(key_bytes)]);
+    }
+
+    // Regression (Beekeeper #4932, https://github.com/beekeeper-studio/beekeeper-studio/issues/4932):
+    // a JSON column holding `[]` must bind as the text `[]`, never render as
+    // an empty slot in `VALUES (…, , …)`.
+    #[test]
+    fn insert_plain_sql_binds_an_empty_json_array_as_text() {
+        let request = InsertRowRequest {
+            target: target("app", "t"),
+            values: vec![
+                ("id".to_string(), CellValue::I64(2)),
+                ("tags".to_string(), CellValue::String("[]".into())),
+                ("meta".to_string(), CellValue::String("{}".into())),
+            ],
+            expressions: Vec::new(),
+        };
+        let (sql, params) = build_insert_plain_sql_for(DatabaseType::MySql, &request);
+        assert_eq!(
+            sql,
+            "INSERT INTO `app`.`t` (`id`, `tags`, `meta`) VALUES (?, ?, ?)"
+        );
+        assert!(!sql.contains(", ,"), "{sql}");
+        assert_eq!(
+            params,
+            vec![
+                SqlParam::I64(2),
+                SqlParam::String("[]".into()),
+                SqlParam::String("{}".into()),
+            ]
+        );
     }
 }

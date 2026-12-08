@@ -66,6 +66,134 @@ pub fn layout_toggle_ink(active: bool) -> Hsla {
     }
 }
 
+/// Height of the title bar, from the interface font so it grows with its
+/// labels. Shared by the workbench window and [`secondary_title_bar`].
+fn title_bar_height() -> f32 {
+    let s = Theme::scaled;
+    Theme::line_height() + s(4.5) + s(10.0)
+}
+
+/// Window options for a secondary SQLLY window (the Graph Database Studio):
+/// the workbench window's chrome rules (transparent macOS titlebar with inset
+/// traffic lights, client-drawn decorations elsewhere) instead of the
+/// platform's default title bar. The window draws [`secondary_title_bar`] at
+/// its top. `title` stays the OS-level title (Dock, Mission Control, taskbar).
+pub fn secondary_window_options(
+    title: gpui::SharedString,
+    bounds: gpui::Bounds<Pixels>,
+) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title),
+            appears_transparent: true,
+            traffic_light_position: if cfg!(target_os = "macos") {
+                Some(macos_traffic_light_position())
+            } else {
+                None
+            },
+        }),
+        window_decorations: if cfg!(target_os = "macos") {
+            None
+        } else {
+            Some(gpui::WindowDecorations::Client)
+        },
+        app_id: Some(crate::about::APP_ID.into()),
+        is_resizable: true,
+        ..Default::default()
+    }
+}
+
+/// The title bar of a window opened with [`secondary_window_options`]: same
+/// height and tone as the workbench's, the pig and `title` centred in the
+/// drag area, and on Windows/Linux the minimize/maximize/close buttons.
+pub fn secondary_title_bar(title: gpui::SharedString, window: &Window) -> impl IntoElement {
+    let s = Theme::scaled;
+    let show_window_controls = cfg!(not(target_os = "macos"));
+    let is_maximized = window.is_maximized();
+    div()
+        .id("secondary-title-bar")
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(title_bar_height()))
+        .flex_none()
+        .bg(Theme::sidebar_bg())
+        .text_size(px(Theme::font_size()))
+        .when(cfg!(target_os = "macos"), |d| {
+            d.child(
+                div()
+                    .w(px(macos_title_bar_leading_pad()))
+                    .h_full()
+                    .flex_none(),
+            )
+        })
+        .child(
+            div()
+                .id("secondary-titlebar-drag")
+                .window_control_area(WindowControlArea::Drag)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(s(6.0)))
+                .children(crate::icons::sqlly_icon().map(|icon| {
+                    img(icon)
+                        .w(px(s(TITLEBAR_MARK_PX)))
+                        .h(px(s(TITLEBAR_MARK_PX)))
+                        .mt(px(s(TITLEBAR_MARK_NUDGE_Y)))
+                }))
+                .child(
+                    div()
+                        .font(Theme::ui_font())
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(Theme::text())
+                        .truncate()
+                        .child(title),
+                )
+                // Linux has no native caption: start the compositor move once
+                // the pointer travels with the button held (see DRAG_THRESHOLD
+                // on why the workbench bar waits; a secondary window gives up
+                // double-click-to-zoom on Linux instead of tracking the press).
+                .on_mouse_move(|ev: &MouseMoveEvent, window, _cx| {
+                    if cfg!(target_os = "linux") && ev.dragging() {
+                        window.start_window_move();
+                    }
+                })
+                .on_click(|ev: &ClickEvent, window, _cx| {
+                    if ev.click_count() == 2 {
+                        window.zoom_window();
+                    }
+                }),
+        )
+        .when(show_window_controls, |d| {
+            d.child(WindowMenuBar::control_button(
+                "secondary-win-minimize",
+                "\u{2500}",
+                WindowControlArea::Min,
+                false,
+                |_, window, _| window.minimize_window(),
+            ))
+            .child(WindowMenuBar::control_button(
+                "secondary-win-maximize",
+                if is_maximized { "\u{29C9}" } else { "\u{25A1}" },
+                WindowControlArea::Max,
+                false,
+                |_, window, _| window.zoom_window(),
+            ))
+            .child(WindowMenuBar::control_button(
+                "secondary-win-close",
+                "\u{2715}",
+                WindowControlArea::Close,
+                true,
+                |_, window, _| window.remove_window(),
+            ))
+        })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayoutToggleState {
     pub sidebar: bool,
@@ -200,9 +328,7 @@ impl WindowMenuBar {
     /// The bar's root layout style, for rendering it from the frame cache
     /// (`Entity::cached` skips `render`, so the root style is supplied here).
     pub fn cached_root_style() -> gpui::StyleRefinement {
-        let s = Theme::scaled;
-        let item_h = Theme::line_height() + s(4.5);
-        let bar_h = item_h + s(10.0);
+        let bar_h = title_bar_height();
         gpui::StyleRefinement::default()
             .w_full()
             .h(px(bar_h))
@@ -637,7 +763,7 @@ impl Render for WindowMenuBar {
         // item) / 2` — so it stays correct at any font size instead of assuming
         // the old fixed 34/24 geometry.
         let item_h = Theme::line_height() + s(4.5);
-        let bar_h = item_h + s(10.0);
+        let bar_h = title_bar_height();
         let show_menus = cfg!(not(target_os = "macos"));
         let show_window_controls = cfg!(not(target_os = "macos"));
 

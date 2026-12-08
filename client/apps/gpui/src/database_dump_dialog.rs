@@ -15,7 +15,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{Select, SelectEvent, SelectState};
-use sqlly_lang::sqlmodel::ConnectionKind;
+use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 use sqlly_services::{
     DumpContent, DumpLayout, DumpOptions, DumpPhase, DumpProgress, DumpReport, NativeDumpRequest,
     NativeTool, PgFormat, find_tool, run_database_dump, run_native_dump,
@@ -273,6 +273,102 @@ impl DatabaseDumpModel {
     pub fn to_options(&self) -> DumpOptions {
         self.options.clone()
     }
+
+    /// The single schema this dump is limited to (Export Schema as SQL…),
+    /// or `None` for the whole database.
+    pub fn schema_scope(&self) -> Option<&str> {
+        match self.options.schemas.as_deref() {
+            Some([schema]) => Some(schema.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Limit the dump to one schema, or clear the limit with `None`. A blank
+    /// name clears it too, so the dump never silently matches nothing.
+    pub fn set_schema_scope(&mut self, schema: Option<String>) {
+        self.options.schemas = schema.filter(|s| !s.trim().is_empty()).map(|s| vec![s]);
+    }
+
+    /// Switch the dump to `database`. A schema scope belongs to the database
+    /// it was picked in, so changing database clears it. Returns whether the
+    /// database changed.
+    pub fn select_database(&mut self, database: String) -> bool {
+        if self.database == database {
+            return false;
+        }
+        self.database = database;
+        self.options.schemas = None;
+        true
+    }
+
+    /// Whether "Add CREATE DATABASE" is offered for `db`: built-in dumps on
+    /// engines whose SQL script can create and switch databases, vendor
+    /// backups through mysqldump or plain-format pg_dump, and never for a
+    /// data-only dump.
+    pub fn create_database_available(&self, db: DatabaseType, native: bool) -> bool {
+        if native {
+            sqlly_services::native_create_database_supported(
+                db,
+                self.options.content,
+                self.pg_format == PgFormat::Plain,
+            )
+        } else {
+            self.options.content != DumpContent::DataOnly
+                && sqlly_services::create_database_supported(db)
+        }
+    }
+
+    /// Whether "Wrap in a transaction" is offered for `db`: built-in dumps
+    /// only (neither vendor tool can wrap its output), written as one file
+    /// (see [`Self::wrap_transaction_needs_single_file`]), on engines where
+    /// the whole script really is atomic.
+    pub fn wrap_transaction_available(&self, db: DatabaseType, native: bool) -> bool {
+        !native
+            && self.options.layout == DumpLayout::SingleFile
+            && sqlly_services::transaction_wrap_supported(db, self.options.content)
+    }
+
+    /// Whether the transaction wrap is hidden only because the dump writes
+    /// one file per object: BEGIN in the header file and COMMIT in the
+    /// epilogue are atomic only if every file runs in order in one session.
+    /// The dialog explains that instead of the checkbox.
+    pub fn wrap_transaction_needs_single_file(&self, db: DatabaseType, native: bool) -> bool {
+        !native
+            && self.options.layout == DumpLayout::FilePerObject
+            && sqlly_services::transaction_wrap_supported(db, self.options.content)
+    }
+
+    /// Whether "Disconnect other sessions first" is offered: SQL Server
+    /// built-in dumps that drop and recreate the database, i.e. with both
+    /// Add CREATE DATABASE (where offered) and Drop objects ticked.
+    pub fn disconnect_sessions_available(&self, db: DatabaseType, native: bool) -> bool {
+        sqlly_services::disconnect_sessions_supported(db)
+            && self.options.create_database
+            && self.options.drop_if_exists
+            && self.create_database_available(db, native)
+    }
+
+    /// The options a run, a saved schedule, or a CLI line gets: the form's
+    /// options with CREATE DATABASE, the session disconnect, and the
+    /// transaction wrap cleared where they are not offered (a box ticked
+    /// before switching engine, format, content, or layout stays ticked in
+    /// the form but never reaches the dump).
+    pub fn request_options(&self, db: DatabaseType, native: bool) -> DumpOptions {
+        let mut options = self.to_options();
+        options.disconnect_sessions &= self.disconnect_sessions_available(db, native);
+        options.create_database &= self.create_database_available(db, native);
+        options.wrap_in_transaction &= self.wrap_transaction_available(db, native);
+        options
+    }
+
+    /// The name a suggested output path is built from: the database, plus
+    /// the schema when the dump is limited to one (`sales_reporting.sql`).
+    pub fn path_stem(&self, database: &str) -> String {
+        match self.schema_scope() {
+            Some(schema) if !database.is_empty() => format!("{database}_{schema}"),
+            _ => database.to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -333,13 +429,23 @@ impl DatabaseDumpDialog {
         self.running
     }
 
+    /// Export Database as SQL for `database`; `schema` limits the dump to
+    /// that one schema (Export Schema as SQL… on a schema folder).
     pub fn new_export(
         context: ToolDialogContext,
         database: Option<String>,
+        schema: Option<String>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        Self::new_inner(context, DumpDialogMode::Export, None, database, window, cx)
+        let mut this = Self::new_inner(context, DumpDialogMode::Export, None, database, window, cx);
+        this.model.set_schema_scope(schema);
+        if this.model.schema_scope().is_some() && !this.model.database.is_empty() {
+            let path = this.suggested_path_for(&this.model.database.clone());
+            this.model.path = path.clone();
+            this.pending_path_prefill = Some(path);
+        }
+        this
     }
 
     pub fn new_schedule(
@@ -544,9 +650,8 @@ impl DatabaseDumpDialog {
                     let SelectEvent::Confirm(value) = event;
                     if let Some(db) = value {
                         let db = db.to_string();
-                        if this.model.database != db {
+                        if this.model.select_database(db.clone()) {
                             this.pending_path_prefill = Some(this.suggested_path_for(&db));
-                            this.model.database = db;
                         }
                         cx.notify();
                     }
@@ -788,7 +893,7 @@ impl DatabaseDumpDialog {
             return DatabaseDumpModel::schedule_default_dir();
         }
         DatabaseDumpModel::suggested_path(
-            database,
+            &self.model.path_stem(database),
             self.model.options.layout,
             self.model.engine,
             self.model.pg_format,
@@ -802,6 +907,13 @@ impl DatabaseDumpDialog {
             DumpDialogMode::Export => self.model.engine == DumpEngine::Native,
             DumpDialogMode::Schedule => self.model.task == ScheduleTask::NativeBackup,
         }
+    }
+
+    /// The form's options as a run, schedule, or CLI line should get them
+    /// (see [`DatabaseDumpModel::request_options`]).
+    fn request_options(&self) -> DumpOptions {
+        self.model
+            .request_options(self.context.profile.database_type, self.uses_native_tool())
     }
 
     /// Whether this form drives mysqldump, the only tool the extra options
@@ -1017,7 +1129,7 @@ impl DatabaseDumpDialog {
             output_dir: PathBuf::from(self.model.path.trim()),
             cadence: self.model.cadence,
             retention: self.model.retention,
-            options: self.model.to_options(),
+            options: self.request_options(),
             kind,
             enabled: true,
             last_run: None,
@@ -1045,14 +1157,14 @@ impl DatabaseDumpDialog {
                     connection,
                     &model.database,
                     model.path.trim(),
-                    &model.options,
+                    &self.request_options(),
                 )),
                 DumpEngine::Native => Some(crate::cli_command::native_dump_command(
                     &cli,
                     connection,
                     &model.database,
                     model.path.trim(),
-                    &model.options,
+                    &self.request_options(),
                     self.context.profile.database_type.connection_kind(),
                     crate::cli_command::NativeSettings {
                         pg_format: model.pg_format,
@@ -1073,7 +1185,7 @@ impl DatabaseDumpDialog {
                     output_dir: PathBuf::from(model.path.trim()),
                     cadence: model.cadence,
                     retention: model.retention,
-                    options: model.to_options(),
+                    options: self.request_options(),
                     kind: match model.task {
                         ScheduleTask::BuiltinDump => ScheduleKind::BuiltinDump,
                         ScheduleTask::NativeBackup => ScheduleKind::NativeBackup {
@@ -1144,7 +1256,7 @@ impl DatabaseDumpDialog {
         cx.emit(ToolDialogEvent::DumpStarted {
             output_path: output.clone(),
         });
-        let opts = self.model.to_options();
+        let opts = self.request_options();
         let engine = self.model.engine;
         let native_req = if engine == DumpEngine::Native {
             Some(NativeDumpRequest {
@@ -1230,6 +1342,25 @@ impl DatabaseDumpDialog {
                     this._progress_task = None;
                     match result {
                         Ok(report) => {
+                            // The last progress events can still sit in the
+                            // channel (or have been dropped while it was full)
+                            // when the dump returns, and the drain task is
+                            // gone now: the report has the final counts.
+                            this.progress = finished_progress_line(&this.progress, &report);
+                            if let Some(task_progress) = &this.task_progress {
+                                let delta_rows =
+                                    report.rows_written.saturating_sub(this.last_task_rows);
+                                let delta_bytes =
+                                    report.bytes_written.saturating_sub(this.last_task_bytes);
+                                if delta_rows > 0 {
+                                    task_progress.add_rows(delta_rows);
+                                }
+                                if delta_bytes > 0 {
+                                    task_progress.add_bytes(delta_bytes);
+                                }
+                                this.last_task_rows = report.rows_written;
+                                this.last_task_bytes = report.bytes_written;
+                            }
                             this.last_output = report
                                 .files
                                 .first()
@@ -1366,6 +1497,15 @@ impl DatabaseDumpModel {
     fn set_privileges(m: &mut Self, v: bool) {
         m.options.include_privileges = v;
     }
+    fn set_create_database(m: &mut Self, v: bool) {
+        m.options.create_database = v;
+    }
+    fn set_wrap_in_transaction(m: &mut Self, v: bool) {
+        m.options.wrap_in_transaction = v;
+    }
+    fn set_disconnect_sessions(m: &mut Self, v: bool) {
+        m.options.disconnect_sessions = v;
+    }
     fn set_pg_no_owner(m: &mut Self, v: bool) {
         m.pg_no_owner = v;
     }
@@ -1468,6 +1608,64 @@ fn task_choices(native_capable: bool) -> Vec<ScheduleTask> {
 fn task_from_index(row: Option<usize>, native_capable: bool) -> ScheduleTask {
     row.and_then(|row| task_choices(native_capable).get(row).copied())
         .unwrap_or(ScheduleTask::BuiltinDump)
+}
+
+/// The progress line once the dump has returned, from its report: a
+/// finished dump has done every object and written every row the report
+/// counts (the last table's rows only reach a progress event in the final
+/// one, which can arrive too late or be dropped). A cancelled dump keeps
+/// its position, with the report's row count.
+fn finished_progress_line(line: &DumpProgressLine, report: &DumpReport) -> DumpProgressLine {
+    if report.cancelled {
+        return DumpProgressLine {
+            rows_written: report.rows_written,
+            ..line.clone()
+        };
+    }
+    DumpProgressLine {
+        phase: Some(DumpPhase::Finishing),
+        object: String::new(),
+        objects_done: line.objects_total,
+        objects_total: line.objects_total,
+        rows_written: report.rows_written,
+    }
+}
+
+/// The progress line's text: with the object counts when the dump knows
+/// them, naming the current object when there is one.
+fn progress_line_text(line: &DumpProgressLine, phase: &str) -> String {
+    let rows = line.rows_written.to_string();
+    let done = line.objects_done.to_string();
+    let total = line.objects_total.to_string();
+    match (line.objects_total > 0, line.object.is_empty()) {
+        (true, false) => crate::localization::format(
+            "explorer.database_dump.progress_objects",
+            &[
+                ("phase", phase),
+                ("object", &line.object),
+                ("done", &done),
+                ("total", &total),
+                ("rows", &rows),
+            ],
+        ),
+        (true, true) => crate::localization::format(
+            "explorer.database_dump.progress_phase_objects",
+            &[
+                ("phase", phase),
+                ("done", &done),
+                ("total", &total),
+                ("rows", &rows),
+            ],
+        ),
+        (false, false) => crate::localization::format(
+            "explorer.database_dump.progress_object",
+            &[("phase", phase), ("object", &line.object), ("rows", &rows)],
+        ),
+        (false, true) => crate::localization::format(
+            "explorer.database_dump.progress_phase",
+            &[("phase", phase), ("rows", &rows)],
+        ),
+    }
 }
 
 fn phase_label(phase: DumpPhase) -> String {
@@ -1633,6 +1831,15 @@ impl Render for DatabaseDumpDialog {
             },
         ));
 
+        if self.mode == DumpDialogMode::Export
+            && let Some(schema) = self.model.schema_scope()
+        {
+            body = body.child(field(
+                "explorer.database_dump.schema_label",
+                div().child(schema.to_string()).into_any_element(),
+            ));
+        }
+
         if self.mode == DumpDialogMode::Schedule {
             body = body.child(field(
                 "explorer.database_dump.task_label",
@@ -1790,6 +1997,70 @@ impl Render for DatabaseDumpDialog {
                         ))
                         .children({
                             let mut rows = Vec::new();
+                            let db = self.context.profile.database_type;
+                            let dim_hint = |key: &'static str| {
+                                div()
+                                    .pl(px(s(24.0)))
+                                    .text_size(px(Theme::font_size_ratio(0.74)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(key))
+                                    .into_any_element()
+                            };
+                            if self.model.create_database_available(db, native_ui) {
+                                rows.push(self.checkbox(
+                                    "dump-create-database",
+                                    "explorer.database_dump.create_database_checkbox",
+                                    self.model.options.create_database,
+                                    DatabaseDumpModel::set_create_database,
+                                    cx,
+                                ));
+                                if self.model.disconnect_sessions_available(db, native_ui) {
+                                    rows.push(
+                                        div()
+                                            .pl(px(s(24.0)))
+                                            .child(self.checkbox(
+                                                "dump-disconnect-sessions",
+                                                "explorer.database_dump.disconnect_sessions_checkbox",
+                                                self.model.options.disconnect_sessions,
+                                                DatabaseDumpModel::set_disconnect_sessions,
+                                                cx,
+                                            ))
+                                            .into_any_element(),
+                                    );
+                                }
+                                if native_ui
+                                    && conn_kind == ConnectionKind::PostgresWire
+                                    && self.model.options.create_database
+                                {
+                                    rows.push(dim_hint(
+                                        "explorer.database_dump.create_database_psql_hint",
+                                    ));
+                                }
+                            } else if !native_ui
+                                && conn_kind == ConnectionKind::PostgresWire
+                                && self.model.options.content != DumpContent::DataOnly
+                            {
+                                rows.push(dim_hint(
+                                    "explorer.database_dump.create_database_postgres_hint",
+                                ));
+                            }
+                            if self.model.wrap_transaction_available(db, native_ui) {
+                                rows.push(self.checkbox(
+                                    "dump-wrap-transaction",
+                                    "explorer.database_dump.wrap_transaction_checkbox",
+                                    self.model.options.wrap_in_transaction,
+                                    DatabaseDumpModel::set_wrap_in_transaction,
+                                    cx,
+                                ));
+                            } else if self.model.wrap_transaction_needs_single_file(db, native_ui) {
+                                rows.push(dim_hint(
+                                    "explorer.database_dump.wrap_transaction_per_object_hint",
+                                ));
+                            } else if !native_ui && conn_kind == ConnectionKind::MySqlWire {
+                                rows.push(dim_hint(
+                                    "explorer.database_dump.wrap_transaction_mysql_hint",
+                                ));
+                            }
                             if !native_ui {
                                 let this = cx.entity().downgrade();
                                 rows.push(
@@ -1943,40 +2214,6 @@ impl Render for DatabaseDumpDialog {
                 .unwrap_or_else(|| {
                     crate::localization::text("explorer.database_dump.phase_starting")
                 });
-            let (key, arguments): (&'static str, Vec<(&'static str, String)>) =
-                if self.progress.objects_total > 0 {
-                    (
-                        "explorer.database_dump.progress_objects",
-                        vec![
-                            ("phase", phase),
-                            ("object", self.progress.object.clone()),
-                            ("done", self.progress.objects_done.to_string()),
-                            ("total", self.progress.objects_total.to_string()),
-                            ("rows", self.progress.rows_written.to_string()),
-                        ],
-                    )
-                } else if !self.progress.object.is_empty() {
-                    (
-                        "explorer.database_dump.progress_object",
-                        vec![
-                            ("phase", phase),
-                            ("object", self.progress.object.clone()),
-                            ("rows", self.progress.rows_written.to_string()),
-                        ],
-                    )
-                } else {
-                    (
-                        "explorer.database_dump.progress_phase",
-                        vec![
-                            ("phase", phase),
-                            ("rows", self.progress.rows_written.to_string()),
-                        ],
-                    )
-                };
-            let arguments = arguments
-                .iter()
-                .map(|(name, value)| (*name, value.as_str()))
-                .collect::<Vec<_>>();
             body = body.child(
                 div()
                     .pt(px(s(6.0)))
@@ -1984,7 +2221,7 @@ impl Render for DatabaseDumpDialog {
                     .border_color(Theme::border())
                     .text_size(px(Theme::font_size_ratio(0.87)))
                     .text_color(Theme::text_dim())
-                    .child(crate::localization::format(key, &arguments)),
+                    .child(progress_line_text(&self.progress, &phase)),
             );
         }
 
@@ -2115,6 +2352,49 @@ impl Render for DatabaseDumpDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(rows_written: u64, cancelled: bool) -> DumpReport {
+        DumpReport {
+            files: Vec::new(),
+            rows_written,
+            bytes_written: 0,
+            warnings: Vec::new(),
+            elapsed_ms: 0,
+            cancelled,
+        }
+    }
+
+    /// The VM run ended on "Data — public.t (11/12), 16 rows" while the
+    /// status bar said 19: the line showed the event sent before the last
+    /// table, and the final one never arrived. The report's counts win.
+    #[test]
+    fn finished_dump_shows_the_reports_final_counts() {
+        let _guard = crate::localization::test_language(crate::localization::Language::English);
+        let before_last_table = DumpProgressLine {
+            phase: Some(DumpPhase::Data),
+            object: "docs_demo.t".into(),
+            objects_done: 11,
+            objects_total: 12,
+            rows_written: 16,
+        };
+        let done = finished_progress_line(&before_last_table, &report(19, false));
+        assert_eq!(done.phase, Some(DumpPhase::Finishing));
+        assert_eq!((done.objects_done, done.objects_total), (12, 12));
+        assert_eq!(done.rows_written, 19);
+        assert_eq!(
+            progress_line_text(&done, "Finishing"),
+            "Finishing (12/12), 19 rows"
+        );
+
+        // A cancelled dump stays where it stopped, with the rows it wrote.
+        let stopped = finished_progress_line(&before_last_table, &report(17, true));
+        assert_eq!(stopped.phase, Some(DumpPhase::Data));
+        assert_eq!((stopped.objects_done, stopped.rows_written), (11, 17));
+        assert_eq!(
+            progress_line_text(&stopped, "Data"),
+            "Data — docs_demo.t (11/12), 17 rows"
+        );
+    }
 
     #[test]
     fn choice_selects_map_rows_not_label_text() {
@@ -2276,6 +2556,52 @@ mod tests {
     }
 
     #[test]
+    fn schema_scope_limits_the_dump_and_names_the_file() {
+        let mut model = DatabaseDumpModel {
+            database: "sales".into(),
+            ..DatabaseDumpModel::default()
+        };
+        assert_eq!(model.schema_scope(), None);
+        assert_eq!(model.path_stem("sales"), "sales");
+
+        model.set_schema_scope(Some("reporting".into()));
+        assert_eq!(model.schema_scope(), Some("reporting"));
+        assert_eq!(
+            model.to_options().schemas,
+            Some(vec!["reporting".to_string()])
+        );
+        assert_eq!(model.path_stem("sales"), "sales_reporting");
+        assert_eq!(
+            DatabaseDumpModel::suggested_path(
+                &model.path_stem("sales"),
+                DumpLayout::SingleFile,
+                DumpEngine::BuiltIn,
+                PgFormat::Custom,
+                ConnectionKind::PostgresWire,
+            ),
+            "/tmp/sqlly-dumps/sales_reporting.sql"
+        );
+
+        // A blank schema never becomes a filter that matches nothing.
+        model.set_schema_scope(Some("  ".into()));
+        assert_eq!(model.to_options().schemas, None);
+    }
+
+    #[test]
+    fn changing_database_drops_the_schema_scope() {
+        let mut model = DatabaseDumpModel {
+            database: "sales".into(),
+            ..DatabaseDumpModel::default()
+        };
+        model.set_schema_scope(Some("reporting".into()));
+        assert!(!model.select_database("sales".into()));
+        assert_eq!(model.schema_scope(), Some("reporting"));
+        assert!(model.select_database("archive".into()));
+        assert_eq!(model.database, "archive");
+        assert_eq!(model.to_options().schemas, None);
+    }
+
+    #[test]
     fn suggested_path_uses_native_extension() {
         assert_eq!(
             DatabaseDumpModel::suggested_path(
@@ -2386,6 +2712,179 @@ mod tests {
                 "{task:?}"
             );
         }
+    }
+
+    fn with_content(content: DumpContent) -> DatabaseDumpModel {
+        DatabaseDumpModel {
+            database: "Sales".into(),
+            path: "/tmp/s.sql".into(),
+            options: DumpOptions {
+                content,
+                create_database: true,
+                wrap_in_transaction: true,
+                ..DumpOptions::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn create_database_is_offered_only_where_the_script_can_do_it() {
+        use DatabaseType as D;
+        let both = with_content(DumpContent::StructureAndData);
+        for db in [D::SqlServer, D::MySql, D::MariaDb] {
+            assert!(both.create_database_available(db, false), "{db:?}");
+        }
+        for db in [
+            D::Postgres,
+            D::AzureSqlDatabase,
+            D::PlanetScale,
+            D::Sqlite,
+            D::DuckDb,
+        ] {
+            assert!(!both.create_database_available(db, false), "{db:?}");
+        }
+        // Vendor tools: mysqldump always, pg_dump only for a plain file.
+        assert!(both.create_database_available(D::MySql, true));
+        assert!(!both.create_database_available(D::Postgres, true));
+        let plain = DatabaseDumpModel {
+            pg_format: PgFormat::Plain,
+            ..both.clone()
+        };
+        assert!(plain.create_database_available(D::Postgres, true));
+        // A data-only dump has no tables to restore into a new database.
+        let data = with_content(DumpContent::DataOnly);
+        for native in [false, true] {
+            assert!(!data.create_database_available(D::SqlServer, native));
+            assert!(!data.create_database_available(D::MySql, native));
+        }
+    }
+
+    #[test]
+    fn transaction_wrap_is_offered_only_where_it_is_atomic() {
+        use DatabaseType as D;
+        let both = with_content(DumpContent::StructureAndData);
+        for db in [D::SqlServer, D::AzureSqlDatabase, D::Postgres] {
+            assert!(both.wrap_transaction_available(db, false), "{db:?}");
+            assert!(!both.wrap_transaction_available(db, true), "{db:?} native");
+        }
+        // MySQL commits DDL on its own: data-only dumps only.
+        assert!(!both.wrap_transaction_available(D::MySql, false));
+        assert!(with_content(DumpContent::DataOnly).wrap_transaction_available(D::MariaDb, false));
+        // Already one transaction.
+        assert!(!both.wrap_transaction_available(D::Sqlite, false));
+        assert!(!both.wrap_transaction_available(D::DuckDb, false));
+    }
+
+    #[test]
+    fn request_options_clear_the_options_that_are_not_offered() {
+        use DatabaseType as D;
+        let both = with_content(DumpContent::StructureAndData);
+        let sql = both.request_options(D::SqlServer, false);
+        assert!(sql.create_database && sql.wrap_in_transaction);
+        let pg = both.request_options(D::Postgres, false);
+        assert!(!pg.create_database && pg.wrap_in_transaction);
+        let pg_native = both.request_options(D::Postgres, true);
+        assert!(!pg_native.create_database && !pg_native.wrap_in_transaction);
+        let my = both.request_options(D::MySql, true);
+        assert!(my.create_database && !my.wrap_in_transaction);
+        // The form keeps the ticks for when the choice comes back.
+        assert!(both.options.create_database && both.options.wrap_in_transaction);
+    }
+
+    fn dropping_and_disconnecting() -> DatabaseDumpModel {
+        let mut model = with_content(DumpContent::StructureAndData);
+        model.options.drop_if_exists = true;
+        model.options.disconnect_sessions = true;
+        model
+    }
+
+    #[test]
+    fn disconnect_sessions_is_offered_only_for_a_sql_server_drop_and_create() {
+        use DatabaseType as D;
+        let model = dropping_and_disconnecting();
+        assert!(model.disconnect_sessions_available(D::SqlServer, false));
+        // Unticked by default.
+        assert!(!DatabaseDumpModel::default().options.disconnect_sessions);
+        // Needs both Add CREATE DATABASE and Drop objects ticked.
+        let mut no_drop = model.clone();
+        no_drop.options.drop_if_exists = false;
+        assert!(!no_drop.disconnect_sessions_available(D::SqlServer, false));
+        let mut no_create = model.clone();
+        no_create.options.create_database = false;
+        assert!(!no_create.disconnect_sessions_available(D::SqlServer, false));
+        // Data-only dumps never create the database.
+        let mut data = model.clone();
+        data.options.content = DumpContent::DataOnly;
+        assert!(!data.disconnect_sessions_available(D::SqlServer, false));
+        // SQL Server only.
+        for db in [
+            D::AzureSqlDatabase,
+            D::MySql,
+            D::MariaDb,
+            D::Postgres,
+            D::Sqlite,
+            D::DuckDb,
+        ] {
+            for native in [false, true] {
+                assert!(
+                    !model.disconnect_sessions_available(db, native),
+                    "{db:?} native={native}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn request_options_clear_disconnect_sessions_where_it_does_not_apply() {
+        use DatabaseType as D;
+        let model = dropping_and_disconnecting();
+        assert!(
+            model
+                .request_options(D::SqlServer, false)
+                .disconnect_sessions
+        );
+        for db in [D::MySql, D::Postgres, D::AzureSqlDatabase] {
+            assert!(
+                !model.request_options(db, false).disconnect_sessions,
+                "{db:?}"
+            );
+        }
+        let mut no_drop = model.clone();
+        no_drop.options.drop_if_exists = false;
+        assert!(
+            !no_drop
+                .request_options(D::SqlServer, false)
+                .disconnect_sessions
+        );
+        // The form keeps the tick for when Drop comes back.
+        assert!(no_drop.options.disconnect_sessions);
+    }
+
+    #[test]
+    fn transaction_wrap_is_hidden_with_a_hint_for_one_file_per_object() {
+        use DatabaseType as D;
+        let mut per_object = with_content(DumpContent::StructureAndData);
+        per_object.options.layout = DumpLayout::FilePerObject;
+        for db in [D::SqlServer, D::Postgres] {
+            assert!(!per_object.wrap_transaction_available(db, false), "{db:?}");
+            assert!(
+                per_object.wrap_transaction_needs_single_file(db, false),
+                "{db:?}"
+            );
+            assert!(!per_object.request_options(db, false).wrap_in_transaction);
+        }
+        // No per-object hint where the wrap is not offered anyway.
+        assert!(!per_object.wrap_transaction_needs_single_file(D::MySql, false));
+        assert!(!per_object.wrap_transaction_needs_single_file(D::Sqlite, false));
+        assert!(!per_object.wrap_transaction_needs_single_file(D::Postgres, true));
+        let single = with_content(DumpContent::StructureAndData);
+        assert!(!single.wrap_transaction_needs_single_file(D::SqlServer, false));
+        assert!(
+            single
+                .request_options(D::SqlServer, false)
+                .wrap_in_transaction
+        );
     }
 
     #[test]

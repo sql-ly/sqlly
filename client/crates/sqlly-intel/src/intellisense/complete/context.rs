@@ -723,8 +723,73 @@ pub(crate) fn query_table_refs_at_depth(
         }
         idx += 1;
     }
+    add_vector_search_sources(tokens, depth, &mut refs);
     fill_cte_columns(tokens, depth, &merged, &mut refs[cte_count..]);
     refs
+}
+
+/// SQL Server 2025 `VECTOR_SEARCH(TABLE = object [AS t], …) [AS r]` at
+/// `depth`: depth filtering reads it as a table named `VECTOR_SEARCH`
+/// aliased `r`. The result alias exposes only the `distance` column, and the
+/// searched table joins the scope under its inner alias, whose columns the
+/// outer query reads (vscode-mssql #23022).
+fn add_vector_search_sources(
+    tokens: &[scan::ScanToken<'_>],
+    depth: usize,
+    refs: &mut Vec<TableRef>,
+) {
+    use scan::ScanTokenKind::{LeftParen, Other, RightParen, Word};
+    let is_call = |i: usize| {
+        let t = &tokens[i];
+        t.paren_depth == depth
+            && t.kind == Word
+            && t.text.as_str().eq_ignore_ascii_case("VECTOR_SEARCH")
+            && tokens.get(i + 1).is_some_and(|n| n.kind == LeftParen)
+    };
+    if !(0..tokens.len()).any(is_call) {
+        return;
+    }
+    for table_ref in refs.iter_mut() {
+        if table_ref.columns.is_none() && table_ref.name.eq_ignore_ascii_case("VECTOR_SEARCH") {
+            table_ref.columns = Some(vec!["distance".to_string()]);
+        }
+    }
+    for i in (0..tokens.len()).filter(|&i| is_call(i)) {
+        let mut j = i + 2;
+        while j < tokens.len() && !(tokens[j].kind == RightParen && tokens[j].paren_depth == depth)
+        {
+            let t = &tokens[j];
+            let is_table_arg = t.paren_depth == depth + 1
+                && t.kind == Word
+                && t.text.as_str().eq_ignore_ascii_case("TABLE")
+                && tokens
+                    .get(j + 1)
+                    .is_some_and(|n| n.kind == Other && n.text.as_str() == "=");
+            if !is_table_arg {
+                j += 1;
+                continue;
+            }
+            if let Some((name, mut k)) = dotted_name_at(tokens, j + 2) {
+                if tokens
+                    .get(k)
+                    .is_some_and(|t| t.kind == Word && t.text.as_str().eq_ignore_ascii_case("AS"))
+                {
+                    k += 1;
+                }
+                let alias = tokens
+                    .get(k)
+                    .filter(|t| t.kind == Word && t.paren_depth == depth + 1)
+                    .map(|t| t.text.as_str().to_string())
+                    .filter(|a| !looks_like_keyword(a) && !is_reserved_alias(a));
+                refs.push(TableRef {
+                    name,
+                    alias,
+                    columns: None,
+                });
+            }
+            break;
+        }
+    }
 }
 
 /// Give each named source that is a CTE (`FROM cte_name [AS] alias`) the

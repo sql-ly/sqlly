@@ -14,7 +14,7 @@ impl AppView {
             return;
         };
         let tab = &self.tabs[tab_idx];
-        if tab.snapshot_only || tab.ddl_view.is_some() {
+        if tab.snapshot_only || tab.ddl_view.is_some() || tab.security_simulator.is_some() {
             return;
         }
         let sets = results.read(cx).snapshot_sets(cx);

@@ -42,6 +42,7 @@ pub(super) enum RunGateDecision {
         has_unbounded: bool,
         ai_review_required: bool,
         production: bool,
+        redis_wholesale: bool,
     },
     BlockProductionReadOnly {
         message: String,
@@ -133,6 +134,7 @@ pub(super) fn run_gate_decision(
                 ai_review_required: safety.require_ai_review_for_data_changes,
                 production: production
                     == sqlly_intel::query::safety::ProductionDecision::WritesUnlocked,
+                redis_wholesale: analysis.always_confirm,
             }
         }
         _ => RunGateDecision::Proceed,
@@ -963,7 +965,7 @@ impl AppView {
             && !editor_entity.read(cx).has_selection()
             && !editor_entity.read(cx).database_type().is_command_engine()
         {
-            editor_entity.update(cx, |ed, cx| ed.format_sql_buffer(cx));
+            editor_entity.update(cx, |ed, cx| ed.format_sql_buffer_before_run(cx));
         }
 
         let proc_mode_active = self
@@ -975,6 +977,19 @@ impl AppView {
         else {
             return;
         };
+        // SUBSCRIBE / PSUBSCRIBE / SSUBSCRIBE / MONITOR would hold a query
+        // tab's connection forever, so the engine refuses them. A run the
+        // user started offers the live tool built for it instead, and
+        // nothing in the script runs.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(origin, ExecuteOrigin::UserRun)
+            && notebook_target.is_none()
+            && profile.database_type.is_command_engine()
+            && let Some(redirect) = crate::redis_live_redirect::live_tool_redirect(&user_sql)
+        {
+            self.offer_redis_live_tool(redirect, cx);
+            return;
+        }
         let run_region = crate::execution_error::RunRegion {
             start: region_start,
             revision: editor_entity.read(cx).content_revision(),
@@ -1021,6 +1036,7 @@ impl AppView {
                 has_unbounded,
                 ai_review_required,
                 production,
+                redis_wholesale,
             } => {
                 self.mutation_review_generation += 1;
                 let generation = self.mutation_review_generation;
@@ -1059,6 +1075,9 @@ impl AppView {
                     },
                     notebook_target: notebook_target.clone(),
                     multi_targets: None,
+                    redis_wholesale,
+                    skip_flush: false,
+                    profile_id: redis_wholesale.then_some(profile.id.0),
                 });
                 if ai_review_required {
                     self.set_status(
@@ -1213,6 +1232,7 @@ impl AppView {
                 app.production_unlock.as_ref(),
                 now,
             );
+            app.toolbar.apply_to_run_profile(&mut profile);
             if notebook_read_only {
                 crate::notebook::connection::apply_read_only(&mut profile);
             }
@@ -1503,10 +1523,17 @@ impl AppView {
         // Sealed at dispatch for the completion summary: the pump only sees
         // events, not the run plan, and re-splitting at completion could
         // disagree with what actually ran if the buffer changed meanwhile.
-        let statement_count =
+        // A command engine (Redis and its kin) runs one command per line, as
+        // the editor's Run All count does; its replies are not "rows
+        // affected", so the summary counts commands and reply rows only.
+        let command_engine = profile.database_type.is_command_engine();
+        let statement_count = if command_engine {
+            crate::mutation_review::command_line_spans(&sql).len()
+        } else {
             crate::editor::statements::statement_spans_for(&sql, profile.database_type.family())
                 .len()
-                .max(1);
+        }
+        .max(1);
         // DDL anywhere in the batch (CREATE TABLE, ALTER TABLE ... ADD/DROP
         // COLUMN, DROP VIEW, ...) leaves the explorer and IntelliSense stale.
         let changes_schema =
@@ -1777,6 +1804,7 @@ impl AppView {
                         }
                         if let Some(message) = error_message {
                             this.refresh_explorer_after_run = false;
+                            this.fail_pending_database_rename(&message);
                             this.arm_firewall_prompt(&message, None, cx);
                         }
                         // Retarget the session db — but only while this run
@@ -1888,6 +1916,7 @@ impl AppView {
                         }
                         if let Some(ref message) = last_error {
                             this.refresh_explorer_after_run = false;
+                            this.fail_pending_database_rename(message);
                             // Remember the failure together with the SQL that
                             // produced it, so "Explain with AI" seeds the drawer
                             // with the pair that actually failed — not whatever
@@ -1916,12 +1945,16 @@ impl AppView {
                             this.set_status(StatusLevel::Error, message);
                         } else if saw_cancel {
                             this.refresh_explorer_after_run = false;
+                            this.pending_database_rename = None;
                             #[cfg(not(target_arch = "wasm32"))]
                             this.reject_mcp_pending_write_if_tab(&tab_id_for_pump, "user declined");
                             this.query_cancelled_status(cx);
                         } else {
                             let rows = results_entity.read(cx).total_rows();
                             let message = match completed_ms {
+                                Some(ms) if command_engine => {
+                                    command_run_summary(statement_count, rows, ms)
+                                }
                                 Some(ms) => run_summary(statement_count, affected_rows, rows, ms),
                                 None => crate::localization::text("shell.execute.query_complete"),
                             };
@@ -1929,6 +1962,9 @@ impl AppView {
                             // "Explain Last Error" must never pair an old error
                             // with SQL that now runs.
                             this.last_query_error = None;
+                            if let Some(rename) = this.pending_database_rename.take() {
+                                this.apply_database_rename(&rename, cx);
+                            }
                             if this.refresh_explorer_after_run {
                                 this.refresh_explorer_after_run = false;
                                 this.sidebar
@@ -2112,6 +2148,9 @@ impl AppView {
                     ai_generation: generation,
                     notebook_cell: None,
                     notebook_target: None,
+                    redis_wholesale: false,
+                    skip_flush: false,
+                    profile_id: None,
                     multi_targets: Some(
                         target_ids
                             .iter()
@@ -2178,6 +2217,7 @@ impl AppView {
                 self.production_unlock.as_ref(),
                 now,
             );
+            self.toolbar.apply_to_run_profile(&mut profile);
             let services = self.services_for_profile(&profile);
             services_list.push(services.clone());
             let label = display_name(&profile);
@@ -2939,6 +2979,9 @@ mod run_gate_tests {
             notebook_cell: None,
             notebook_target: None,
             multi_targets: None,
+            redis_wholesale: false,
+            skip_flush: false,
+            profile_id: None,
         }
     }
 
@@ -3252,6 +3295,51 @@ mod run_gate_tests {
         assert_eq!(
             run_gate_decision(
                 "UPDATE t SET a = 1",
+                &ExecuteOrigin::UserRun,
+                "tab-a",
+                None,
+                Some(&p),
+                None,
+                &store,
+                None,
+                now(),
+            ),
+            RunGateDecision::Proceed
+        );
+    }
+
+    #[test]
+    fn redis_flush_confirmation_survives_the_permissive_default_profile() {
+        let mut p = profile();
+        p.database_type = sqlly_core::DatabaseType::Redis;
+        let store = empty_store();
+        let decision = run_gate_decision(
+            "FLUSHDB",
+            &ExecuteOrigin::UserRun,
+            "tab-a",
+            None,
+            Some(&p),
+            None,
+            &store,
+            None,
+            now(),
+        );
+        assert!(
+            matches!(
+                decision,
+                RunGateDecision::ConfirmMutation {
+                    redis_wholesale: true,
+                    has_unbounded: true,
+                    ..
+                }
+            ),
+            "{decision:?}"
+        );
+
+        p.confirm_redis_flush_commands = false;
+        assert_eq!(
+            run_gate_decision(
+                "FLUSHDB",
                 &ExecuteOrigin::UserRun,
                 "tab-a",
                 None,
@@ -3768,6 +3856,32 @@ mod execute_sql_resolution_tests {
         });
         assert_eq!(sql, "SELECT 2;");
         assert_eq!(region_start, start);
+    }
+
+    // Regression: https://github.com/pawelsalawa/sqlitestudio/issues/5546 (a
+    // default "run only the statement under the cursor" stranded a
+    // BEGIN … COMMIT batch so it never executed as a unit).
+    #[test]
+    fn default_run_sends_a_whole_transaction_batch() {
+        let buffer = "BEGIN TRANSACTION;\nCREATE TABLE t (id INTEGER);\n\
+                      INSERT INTO t VALUES (1);\nCOMMIT TRANSACTION;";
+        let defaults = crate::app::toolbar::QueryToolbarState::default();
+        assert!(!defaults.run_current_statement);
+        let cursor = buffer.find("INSERT").unwrap();
+        let (sql, start) = resolve_buffer_sql(&BufferSqlInput {
+            command_lines: false,
+            origin: &ExecuteOrigin::UserRun,
+            proc_mode_active: false,
+            selection_range: None,
+            buffer_text: buffer,
+            cursor_offset: cursor,
+            run_current_statement: defaults.run_current_statement,
+            forced_statement_offset: None,
+            selected_batch: None,
+            dialect: sqlly_lang::sqlmodel::Dialect::Sqlite,
+        });
+        assert_eq!(sql, buffer);
+        assert_eq!(start, 0);
     }
 
     #[test]
@@ -4324,6 +4438,16 @@ impl AppView {
                 "mutation",
                 &format!("User confirmed mutation: {}", review.bottom_line),
             );
+            if review.redis_wholesale
+                && review.skip_flush
+                && let Some(id) = review.profile_id
+            {
+                let store = crate::connection::ConnectionStore::global();
+                if let Some(mut profile) = store.get(id) {
+                    profile.confirm_redis_flush_commands = false;
+                    store.update(id, profile);
+                }
+            }
             if let Some(tab_idx) = self.tab_index_by_id(&review.tab_id) {
                 if let Some(ids) = review.multi_targets.clone() {
                     let target_ids: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
@@ -4421,7 +4545,12 @@ impl AppView {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    let result = crate::ai_review::generate_review("", &model, &sql).await;
+                    let result = crate::ai_review::generate_review(
+                        &crate::query_ai_summary::local_runtime_base_url(),
+                        &model,
+                        &sql,
+                    )
+                    .await;
                     let _ = tx.send(result);
                 })
                 .await
@@ -4550,14 +4679,40 @@ pub fn run_summary(
     rows_returned: usize,
     elapsed_ms: u64,
 ) -> String {
-    let mut parts = vec![crate::localization::format(
+    let lead = crate::localization::format(
         if statements == 1 {
             "shell.execute.summary_statement"
         } else {
             "shell.execute.summary_statements"
         },
         &[("count", &statements.to_string())],
-    )];
+    );
+    summary_parts(lead, rows_affected, rows_returned, elapsed_ms)
+}
+
+/// The same summary for a Redis-style script: `"5 commands · 7 rows ·
+/// 0.01 s"`. Each line is a command, and the rows are the replies the
+/// result tabs show; nothing reports "rows affected" (a reply's row count
+/// is not a count of changed keys).
+pub fn command_run_summary(commands: usize, rows_returned: usize, elapsed_ms: u64) -> String {
+    let lead = crate::localization::format(
+        if commands == 1 {
+            "shell.execute.summary_command"
+        } else {
+            "shell.execute.summary_commands"
+        },
+        &[("count", &commands.to_string())],
+    );
+    summary_parts(lead, None, rows_returned, elapsed_ms)
+}
+
+fn summary_parts(
+    lead: String,
+    rows_affected: Option<u64>,
+    rows_returned: usize,
+    elapsed_ms: u64,
+) -> String {
+    let mut parts = vec![lead];
     if rows_returned > 0 {
         parts.push(crate::localization::format(
             if rows_returned == 1 {
@@ -4587,7 +4742,25 @@ pub fn run_summary(
 
 #[cfg(test)]
 mod run_summary_tests {
-    use super::run_summary;
+    use super::{command_run_summary, run_summary};
+
+    #[test]
+    fn a_redis_script_counts_commands_and_reply_rows_only() {
+        // MULTI, three writes and EXEC: five commands, never "1 statement"
+        // and never "rows affected".
+        let script = "MULTI\nHINCRBY user:1001 orders 1\nZINCRBY leaderboard:weekly 50 user:1001\n\nINCR stats:visits:today\nEXEC\n";
+        let commands = crate::mutation_review::command_line_spans(script).len();
+        assert_eq!(commands, 5);
+        assert_eq!(
+            command_run_summary(commands, 7, 12),
+            "5 commands · 7 rows · 0.01 s"
+        );
+        assert_eq!(
+            command_run_summary(1, 1, 1000),
+            "1 command · 1 row · 1.00 s"
+        );
+        assert_eq!(command_run_summary(2, 0, 0), "2 commands · 0.00 s");
+    }
 
     #[test]
     fn run_summary_singular_plural() {

@@ -354,7 +354,17 @@ async fn run_batch(
     events: &EventBus,
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<ExecuteOutcome> {
-    let mut result = conn.query_iter(sql).await.map_err(to_query_error)?;
+    // `query_iter` returns once the server answers the batch's first
+    // statement, so a server error here (permission denied, syntax, a
+    // constraint) is an answer and stays a query error. Only a connection
+    // that was already gone is reported in the form pooled callers retry on.
+    let mut result = conn.query_iter(sql).await.map_err(|error| {
+        if lost_before_answer(&error) {
+            crate::driver::connection_lost(error)
+        } else {
+            to_query_error(error)
+        }
+    })?;
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
     // A failure mid-batch must not skip the confirmation below: in
@@ -752,6 +762,33 @@ fn to_query_error(error: mysql_async::Error) -> StudioError {
     StudioError::QueryExecution(error.to_string())
 }
 
+/// MySQL's `ER_CLIENT_INTERACTION_TIMEOUT`: the server disconnected an idle
+/// session and left this error packet for its next request.
+const ER_CLIENT_INTERACTION_TIMEOUT: u16 = 4031;
+/// MariaDB's `ER_CONNECTION_KILLED`, its answer on a session another
+/// connection killed.
+const ER_CONNECTION_KILLED: u16 = 1927;
+
+/// Whether a failure of a run's first request means the connection was
+/// already gone, with no statement of the run started: a socket or TLS
+/// failure, a connection the driver knows is closed, or the server's own
+/// "you were disconnected" packet. Any other server error is a real answer
+/// to the statement, and the packet-order and decoding errors could follow a
+/// statement the server ran.
+fn lost_before_answer(error: &mysql_async::Error) -> bool {
+    match error {
+        mysql_async::Error::Io(_) => true,
+        mysql_async::Error::Driver(mysql_async::DriverError::ConnectionClosed) => true,
+        mysql_async::Error::Server(server) => {
+            matches!(
+                server.code,
+                ER_CLIENT_INTERACTION_TIMEOUT | ER_CONNECTION_KILLED
+            )
+        }
+        _ => false,
+    }
+}
+
 /// `SqlTransport` implementation for the MySQL wire protocol.
 #[derive(Debug, Clone, Default)]
 pub struct MySqlTransport;
@@ -1126,6 +1163,33 @@ mod tests {
         assert_eq!(direct.ssl_opts().unwrap().tls_hostname_override(), None);
     }
 
+    #[test]
+    fn only_a_dead_connection_counts_as_lost_before_the_answer() {
+        let server = |code: u16| {
+            mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                message: "refused".into(),
+                state: "HY000".into(),
+            })
+        };
+        let reset =
+            mysql_async::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(lost_before_answer(&reset));
+        assert!(lost_before_answer(&mysql_async::Error::Driver(
+            mysql_async::DriverError::ConnectionClosed
+        )));
+        assert!(lost_before_answer(&server(ER_CLIENT_INTERACTION_TIMEOUT)));
+        assert!(lost_before_answer(&server(ER_CONNECTION_KILLED)));
+        // The server answered: access denied, a syntax error, a duplicate
+        // key, a deadlock. Rerunning these could repeat side effects.
+        for code in [1142, 1227, 1064, 1062, 1213] {
+            assert!(!lost_before_answer(&server(code)), "{code}");
+        }
+        assert!(!lost_before_answer(&mysql_async::Error::Driver(
+            mysql_async::DriverError::PacketOutOfOrder
+        )));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn no_route_to_host_explains_local_network_privacy() {
@@ -1140,6 +1204,21 @@ mod tests {
         );
     }
 
+    // Regression: https://github.com/sequelpro/sequelpro/issues/3711
+    // The driver's handshake negotiates utf8mb4; nothing SQLLY sends on
+    // connect may downgrade the session charset to a single-byte one.
+    #[test]
+    fn connect_never_overrides_the_utf8mb4_handshake_charset() {
+        let opts = opts_for(&mysql_profile()).unwrap();
+        for statement in opts.init().iter().chain(opts.setup()) {
+            let lower = statement.to_ascii_lowercase();
+            assert!(
+                !lower.contains("names") && !lower.contains("character_set"),
+                "{statement}"
+            );
+        }
+    }
+
     #[test]
     fn opts_keep_idle_connections_alive() {
         let opts = opts_for(&mysql_profile()).unwrap();
@@ -1152,6 +1231,35 @@ mod tests {
         p.database = Some("".into());
         let opts = opts_for(&p).unwrap();
         assert_eq!(opts.db_name(), None);
+    }
+
+    // https://github.com/HeidiSQL/HeidiSQL/issues/2576
+    #[test]
+    fn localhost_is_dialled_over_tcp_without_forcing_a_socket() {
+        let opts = opts_for(&mysql_profile()).unwrap();
+        assert_eq!(opts.ip_or_hostname(), "localhost");
+        assert_eq!(opts.tcp_port(), 3306);
+        // No socket path is pinned, so a missing socket cannot fail the
+        // connect; mysql_async only upgrades to a socket that actually works.
+        assert_eq!(opts.socket(), None);
+    }
+
+    // https://github.com/phpmyadmin/phpmyadmin/issues/19622
+    #[test]
+    fn bit_columns_always_decode_to_bytes_whatever_the_charset() {
+        for charset in [63u16, 224] {
+            let bit = Column::new(mysql_async::consts::ColumnType::MYSQL_TYPE_BIT)
+                .with_name(b"flags")
+                .with_character_set(charset)
+                .with_flags(ColumnFlags::UNSIGNED_FLAG);
+            for raw in [vec![0x00], vec![0x05], vec![0x01, 0x00]] {
+                assert_eq!(
+                    value_to_cell(&Value::Bytes(raw.clone()), &bit),
+                    CellValue::Bytes(raw),
+                    "charset {charset}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1192,6 +1300,27 @@ mod tests {
         );
     }
 
+    // https://github.com/vrana/adminer/issues/1297
+    #[test]
+    fn non_ascii_text_decodes_as_utf8_not_latin1() {
+        let expression = "concat(`price`, _utf8mb4'\u{FFE5}')";
+        assert_eq!(
+            value_to_cell(
+                &Value::Bytes(expression.as_bytes().to_vec()),
+                &column_stub()
+            ),
+            CellValue::String(expression.into())
+        );
+    }
+
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/2231
+    #[test]
+    fn connect_options_never_force_a_charset_or_collation() {
+        let opts = opts_for(&mysql_profile()).unwrap();
+        assert!(opts.init().is_empty(), "{:?}", opts.init());
+        assert!(opts.setup().is_empty(), "{:?}", opts.setup());
+    }
+
     #[test]
     fn temporal_values_render_canonically() {
         let col = column_stub();
@@ -1206,6 +1335,20 @@ mod tests {
         assert_eq!(
             value_to_cell(&Value::Time(true, 1, 2, 3, 4, 0), &col),
             CellValue::String("-26:03:04".into())
+        );
+    }
+
+    #[test]
+    fn zero_date_renders_as_zero_date_not_an_epoch_artifact() {
+        // https://github.com/antares-sql/antares/issues/860
+        let col = column_stub();
+        assert_eq!(
+            value_to_cell(&Value::Date(0, 0, 0, 0, 0, 0, 0), &col),
+            CellValue::String("0000-00-00".into())
+        );
+        assert_eq!(
+            value_to_cell(&Value::Bytes(b"0000-00-00".to_vec()), &col),
+            CellValue::String("0000-00-00".into())
         );
     }
 

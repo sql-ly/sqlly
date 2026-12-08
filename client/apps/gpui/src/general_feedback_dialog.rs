@@ -556,6 +556,7 @@ impl GeneralFeedbackDialog {
             Button::new(id)
                 .label(label)
                 .small()
+                .when(annotating && self.tool == tool, |button| button.primary())
                 .selected(annotating && self.tool == tool)
                 .disabled(!annotating)
                 .tooltip(tip)
@@ -587,7 +588,12 @@ impl GeneralFeedbackDialog {
                 Tool::Blackout,
                 crate::localization::text("feedback.general.blackout_tool_tooltip"),
             ))
-            .child(div().w(px(Theme::scaled(8.0))))
+            .child(
+                div()
+                    .h(px(Theme::scaled(20.0)))
+                    .border_l_1()
+                    .border_color(Theme::border()),
+            )
             .child(
                 Button::new("gfb-undo")
                     .label(crate::localization::text("feedback.general.undo_button"))

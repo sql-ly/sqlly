@@ -55,13 +55,112 @@ fn declined_report_names_the_problem_and_where_it_is() {
     assert_eq!(reason["line"], 2);
     assert_eq!(reason["column"], 17);
 
-    let r = report("select `a` from [t]", "autoDetect", "");
+    // Backticks and brackets with a control character no dialect reads.
+    let r = report("select `a`, \u{7} from [t]", "autoDetect", "");
     assert_eq!(r["reason"]["kind"], "illegalCharacter");
     assert_eq!(r["reason"]["character"], "`");
     assert_eq!(r["dialect"], "tsql", "auto-detect reports what it picked");
 
     let r = report("   ", "mysql", "");
     assert_eq!(r["reason"]["code"], "empty");
+}
+
+#[test]
+fn too_deep_report_gives_depth_limit_and_where() {
+    let limit = sqlly_lang::sqlformat::MAX_NESTING_DEPTH;
+    let deep = limit + 12;
+    let sql = format!(
+        "select 1;\nselect 'é', {}1{}",
+        "(".repeat(deep),
+        ")".repeat(deep)
+    );
+    let r = report(&sql, "postgresql", "");
+    assert_eq!(r["status"], "declined");
+    assert_eq!(r["output"], sql);
+    let reason = &r["reason"];
+    assert_eq!(reason["code"], "tooDeep");
+    assert_eq!(reason["depth"], deep);
+    assert_eq!(reason["limit"], limit);
+    assert_eq!(reason["line"], 2);
+    // `select 'é', ` is 12 characters, then `limit` parentheses fit.
+    let column = 12 + limit + 1;
+    assert_eq!(reason["column"], column);
+    let opener = sql.find('(').unwrap() + limit;
+    assert_eq!(reason["offset"], sql[..opener].encode_utf16().count());
+    // Still highlighted: the page shows the input as written.
+    assert!(!r["tokens"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn every_limit_and_bug_decline_has_its_own_code() {
+    use sqlly_lang::sqlformat::{FormatDecline, FormatReport};
+    use sqlly_sqlformat_wasm::report::format_report_json;
+    let input = "select 1";
+    let json = |declined| {
+        format_report_json(
+            input,
+            &FormatReport {
+                output: input.to_string(),
+                dialect: Dialect::Postgres,
+                declined: Some(declined),
+            },
+        )
+    };
+    let r = json(FormatDecline::TooLarge {
+        bytes: 11_000_000,
+        limit: 10_485_760,
+    });
+    assert_eq!(r["status"], "declined");
+    assert_eq!(
+        r["reason"],
+        serde_json::json!({ "code": "tooLarge", "bytes": 11_000_000, "limit": 10_485_760 })
+    );
+    // Too large to highlight usefully: shown as plain text.
+    assert_eq!(r["tokens"], serde_json::json!([]));
+    let r = json(FormatDecline::OutputTooLarge {
+        bytes: 70_000_000,
+        limit: 67_108_864,
+    });
+    assert_eq!(
+        r["reason"],
+        serde_json::json!({ "code": "outputTooLarge", "bytes": 70_000_000, "limit": 67_108_864 })
+    );
+    assert_eq!(
+        json(FormatDecline::Internal)["reason"],
+        serde_json::json!({ "code": "internal" })
+    );
+    assert_eq!(
+        json(FormatDecline::SafetyCheck)["reason"],
+        serde_json::json!({ "code": "safetyCheck" })
+    );
+    assert_eq!(
+        json(FormatDecline::Empty)["reason"],
+        serde_json::json!({ "code": "empty" })
+    );
+    let r = json(FormatDecline::TooDeep {
+        depth: 200,
+        limit: 150,
+        offset: 7,
+    });
+    assert_eq!(
+        r["reason"],
+        serde_json::json!({
+            "code": "tooDeep", "depth": 200, "limit": 150,
+            "line": 1, "column": 8, "offset": 7,
+        })
+    );
+}
+
+#[test]
+fn input_over_the_size_limit_is_declined_by_the_page_formatter() {
+    let limit = sqlly_lang::sqlformat::MAX_INPUT_BYTES;
+    let sql = "select 1;\n".repeat(limit / 10 + 1);
+    let r = report(&sql, "autoDetect", "");
+    assert_eq!(r["status"], "declined");
+    assert_eq!(r["reason"]["code"], "tooLarge");
+    assert_eq!(r["reason"]["bytes"], sql.len());
+    assert_eq!(r["reason"]["limit"], limit);
+    assert_eq!(format(&sql, "postgresql", "").unwrap(), sql);
 }
 
 #[test]
@@ -126,6 +225,43 @@ fn highlight_classes_and_utf16_offsets() {
         assert!(w[0][2] <= w[1][1]);
     }
     assert!(spans.chunks(3).all(|s| s[2] as usize <= utf16.len()));
+}
+
+#[test]
+fn client_commands_and_templates_format_and_highlight() {
+    let sql = ":setvar db Sales\nselect a from $(db).dbo.t\nGO";
+    let r = report(sql, "autoDetect", "");
+    assert_eq!(r["status"], "formatted", "{r}");
+    assert_eq!(r["dialect"], "tsql");
+    assert!(r["changes"].is_object(), "{r}");
+    let out = r["output"].as_str().unwrap();
+    assert!(out.starts_with(":setvar db Sales\n"), "{out}");
+
+    let sql = "{{ config(materialized='view') }}\nselect a from {{ ref('t') }}\n{% if x %}where b = 1{% endif %}";
+    let r = report(sql, "postgresql", "");
+    assert_eq!(r["status"], "formatted", "{r}");
+    assert!(r["changes"].is_object(), "{r}");
+
+    let spans_of = |text: &'static str, dialect| -> Vec<(u32, &'static str)> {
+        highlight(text, dialect)
+            .chunks(3)
+            .map(|s| (s[0], &text[s[1] as usize..s[2] as usize]))
+            .collect()
+    };
+    let seen = spans_of("select a from $(db).t -- c", Dialect::SqlServer);
+    assert!(seen.contains(&(Class::Param as u32, "$(db)")), "{seen:?}");
+    let seen = spans_of("{% if x %}select {{ c }}", Dialect::Postgres);
+    assert!(
+        seen.contains(&(Class::Comment as u32, "{% if x %}")),
+        "{seen:?}"
+    );
+    assert!(seen.contains(&(Class::Param as u32, "{{ c }}")), "{seen:?}");
+
+    let r: Value =
+        serde_json::from_str(&minify_report("\\set x 1\nselect\n  1;", "postgresql").unwrap())
+            .unwrap();
+    assert_eq!(r["status"], "formatted", "{r}");
+    assert_eq!(r["output"], "\\set x 1\nselect 1;");
 }
 
 // ---------------------------------------------------------------------------

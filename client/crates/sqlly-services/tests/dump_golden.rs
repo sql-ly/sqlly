@@ -252,6 +252,18 @@ impl QueryExecutor for FakeDumpQueries {
             })
             .await
             .ok();
+        } else if [
+            "pg_extension",
+            "pg_sequence",
+            "pg_rewrite",
+            "zero_column_rows",
+            "sys.external_tables",
+        ]
+        .iter()
+        .any(|catalog| sql.contains(catalog))
+        {
+            // PostgreSQL's extension, sequence, dependency and zero-column
+            // reads, and SQL Server's external tables: this database has none.
         } else if sql.to_ascii_uppercase().contains("FROM") {
             let table = ["customers", "orders", "audit"]
                 .into_iter()
@@ -330,6 +342,10 @@ fn redact_timestamp(text: &str) -> String {
 }
 
 async fn run_golden(db: DatabaseType, engine: &str) {
+    run_golden_with(db, engine, &DumpOptions::default()).await;
+}
+
+async fn run_golden_with(db: DatabaseType, engine: &str, options: &DumpOptions) {
     let dir = tempdir().unwrap();
     let output = dir.path().join("dump.sql");
     let cancel = Arc::new(AtomicBool::new(false));
@@ -338,7 +354,7 @@ async fn run_golden(db: DatabaseType, engine: &str) {
         &profile(db),
         "appdb",
         &output,
-        &DumpOptions::default(),
+        options,
         cancel,
         &mut |_| {},
     )
@@ -379,6 +395,78 @@ async fn golden_mysql() {
 #[tokio::test]
 async fn golden_sqlite() {
     run_golden(DatabaseType::Sqlite, "sqlite").await;
+}
+
+fn create_and_wrap(content: DumpContent) -> DumpOptions {
+    DumpOptions {
+        content,
+        drop_if_exists: true,
+        create_database: true,
+        wrap_in_transaction: true,
+        ..DumpOptions::default()
+    }
+}
+
+/// CREATE DATABASE outside the transaction, then every GO batch (the
+/// table's own trigger batches included) followed by the NOEXEC guard.
+#[tokio::test]
+async fn golden_sqlserver_create_database_in_a_transaction() {
+    run_golden_with(
+        DatabaseType::SqlServer,
+        "sqlserver_create_wrap",
+        &create_and_wrap(DumpContent::StructureAndData),
+    )
+    .await;
+}
+
+/// No CREATE DATABASE (a plain script cannot `\connect`); BEGIN/COMMIT
+/// around the body.
+#[tokio::test]
+async fn golden_postgres_in_a_transaction() {
+    run_golden_with(
+        DatabaseType::Postgres,
+        "postgres_create_wrap",
+        &create_and_wrap(DumpContent::StructureAndData),
+    )
+    .await;
+}
+
+/// CREATE DATABASE + USE; no transaction, as MySQL commits DDL on its own.
+#[tokio::test]
+async fn golden_mysql_create_database() {
+    run_golden_with(
+        DatabaseType::MySql,
+        "mysql_create_wrap",
+        &create_and_wrap(DumpContent::StructureAndData),
+    )
+    .await;
+}
+
+/// A data-only MySQL dump is wrapped, and creates no database.
+#[tokio::test]
+async fn golden_mysql_data_only_in_a_transaction() {
+    run_golden_with(
+        DatabaseType::MySql,
+        "mysql_data_only_wrap",
+        &create_and_wrap(DumpContent::DataOnly),
+    )
+    .await;
+}
+
+/// SQLite dumps are one transaction already and have no database to
+/// create: both options leave the dump exactly as it was.
+#[tokio::test]
+async fn golden_sqlite_ignores_create_database_and_wrap() {
+    run_golden_with(
+        DatabaseType::Sqlite,
+        "sqlite",
+        &DumpOptions {
+            create_database: true,
+            wrap_in_transaction: true,
+            ..DumpOptions::default()
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -206,6 +206,7 @@ impl SqlEditor {
             .into_iter()
             .map(|inside| crate::sql_syntax::CommentState {
                 depth: u16::from(inside),
+                ..Default::default()
             })
             .collect()
     }

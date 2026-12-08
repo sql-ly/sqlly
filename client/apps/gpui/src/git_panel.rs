@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::Disableable as _;
 use gpui_component::Sizable;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::theme::Theme;
@@ -582,7 +582,6 @@ impl GitPanel {
                     )
                     .child(
                         Button::new(self.id("refresh"))
-                            .ghost()
                             .xsmall()
                             .label(crate::localization::text(
                                 "explorer.git_panel.actions.refresh",
@@ -727,7 +726,6 @@ impl GitPanel {
                             .gap(px(s(4.0)))
                             .child(
                                 Button::new(self.id("diff"))
-                                    .ghost()
                                     .xsmall()
                                     .label(crate::localization::text(
                                         "explorer.git_panel.actions.diff",

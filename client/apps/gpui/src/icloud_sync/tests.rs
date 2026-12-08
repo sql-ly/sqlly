@@ -464,6 +464,38 @@ fn labels_with_colors_and_snippets_sync() {
     assert_eq!(synced.snippets, snippets.snippets);
 }
 
+// Regression: https://github.com/TableProApp/TablePro/issues/3351
+#[test]
+fn a_label_with_a_custom_icon_syncs_with_its_icon() {
+    let cloud = tempfile::tempdir().unwrap();
+    let mac_a = Mac::new();
+    let mac_b = Mac::new();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R', 1, 2, 3, 4]);
+    let icon = mac_a.root.join("acme.png");
+    std::fs::write(&icon, &png).unwrap();
+    let client_id = Uuid::new_v4();
+    mac_a.store.upsert_client(crate::connection::ClientEntity {
+        id: client_id,
+        name: "Acme".into(),
+        color_hex: None,
+        image_path: Some(icon.to_string_lossy().into_owned()),
+        safety: Default::default(),
+    });
+
+    mac_a.sync(cloud.path(), 1_000);
+    mac_b.sync(cloud.path(), 2_000);
+    let client = mac_b
+        .store
+        .clients()
+        .into_iter()
+        .find(|c| c.id == client_id)
+        .expect("a label carrying an icon must not be rejected");
+    let path = client.image_path.expect("icon came across");
+    assert_ne!(path, icon.to_string_lossy());
+    assert_eq!(std::fs::read(path).unwrap(), png);
+}
+
 #[test]
 fn a_mac_joining_later_takes_the_shared_settings() {
     let cloud = tempfile::tempdir().unwrap();
@@ -486,6 +518,37 @@ fn a_mac_joining_later_takes_the_shared_settings() {
     let b: Value =
         serde_json::from_slice(&std::fs::read(mac_b.settings().join(file)).unwrap()).unwrap();
     assert_eq!(b["tabSize"], 2);
+}
+
+#[test]
+fn synced_formatter_settings_drop_the_in_memory_copy() {
+    // Format SQL reads its settings from an in-memory cache; settings that
+    // arrive through sync must not be shadowed by the stale copy.
+    let cloud = tempfile::tempdir().unwrap();
+    let mac_a = Mac::new();
+    let mac_b = Mac::new();
+    let file = "sql-formatting.json";
+    std::fs::write(
+        mac_a.settings().join(file),
+        br#"{ "indentWidth": 3, "configVersion": 3 }"#,
+    )
+    .unwrap();
+    mac_a.sync(cloud.path(), 1_000);
+    let stale = crate::preferences::SqlFormattingPreferences {
+        indent_width_raw: 13,
+        format_on_save: true,
+        format_as_you_go: true,
+        ..Default::default()
+    };
+    crate::preferences::prime_sql_formatting_cache(stale.clone());
+    mac_b.sync(cloud.path(), 2_000);
+    assert!(mac_b.settings().join(file).exists());
+    // Other tests share the cache and may refill it from storage, but never
+    // with this copy.
+    assert_ne!(
+        crate::preferences::sql_formatting_cache_snapshot(),
+        Some(stale)
+    );
 }
 
 #[test]

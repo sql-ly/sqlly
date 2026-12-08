@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-intel"
-version = "1.33.0"
+version = "1.38.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -24,6 +24,8 @@ sqlly-lang = { workspace = true }
 # ShowPlan XML for the plan parser (`plans`); pure Rust, so it builds for
 # wasm too (the online plan viewer runs the same parser).
 roxmltree = "0.21"
+# dbt project files (dbt_project.yml, profiles.yml, sources .yml).
+yaml-rust2 = { version = "0.11", default-features = false }
 
 # The model engine (pooled snapshots, the SQLite reference collector) and the
 # verification suite are native-only: nothing in the browser build reaches
@@ -44,6 +46,7 @@ web-time = "1"
 
 [dev-dependencies]
 criterion = { workspace = true }
+proptest = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true }

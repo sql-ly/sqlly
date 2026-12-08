@@ -41,9 +41,10 @@ pub use dialect::{
 };
 pub use identifier_quoting::{is_reserved_in_dialect, is_reserved_word};
 pub use schema::{
-    CheckDef, ColumnDef, ContentHash, Fidelity, ForeignKeyDef, Generation, IncompleteRegions,
-    KeyDef, ObjectBody, ObjectEntry, ObjectFragment, ObjectId, ParamDef, ParamMode, ProfileId,
-    Provenance, RecoveryNote, RoutineBody, SourceDescriptor, SourceKind, Span, TableBody, ViewBody,
+    CheckDef, ColumnDef, ContentHash, Descriptions, Fidelity, ForeignKeyDef, Generation,
+    IncompleteRegions, KeyDef, ObjectBody, ObjectEntry, ObjectFragment, ObjectId, ParamDef,
+    ParamMode, ProfileId, Provenance, RecoveryNote, RoutineBody, SourceDescriptor, SourceKind,
+    Span, TableBody, ViewBody,
 };
 pub use snapshot::{ModelDelta, ModelSnapshot, SourceConflict};
 pub use transfer_types::{MappedColumnType, MappingNote, logical_type_of, map_column_type};

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod cache;
 pub mod catalog;
+pub mod comments;
 pub mod database_ddl;
 pub mod ddl;
 pub mod dialect;
@@ -9,10 +10,12 @@ pub mod error;
 pub mod explorer;
 pub mod node;
 
-pub use dialect::{
-    MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine,
-    tables_partition_of_column,
-};
+pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine};
+
+/// `TableBody::options` key marking a SQL Server / Azure SQL external table
+/// in the data model. IntelliSense completes it like any table; the explorer
+/// lists it in its External Tables folder instead of Tables.
+pub const EXTERNAL_TABLE_OPTION: &str = "sqlserver.external_table";
 
 use serde::{Deserialize, Serialize};
 use sqlly_core::{ObjectKind, ObjectNode, ScriptAction, ServerCapability, ServerCapabilityProfile};
@@ -50,6 +53,21 @@ pub enum MetadataQuery {
     /// Flat inventory of user objects for the Object Browser: one row per table, view, procedure, function, trigger — kind, schema_name, name, row_estimate, size_kb, create_date, modify_date, comment. Estimates are catalog statistics, never COUNT(*).
     ObjectInventory {
         schema: Option<String>,
+    },
+    /// Server-side descriptions of tables, views, and their columns in one
+    /// round trip — SQL Server `MS_Description`, PostgreSQL `pg_description`,
+    /// MySQL/MariaDB `TABLE_COMMENT`/`COLUMN_COMMENT`, Oracle
+    /// `ALL_TAB_COMMENTS`/`ALL_COL_COMMENTS`, ClickHouse and DuckDB
+    /// `comment`. Row: schema_name, table_name, column_name (empty or NULL
+    /// for the table's own description), comment. Only non-empty comments.
+    /// `schema` and `table` narrow the scope (matched case-insensitively);
+    /// without `schema`, every user schema of the current database is read.
+    /// `search` keeps only comments containing that text, ignoring case.
+    /// SQLite has no comment store and returns an empty set.
+    ObjectComments {
+        schema: Option<String>,
+        table: Option<String>,
+        search: Option<String>,
     },
     Columns {
         schema: String,
@@ -121,6 +139,33 @@ pub enum MetadataQuery {
     /// Row: schema_name, name, is_populated. PostgreSQL only; others return an empty set.
     MaterializedViews {
         schema: Option<String>,
+    },
+    /// Row: schema_name, name, create_date, modify_date. MariaDB packages
+    /// (`CREATE PACKAGE`, 11.4+ or `sql_mode=ORACLE`); others return an
+    /// empty set.
+    Packages {
+        schema: Option<String>,
+    },
+    /// One package's runnable source: the specification followed by its
+    /// body. Row: definition. MariaDB only; others return an empty set.
+    PackageDefinition {
+        schema: String,
+        name: String,
+    },
+    /// Row: schema_name, name, create_date, modify_date. SQL Server / Azure
+    /// SQL external tables (`sys.external_tables`), which [`Self::Tables`]
+    /// leaves out; others return an empty set.
+    ExternalTables {
+        schema: Option<String>,
+    },
+    /// One external table's `WITH (…)` options. Row: location, data_source,
+    /// file_format, reject_type, reject_value, reject_sample_value,
+    /// rejected_row_location, distribution, sharding_column,
+    /// remote_schema_name, remote_object_name (each nullable). SQL Server
+    /// only; others return an empty set.
+    ExternalTableDefinition {
+        schema: String,
+        table: String,
     },
     /// One trigger's definition text. Row: definition.
     TriggerDefinition {
@@ -467,10 +512,53 @@ pub fn sql_for(query: &MetadataQuery) -> String {
             "SELECT s.name, COUNT(o.object_id) AS object_count FROM sys.schemas s LEFT JOIN sys.all_objects o ON o.schema_id = s.schema_id AND o.type IN (N'U', N'V', N'P', N'FN', N'IF', N'TF', N'AF') WHERE s.principal_id IS NOT NULL GROUP BY s.name ORDER BY s.name"
                 .to_string()
         }
-        MetadataQuery::Tables { schema } => object_query("U", schema.as_deref()),
+        // External tables are type U too; they have their own listing. The
+        // exclusion only runs where sys.external_tables exists (2016+, Azure
+        // SQL): SQL Server 2014 and older run the plain listing instead.
+        MetadataQuery::Tables { schema } => format!(
+            "{EXTERNAL_TABLES_GUARD}{} AND NOT EXISTS (SELECT 1 FROM sys.external_tables xt WHERE xt.object_id = o.object_id){} ELSE {}",
+            object_query_head("U", schema.as_deref()),
+            OBJECT_QUERY_ORDER,
+            object_query("U", schema.as_deref())
+        ),
+        MetadataQuery::ExternalTables { schema } => {
+            let schema_filter = schema
+                .as_deref()
+                .map(|schema| {
+                    format!(
+                        " AND SCHEMA_NAME(o.schema_id) = N'{}'",
+                        escape_literal(schema)
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "{EXTERNAL_TABLES_GUARD}SELECT SCHEMA_NAME(o.schema_id) AS schema_name, o.name, o.create_date, o.modify_date FROM sys.external_tables o WHERE 1 = 1{schema_filter} ORDER BY schema_name, o.name ELSE SELECT CAST('' AS sysname) AS schema_name, CAST('' AS sysname) AS name, CAST(NULL AS datetime) AS create_date, CAST(NULL AS datetime) AS modify_date WHERE 1 = 0"
+            )
+        }
+        // sys.external_tables grew columns across versions (remote names and
+        // distribution on Azure SQL, rejected_row_location in 2019+), so the
+        // row is read through FOR JSON: a column the server lacks is simply
+        // absent and reads back NULL instead of failing the query. FOR JSON
+        // and JSON_VALUE are 2016+ and an unknown built-in fails the whole
+        // batch even in a branch that never runs, so the query goes through
+        // sp_executesql, compiled only where sys.external_tables exists.
+        MetadataQuery::ExternalTableDefinition { schema, table } => format!(
+            "{EXTERNAL_TABLES_GUARD}EXEC sp_executesql N'{}' ELSE SELECT CAST(NULL AS nvarchar(max)) AS location, CAST(NULL AS sysname) AS data_source, CAST(NULL AS sysname) AS file_format, CAST(NULL AS nvarchar(20)) AS reject_type, CAST(NULL AS nvarchar(50)) AS reject_value, CAST(NULL AS nvarchar(50)) AS reject_sample_value, CAST(NULL AS nvarchar(max)) AS rejected_row_location, CAST(NULL AS nvarchar(60)) AS distribution, CAST(NULL AS sysname) AS sharding_column, CAST(NULL AS sysname) AS remote_schema_name, CAST(NULL AS sysname) AS remote_object_name WHERE 1 = 0",
+            escape_literal(&external_table_definition_sql(schema, table))
+        ),
         MetadataQuery::Views { schema } => object_query("V", schema.as_deref()),
         MetadataQuery::ProgrammableObjects { schema } => programmable_query(schema.as_deref()),
         MetadataQuery::ObjectInventory { schema } => object_inventory_query(schema.as_deref()),
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => comments::object_comments_sql(
+            MetadataDialect::SqlServer,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::Columns { schema, object } => {
             // System objects (in sys / INFORMATION_SCHEMA) live in
             // `sys.all_columns`, not `sys.columns`, so widen the source there
@@ -590,6 +678,12 @@ pub fn sql_for(query: &MetadataQuery) -> String {
         }
         MetadataQuery::MaterializedViews { .. } => {
             "SELECT CAST('' AS sysname) AS schema_name, CAST('' AS sysname) AS name, CAST(0 AS int) AS is_populated WHERE 1 = 0".to_string()
+        }
+        MetadataQuery::Packages { .. } => {
+            "SELECT CAST('' AS sysname) AS schema_name, CAST('' AS sysname) AS name, CAST(NULL AS datetime) AS create_date, CAST(NULL AS datetime) AS modify_date WHERE 1 = 0".to_string()
+        }
+        MetadataQuery::PackageDefinition { .. } => {
+            "SELECT CAST('' AS nvarchar(max)) AS definition WHERE 1 = 0".to_string()
         }
         MetadataQuery::TriggerDefinition { schema, name } => format!(
             "SELECT OBJECT_DEFINITION(OBJECT_ID(N'{}')) AS definition",
@@ -965,6 +1059,31 @@ fn object_inventory_query(schema: Option<&str>) -> String {
     )
 }
 
+/// Prefix that runs the following statement only where
+/// `sys.external_tables` exists (SQL Server 2016+, Azure SQL); the caller
+/// supplies the `ELSE` for older servers. A missing catalog view inside the
+/// skipped branch is never bound, so the batch compiles on every version.
+const EXTERNAL_TABLES_GUARD: &str = "IF OBJECT_ID(N'sys.external_tables') IS NOT NULL ";
+
+/// One external table's WITH options (see
+/// [`MetadataQuery::ExternalTableDefinition`]); 2016+ syntax.
+fn external_table_definition_sql(schema: &str, table: &str) -> String {
+    format!(
+        "SELECT JSON_VALUE(x.j, '$.location') AS location, ds.name AS data_source, ff.name AS file_format, JSON_VALUE(x.j, '$.reject_type') AS reject_type, JSON_VALUE(x.j, '$.reject_value') AS reject_value, JSON_VALUE(x.j, '$.reject_sample_value') AS reject_sample_value, JSON_VALUE(x.j, '$.rejected_row_location') AS rejected_row_location, JSON_VALUE(x.j, '$.distribution_desc') AS distribution, COL_NAME(x.object_id, TRY_CAST(JSON_VALUE(x.j, '$.sharding_col_id') AS int)) AS sharding_column, JSON_VALUE(x.j, '$.remote_schema_name') AS remote_schema_name, JSON_VALUE(x.j, '$.remote_object_name') AS remote_object_name FROM (SELECT et.object_id, et.data_source_id, et.file_format_id, (SELECT et.* FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS j FROM sys.external_tables et WHERE et.object_id = OBJECT_ID(N'{}')) x LEFT JOIN sys.external_data_sources ds ON ds.data_source_id = x.data_source_id LEFT JOIN sys.external_file_formats ff ON ff.file_format_id = x.file_format_id",
+        escape_literal(&format!("{}.{}", quote_name(schema), quote_name(table)))
+    )
+}
+
+const OBJECT_QUERY_ORDER: &str = " ORDER BY schema_name, o.name";
+
+/// [`object_query`] without its ORDER BY, so a caller can add a filter.
+fn object_query_head(object_type: &str, schema: Option<&str>) -> String {
+    object_query(object_type, schema)
+        .strip_suffix(OBJECT_QUERY_ORDER)
+        .expect("object_query ends with its ORDER BY")
+        .to_string()
+}
+
 fn object_query(object_type: &str, schema: Option<&str>) -> String {
     let source = object_source(schema);
     let schema_filter = schema
@@ -1026,6 +1145,98 @@ mod tests {
         });
         assert!(sql.contains("SCHEMA_NAME(o.schema_id) = N'dbo''owned'"));
         assert!(sql.contains("o.type = N'U'"));
+    }
+
+    /// External tables are type U in sys.objects, so the Tables listing
+    /// excludes them and they get their own listing and WITH-options query.
+    #[test]
+    fn external_tables_are_listed_apart_from_tables() {
+        for schema in [None, Some("dbo".to_string())] {
+            let tables = sql_for(&MetadataQuery::Tables {
+                schema: schema.clone(),
+            });
+            assert!(
+                tables.contains(
+                    "AND NOT EXISTS (SELECT 1 FROM sys.external_tables xt WHERE xt.object_id = o.object_id) ORDER BY schema_name, o.name"
+                ),
+                "{tables}"
+            );
+        }
+        let views = sql_for(&MetadataQuery::Views { schema: None });
+        assert!(!views.contains("external_tables"), "{views}");
+
+        let external = sql_for(&MetadataQuery::ExternalTables {
+            schema: Some("it's".into()),
+        });
+        assert!(
+            external.contains("FROM sys.external_tables o"),
+            "{external}"
+        );
+        assert!(
+            external.contains("SCHEMA_NAME(o.schema_id) = N'it''s'"),
+            "{external}"
+        );
+
+        let def = sql_for(&MetadataQuery::ExternalTableDefinition {
+            schema: "dbo".into(),
+            table: "it's]x".into(),
+        });
+        // Escaped once for the name literal, again for sp_executesql's N'…'.
+        assert!(def.contains("OBJECT_ID(N''[dbo].[it''''s]]x]'')"), "{def}");
+        assert!(
+            def.contains("FOR JSON PATH, WITHOUT_ARRAY_WRAPPER"),
+            "{def}"
+        );
+        assert!(def.contains("sys.external_data_sources ds"), "{def}");
+        assert!(def.contains("sys.external_file_formats ff"), "{def}");
+        for column in ["$.location", "$.remote_schema_name", "$.sharding_col_id"] {
+            assert!(def.contains(column), "{column}: {def}");
+        }
+    }
+
+    /// SQL Server 2014 and older have no sys.external_tables, FOR JSON or
+    /// JSON_VALUE. Each external-table query runs its 2016+ form only behind
+    /// an OBJECT_ID guard, and the ELSE branch older servers run references
+    /// none of them: the Tables listing falls back to the plain type-U list,
+    /// the external listing and WITH-options query to empty sets of their
+    /// shape. JSON syntax sits inside sp_executesql, because an unknown
+    /// built-in fails the whole batch even in a branch that never runs.
+    #[test]
+    fn external_table_queries_fall_back_on_pre_2016_servers() {
+        const GUARD: &str = "IF OBJECT_ID(N'sys.external_tables') IS NOT NULL ";
+        let pre_2016 = |sql: &str| -> String {
+            assert!(sql.starts_with(GUARD), "{sql}");
+            let (_, fallback) = sql.rsplit_once(" ELSE ").expect("an ELSE branch");
+            for absent in ["external_", "JSON", "is_external"] {
+                assert!(!fallback.contains(absent), "{absent} in {fallback}");
+            }
+            fallback.to_string()
+        };
+        for schema in [None, Some("dbo".to_string())] {
+            let tables = sql_for(&MetadataQuery::Tables {
+                schema: schema.clone(),
+            });
+            assert_eq!(
+                pre_2016(&tables),
+                object_query("U", schema.as_deref()),
+                "older servers list every user table"
+            );
+        }
+        let external = sql_for(&MetadataQuery::ExternalTables { schema: None });
+        assert!(pre_2016(&external).ends_with("WHERE 1 = 0"), "{external}");
+
+        let def = sql_for(&MetadataQuery::ExternalTableDefinition {
+            schema: "dbo".into(),
+            table: "t".into(),
+        });
+        let fallback = pre_2016(&def);
+        assert!(fallback.ends_with("WHERE 1 = 0"), "{fallback}");
+        assert_eq!(fallback.matches(" AS ").count(), 22, "{fallback}");
+        let (guarded, _) = def.rsplit_once(" ELSE ").unwrap();
+        assert!(
+            guarded.starts_with(&format!("{GUARD}EXEC sp_executesql N'SELECT JSON_VALUE(")),
+            "{guarded}"
+        );
     }
 
     #[test]
@@ -1571,6 +1782,59 @@ mod tests {
         assert!(sql.contains("pg_catalog"), "{sql}");
         assert!(sql.contains("information_schema"), "{sql}");
         assert!(sql.contains("ORDER BY kind, schema_name, name"), "{sql}");
+    }
+
+    /// Byte offsets of every bare `oid` word that is not table-qualified
+    /// (`c.oid`), the shape Postgres rejects as ambiguous once the query
+    /// joins a second catalog table.
+    fn unqualified_oid_refs(sql: &str) -> Vec<usize> {
+        let bytes = sql.as_bytes();
+        let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        sql.match_indices("oid")
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let before = at.checked_sub(1).map(|i| bytes[i]);
+                let after = bytes.get(at + 3).copied();
+                !before.is_some_and(is_word) && !after.is_some_and(is_word) && before != Some(b'.')
+            })
+            .collect()
+    }
+
+    // https://github.com/vrana/adminer/issues/1089
+    #[test]
+    fn postgres_catalog_joins_table_qualify_every_oid() {
+        for query in [
+            MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::ObjectInventory {
+                schema: Some("public".into()),
+            },
+            MetadataQuery::Tables { schema: None },
+            MetadataQuery::Views {
+                schema: Some("public".into()),
+            },
+        ] {
+            let sql = sql_for_dialect(&query, MetadataDialect::Postgres).unwrap();
+            assert!(sql.contains(".oid"), "{sql}");
+            assert!(unqualified_oid_refs(&sql).is_empty(), "{sql}");
+        }
+    }
+
+    // https://github.com/TablePlus/TablePlus/issues/3780
+    #[test]
+    fn postgres_table_listing_returns_relname_without_case_folding() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::Tables {
+                schema: Some("App".into()),
+            },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(sql.contains("c.relname AS name"), "{sql}");
+        assert!(sql.contains("n.nspname = 'App'"), "{sql}");
+        let lowered = sql.to_ascii_lowercase();
+        assert!(!lowered.contains("lower("), "{sql}");
+        assert!(!lowered.contains("upper("), "{sql}");
+        assert!(!lowered.contains("ilike"), "{sql}");
     }
 
     #[test]

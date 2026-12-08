@@ -117,6 +117,7 @@ fn table_body(
         foreign_keys,
         checks: Vec::new(),
         options: std::collections::BTreeMap::new(),
+        descriptions: Default::default(),
     }
 }
 
@@ -285,6 +286,47 @@ async fn load_bulk_primary_keys(
     }
 }
 
+/// Table and column descriptions for every table, keyed by lower-cased
+/// `(schema, name)`. Loaded in one best-effort round trip; an engine without
+/// a comment store, or a failed read, just means hover cards show none.
+type BulkDescriptionMap =
+    std::collections::HashMap<(String, String), sqlly_lang::sqlmodel::Descriptions>;
+
+async fn load_bulk_descriptions(
+    metadata: &dyn MetadataService,
+    profile: &ConnectionProfile,
+    database: &str,
+) -> BulkDescriptionMap {
+    match crate::metadata::load_object_comments(metadata, profile, database, None, None, None).await
+    {
+        Ok(rows) => descriptions_by_table(rows),
+        Err(e) => {
+            tracing::debug!("description listing unavailable, hover cards show none: {e}");
+            BulkDescriptionMap::new()
+        }
+    }
+}
+
+/// Group comment rows by lower-cased `(schema, table)`.
+fn descriptions_by_table(rows: Vec<crate::metadata::ObjectCommentRow>) -> BulkDescriptionMap {
+    let mut map = BulkDescriptionMap::new();
+    for row in rows {
+        let entry = map
+            .entry((
+                row.schema.to_ascii_lowercase(),
+                row.table.to_ascii_lowercase(),
+            ))
+            .or_default();
+        match row.column {
+            None => entry.table = Some(row.comment),
+            Some(column) => {
+                entry.columns.insert(column.to_lowercase(), row.comment);
+            }
+        }
+    }
+    map
+}
+
 /// Column names for one table/view: from the bulk map when available, else
 /// one per-object `list_columns` round trip.
 async fn columns_for(
@@ -378,6 +420,21 @@ pub async fn build_model_snapshot(
         .list_tables(profile, database, None)
         .await
         .unwrap_or_default();
+    // SQL Server lists external tables apart from tables; IntelliSense still
+    // completes them, marked so the explorer can keep them in their folder.
+    let external_tables = if dialect == Dialect::SqlServer {
+        metadata
+            .list_external_tables(profile, database, None)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let external_keys: std::collections::HashSet<(String, String)> = external_tables
+        .iter()
+        .map(|n| (n.schema.clone().unwrap_or_default(), n.name.clone()))
+        .collect();
+    let tables: Vec<_> = tables.into_iter().chain(external_tables).collect();
     let views = metadata
         .list_views(profile, database, None)
         .await
@@ -405,6 +462,10 @@ pub async fn build_model_snapshot(
         .await
         .unwrap_or_default();
 
+    // Table and column descriptions: one best-effort round trip, shown on
+    // the editor's hover cards.
+    let mut bulk_descriptions = load_bulk_descriptions(metadata, profile, database).await;
+
     // Tables → ObjectFragment with TableBody (columns eagerly loaded)
     for node in &tables {
         if core_to_model_kind(&node.kind).is_none() {
@@ -426,9 +487,19 @@ pub async fn build_model_snapshot(
             })
             .unwrap_or_default();
         let mut body = table_body(&columns, foreign_keys, primary_key, dialect);
-        if let Some(parent) = &node.partition_of {
-            body.options
-                .insert(TableBody::PARTITION_OF_OPTION.to_string(), parent.clone());
+        if let Some((parent_schema, parent)) = &node.partition_of {
+            body.set_partition_of(parent_schema.clone(), parent.clone());
+        }
+        if let Some(schema) = &node.schema {
+            body.descriptions = bulk_descriptions
+                .remove(&(schema.to_ascii_lowercase(), node.name.to_ascii_lowercase()))
+                .unwrap_or_default();
+        }
+        if external_keys.contains(&(node.schema.clone().unwrap_or_default(), node.name.clone())) {
+            body.options.insert(
+                sqlly_intel::metadata::EXTERNAL_TABLE_OPTION.to_string(),
+                "1".to_string(),
+            );
         }
         fragments.push(ObjectFragment {
             reference: ref_for(node, dialect),
@@ -761,13 +832,44 @@ mod tests {
         /// Customers.CustomerId; when false it keeps the trait default
         /// (`NotImplemented`) so the best-effort fallback is exercised.
         foreign_keys: bool,
-        /// When true, `list_tables` also reports `Orders_2024`, a partition
-        /// of `dbo.Orders`.
+        /// When true, `list_tables` also reports `dbo.Orders_2026` as a
+        /// partition of `dbo.Orders`.
         partitions: bool,
+        /// When true, the description lookup reports a table and a column
+        /// description for dbo.Orders; when false it keeps the trait
+        /// default (`NotImplemented`).
+        descriptions: bool,
     }
 
     #[async_trait]
     impl MetadataService for FakeMeta {
+        async fn run_metadata_query(
+            &self,
+            _p: &ConnectionProfile,
+            _db: &str,
+            query: &sqlly_intel::metadata::MetadataQuery,
+        ) -> StudioResult<Vec<Vec<sqlly_core::CellValue>>> {
+            let is_comments = matches!(
+                query,
+                sqlly_intel::metadata::MetadataQuery::ObjectComments { .. }
+            );
+            if !self.descriptions || !is_comments {
+                return Err(sqlly_core::StudioError::NotImplemented(
+                    "run_metadata_query",
+                ));
+            }
+            let s = |v: &str| sqlly_core::CellValue::String(v.into());
+            Ok(vec![
+                vec![
+                    s("dbo"),
+                    s("Orders"),
+                    s(""),
+                    s("One row per customer order"),
+                ],
+                vec![s("dbo"), s("Orders"), s("CustomerId"), s("Who placed it")],
+            ])
+        }
+
         async fn list_schemas(
             &self,
             _p: &ConnectionProfile,
@@ -830,9 +932,10 @@ mod tests {
                 node("Customers", Some("dbo"), CoreObjectKind::Table),
             ];
             if self.partitions {
-                let mut partition = node("Orders_2024", Some("dbo"), CoreObjectKind::Table);
-                partition.partition_of = Some("dbo.Orders".into());
-                tables.push(partition);
+                tables.push(
+                    node("Orders_2026", Some("dbo"), CoreObjectKind::Table)
+                        .with_partition_of("dbo", "Orders"),
+                );
             }
             Ok(tables)
         }
@@ -974,26 +1077,70 @@ mod tests {
         assert_eq!(customers.columns, vec!["CustomerId", "CustomerName"]);
     }
 
-    /// DBeaver #42745: a partition keeps its parent in the model, so
-    /// completion can tell it from an ordinary table.
+    /// Descriptions arrive in one bulk lookup and land on the table bodies;
+    /// an engine without them leaves the bodies bare.
     #[tokio::test]
-    async fn build_model_snapshot_marks_partitions_with_their_parent() {
+    async fn build_model_snapshot_attaches_table_descriptions() {
+        let profile = test_profile();
+        let meta = FakeMeta {
+            descriptions: true,
+            ..Default::default()
+        };
+        let snap = build_model_snapshot(&meta, &profile, "appdb", false)
+            .await
+            .expect("build snapshot");
+        let orders = snap
+            .objects()
+            .find(|e| e.reference.name.spelling() == "Orders")
+            .and_then(|e| e.table().cloned())
+            .expect("Orders table");
+        assert_eq!(
+            orders.descriptions.table.as_deref(),
+            Some("One row per customer order")
+        );
+        assert_eq!(
+            orders.descriptions.column("customerid"),
+            Some("Who placed it")
+        );
+
+        let bare = build_model_snapshot(&FakeMeta::default(), &profile, "appdb", false)
+            .await
+            .expect("build snapshot");
+        assert!(
+            bare.objects()
+                .filter_map(|e| e.table())
+                .all(|t| t.descriptions.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn build_model_snapshot_keeps_partitions_as_tables_with_their_parent() {
+        // The explorer groups partitions under their parent, but IntelliSense
+        // must still know each one as a table: users query them directly.
         let meta = FakeMeta {
             partitions: true,
             ..FakeMeta::default()
         };
-        let snap = build_model_snapshot(&meta, &test_profile(), "appdb", false)
+        let profile = test_profile();
+        let snap = build_model_snapshot(&meta, &profile, "appdb", false)
             .await
             .expect("build snapshot");
-        let partition_of = |name: &str| {
-            snap.objects()
-                .find(|e| e.reference.name.spelling() == name)
-                .and_then(|e| e.table())
-                .map(|t| t.partition_of().map(str::to_string))
-                .unwrap_or_else(|| panic!("{name} should be a table in the snapshot"))
-        };
-        assert_eq!(partition_of("Orders_2024").as_deref(), Some("dbo.Orders"));
-        assert_eq!(partition_of("Orders"), None);
+        let partition = snap
+            .objects()
+            .find(|e| e.reference.name.spelling() == "Orders_2026")
+            .expect("partition should be in snapshot");
+        assert_eq!(partition.kind, ModelObjectKind::Table);
+        assert_eq!(
+            partition.table().and_then(|t| t.partition_of()),
+            Some(("dbo", "Orders"))
+        );
+        let orders = snap
+            .objects()
+            .find(|e| e.reference.name.spelling() == "Orders")
+            .unwrap();
+        assert_eq!(orders.table().and_then(|t| t.partition_of()), None);
+        let catalog = CompletionCatalog::from_model_snapshot(&snap);
+        assert!(catalog.objects.iter().any(|o| o.name == "Orders_2026"));
     }
 
     #[tokio::test]

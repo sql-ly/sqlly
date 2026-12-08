@@ -60,6 +60,9 @@ pub struct Analysis {
     /// ambiguous batch always asks for confirmation: what it changes cannot
     /// be verified.
     pub ambiguity: Option<String>,
+    /// A change that confirms whatever the connection's permissive settings
+    /// say: today only a Redis command that discards every key of a database.
+    pub always_confirm: bool,
 }
 
 impl Analysis {
@@ -210,6 +213,7 @@ fn analyze_in(db: Option<sqlly_core::DatabaseType>, sql: &str) -> Option<Analysi
     Some(Analysis {
         statements: findings,
         ambiguity,
+        always_confirm: false,
     })
 }
 
@@ -272,7 +276,7 @@ fn non_select_in(db: Option<sqlly_core::DatabaseType>, sql: &str) -> bool {
 /// project layers each contributing safety flags). The GPUI flat model carries
 /// `auto_wrap_rollback`, `block_all_but_select`, and `confirm_data_changes`
 /// directly; the remaining flags default to the conservative (safe) choice.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafetyFeatures {
     pub use_outer_transaction_rollback_scope: bool,
     pub only_allow_select: bool,
@@ -286,6 +290,25 @@ pub struct SafetyFeatures {
     pub require_ai_review_for_data_changes: bool,
     pub allow_unconstrained_update: bool,
     pub allow_unconstrained_delete: bool,
+    /// Confirm a Redis command that discards every key of a database, come
+    /// what may. Per connection (`ConnectionProfile::confirm_redis_flush_commands`);
+    /// on by default.
+    pub confirm_redis_wholesale: bool,
+}
+
+impl Default for SafetyFeatures {
+    fn default() -> Self {
+        Self {
+            use_outer_transaction_rollback_scope: false,
+            only_allow_select: false,
+            is_production: false,
+            use_confirmation_dialog: false,
+            require_ai_review_for_data_changes: false,
+            allow_unconstrained_update: false,
+            allow_unconstrained_delete: false,
+            confirm_redis_wholesale: true,
+        }
+    }
 }
 
 impl SafetyFeatures {
@@ -297,6 +320,7 @@ impl SafetyFeatures {
             use_confirmation_dialog: profile.confirm_data_changes,
             allow_unconstrained_update: profile.allow_unbounded_mutations,
             allow_unconstrained_delete: profile.allow_unbounded_mutations,
+            confirm_redis_wholesale: profile.confirm_redis_flush_commands,
             ..Default::default()
         }
     }
@@ -374,6 +398,9 @@ impl SafetyFeatures {
             return true;
         }
         if self.require_ai_review_for_data_changes {
+            return true;
+        }
+        if analysis.always_confirm && self.confirm_redis_wholesale {
             return true;
         }
         if analysis.has_dangerous_unbounded_change() {
@@ -916,9 +943,12 @@ pub fn command_line_spans(text: &str) -> Vec<(usize, usize)> {
 /// commands (FLUSHDB, FLUSHALL, SWAPDB) as an unbounded DELETE. `None`
 /// when nothing in the script writes.
 pub fn analyze_redis(text: &str) -> Option<Analysis> {
-    use sqlly_intel::query::safety::redis::{CommandAccess, command_access, parse_script};
+    use sqlly_intel::query::safety::redis::{
+        CommandAccess, command_access, parse_script, wholesale_command,
+    };
     let commands = parse_script(text).ok()?;
     let mut statements = Vec::new();
+    let mut always_confirm = false;
     for command in &commands {
         let name = command.effective_name();
         match command_access(command) {
@@ -928,7 +958,9 @@ pub fn analyze_redis(text: &str) -> Option<Analysis> {
                 has_where_clause: true,
             }),
             CommandAccess::Destructive => {
-                let wholesale = matches!(name.as_str(), "FLUSHDB" | "FLUSHALL" | "SWAPDB");
+                // Also an `EVAL` whose literal script body flushes.
+                let wholesale = wholesale_command(command).is_some();
+                always_confirm |= wholesale;
                 let deletes = wholesale
                     || matches!(
                         name.as_str(),
@@ -958,64 +990,97 @@ pub fn analyze_redis(text: &str) -> Option<Analysis> {
         Some(Analysis {
             statements,
             ambiguity: None,
+            always_confirm,
         })
     }
 }
 
-/// Validate a Redis script for the editor: unparsable lines and commands
-/// that would block the connection forever, as diagnostics on their lines.
-pub fn redis_command_diagnostics(text: &str) -> Vec<crate::editor::ValidationDiagnostic> {
+/// Validate a Redis script for the editor: unparsable lines, commands that
+/// would block the connection forever, and every live check (unknown or
+/// deprecated commands, wrong argument counts, cluster refusals), as
+/// diagnostics on their lines.
+pub fn redis_command_diagnostics(
+    text: &str,
+    vocabulary: &sqlly_intel::redis_complete::CommandVocabulary,
+    options: sqlly_intel::redis_complete::DiagnosticsOptions,
+) -> Vec<crate::editor::ValidationDiagnostic> {
     use crate::editor::{DiagnosticSeverity, DiagnosticSource, ValidationDiagnostic};
-    use sqlly_intel::query::safety::redis::{RedisParseError, blocking_reason, parse_script};
-    let line_span = |line: usize| {
-        let mut offset = 0;
-        for (index, raw) in text.split_inclusive('\n').enumerate() {
-            if index + 1 == line {
-                let content = raw.trim_end_matches('\n').trim_end_matches('\r');
-                return (offset, offset + content.len());
-            }
-            offset += raw.len();
-        }
-        (text.len(), text.len())
+    use sqlly_intel::redis_complete::RedisDiagnosticSeverity;
+    let severity = |severity: RedisDiagnosticSeverity| match severity {
+        RedisDiagnosticSeverity::Error => DiagnosticSeverity::Error,
+        RedisDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
     };
-    let diagnostic = |line: usize, severity: DiagnosticSeverity, message: String| {
-        let (start, end) = line_span(line);
-        ValidationDiagnostic {
-            severity,
+    let mut found: Vec<ValidationDiagnostic> =
+        sqlly_intel::redis_complete::diagnostics(text, vocabulary, options)
+            .into_iter()
+            .map(|d| ValidationDiagnostic {
+                severity: severity(d.severity),
+                source: DiagnosticSource::Validation,
+                message: d.message,
+                line: d.line.saturating_sub(1),
+                identifier: None,
+                start_byte: d.start,
+                end_byte: d.end,
+                explainer: d.explainer,
+                fix: None,
+            })
+            .collect();
+    found.extend(redis_blocking_diagnostics(text, None));
+    found.sort_by_key(|d| (d.line, d.start_byte));
+    found
+}
+
+/// The background validation pass for a Redis script, run a moment after
+/// typing stops. The editor's own live checks already cover unknown
+/// commands, argument counts, quotes and the rest (and spare the line
+/// being typed), so this adds only the commands that would block the
+/// connection forever, and leaves the caret's line (1-based) alone: a
+/// half-typed `BLPOP queue` is not a finding yet.
+pub fn redis_background_diagnostics(
+    text: &str,
+    caret_line: usize,
+) -> Vec<crate::editor::ValidationDiagnostic> {
+    redis_blocking_diagnostics(text, Some(caret_line))
+}
+
+/// Lines whose command would block the connection forever, except the
+/// 1-based `skip_line`.
+fn redis_blocking_diagnostics(
+    text: &str,
+    skip_line: Option<usize>,
+) -> Vec<crate::editor::ValidationDiagnostic> {
+    use crate::editor::{DiagnosticSeverity, DiagnosticSource, ValidationDiagnostic};
+    use sqlly_intel::query::safety::redis::{RedisCommand, blocking_reason, tokenize_line_spans};
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for (index, raw) in text.split('\n').enumerate() {
+        let line = index + 1;
+        if skip_line == Some(line) {
+            offset += raw.len() + 1;
+            continue;
+        }
+        let trimmed = raw.trim_end_matches('\r');
+        let start = offset + trimmed.len() - trimmed.trim_start().len();
+        offset += raw.len() + 1;
+        let Ok((args, _spans)) = tokenize_line_spans(trimmed.trim(), line) else {
+            continue;
+        };
+        let Some(reason) = blocking_reason(&RedisCommand { line, args }) else {
+            continue;
+        };
+        found.push(ValidationDiagnostic {
+            severity: DiagnosticSeverity::Error,
             source: DiagnosticSource::Validation,
-            message,
-            line: line.saturating_sub(1),
+            message: reason,
+            line: index,
             identifier: None,
             start_byte: start,
-            end_byte: end,
+            end_byte: start + trimmed.trim().len(),
             explainer: None,
             fix: None,
-        }
-    };
-    match parse_script(text) {
-        Ok(commands) => commands
-            .iter()
-            .filter_map(|command| {
-                blocking_reason(command)
-                    .map(|reason| diagnostic(command.line, DiagnosticSeverity::Error, reason))
-            })
-            .collect(),
-        Err(RedisParseError::Empty) => Vec::new(),
-        Err(error) => {
-            let line = match &error {
-                RedisParseError::UnterminatedQuote { line }
-                | RedisParseError::TextAfterQuote { line }
-                | RedisParseError::InvalidEscape { line }
-                | RedisParseError::InvalidJson { line, .. } => *line,
-                RedisParseError::Empty => 1,
-            };
-            vec![diagnostic(
-                line,
-                DiagnosticSeverity::Error,
-                error.to_string(),
-            )]
-        }
+        });
     }
+    found
 }
 
 /// Dialect-aware statement span: `sqlly_lang::sqllex::split_statements(sql, dialect)`
@@ -1580,6 +1645,52 @@ mod tests {
         ConnectionProfile::sql_login("test", "host", "sa", secret)
     }
 
+    #[test]
+    fn redis_flush_confirms_whatever_the_permissive_settings_say() {
+        use sqlly_intel::query::safety::ProductionDecision::NotProduction;
+        let wholesale = analyze_redis("GET a\nFLUSHALL").expect("writes");
+        assert!(wholesale.always_confirm);
+        assert!(wholesale.has_dangerous_unbounded_change());
+        let safety = SafetyFeatures {
+            allow_unconstrained_update: true,
+            allow_unconstrained_delete: true,
+            ..SafetyFeatures::default()
+        };
+        // A plain connection with every other guard switched off still asks.
+        assert!(safety.requires_confirmation(&wholesale, NotProduction));
+
+        // Until the user turns it off for that connection; the opt-out is
+        // the same as the old behaviour, so nothing else starts asking.
+        let opted_out = SafetyFeatures {
+            confirm_redis_wholesale: false,
+            ..safety.clone()
+        };
+        assert!(!opted_out.requires_confirmation(&wholesale, NotProduction));
+
+        let deletion = analyze_redis("DEL a\nCONFIG SET maxmemory 100mb").expect("writes");
+        assert!(!deletion.always_confirm);
+        assert!(!safety.requires_confirmation(&deletion, NotProduction));
+    }
+
+    #[test]
+    fn an_eval_script_that_flushes_confirms_like_flushall() {
+        use sqlly_intel::query::safety::ProductionDecision::NotProduction;
+        let safety = SafetyFeatures {
+            allow_unconstrained_update: true,
+            allow_unconstrained_delete: true,
+            ..SafetyFeatures::default()
+        };
+        let script = analyze_redis("EVAL \"return redis.call('FlushAll')\" 0").expect("writes");
+        assert!(script.always_confirm);
+        assert!(safety.requires_confirmation(&script, NotProduction));
+        // A body the editor cannot see is an ordinary write.
+        let by_sha = analyze_redis("EVALSHA 0123abcd 0").expect("writes");
+        assert!(!by_sha.always_confirm);
+        let plain =
+            analyze_redis("EVAL \"return redis.call('get', KEYS[1])\" 1 k").expect("writes");
+        assert!(!plain.always_confirm);
+    }
+
     // https://github.com/dbeaver/dbeaver/issues/42743
     #[test]
     fn dangerous_query_checks_stay_linear_on_huge_statements() {
@@ -1965,6 +2076,29 @@ mod tests {
         }
     }
 
+    // Regression (dbgate #1209, https://github.com/dbgate/dbgate/issues/1209):
+    // "run current" resolves the whole multi-line statement under the caret,
+    // not the caret's line.
+    #[test]
+    fn caret_on_a_middle_line_spans_the_whole_multiline_statement() {
+        use sqlly_lang::sqlmodel::Dialect;
+        let sql = "SELECT 1;\nSELECT a,\n       b\nFROM t\nWHERE a = 1;\nSELECT 2;";
+        let cursor = sql.find("       b").unwrap() + 7;
+        for dialect in [
+            Dialect::Postgres,
+            Dialect::MySql,
+            Dialect::Sqlite,
+            Dialect::SqlServer,
+        ] {
+            let (s, e) = statement_span_at_for(sql, cursor, dialect);
+            assert_eq!(
+                sql[s..e].trim(),
+                "SELECT a,\n       b\nFROM t\nWHERE a = 1;",
+                "{dialect:?}"
+            );
+        }
+    }
+
     #[test]
     fn cursor_at_end_returns_last_statement() {
         use sqlly_lang::sqlmodel::Dialect;
@@ -2327,5 +2461,77 @@ mod tests {
         assert!(!is_go_separator_line("GO 5\n"));
         assert!(!is_go_separator_line("goto x\n"));
         assert!(!is_go_separator_line("select go\n"));
+    }
+}
+
+#[cfg(test)]
+mod redis_validation_tests {
+    use super::{redis_background_diagnostics, redis_command_diagnostics};
+    use crate::editor::DiagnosticSeverity;
+
+    #[test]
+    fn validate_reports_every_line_not_only_the_first_problem() {
+        let vocabulary = sqlly_intel::redis_complete::bundled();
+        let found = redis_command_diagnostics(
+            "BLPOP q 0\nGETT k\nSET k\nCONFIG GET maxmemory\nBRPOPLPUSH a b 0",
+            vocabulary,
+            sqlly_intel::redis_complete::DiagnosticsOptions::default(),
+        );
+        let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "BLPOP blocks until an element arrives; give it a positive timeout in seconds",
+                "Unknown command GETT",
+                "SET needs at least 2 arguments, but this line has 1",
+                "BRPOPLPUSH is deprecated. Use BLMOVE with the RIGHT and LEFT arguments instead.",
+                "BRPOPLPUSH blocks until an element arrives; give it a positive timeout in seconds",
+            ]
+        );
+        assert_eq!(found[0].line, 0);
+        assert_eq!(found[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(found[3].severity, DiagnosticSeverity::Warning);
+        assert_eq!(found[3].line, 4);
+        assert_eq!(found[2].start_byte, "BLPOP q 0\nGETT k\n".len());
+    }
+
+    #[test]
+    fn validate_flags_cluster_refusals_and_unclosed_quotes() {
+        let vocabulary = sqlly_intel::redis_complete::bundled();
+        let found = redis_command_diagnostics(
+            "KEYS *\nSET k \"v",
+            vocabulary,
+            sqlly_intel::redis_complete::DiagnosticsOptions {
+                cluster: true,
+                ..Default::default()
+            },
+        );
+        let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "KEYS walks the whole keyspace and is refused on a cluster; use SCAN or the Key Browser",
+                "Unclosed quote",
+            ]
+        );
+    }
+
+    #[test]
+    fn background_validation_leaves_the_typed_line_and_live_checks_to_the_editor() {
+        // Typing `HGET user:1001 ` (caret still on line 1) must not paint a
+        // wrong-argument-count error from the debounced validation pass:
+        // the editor's live checks own that finding and spare the caret's
+        // line.
+        let text = "HGET user:1001 \nBLPOP q 0\nGETT k";
+        let found = redis_background_diagnostics(text, 1);
+        let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["BLPOP blocks until an element arrives; give it a positive timeout in seconds"]
+        );
+        assert_eq!(found[0].line, 1);
+        assert_eq!(found[0].start_byte, "HGET user:1001 \n".len());
+        // With the caret on the blocking line, it is spared too.
+        assert!(redis_background_diagnostics(text, 2).is_empty());
     }
 }

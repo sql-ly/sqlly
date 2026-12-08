@@ -86,6 +86,9 @@ pub enum AdminTool {
     /// The Redis key view: one key's header, paged value and per-type
     /// edits (the explorer's Open Value; the palette opens it with a prompt).
     RedisKeyView,
+    /// The Redis Command Helper: a searchable list of the server's commands
+    /// with the syntax to type and an Insert button (palette only).
+    RedisCommandHelper,
     /// The Redis Cluster topology pane: nodes, roles, slots, advertised vs
     /// dialed addresses, and the per-node connection trace.
     RedisClusterTopology,
@@ -116,6 +119,7 @@ impl AdminTool {
             "tools.redisMemoryAnalyzer" => Some(Self::RedisMemoryAnalyzer),
             "tools.redisKeyView" => Some(Self::RedisKeyView),
             "tools.redisClusterTopology" => Some(Self::RedisClusterTopology),
+            "tools.redisCommands" => Some(Self::RedisCommandHelper),
             _ => None,
         }
     }
@@ -144,6 +148,7 @@ impl AdminTool {
             Self::RedisMemoryAnalyzer => "explorer.capabilities.tool_redis_memory_analyzer",
             Self::RedisKeyView => "explorer.capabilities.tool_redis_key_view",
             Self::RedisClusterTopology => "explorer.capabilities.tool_redis_cluster_topology",
+            Self::RedisCommandHelper => "explorer.capabilities.tool_redis_command_helper",
         })
     }
 }
@@ -164,10 +169,12 @@ const CONNECTION_GATED_COMMANDS: [&str; 6] = [
 pub fn command_capability(id: &str, db: Option<DatabaseType>) -> Option<Capability> {
     let capability = match plan_command_kind(id) {
         Some(kind) => db.map(|db| plan(db, kind)),
+        None if id == "graph.openStudio" => db.map(crate::graph::studio::availability),
         None if CONNECTION_GATED_COMMANDS.contains(&id) => db.map(|_| Capability::Available),
         None => AdminTool::from_command_id(id).and_then(|tool| db.map(|db| admin_tool(db, tool))),
     };
     let is_gated = plan_command_kind(id).is_some()
+        || id == "graph.openStudio"
         || CONNECTION_GATED_COMMANDS.contains(&id)
         || AdminTool::from_command_id(id).is_some();
     is_gated.then(|| {
@@ -485,7 +492,7 @@ pub fn compatibility_notes(db: DatabaseType) -> Option<&'static str> {
             "Connects over the PostgreSQL protocol (YSQL, port 5433). Catalog details may differ; designers and the Security editor are unavailable."
         }
         WarehousePg => {
-            "Connects over the PostgreSQL protocol. Table DDL includes each table's DISTRIBUTED BY clause; designers are unavailable."
+            "Also use this for Greenplum and Apache Cloudberry. Connects over the PostgreSQL protocol. Table DDL includes each table's DISTRIBUTED BY clause; designers are unavailable."
         }
         TiDb => {
             "Connects over the MySQL protocol (port 4000). TiDB has no stored procedures, so routine folders are empty; designers and the Security editor are unavailable."
@@ -573,6 +580,12 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
         RedisClusterTopology => match db.connection_kind() {
             ConnectionKind::Resp => Capability::Available,
             _ => Capability::Unavailable("explorer.capabilities.reason_redis_cluster_unsupported"),
+        },
+        // The helper lists the commands of the connected server, so it needs
+        // a connection that speaks Redis commands.
+        RedisCommandHelper => match db.connection_kind() {
+            ConnectionKind::Resp => Capability::Available,
+            _ => Capability::Unavailable("explorer.capabilities.reason_redis_commands_unsupported"),
         },
         // SQLite has no sessions or counters, but the file's size, free list
         // and contents make a real (if smaller) dashboard.

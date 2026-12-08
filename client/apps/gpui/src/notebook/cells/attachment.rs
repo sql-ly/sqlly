@@ -12,7 +12,7 @@ use gpui_component::input::Input;
 
 use super::{CellRenderCx, NotebookCell};
 use crate::notebook::local::{count_text, size_text};
-use crate::notebook::rails::text_button;
+use crate::notebook::rails::action_button;
 use crate::notebook::view::{CellStatus, NotebookView};
 use crate::theme::Theme;
 
@@ -85,10 +85,11 @@ impl NotebookCell for AttachmentCell {
                 d.child(note(detail, Theme::text_dim()))
             })
             .child(
-                text_button(
+                action_button(
                     format!("nb-attach-choose-{}", cell.index),
                     t("notebook.local.attachment.choose"),
                 )
+                .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     #[cfg(not(target_arch = "wasm32"))]
                     this.choose_attachment_file(&id, cx);

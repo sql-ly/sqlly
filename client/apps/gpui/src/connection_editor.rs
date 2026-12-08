@@ -1802,6 +1802,10 @@ impl ConnectionEditor {
             state.set_selected_value(&engine_label, window, cx)
         });
         editor.database = profile.database.unwrap_or_default();
+        // "all" is stored as no database (the explorer then lists every
+        // database), so a profile without one reopens ticked. Profiles saved
+        // before this need no migration.
+        editor.database_all = editor.database.trim().is_empty();
         editor.client = profile.client.unwrap_or_default();
         editor.project = profile.project.unwrap_or_default();
         editor.timeout = profile.timeout_seconds.to_string();
@@ -2641,7 +2645,12 @@ impl ConnectionEditor {
             name: self.name.clone(),
             server,
             port,
-            database: self.database.clone(),
+            // The "all" tick saves no database, whatever the field held.
+            database: if self.database_all {
+                String::new()
+            } else {
+                self.database.clone()
+            },
             client: self.client.clone(),
             project: self.project.clone(),
             timeout: self.timeout.clone(),
@@ -8239,7 +8248,8 @@ mod tests {
     use super::*;
 
     /// Every wire-compatible engine label explains what it does and does not
-    /// promise; WarehousePG's note says its DDL keeps DISTRIBUTED BY.
+    /// promise; WarehousePG's note says its DDL keeps DISTRIBUTED BY and that
+    /// Greenplum and Apache Cloudberry users pick it too.
     #[test]
     fn every_compatible_engine_shows_an_engine_note() {
         let _guard = crate::localization::test_language(crate::localization::Language::English);
@@ -8254,6 +8264,8 @@ mod tests {
         }
         let note = connection_engine_note(DatabaseType::WarehousePg).unwrap();
         assert!(note.contains("DISTRIBUTED BY"), "{note}");
+        assert!(note.contains("Apache Cloudberry"), "{note}");
+        assert!(note.contains("Greenplum"), "{note}");
         assert!(connection_engine_note(DatabaseType::Postgres).is_none());
     }
 
@@ -9764,6 +9776,79 @@ mod tests {
                 .clone()
                 .expect("the form says the password is missing");
             assert!(notice.contains("without a saved password"), "{notice}");
+        });
+    }
+
+    fn make_profile_editor(
+        profile: ConnectionProfile,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<ConnectionEditor>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+    ) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionEditor::from_profile(
+                ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                profile,
+                window,
+                cx,
+            )
+        });
+        (view, cx, temp)
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1281 — an all-databases
+    // profile reopened unticked with an editable empty Database field: the
+    // tick was editor-only state that from_profile never restored.
+    #[gpui::test]
+    fn all_databases_profile_reopens_ticked_and_saves_no_database(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let mut profile = keychain_login_profile("Cluster", Uuid::new_v4());
+        profile.database = None;
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update(cx, |editor, cx| {
+            assert!(editor.database_all, "no database means all databases");
+            assert_eq!(editor.database, "");
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(built.database, None, "all databases saves no database");
+        });
+    }
+
+    #[gpui::test]
+    fn single_database_profile_reopens_unticked(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let profile = keychain_login_profile("Warehouse", Uuid::new_v4());
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update(cx, |editor, cx| {
+            assert!(!editor.database_all);
+            assert_eq!(editor.database, "analytics");
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(built.database.as_deref(), Some("analytics"));
+        });
+    }
+
+    #[gpui::test]
+    fn ticking_all_databases_saves_no_database(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let profile = keychain_login_profile("Warehouse", Uuid::new_v4());
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update_in(cx, |editor, window, cx| {
+            editor.toggle_database_all(true, window, cx);
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(built.database, None);
         });
     }
 

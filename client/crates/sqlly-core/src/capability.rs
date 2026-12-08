@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// Property-graph capabilities (graph features 1–20) depend on the server
+/// version and installed extensions/modules rather than the edition, so they
+/// are resolved separately; re-exported here so capability lookups have one
+/// home. See `sqlly_lang::graph::dialect`.
+pub use sqlly_lang::graph::{
+    GraphDialect, GraphEngineProfile, GraphFeature, GraphFeatureSet, GraphProbe,
+    resolve_graph_profile,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ServerCapability {
     SqlAuth,

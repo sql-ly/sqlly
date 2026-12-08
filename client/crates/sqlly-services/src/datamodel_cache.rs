@@ -22,8 +22,10 @@ use sqlly_lang::sqlmodel::ModelSnapshot;
 /// discarded (treated as a cache miss) rather than migrated. Version 2 adds a
 /// hash suffix to cache filenames (pre-hash stems could collide across
 /// connections) and rejects payloads whose `database` does not match the
-/// requested one.
-pub const DATAMODEL_CACHE_VERSION: u32 = 2;
+/// requested one. Version 3 records each PostgreSQL partition's parent table
+/// so the explorer can group partitions from a cached model; older files
+/// would show every partition as a top-level table until refetched.
+pub const DATAMODEL_CACHE_VERSION: u32 = 3;
 
 /// One persisted data model: the snapshot plus the catalog-level overlays the
 /// snapshot cannot carry (the schema list including empty schemas), stamped

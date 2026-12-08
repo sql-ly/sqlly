@@ -718,6 +718,8 @@ pub struct Placeholder {
 /// paths, MySQL `:=` and `lbl:LOOP` labels are left alone, and so are a SQL
 /// Server sqlcmd line (`:setvar`) and Oracle trigger `:new` / `:old`. `?` is
 /// an operator on PostgreSQL (`jsonb ? 'key'`), which uses `$1` instead.
+/// `$N` is read on PostgreSQL, DuckDB and the MySQL family; on MySQL a `$`
+/// inside or right after a name (`a$1`, `$1abc`) stays part of the name.
 /// Redis commands have no placeholders.
 pub fn find_placeholders(db: DatabaseType, sql: &str) -> Vec<Placeholder> {
     find_placeholders_after(db, sql, 0, sql)
@@ -746,15 +748,19 @@ pub fn find_placeholders_after(
     };
     let mut in_exec = false;
     let question_marks = kind != ConnectionKind::PostgresWire;
+    // Beekeeper #4353: `$1` is also how people write numbered placeholders
+    // on MySQL. A bare `$` + digits there would otherwise be an unquoted
+    // identifier, which MySQL deprecated as a leading `$` in 8.0.32.
     let dollar_numbers = matches!(
         kind,
-        ConnectionKind::PostgresWire | ConnectionKind::DuckDbFile
+        ConnectionKind::PostgresWire | ConnectionKind::DuckDbFile | ConnectionKind::MySqlWire
     );
     let sqlcmd_lines = db.family() == Dialect::SqlServer;
     let oracle = kind == ConnectionKind::OracleNet;
     let bytes = sql.as_bytes();
     let mut found = Vec::new();
     let mut highest = positional_before;
+    let graph_label_regions = std::cell::OnceCell::new();
     rewrite_code_tokens(db, sql, |remaining, _out| {
         let start = sql.len() - remaining.len();
         let prev = start.checked_sub(1).map(|i| bytes[i]);
@@ -779,6 +785,14 @@ pub fn find_placeholders_after(
                     return (rest.get(1) == Some(&b':')).then_some(2);
                 }
                 let name = &remaining[1..1 + name_len];
+                if graph_label_regions
+                    .get_or_init(|| graph_label_regions_of(db, sql))
+                    .iter()
+                    .any(|r| r.contains(&start))
+                    && is_graph_label_position(&sql[..start])
+                {
+                    return Some(1 + name_len);
+                }
                 let line_start = sql[..start].rfind('\n').map_or(0, |i| i + 1);
                 if (sqlcmd_lines && sql[line_start..start].trim().is_empty())
                     || (oracle
@@ -864,6 +878,58 @@ pub fn find_placeholders_after(
         }
     });
     found
+}
+
+/// Where `:Label` is graph syntax rather than a placeholder: a whole Cypher
+/// statement (bare `MATCH …`, which writes its parameters as `$name`), and
+/// the path patterns of `GRAPH_TABLE` / SQL Server `MATCH`. Computed only
+/// when a `:name` candidate turns up.
+fn graph_label_regions_of(db: DatabaseType, sql: &str) -> Vec<std::ops::Range<usize>> {
+    use sqlly_intel::graph::sites::{SiteKind, find_graph_sites};
+    let host = crate::graph::editor_intel::host_for(db);
+    let mut regions = Vec::new();
+    for site in find_graph_sites(sql, host) {
+        match site.kind {
+            SiteKind::BareCypher | SiteKind::AgeCypher => {
+                regions.push(site.span.start..site.span.end);
+            }
+            SiteKind::GraphTable | SiteKind::SqlServerMatch => {
+                regions.extend(site.patterns.iter().map(|p| {
+                    let span = p.span();
+                    span.start..span.end
+                }));
+            }
+            SiteKind::FalkorQuery | SiteKind::Ddl => {}
+        }
+    }
+    regions
+}
+
+/// A `:name` right after `(` / `[` (a node or relationship with no
+/// variable), `|` / `&` / `!` (label expressions), or the variable or label
+/// that opens the element, spaces allowed between: `(:Person)`,
+/// `-[:FOLLOWS]->`, `[:A | :B]`, `(a :B)`, `(a :B :C)`. `= :id`, `, :id` or
+/// `FROM :id` is still a value.
+fn is_graph_label_position(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    let Some(last) = trimmed.bytes().next_back() else {
+        return false;
+    };
+    if matches!(last, b'(' | b'[' | b'|' | b'&' | b'!') {
+        return true;
+    }
+    if !is_ident_byte(last) {
+        return false;
+    }
+    let word_start = trimmed
+        .bytes()
+        .rposition(|b| !is_ident_byte(b))
+        .map_or(0, |i| i + 1);
+    trimmed[..word_start]
+        .trim_end()
+        .bytes()
+        .next_back()
+        .is_some_and(|b| matches!(b, b'(' | b'[' | b':'))
 }
 
 fn tsql_name_len(rest: &[u8]) -> usize {
@@ -1577,6 +1643,75 @@ mod tests {
         }
     }
 
+    // Graph demo reel: a Cypher relationship type `[:FOLLOWS]` (and a
+    // label `(:Person)`) was listed as a `:FOLLOWS` query parameter. Labels
+    // and types inside graph patterns are never placeholders; a real one in
+    // a comparison still is.
+    #[test]
+    fn graph_pattern_labels_are_not_placeholders() {
+        for (db, sql) in [
+            (
+                DatabaseType::Postgres,
+                "MATCH (me:Person {name: 'Ada'})-[:FOLLOWS]->(friend:Person)-[:FOLLOWS]->(fof:Person)\n\
+                 WHERE fof <> me AND NOT (me)-[:FOLLOWS]->(fof)\n\
+                 RETURN fof.name AS suggestion, count(DISTINCT friend) AS mutuals\n\
+                 ORDER BY mutuals DESC, suggestion\nLIMIT 5;",
+            ),
+            (
+                DatabaseType::Postgres,
+                "MATCH (:Person)-[ :FOLLOWS | :LIKES ]->(b :Person) RETURN b",
+            ),
+            (
+                DatabaseType::MySql,
+                "MATCH (a)<-[r :KNOWS]-(:Person) RETURN a",
+            ),
+            (
+                DatabaseType::SqlServer,
+                "OPTIONAL MATCH (a)-[:KNOWS*1..3]->(b) RETURN b",
+            ),
+            (
+                DatabaseType::Postgres,
+                "SELECT * FROM GRAPH_TABLE (social MATCH (a IS Person)-[e IS Follows]->(b IS Person) \
+                 COLUMNS (a.name AS who, b.name AS whom))",
+            ),
+            (
+                DatabaseType::Postgres,
+                "SELECT * FROM GRAPH_TABLE (social MATCH (a :Person)-[:Follows]->(b) COLUMNS (b.name))",
+            ),
+        ] {
+            assert!(
+                find_placeholders(db, sql).is_empty(),
+                "{db:?}: {sql} -> {:?}",
+                find_placeholders(db, sql)
+            );
+        }
+
+        for (db, sql, keys) in [
+            (
+                DatabaseType::Postgres,
+                "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE a.name = :who RETURN b",
+                vec![":who"],
+            ),
+            (
+                DatabaseType::Postgres,
+                "SELECT * FROM GRAPH_TABLE (social MATCH (a IS Person WHERE a.id = :id)-[e IS Follows]->(b) \
+                 COLUMNS (b.name)) WHERE name <> :skip",
+                vec![":id", ":skip"],
+            ),
+            (
+                DatabaseType::Postgres,
+                "SELECT * FROM t WHERE id IN (:a, :b)",
+                vec![":a", ":b"],
+            ),
+        ] {
+            let found: Vec<String> = find_placeholders(db, sql)
+                .into_iter()
+                .map(|p| p.key)
+                .collect();
+            assert_eq!(found, keys, "{db:?}: {sql}");
+        }
+    }
+
     // https://github.com/jakob/Postico/issues/910
     #[test]
     fn double_colon_casts_are_never_query_parameters() {
@@ -1655,6 +1790,27 @@ mod tests {
             keys(DatabaseType::DuckDb, "WHERE a = $1 AND b = ?"),
             ["$1", "?1"]
         );
+        // Beekeeper #4353: both of the reporter's MySQL forms work out of
+        // the box, while `$` inside a name stays part of it.
+        assert_eq!(
+            keys(
+                DatabaseType::MySql,
+                "select * from t where foo = :one and bar = :two"
+            ),
+            [":one", ":two"]
+        );
+        for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            assert_eq!(
+                keys(db, "select * from t where foo = $1 and bar = $2"),
+                ["$1", "$2"],
+                "{db:?}"
+            );
+            assert!(
+                keys(db, "SELECT a$1, $1abc, '$1' FROM t").is_empty(),
+                "{db:?}"
+            );
+        }
+        assert!(keys(DatabaseType::SqlServer, "SELECT $1").is_empty());
         // Byte ranges point at the placeholder text.
         let sql = "SELECT 'café', :naïve";
         let found = find_placeholders(DatabaseType::Sqlite, sql);

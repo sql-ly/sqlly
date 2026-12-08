@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod connect;
+pub mod graph;
 pub mod script;
 pub mod values;
 

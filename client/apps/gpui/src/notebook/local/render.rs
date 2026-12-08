@@ -8,6 +8,7 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -22,7 +23,7 @@ use crate::icon_catalog::AppIcon;
 use crate::notebook::cells::CellRenderCx;
 use crate::notebook::connection::{environment_badge, environment_color, environment_label_key};
 use crate::notebook::doc_adapter::{KIND_ATTACHMENT, KIND_SQL};
-use crate::notebook::rails::{icon_button, text_button};
+use crate::notebook::rails::{action_button, icon_button, text_button};
 use crate::notebook::view::{CellStatus, NotebookView};
 use crate::theme::Theme;
 
@@ -622,7 +623,7 @@ impl NotebookView {
                                 .justify_end()
                                 .gap(px(s(8.0)))
                                 .child(
-                                    text_button(
+                                    action_button(
                                         "nb-local-cancel",
                                         t("notebook.local.prompt.cancel"),
                                     )
@@ -630,9 +631,17 @@ impl NotebookView {
                                         cx.listener(|this, _, _, cx| this.cancel_local_prompt(cx)),
                                     ),
                                 )
-                                .child(text_button("nb-local-confirm", confirm).on_click(
-                                    cx.listener(|this, _, _, cx| this.confirm_local_prompt(cx)),
-                                )),
+                                .child({
+                                    let confirm = action_button("nb-local-confirm", confirm);
+                                    let confirm = if production {
+                                        confirm.danger()
+                                    } else {
+                                        confirm.primary()
+                                    };
+                                    confirm.on_click(
+                                        cx.listener(|this, _, _, cx| this.confirm_local_prompt(cx)),
+                                    )
+                                }),
                         ),
                 )
                 .into_any_element(),

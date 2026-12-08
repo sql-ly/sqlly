@@ -70,6 +70,23 @@ pub enum ErPresentation {
     Modal,
     /// A standalone, OS-resizable/movable window that the pane fills.
     Window,
+    /// A child of another view (the graph designer and graph schema
+    /// diagram): just the pane, no chrome; the host owns the dialog frame.
+    Embedded,
+}
+
+/// A host-supplied diagram instead of the database's foreign keys (graph
+/// schema diagram, graph designer). The view never fetches anything in this
+/// mode; the host pushes graphs with [`ErDiagramView::set_embedded_graph`],
+/// and node clicks still arrive as [`ErDiagramEvent::RevealObject`] carrying
+/// the clicked node's `(schema, table)`.
+#[derive(Clone, Debug, Default)]
+pub struct ErEmbedded {
+    pub title: String,
+    /// Footer help line in place of the foreign-key arrow legend.
+    pub legend: String,
+    /// Canvas text when the graph has no nodes.
+    pub empty_text: String,
 }
 
 /// Default node box size in abstract canvas units (the paint pass treats them
@@ -239,6 +256,44 @@ pub fn tables_in_view(graph: &ErGraph, visible: &Option<Vec<usize>>) -> Vec<Tabl
     keys.sort();
     keys.dedup();
     keys
+}
+
+/// FK rows with every row touching a partition dropped. PostgreSQL copies a
+/// partitioned table's foreign keys onto each partition (and a key pointing
+/// at it onto each referenced partition), so without this every partition
+/// draws as another box with the parent's columns and edges.
+pub fn rows_without_partitions(
+    rows: &[ForeignKeyRow],
+    partitions: &HashSet<TableKey>,
+) -> Vec<ForeignKeyRow> {
+    rows.iter()
+        .filter(|r| {
+            !partitions.contains(&(r.from_schema.clone(), r.from_table.clone()))
+                && !partitions.contains(&(r.to_schema.clone(), r.to_table.clone()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The picker's table list (sorted, deduplicated) and which of those tables
+/// are partitions of another table.
+fn table_listing(
+    nodes: Vec<sqlly_services::metadata::MetadataNode>,
+) -> (Vec<TableKey>, HashSet<TableKey>) {
+    let mut partitions = HashSet::new();
+    let mut keys: Vec<TableKey> = nodes
+        .into_iter()
+        .map(|n| {
+            let key = (n.schema.unwrap_or_default(), n.name);
+            if n.partition_of.is_some() {
+                partitions.insert(key.clone());
+            }
+            key
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    (keys, partitions)
 }
 
 /// Shared graph fold. `apply_cap` drops all but the [`NODE_CAP`] most-connected
@@ -640,6 +695,12 @@ pub struct ErDiagramView {
     fk_rows: Vec<ForeignKeyRow>,
     /// Every table in the database (from `list_tables`), sorted, for the picker.
     all_tables: Vec<TableKey>,
+    /// The tables in `all_tables` that are partitions of another table
+    /// (PostgreSQL). Empty on engines without them.
+    partitions: HashSet<TableKey>,
+    /// Leave partitions off the canvas and out of the picker, drawing each
+    /// partitioned table once (default on).
+    hide_partitions: bool,
     tables_loading: bool,
     /// Which tables to draw. `None` = the default FK-connected, capped set;
     /// `Some` = an explicit user pick (isolated tables allowed, no cap).
@@ -688,6 +749,12 @@ pub struct ErDiagramView {
     /// A "Script as CREATE" run is in flight; further clicks are ignored
     /// until it lands so one click opens one tab.
     scripting: bool,
+    /// Host-supplied graph mode (see [`ErEmbedded`]); `None` = the
+    /// database's foreign keys.
+    embedded: Option<ErEmbedded>,
+    /// Node the host marks as selected (embedded mode), painted like the
+    /// focus without hiding unrelated nodes.
+    highlight: Option<usize>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -702,7 +769,8 @@ struct ExportSnapshot {
 /// picker's table list untouched rather than blanking the diagram.
 struct FetchOutcome {
     fks: Result<Vec<ForeignKeyRow>, String>,
-    tables: Result<Vec<TableKey>, String>,
+    /// Every table, and which of them are partitions.
+    tables: Result<(Vec<TableKey>, HashSet<TableKey>), String>,
     /// Best-effort: engines without a bulk column listing report an error and
     /// the boxes simply fall back to the key-columns line.
     columns: Result<Vec<BulkColumnRow>, String>,
@@ -741,6 +809,106 @@ impl ErDiagramView {
         pending_focus: Option<(String, String)>,
         presentation: ErPresentation,
         initial_selection: Option<HashSet<TableKey>>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(
+            context,
+            database,
+            pending_focus,
+            presentation,
+            initial_selection,
+            None,
+            window,
+            cx,
+        );
+        this.refresh(cx);
+        this
+    }
+
+    /// A diagram of a host-supplied graph (see [`ErEmbedded`]): no fetch,
+    /// no table picker, no Script as CREATE; layered layout by default.
+    pub fn new_embedded(
+        context: ToolDialogContext,
+        embedded: ErEmbedded,
+        graph: ErGraph,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(
+            context,
+            String::new(),
+            None,
+            ErPresentation::Embedded,
+            None,
+            Some(embedded),
+            window,
+            cx,
+        );
+        this.layout_kind = LayoutKind::Layered;
+        this.layout_select.update(cx, |select, cx| {
+            select.set_selected_index(Some(IndexPath::new(1)), window, cx)
+        });
+        this.apply_graph(graph, cx);
+        this
+    }
+
+    /// Replace the embedded graph, keeping the zoom, the pan and every node
+    /// the user dragged (matched by `(schema, table)`), so an edit in the
+    /// host does not reshuffle the canvas.
+    pub fn set_embedded_graph(&mut self, graph: ErGraph, cx: &mut gpui::Context<Self>) {
+        let moved: Vec<((String, String), (f32, f32))> = match &self.graph {
+            Some(old) => self
+                .overrides
+                .iter()
+                .filter_map(|(i, pos)| {
+                    old.nodes
+                        .get(*i)
+                        .map(|n| ((n.schema.clone(), n.table.clone()), *pos))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        self.overrides.clear();
+        for (key, pos) in moved {
+            if let Some(i) = graph
+                .nodes
+                .iter()
+                .position(|n| n.schema == key.0 && n.table == key.1)
+            {
+                self.overrides.insert(i, pos);
+            }
+        }
+        self.focus = None;
+        self.visible = None;
+        self.drag = None;
+        self.highlight = None;
+        self.layout = self.compute_layout(&graph);
+        self.graph = Some(graph);
+        cx.notify();
+    }
+
+    /// Mark the node `(schema, table)` as selected (embedded mode); `None`
+    /// clears it.
+    pub fn set_highlight(&mut self, node: Option<(&str, &str)>, cx: &mut gpui::Context<Self>) {
+        self.highlight = node.and_then(|(schema, table)| {
+            self.graph.as_ref().and_then(|g| {
+                g.nodes
+                    .iter()
+                    .position(|n| n.schema == schema && n.table == table)
+            })
+        });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        context: ToolDialogContext,
+        database: String,
+        pending_focus: Option<(String, String)>,
+        presentation: ErPresentation,
+        initial_selection: Option<HashSet<TableKey>>,
+        embedded: Option<ErEmbedded>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
@@ -813,7 +981,7 @@ impl ErDiagramView {
                 }
             },
         );
-        let mut this = Self {
+        Self {
             context,
             database,
             presentation,
@@ -824,6 +992,8 @@ impl ErDiagramView {
             error: None,
             fk_rows: Vec::new(),
             all_tables: Vec::new(),
+            partitions: HashSet::new(),
+            hide_partitions: true,
             tables_loading: false,
             selection: initial_selection,
             picker_open: false,
@@ -849,17 +1019,21 @@ impl ErDiagramView {
             zoom_scroll_accum: 0.0,
             refresh_generation: 0,
             scripting: false,
+            embedded,
+            highlight: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![filter_subscription, layout_subscription],
-        };
-        this.refresh(cx);
-        this
+        }
     }
 
     /// Re-fetch the FK rows *and* the full table list on the dialog's captured
     /// route. A superseded refresh's outcome is dropped by the generation check
     /// in `apply_fetch`.
     fn refresh(&mut self, cx: &mut gpui::Context<Self>) {
+        // Embedded diagrams draw what the host gives them.
+        if self.embedded.is_some() {
+            return;
+        }
         self.refresh_generation += 1;
         let generation = self.refresh_generation;
         self.loading = true;
@@ -884,15 +1058,7 @@ impl ErDiagramView {
                         .metadata
                         .list_tables(&profile, &database, None)
                         .await
-                        .map(|nodes| {
-                            let mut keys: Vec<TableKey> = nodes
-                                .into_iter()
-                                .map(|n| (n.schema.unwrap_or_default(), n.name))
-                                .collect();
-                            keys.sort();
-                            keys.dedup();
-                            keys
-                        })
+                        .map(table_listing)
                         .map_err(|e| e.to_string());
                     let columns = services
                         .metadata
@@ -939,8 +1105,9 @@ impl ErDiagramView {
         }
         self.loading = false;
         self.tables_loading = false;
-        if let Ok(tables) = outcome.tables {
+        if let Ok((tables, partitions)) = outcome.tables {
             self.all_tables = tables;
+            self.partitions = partitions;
         }
         self.column_rows = outcome.columns.unwrap_or_default();
         match outcome.fks {
@@ -967,9 +1134,21 @@ impl ErDiagramView {
     /// Build the graph to display from the retained FK rows, honoring the
     /// current table selection (or the default FK-connected set when `None`).
     fn build_display_graph(&self) -> ErGraph {
+        let hiding = self.hide_partitions && !self.partitions.is_empty();
+        let filtered;
+        let rows: &[ForeignKeyRow] = if hiding {
+            filtered = rows_without_partitions(&self.fk_rows, &self.partitions);
+            &filtered
+        } else {
+            &self.fk_rows
+        };
         let mut graph = match &self.selection {
-            Some(sel) => build_graph_selected(&self.fk_rows, sel),
-            None => build_graph(&self.fk_rows),
+            Some(sel) if hiding => {
+                let sel: HashSet<TableKey> = sel.difference(&self.partitions).cloned().collect();
+                build_graph_selected(rows, &sel)
+            }
+            Some(sel) => build_graph_selected(rows, sel),
+            None => build_graph(rows),
         };
         attach_columns(&mut graph, &self.column_rows);
         graph
@@ -1145,7 +1324,7 @@ impl ErDiagramView {
     fn close(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
         match self.presentation {
             ErPresentation::Window => window.remove_window(),
-            ErPresentation::Modal => cx.emit(ErDiagramEvent::Close),
+            ErPresentation::Modal | ErPresentation::Embedded => cx.emit(ErDiagramEvent::Close),
         }
     }
 
@@ -1217,6 +1396,13 @@ impl ErDiagramView {
     /// Reset to the default FK-connected view (drops any explicit selection).
     fn select_default_tables(&mut self, cx: &mut gpui::Context<Self>) {
         self.selection = None;
+        self.apply_selection_change(cx);
+    }
+
+    /// Show or hide partitions. The table set changes, so the graph is
+    /// rebuilt and re-fit like a picker change.
+    fn toggle_hide_partitions(&mut self, cx: &mut gpui::Context<Self>) {
+        self.hide_partitions = !self.hide_partitions;
         self.apply_selection_change(cx);
     }
 
@@ -1505,7 +1691,7 @@ impl ErDiagramView {
 
     fn build_paint(&self) -> ErPaint {
         let mut nodes = Vec::new();
-        let mut edges = Vec::new();
+        let mut edges: Vec<EdgePaint> = Vec::new();
         let filter_active = !self.filter.trim().is_empty();
         let zoom = self.zoom;
         if let Some(graph) = &self.graph {
@@ -1564,7 +1750,9 @@ impl ErDiagramView {
                     rows,
                     column_rows,
                     dimmed: filter_active && !matches[i],
-                    matched: self.focus == Some(i) || (filter_active && matches[i]),
+                    matched: self.focus == Some(i)
+                        || self.highlight == Some(i)
+                        || (filter_active && matches[i]),
                 });
             }
             if self.show_fks {
@@ -1588,12 +1776,28 @@ impl ErDiagramView {
                     } else {
                         (None, None)
                     };
+                    // Embedded diagrams name their arrows (edge labels);
+                    // the foreign-key diagram deliberately does not.
+                    let label = self
+                        .embedded
+                        .is_some()
+                        .then(|| truncate_label(&edge.label, 28));
+                    let lane = edges
+                        .iter()
+                        .filter(|e| {
+                            e.label.is_some()
+                                && ((e.from == from && e.to == to)
+                                    || (e.from == to && e.to == from))
+                        })
+                        .count();
                     edges.push(EdgePaint {
                         from,
                         to,
                         dimmed: filter_active && !(matches[edge.from] && matches[edge.to]),
                         from_row,
                         to_row,
+                        label,
+                        lane,
                     });
                 }
             }
@@ -1910,6 +2114,9 @@ impl ErDiagramView {
     }
 
     fn title_text(&self) -> String {
+        if let Some(embedded) = &self.embedded {
+            return embedded.title.clone();
+        }
         if let (Some(graph), Some(i)) = (&self.graph, self.focus)
             && let Some(node) = graph.nodes.get(i)
         {
@@ -1937,7 +2144,6 @@ impl ErDiagramView {
             .child(
                 Button::new("er-zoom-out")
                     .small()
-                    .ghost()
                     .label("−")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_zoom_about(this.zoom - ZOOM_STEP, this.canvas_centre());
@@ -1947,7 +2153,6 @@ impl ErDiagramView {
             .child(
                 Button::new("er-zoom-in")
                     .small()
-                    .ghost()
                     .label("+")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_zoom_about(this.zoom + ZOOM_STEP, this.canvas_centre());
@@ -1957,7 +2162,6 @@ impl ErDiagramView {
             .child(
                 Button::new("er-zoom-100")
                     .small()
-                    .ghost()
                     .label(format!("{percent}%"))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_zoom_about(1.0, this.canvas_centre());
@@ -1967,7 +2171,6 @@ impl ErDiagramView {
             .child(
                 Button::new("er-fit")
                     .small()
-                    .ghost()
                     .label(crate::localization::text("explorer.er_diagram.toolbar.fit"))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.fit_now();
@@ -1991,20 +2194,23 @@ impl ErDiagramView {
                     .child(
                         div()
                             .w(px(s(128.0)))
-                            .child(Select::new(&self.layout_select)),
+                            .child(Select::new(&self.layout_select).small()),
+                    )
+                    .ml(px(s(8.0)))
+                    .pl(px(s(8.0)))
+                    .border_l_1()
+                    .border_color(Theme::border())
+                    .child(
+                        Button::new("er-reset-layout")
+                            .small()
+                            .label(crate::localization::text(
+                                "explorer.er_diagram.toolbar.reset_layout",
+                            ))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.reset_layout();
+                                cx.notify();
+                            })),
                     ),
-            )
-            .child(
-                Button::new("er-reset-layout")
-                    .small()
-                    .ghost()
-                    .label(crate::localization::text(
-                        "explorer.er_diagram.toolbar.reset_layout",
-                    ))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.reset_layout();
-                        cx.notify();
-                    })),
             )
             .child(
                 div()
@@ -2024,7 +2230,6 @@ impl ErDiagramView {
                     .child(
                         Button::new("er-narrower")
                             .small()
-                            .ghost()
                             .label("−")
                             .tooltip(crate::localization::text(
                                 "explorer.er_diagram.toolbar.narrower_tooltip",
@@ -2037,7 +2242,6 @@ impl ErDiagramView {
                     .child(
                         Button::new("er-wider")
                             .small()
-                            .ghost()
                             .label("+")
                             .tooltip(crate::localization::text(
                                 "explorer.er_diagram.toolbar.wider_tooltip",
@@ -2049,26 +2253,33 @@ impl ErDiagramView {
                     ),
             )
             .child(
-                Button::new("er-script-create")
-                    .small()
-                    .ghost()
-                    .label(if self.scripting {
-                        crate::localization::text("explorer.er_diagram.script.in_progress")
-                    } else {
-                        crate::localization::text("explorer.er_diagram.script.button")
-                    })
-                    .disabled(self.scripting)
-                    .tooltip(crate::localization::text(
-                        "explorer.er_diagram.script.tooltip",
-                    ))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.script_as_create(cx);
-                    })),
+                div()
+                    .h(px(s(20.0)))
+                    .mx(px(s(4.0)))
+                    .border_l_1()
+                    .border_color(Theme::border()),
             )
+            .when(self.embedded.is_none(), |row| {
+                row.child(
+                    Button::new("er-script-create")
+                        .small()
+                        .label(if self.scripting {
+                            crate::localization::text("explorer.er_diagram.script.in_progress")
+                        } else {
+                            crate::localization::text("explorer.er_diagram.script.button")
+                        })
+                        .disabled(self.scripting)
+                        .tooltip(crate::localization::text(
+                            "explorer.er_diagram.script.tooltip",
+                        ))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.script_as_create(cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("er-export")
                     .small()
-                    .ghost()
                     .label(crate::localization::text(
                         "explorer.er_diagram.export.button",
                     ))
@@ -2237,6 +2448,12 @@ impl ErDiagramView {
                 ),
                 Theme::error(),
             )
+        } else if let Some(embedded) = self
+            .embedded
+            .as_ref()
+            .filter(|_| self.graph.as_ref().is_none_or(|g| g.nodes.is_empty()))
+        {
+            message(embedded.empty_text.clone(), Theme::text_dim())
         } else if self.graph.as_ref().is_none_or(|g| g.nodes.is_empty()) {
             // Distinguish "the user unchecked everything" from "the database
             // has no FK metadata" — the fix for one is not the fix for the other.
@@ -2270,9 +2487,10 @@ impl ErDiagramView {
             // line, and at 0.74 it was too small to read.
             .text_size(px(Theme::font_size()))
             .text_color(Theme::text_dim())
-            .child(crate::localization::text(
-                "explorer.er_diagram.footer.arrow_legend",
-            ));
+            .child(match &self.embedded {
+                Some(embedded) => embedded.legend.clone(),
+                None => crate::localization::text("explorer.er_diagram.footer.arrow_legend"),
+            });
         if let Some(graph) = &self.graph {
             if graph.truncated {
                 let shown_tables = graph.nodes.len().to_string();
@@ -2315,7 +2533,8 @@ impl ErDiagramView {
     /// renders the title, pop-out, and close itself).
     fn render_header(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
         let s = Theme::scaled;
-        let is_modal = self.presentation == ErPresentation::Modal;
+        // The modal's chrome and the embedding host both show the title.
+        let is_modal = self.presentation != ErPresentation::Window;
         div()
             .flex()
             .flex_row()
@@ -2344,37 +2563,42 @@ impl ErDiagramView {
                 )
             })
             .child(self.render_view_toggles(cx))
-            .child(
-                Button::new("er-tables")
-                    .small()
-                    .ghost()
-                    .label(crate::localization::text(
-                        "explorer.er_diagram.header.tables",
-                    ))
-                    .selected(self.picker_open)
-                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_picker(cx))),
-            )
+            .when(self.embedded.is_none(), |row| {
+                row.child(
+                    Button::new("er-tables")
+                        .small()
+                        .ghost()
+                        .label(crate::localization::text(
+                            "explorer.er_diagram.header.tables",
+                        ))
+                        .selected(self.picker_open)
+                        .on_click(cx.listener(|this, _, _window, cx| this.toggle_picker(cx))),
+                )
+            })
             .child(
                 div()
                     .w(px(s(200.0)))
                     .child(Input::new(&self.filter_input).cleanable(true)),
             )
-            .child(
-                Button::new("er-refresh")
-                    .small()
-                    .label(crate::localization::text(
-                        "explorer.er_diagram.header.refresh",
-                    ))
-                    .disabled(self.loading)
-                    .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
-            )
+            .when(self.embedded.is_none(), |row| {
+                row.child(
+                    Button::new("er-refresh")
+                        .small()
+                        .label(crate::localization::text(
+                            "explorer.er_diagram.header.refresh",
+                        ))
+                        .disabled(self.loading)
+                        .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
+                )
+            })
             // No Close button in the window presentation: the OS title bar
             // already has one, and two of them side by side reads as though
             // they did different things.
             .into_any_element()
     }
 
-    /// The four view switches. Checkboxes, not toggle buttons: these are
+    /// The view switches (four, plus Hide partitions when the database has
+    /// partitioned tables). Checkboxes, not toggle buttons: these are
     /// independent "show this" options, and a checkbox says whether something
     /// is on without the reader having to decode a highlight.
     ///
@@ -2429,6 +2653,19 @@ impl ErDiagramView {
                         cx.notify();
                     })),
             )
+            // Only databases with partitioned tables have anything to hide.
+            .when(!self.partitions.is_empty(), |row| {
+                row.child(
+                    Checkbox::new("er-hide-partitions")
+                        .label(crate::localization::text(
+                            "explorer.er_diagram.view.hide_partitions",
+                        ))
+                        .checked(self.hide_partitions)
+                        .on_click(cx.listener(|this, _new: &bool, _window, cx| {
+                            this.toggle_hide_partitions(cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -2438,6 +2675,9 @@ impl ErDiagramView {
     fn picker_entries(&self) -> Vec<TableKey> {
         let mut entries: Vec<TableKey> = self.all_tables.clone();
         entries.extend(self.displayed_tables());
+        if self.hide_partitions {
+            entries.retain(|t| !self.partitions.contains(t));
+        }
         entries.sort();
         entries.dedup();
         entries
@@ -2795,6 +3035,15 @@ impl Render for ErDiagramView {
         let s = Theme::scaled;
         let pane = self.render_pane_inner(cx);
         match self.presentation {
+            ErPresentation::Embedded => div()
+                .id("er-diagram-embedded")
+                .key_context("ErDiagramView")
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .size_full()
+                .font(Theme::ui_font())
+                .child(pane)
+                .into_any_element(),
             ErPresentation::Window => div()
                 .id("er-diagram-window")
                 .key_context("ErDiagramView")
@@ -2875,6 +3124,12 @@ struct EdgePaint {
     /// when that column is visible — edges then point at the exact column.
     from_row: Option<usize>,
     to_row: Option<usize>,
+    /// Text painted at the arrow's midpoint (embedded diagrams only); also
+    /// turns self-references into a painted loop.
+    label: Option<String>,
+    /// How many earlier labelled edges join the same two boxes, so parallel
+    /// labels (and self-loops) stack instead of overprinting.
+    lane: usize,
 }
 
 /// Everything the paint closure needs, resolved on the render pass.
@@ -2941,10 +3196,70 @@ fn paint_er(p: &ErPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut A
     let pad_y = (8.0 * p.zoom).max(2.0);
     let radius = (6.0 * p.zoom).max(2.0);
 
+    let label_fs = p.font_size * 0.72;
+    // Edge labels sit on a small plate of the canvas color so they stay
+    // readable where they cross a line.
+    let paint_label =
+        |text: &str, at: (f32, f32), color: Hsla, window: &mut Window, cx: &mut App| {
+            let line = shape(text, color, label_fs);
+            let w = f32::from(line.width);
+            let h = label_fs * 1.3;
+            window.paint_quad(PaintQuad {
+                bounds: Bounds {
+                    origin: point(px(at.0 - w / 2.0 - 3.0), px(at.1 - h / 2.0)),
+                    size: size(px(w + 6.0), px(h)),
+                },
+                background: p.background.into(),
+                border_color: gpui::transparent_black(),
+                border_widths: Default::default(),
+                corner_radii: Corners::all(px(3.0)),
+                border_style: Default::default(),
+            });
+            let _ = line.paint(
+                point(px(at.0 - w / 2.0), px(at.1 - h / 2.0)),
+                line_height(label_fs),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        };
+
     for edge in &p.edges {
-        // Self-references have no meaningful line on a box diagram; the edge
-        // stays in the model but is not painted.
+        // Self-references have no meaningful line on a foreign-key diagram;
+        // the edge stays in the model but is not painted. Labelled diagrams
+        // (graph schemas) draw them as a loop over the box's top edge.
         if edge.from == edge.to {
+            let (Some(label), Some(n)) = (&edge.label, p.nodes.get(edge.from)) else {
+                continue;
+            };
+            let color = if edge.dimmed {
+                p.text_dim.opacity(DIM_OPACITY)
+            } else {
+                p.text_dim
+            };
+            let step = (14.0 * p.zoom).max(6.0);
+            let rise = step * (1.5 + edge.lane as f32);
+            let x0 = ox + n.x + p.node_w * 0.62;
+            let x1 = ox + n.x + p.node_w * 0.86;
+            let y = oy + n.y;
+            let mut stroke = gpui::PathBuilder::stroke(px(stroke_w));
+            stroke.move_to(point(px(x0), px(y)));
+            stroke.line_to(point(px(x0), px(y - rise)));
+            stroke.line_to(point(px(x1), px(y - rise)));
+            stroke.line_to(point(px(x1), px(y)));
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, color);
+            }
+            let mut head = gpui::PathBuilder::fill();
+            head.move_to(point(px(x1), px(y)));
+            head.line_to(point(px(x1 - arrow_w), px(y - arrow_len)));
+            head.line_to(point(px(x1 + arrow_w), px(y - arrow_len)));
+            head.close();
+            if let Ok(path) = head.build() {
+                window.paint_path(path, color);
+            }
+            paint_label(label, ((x0 + x1) / 2.0, y - rise), p.text, window, cx);
             continue;
         }
         let (Some(a), Some(b)) = (p.nodes.get(edge.from), p.nodes.get(edge.to)) else {
@@ -3004,6 +3319,21 @@ fn paint_er(p: &ErPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut A
             if let Ok(path) = head.build() {
                 window.paint_path(path, color);
             }
+        }
+        if let Some(label) = &edge.label {
+            let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let shift = edge.lane as f32 * label_fs * 1.5;
+            let mid = (
+                (start.0 + end.0) / 2.0 - dy / len * shift,
+                (start.1 + end.1) / 2.0 + dx / len * shift,
+            );
+            let text_color = if edge.dimmed {
+                p.text.opacity(DIM_OPACITY)
+            } else {
+                p.text
+            };
+            paint_label(label, mid, text_color, window, cx);
         }
         // No constraint label: the arrow says which table is referenced, and
         // a name floating over the canvas was noise on any diagram with more
@@ -3172,7 +3502,7 @@ mod tests {
     fn fk_fetch(fks: Vec<ForeignKeyRow>) -> FetchOutcome {
         FetchOutcome {
             fks: Ok(fks),
-            tables: Ok(Vec::new()),
+            tables: Ok((Vec::new(), HashSet::new())),
             columns: Ok(Vec::new()),
         }
     }
@@ -3738,6 +4068,175 @@ mod tests {
         });
     }
 
+    fn key(schema: &str, table: &str) -> TableKey {
+        (schema.to_string(), table.to_string())
+    }
+
+    /// PostgreSQL clones a partitioned table's FKs onto every partition (and
+    /// FKs pointing at it onto each referenced partition).
+    fn partitioned_fk_rows() -> Vec<ForeignKeyRow> {
+        vec![
+            fk(
+                "orders_cust_fk",
+                "public",
+                "orders",
+                "cust_id",
+                "public",
+                "customers",
+                "id",
+            ),
+            fk(
+                "orders_cust_fk",
+                "public",
+                "orders_2025",
+                "cust_id",
+                "public",
+                "customers",
+                "id",
+            ),
+            fk(
+                "orders_cust_fk",
+                "public",
+                "orders_2026",
+                "cust_id",
+                "public",
+                "customers",
+                "id",
+            ),
+            fk(
+                "lines_order_fk",
+                "public",
+                "lines",
+                "order_id",
+                "public",
+                "orders",
+                "id",
+            ),
+            fk(
+                "lines_order_fk",
+                "public",
+                "lines",
+                "order_id",
+                "public",
+                "orders_2025",
+                "id",
+            ),
+        ]
+    }
+
+    fn orders_partitions() -> HashSet<TableKey> {
+        [key("public", "orders_2025"), key("public", "orders_2026")]
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn hidden_partitions_leave_only_the_parent_in_the_graph() {
+        let rows = partitioned_fk_rows();
+        let partitions = orders_partitions();
+        let kept = rows_without_partitions(&rows, &partitions);
+        assert_eq!(kept.len(), 2);
+        let graph = build_graph(&kept);
+        let mut tables: Vec<&str> = graph.nodes.iter().map(|n| n.table.as_str()).collect();
+        tables.sort();
+        assert_eq!(tables, vec!["customers", "lines", "orders"]);
+        assert_eq!(graph.edges.len(), 2);
+        // Nothing to hide: the rows pass through untouched.
+        assert_eq!(
+            rows_without_partitions(&rows, &HashSet::new()).len(),
+            rows.len()
+        );
+    }
+
+    #[test]
+    fn table_listing_reports_partitions_for_the_toggle() {
+        let nodes = vec![
+            sqlly_services::metadata::MetadataNode::new("orders", sqlly_core::ObjectKind::Table)
+                .with_schema("public"),
+            sqlly_services::metadata::MetadataNode::new(
+                "orders_2025",
+                sqlly_core::ObjectKind::Table,
+            )
+            .with_schema("public")
+            .with_partition_of("public", "orders"),
+            sqlly_services::metadata::MetadataNode::new("customers", sqlly_core::ObjectKind::Table)
+                .with_schema("public"),
+        ];
+        let (tables, partitions) = table_listing(nodes);
+        assert_eq!(
+            tables,
+            vec![
+                key("public", "customers"),
+                key("public", "orders"),
+                key("public", "orders_2025")
+            ]
+        );
+        assert_eq!(
+            partitions,
+            [key("public", "orders_2025")].into_iter().collect()
+        );
+    }
+
+    #[gpui::test]
+    fn hide_partitions_toggle_defaults_on_and_redraws(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_view(cx);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.hide_partitions, "partitions are hidden by default");
+            let generation = view.refresh_generation;
+            let mut outcome = fk_fetch(partitioned_fk_rows());
+            outcome.tables = Ok((
+                vec![
+                    key("public", "customers"),
+                    key("public", "lines"),
+                    key("public", "orders"),
+                    key("public", "orders_2025"),
+                    key("public", "orders_2026"),
+                ],
+                orders_partitions(),
+            ));
+            view.apply_fetch(generation, outcome, cx);
+            let shown = |view: &ErDiagramView| {
+                let mut t: Vec<String> = view
+                    .graph
+                    .as_ref()
+                    .expect("graph")
+                    .nodes
+                    .iter()
+                    .map(|n| n.table.clone())
+                    .collect();
+                t.sort();
+                t
+            };
+            assert_eq!(shown(view), vec!["customers", "lines", "orders"]);
+            assert!(
+                !view
+                    .picker_entries()
+                    .contains(&key("public", "orders_2025"))
+            );
+
+            view.toggle_hide_partitions(cx);
+            assert!(!view.hide_partitions);
+            assert_eq!(
+                shown(view),
+                vec!["customers", "lines", "orders", "orders_2025", "orders_2026"]
+            );
+            assert!(
+                view.picker_entries()
+                    .contains(&key("public", "orders_2025"))
+            );
+
+            // An explicit pick that includes a partition drops it while hidden.
+            view.selection = Some(
+                [key("public", "orders"), key("public", "orders_2026")]
+                    .into_iter()
+                    .collect(),
+            );
+            view.toggle_hide_partitions(cx);
+            assert_eq!(shown(view), vec!["orders"]);
+        });
+    }
+
     #[gpui::test]
     fn node_hit_test_maps_window_coordinates_through_pan(cx: &mut gpui::TestAppContext) {
         let (view, cx) = open_view(cx);
@@ -4222,5 +4721,69 @@ mod tests {
         assert_eq!(visible_column_row(orders, "c0"), Some(0));
         assert_eq!(visible_column_row(orders, "c29"), Some(29));
         assert_eq!(visible_column_row(orders, "missing"), None);
+    }
+
+    fn embedded_graph(names: &[&str]) -> ErGraph {
+        ErGraph {
+            nodes: names
+                .iter()
+                .map(|n| ErNode {
+                    schema: String::new(),
+                    table: n.to_string(),
+                    columns_in_keys: Vec::new(),
+                    columns: Vec::new(),
+                })
+                .collect(),
+            edges: vec![ErEdge {
+                from: 0,
+                to: 0,
+                label: "Knows".into(),
+                pairs: Vec::new(),
+            }],
+            truncated: false,
+            total_tables: names.len(),
+            total_relationships: 1,
+        }
+    }
+
+    /// Embedded diagrams draw the host's graph: no fetch, labelled arrows,
+    /// dragged boxes survive a graph swap, and the highlight follows names.
+    #[gpui::test]
+    fn embedded_mode_draws_host_graphs_and_keeps_dragged_boxes(cx: &mut gpui::TestAppContext) {
+        crate::ensure_test_tokio_runtime();
+        ensure_components_initialized(cx);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ErDiagramView::new_embedded(
+                test_context(),
+                ErEmbedded {
+                    title: "Graph schema: social".into(),
+                    legend: "legend".into(),
+                    empty_text: "empty".into(),
+                },
+                embedded_graph(&["Person", "Company"]),
+                window,
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            assert!(!view.loading, "embedded diagrams never fetch");
+            assert_eq!(view.refresh_generation, 0);
+            view.refresh(cx);
+            assert_eq!(view.refresh_generation, 0);
+            assert_eq!(view.title_text(), "Graph schema: social");
+            assert_eq!(view.layout_kind, LayoutKind::Layered);
+            let paint = view.build_paint();
+            assert_eq!(paint.edges[0].label.as_deref(), Some("Knows"));
+
+            view.overrides.insert(1, (500.0, 40.0));
+            view.set_embedded_graph(embedded_graph(&["Tag", "Company", "Person"]), cx);
+            // Company moved from index 1 to 1, Person was not dragged.
+            assert_eq!(view.overrides.get(&1), Some(&(500.0, 40.0)));
+            assert_eq!(view.overrides.len(), 1);
+            view.set_highlight(Some(("", "Person")), cx);
+            assert_eq!(view.highlight, Some(2));
+            view.set_highlight(None, cx);
+            assert_eq!(view.highlight, None);
+        });
     }
 }

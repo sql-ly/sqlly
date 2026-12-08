@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::alter::script::comments::string_literal;
 use crate::alter::{
     CheckConstraintDef, ColumnDef, ColumnExtras, DependentView, ForeignKeyDef, GeneratedColumn,
-    IndexDef, PartitionDef, PartitionOf, TableSnapshot, TableStorage,
+    IndexDef, PartitionDef, PartitionOf, PgSerial, TableSnapshot, TableStorage,
 };
 use sqlly_core::{CellValue, ConnectionProfile, DisplayMessage, StudioResult};
 
@@ -86,15 +86,67 @@ fn parse_fk_actions(ddl: &str) -> (Option<String>, Option<String>) {
 fn extract_fk_action(text: &str, label: &str) -> Option<String> {
     let start = text.find(label)?;
     let rest = text[start + label.len()..].trim_start();
-    let action = rest
-        .split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if action.is_empty() {
-        None
-    } else {
-        Some(action)
+    // Only the action keyword itself: `ON DELETE CASCADE ON UPDATE …` must
+    // not read as `CASCADE ON`.
+    canonical_fk_action(rest).map(str::to_string)
+}
+
+/// The keyword form of a referential action as a catalog spells it: full
+/// words (`CASCADE`, `SET_NULL`, `no action`, possibly followed by more DDL)
+/// or PostgreSQL's one-letter `pg_constraint.confdeltype` codes.
+fn canonical_fk_action(raw: &str) -> Option<&'static str> {
+    let upper = raw.trim().replace('_', " ").to_ascii_uppercase();
+    let words = upper.split_whitespace().collect::<Vec<_>>();
+    match words.as_slice() {
+        ["A"] => Some("NO ACTION"),
+        ["R"] => Some("RESTRICT"),
+        ["C"] => Some("CASCADE"),
+        ["N"] => Some("SET NULL"),
+        ["D"] => Some("SET DEFAULT"),
+        ["CASCADE", ..] => Some("CASCADE"),
+        ["RESTRICT", ..] => Some("RESTRICT"),
+        ["SET", "NULL", ..] => Some("SET NULL"),
+        ["SET", "DEFAULT", ..] => Some("SET DEFAULT"),
+        ["NO", "ACTION", ..] => Some("NO ACTION"),
+        _ => None,
+    }
+}
+
+/// A catalog-reported action as stored on [`ForeignKeyDef`]: the engine
+/// default `NO ACTION` is left unset so scripts stay as terse as before.
+fn catalog_fk_action(raw: Option<String>) -> Option<String> {
+    canonical_fk_action(raw.as_deref()?)
+        .filter(|action| *action != "NO ACTION")
+        .map(str::to_string)
+}
+
+/// `(constraint_name, on_delete, on_update)` for each foreign key on `table`,
+/// read from the engine's catalog. `None` where the engine has no such
+/// catalog or SQL Server, whose actions come from its scripted DDL instead.
+/// Constraint names match what [`MetadataQuery::AllForeignKeys`] reports.
+fn fk_actions_sql(dialect: MetadataDialect, schema: &str, table: &str) -> Option<String> {
+    let lit = |text: &str| text.replace('\'', "''");
+    match dialect {
+        MetadataDialect::Postgres => Some(format!(
+            "SELECT con.conname, con.confdeltype::text, con.confupdtype::text FROM pg_catalog.pg_constraint con WHERE con.contype = 'f' AND con.conrelid = {}::regclass",
+            pg_regclass_literal(schema, table)
+        )),
+        MetadataDialect::MySql => Some(format!(
+            "SELECT rc.constraint_name, rc.delete_rule, rc.update_rule FROM information_schema.referential_constraints rc WHERE rc.constraint_schema = DATABASE() AND rc.table_name = '{}'",
+            lit(table)
+        )),
+        // SQLite foreign keys are unnamed; AllForeignKeys names them
+        // `fk_<table>_<id>`, so rebuild the same name from the id.
+        MetadataDialect::Sqlite => Some(format!(
+            "SELECT DISTINCT 'fk_' || '{t}' || '_' || f.id, f.on_delete, f.on_update FROM main.pragma_foreign_key_list('{t}') f",
+            t = lit(table)
+        )),
+        MetadataDialect::Oracle => Some(format!(
+            "SELECT c.constraint_name, c.delete_rule, NULL FROM all_constraints c WHERE c.constraint_type = 'R' AND c.owner = '{}' AND c.table_name = '{}'",
+            lit(schema),
+            lit(table)
+        )),
+        _ => None,
     }
 }
 
@@ -761,11 +813,14 @@ fn oracle_columns_from_rows(rows: Vec<Vec<CellValue>>) -> LoadedColumns {
 /// PostgreSQL columns from `pg_attribute`: `format_type` spells arrays,
 /// domains, enums, and typmods the way DDL needs them (information_schema
 /// reports `ARRAY` / `USER-DEFINED`), and identity/generated kinds come
-/// with their expressions.
+/// with their expressions. `serial_standard` says whether a serial's
+/// sequence is exactly the one `serial` itself would make (see
+/// [`crate::dump_catalog::pg_standard_serial_predicate`]).
 fn pg_columns_sql(schema: &str, table: &str) -> String {
     let regclass = pg_regclass_literal(schema, table);
+    let standard = crate::dump_catalog::pg_standard_serial_predicate("s", "sc", "c", "a");
     format!(
-        "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name, (NOT a.attnotnull)::int AS is_nullable, a.attidentity::text AS identity_kind, a.attgenerated::text AS generated_kind, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr, COALESCE(pg_catalog.pg_get_expr(d.adbin, d.adrelid) = 'nextval(''' || pg_catalog.pg_get_serial_sequence(a.attrelid::regclass::text, a.attname)::regclass::text || '''::regclass)', false)::int AS is_serial FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {regclass}::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+        "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name, (NOT a.attnotnull)::int AS is_nullable, a.attidentity::text AS identity_kind, a.attgenerated::text AS generated_kind, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr, COALESCE(pg_catalog.pg_get_expr(d.adbin, d.adrelid) = 'nextval(''' || pg_catalog.pg_get_serial_sequence(a.attrelid::regclass::text, a.attname)::regclass::text || '''::regclass)', false)::int AS is_serial, COALESCE((SELECT {standard} FROM pg_catalog.pg_sequence s JOIN pg_catalog.pg_class sc ON sc.oid = s.seqrelid JOIN pg_catalog.pg_class c ON c.oid = a.attrelid WHERE s.seqrelid = pg_catalog.pg_get_serial_sequence(a.attrelid::regclass::text, a.attname)::regclass), false)::int AS serial_standard FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {regclass}::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
     )
 }
 
@@ -1135,8 +1190,12 @@ fn pg_columns_from_rows(rows: Vec<Vec<CellValue>>) -> LoadedColumns {
             let generated_kind = cell_to_string(cells.next()).unwrap_or_default();
             let default_expr = cell_to_string(cells.next());
             let is_serial = cell_to_bool(cells.next()).unwrap_or(false);
+            let serial_standard = cell_to_bool(cells.next()).unwrap_or(false);
             let mut extra = ColumnExtras {
                 identity_always: identity_kind == "a",
+                pg_serial: (is_serial && identity_kind.is_empty()).then_some(PgSerial {
+                    standard: serial_standard,
+                }),
                 ..ColumnExtras::default()
             };
             let (default, identity) = match generated_kind.as_str() {
@@ -1581,6 +1640,32 @@ async fn load_foreign_keys(
                     fk.on_delete = on_delete;
                     fk.on_update = on_update;
                 }
+            }
+        }
+    }
+
+    if !map.is_empty()
+        && let Some(sql) = fk_actions_sql(dialect, schema, table)
+    {
+        // Best effort: an unreadable action catalog leaves the keys without
+        // actions (as before) rather than failing the whole snapshot.
+        match collect_rows(queries, profile_with_db(profile, database), &sql).await {
+            Ok(rows) => {
+                for row in rows {
+                    let mut cells = row.into_iter();
+                    let Some(name) = cell_to_string(cells.next()) else {
+                        continue;
+                    };
+                    let on_delete = catalog_fk_action(cell_to_string(cells.next()));
+                    let on_update = catalog_fk_action(cell_to_string(cells.next()));
+                    if let Some(fk) = map.get_mut(&name) {
+                        fk.on_delete = on_delete;
+                        fk.on_update = on_update;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::debug!(%err, schema, table, "foreign key actions query failed; continuing without");
             }
         }
     }
@@ -2171,6 +2256,167 @@ mod tests {
         CellValue::String(text.to_string())
     }
 
+    fn fk_route(name: &str, column: &str, parent: &str) -> Vec<CellValue> {
+        vec![
+            s(name),
+            s("public"),
+            s("orders"),
+            s(column),
+            s("public"),
+            s(parent),
+            s("id"),
+        ]
+    }
+
+    #[test]
+    fn fk_actions_read_every_catalog_spelling() {
+        for (raw, want) in [
+            ("c", Some("CASCADE")),
+            ("n", Some("SET NULL")),
+            ("d", Some("SET DEFAULT")),
+            ("r", Some("RESTRICT")),
+            ("a", None),
+            ("CASCADE", Some("CASCADE")),
+            ("SET_NULL", Some("SET NULL")),
+            ("set default", Some("SET DEFAULT")),
+            ("NO ACTION", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                catalog_fk_action(Some(raw.to_string())).as_deref(),
+                want,
+                "{raw:?}"
+            );
+        }
+        // Scripted DDL keeps only the action keyword.
+        assert_eq!(
+            parse_fk_actions(
+                "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES p (id) ON DELETE CASCADE ON UPDATE SET NULL"
+            ),
+            (Some("CASCADE".to_string()), Some("SET NULL".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_snapshot_keeps_foreign_key_actions() {
+        let queries = FakeQueries {
+            routes: vec![
+                (
+                    "confdeltype".into(),
+                    vec![
+                        vec![s("orders_customer_fk"), s("c"), s("a")],
+                        vec![s("orders_region_fk"), s("n"), s("c")],
+                    ],
+                ),
+                (
+                    "unnest(con.conkey".into(),
+                    vec![
+                        fk_route("orders_customer_fk", "customer_id", "customers"),
+                        fk_route("orders_region_fk", "region_id", "regions"),
+                    ],
+                ),
+            ],
+            executed: Mutex::new(Vec::new()),
+        };
+        let snap = load_table_snapshot(
+            &queries,
+            &profile_for(sqlly_core::DatabaseType::Postgres),
+            "app",
+            Some("public"),
+            "orders",
+        )
+        .await
+        .unwrap();
+        let actions = snap
+            .foreign_keys
+            .iter()
+            .map(|fk| {
+                (
+                    fk.name.as_str(),
+                    fk.on_delete.as_deref(),
+                    fk.on_update.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            vec![
+                ("orders_customer_fk", Some("CASCADE"), None),
+                ("orders_region_fk", Some("SET NULL"), Some("CASCADE")),
+            ]
+        );
+        let executed = queries.executed.lock().unwrap().join("\n");
+        assert!(
+            executed.contains("'\"public\".\"orders\"'::regclass"),
+            "{executed}"
+        );
+
+        let mut snap = snap;
+        snap.columns = vec![ColumnDef {
+            name: "customer_id".into(),
+            data_type: "integer".into(),
+            nullable: true,
+            identity: false,
+            default: None,
+            default_constraint_name: None,
+        }];
+        let rendered = crate::alter::render_create_tables(
+            sqlly_core::DatabaseType::Postgres,
+            std::slice::from_ref(&snap),
+            &std::collections::HashSet::new(),
+        );
+        assert!(
+            rendered.sql.contains("ON DELETE CASCADE"),
+            "{}",
+            rendered.sql
+        );
+        assert!(
+            rendered
+                .sql
+                .contains("ON DELETE SET NULL ON UPDATE CASCADE"),
+            "{}",
+            rendered.sql
+        );
+    }
+
+    #[tokio::test]
+    async fn mysql_and_sqlite_snapshots_keep_foreign_key_actions() {
+        for (db, needle, name, schema) in [
+            (
+                sqlly_core::DatabaseType::MySql,
+                "referential_constraints",
+                "orders_customer_fk",
+                "public",
+            ),
+            (
+                sqlly_core::DatabaseType::Sqlite,
+                "pragma_foreign_key_list('orders') f",
+                "fk_orders_0",
+                "main",
+            ),
+        ] {
+            let mut fk_row = fk_route(name, "customer_id", "customers");
+            fk_row[1] = s(schema);
+            let queries = FakeQueries {
+                routes: vec![
+                    (
+                        needle.into(),
+                        vec![vec![s(name), s("CASCADE"), s("NO ACTION")]],
+                    ),
+                    ("from_column".into(), vec![fk_row]),
+                ],
+                executed: Mutex::new(Vec::new()),
+            };
+            let snap =
+                load_table_snapshot(&queries, &profile_for(db), "app", Some(schema), "orders")
+                    .await
+                    .unwrap();
+            let fk = snap.foreign_keys.first().expect("the foreign key");
+            assert_eq!(fk.on_delete.as_deref(), Some("CASCADE"), "{db:?}");
+            assert_eq!(fk.on_update, None, "{db:?}");
+        }
+    }
+
     #[tokio::test]
     async fn warehousepg_snapshot_reads_the_distribution_clause() {
         let snapshot = |db| {
@@ -2401,6 +2647,66 @@ mod tests {
             assert_eq!(snap.storage.partition_key, None);
             assert_eq!(snap.storage.distributed_by, None);
         }
+    }
+
+    // Regression (Adminer #1099, https://github.com/vrana/adminer/issues/1099):
+    // a failed MySQL `SHOW CREATE TABLE` must not abort the alter-table
+    // snapshot; it becomes a load warning and the editor still opens.
+    #[tokio::test]
+    async fn mysql_show_create_table_failure_becomes_a_load_warning() {
+        struct FailShowCreate;
+        #[async_trait]
+        impl QueryExecutor for FailShowCreate {
+            async fn execute(
+                &self,
+                _profile: &ConnectionProfile,
+                sql: &str,
+                _row_buffer: usize,
+            ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+                let (tx, rx) = mpsc::channel(16);
+                if sql.contains("SHOW CREATE TABLE") {
+                    tx.send(QueryEvent::Error {
+                        message: "old server".into(),
+                    })
+                    .await
+                    .ok();
+                } else {
+                    tx.send(QueryEvent::Rows {
+                        index: 0,
+                        rows: vec![],
+                    })
+                    .await
+                    .ok();
+                    tx.send(QueryEvent::Completed { elapsed_ms: 1 }).await.ok();
+                }
+                Ok(crate::query::QueryHandle {
+                    task_id: "t".into(),
+                    events: rx,
+                })
+            }
+
+            async fn cancel(&self, _task_id: &str) -> sqlly_core::StudioResult<()> {
+                Ok(())
+            }
+        }
+
+        let snap = load_table_snapshot(
+            &FailShowCreate,
+            &profile_for(sqlly_core::DatabaseType::MySql),
+            "app",
+            Some("app"),
+            "orders",
+        )
+        .await
+        .expect("a failed SHOW CREATE TABLE must not fail the snapshot");
+        assert_eq!(snap.stored_table_ddl, None);
+        assert!(
+            snap.load_warnings
+                .iter()
+                .any(|w| w.starts_with("SHOW CREATE TABLE failed") && w.contains("old server")),
+            "{:?}",
+            snap.load_warnings
+        );
     }
 
     #[test]
@@ -3330,6 +3636,17 @@ mod tests {
         assert!(col("id").identity);
         assert!(snap.column_extras.get("id").unwrap().identity_always);
         assert!(col("n").identity, "a serial reads as identity");
+        // …but the CREATE script keeps it a serial (no `serial_standard`
+        // cell: its sequence is not the one `serial` would make).
+        assert_eq!(
+            snap.column_extras.get("n").and_then(|e| e.pg_serial),
+            Some(PgSerial { standard: false })
+        );
+        assert_eq!(
+            snap.column_extras.get("id").and_then(|e| e.pg_serial),
+            None,
+            "an identity column is not a serial"
+        );
         assert!(
             !col("shared").identity,
             "a default from a sequence the column does not own is not identity"

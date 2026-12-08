@@ -6,6 +6,7 @@
 //! one-line one.
 
 use super::spec::{Arg, ArgType, CommandSpec};
+use super::values::ValueSet;
 
 /// One word of the line as typed: its unquoted text and its byte span in
 /// the document (including any quotes).
@@ -214,7 +215,13 @@ pub struct SlotExpectation<'a> {
     pub positional: Option<&'a Arg>,
     /// Which top-level argument the caret is in (for signature help).
     pub active_index: Option<usize>,
+    /// The server-provided list the positional slot takes its values from.
+    pub value_set: Option<ValueSet>,
 }
+
+/// A server-provided list with the per-key scope it is listed under: the
+/// typed stream for its groups, plus the typed group for a stream's consumers.
+pub type ValueScope<'a> = (ValueSet, Option<(&'a str, Option<&'a str>)>);
 
 impl SlotExpectation<'_> {
     /// True when the caret fills a key name.
@@ -222,6 +229,86 @@ impl SlotExpectation<'_> {
         self.positional
             .is_some_and(|arg| arg.arg_type == ArgType::Key)
     }
+
+    /// The list the slot offers and the per-key scope it is listed under, or
+    /// `None` when the slot takes no server-provided list.
+    pub fn value_scope<'a>(
+        &'a self,
+        spec: &'a CommandSpec,
+        typed: &'a [String],
+    ) -> Option<ValueScope<'a>> {
+        let set = self.value_set?;
+        let scope = match set {
+            ValueSet::StreamGroup | ValueSet::StreamConsumer => {
+                let key = argument_typed_as(spec, typed, ArgType::Key, "key")?;
+                let group = argument_typed_as(spec, typed, ArgType::String, "group");
+                Some((key.as_str(), group.map(String::as_str)))
+            }
+            _ => None,
+        };
+        Some((set, scope))
+    }
+}
+
+/// The word typed for the first top-level argument named `name` with the
+/// given type (the stream of an `XGROUP` command, its group).
+fn argument_typed_as<'a>(
+    spec: &'a CommandSpec,
+    typed: &'a [String],
+    arg_type: ArgType,
+    name: &str,
+) -> Option<&'a String> {
+    spec.arguments
+        .iter()
+        .position(|arg| arg.arg_type == arg_type && arg.name == name)
+        .and_then(|index| typed.get(index))
+}
+
+/// The server-provided list a command's argument draws its values from.
+/// Redis command docs do not mark these slots, so the command family and
+/// the documented argument name decide.
+fn value_set_for(spec: &CommandSpec, arg: &Arg) -> Option<ValueSet> {
+    let name = spec.name.as_str();
+    let argument = arg.name.as_str();
+    let family = |prefix: &str| name.starts_with(prefix);
+    match (argument, arg.arg_type) {
+        ("parameter", _) if family("CONFIG") => Some(ValueSet::ConfigParameter),
+        ("username", _) | ("user", _) if family("ACL") => Some(ValueSet::AclUser),
+        ("categoryname", _) | ("rule", _) if family("ACL") => Some(ValueSet::AclCategory),
+        ("channel", _) => Some(ValueSet::Channel),
+        ("group", _)
+            if matches!(
+                name.split(' ').next().unwrap_or(name),
+                "XGROUP" | "XINFO" | "XREADGROUP" | "XCLAIM" | "XAUTOCLAIM" | "XPENDING"
+            ) =>
+        {
+            Some(ValueSet::StreamGroup)
+        }
+        ("consumer", _) => Some(ValueSet::StreamConsumer),
+        ("index", ArgType::String) | ("index-name", ArgType::String) if family("FT.") => {
+            Some(ValueSet::SearchIndex)
+        }
+        (_, ArgType::Integer)
+            if matches!(
+                argument,
+                "db" | "db-index" | "destination-db" | "index1" | "index2" | "index"
+            ) && matches!(
+                name.split(' ').next().unwrap_or(name),
+                "SELECT" | "MOVE" | "SWAPDB" | "MIGRATE" | "COPY"
+            ) =>
+        {
+            Some(ValueSet::Database)
+        }
+        ("target", _) if name == "SQLLY.ON" => Some(ValueSet::ClusterNode),
+        _ => None,
+    }
+}
+
+/// Attach the server-provided list the positional slot draws from.
+fn finish_values(expectation: &mut SlotExpectation, spec: &CommandSpec) {
+    expectation.value_set = expectation
+        .positional
+        .and_then(|arg| value_set_for(spec, arg));
 }
 
 /// Every fixed word an argument list can start an element with (for
@@ -466,16 +553,19 @@ pub fn expectation<'a>(spec: &'a CommandSpec, typed: &[String]) -> SlotExpectati
                 }
             }
         }
+        dedup_tokens(&mut expectation);
         return expectation;
     }
     let from = reached.unwrap_or(args.len());
     expectation.active_index = reached.filter(|i| *i < args.len());
     if let Some(arg) = walker.pending_value {
         expectation.positional = Some(arg);
+        finish_values(&mut expectation, spec);
         return expectation;
     }
     if let Some((inner_args, inner_from)) = walker.inner {
         offer(&mut expectation, &inner_args[inner_from..]);
+        finish_values(&mut expectation, spec);
         return expectation;
     }
     for arg in walker.skipped {
@@ -484,10 +574,18 @@ pub fn expectation<'a>(spec: &'a CommandSpec, typed: &[String]) -> SlotExpectati
         }
     }
     offer(&mut expectation, &args[from..]);
+    finish_values(&mut expectation, spec);
+    dedup_tokens(&mut expectation);
+    expectation
+}
+
+/// Two arguments can offer the same word (LMOVE's LEFT/RIGHT for both
+/// ends); keep the first, wherever the repeat sits.
+fn dedup_tokens(expectation: &mut SlotExpectation<'_>) {
+    let mut seen = std::collections::HashSet::new();
     expectation
         .tokens
-        .dedup_by(|a, b| a.0.eq_ignore_ascii_case(b.0));
-    expectation
+        .retain(|(token, _)| seen.insert(token.to_ascii_uppercase()));
 }
 
 #[cfg(test)]
@@ -590,5 +688,28 @@ mod tests {
         assert_eq!(tokens, vec!["COUNT", "BLOCK", "STREAMS"]);
         let (_, positional) = expect("XREAD", &["COUNT", "2", "STREAMS"]);
         assert_eq!(positional, Some("key:key".into()));
+    }
+
+    #[test]
+    fn no_slot_offers_the_same_token_twice() {
+        // Walk every bundled command with a few typed prefixes; the
+        // offered tokens must be unique, ignoring case, wherever the
+        // duplicates sit in the list.
+        let typed_sets: [&[&str]; 4] = [&[], &["k"], &["k", "v"], &["k", "0", "-1"]];
+        for spec in bundled().commands.values() {
+            for typed in typed_sets {
+                let typed: Vec<String> = typed.iter().map(|s| s.to_string()).collect();
+                let e = expectation(spec, &typed);
+                let mut seen = std::collections::HashSet::new();
+                for (token, _) in &e.tokens {
+                    assert!(
+                        seen.insert(token.to_ascii_uppercase()),
+                        "{} {typed:?} offers {token} twice: {:?}",
+                        spec.name,
+                        e.tokens.iter().map(|(t, _)| *t).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 }

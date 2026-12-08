@@ -25,7 +25,8 @@ impl AppView {
         // DDL viewer tabs are session-only: their content is a point-in-time
         // fetch, so they are excluded from persistence. The selected index is
         // re-based onto the surviving query tabs.
-        let persistable = |t: &crate::tabs::QueryTab| t.ddl_view.is_none();
+        let persistable =
+            |t: &crate::tabs::QueryTab| t.ddl_view.is_none() && t.security_simulator.is_none();
         let selected_tab = self
             .tabs
             .iter()
@@ -144,14 +145,14 @@ impl AppView {
                         });
                     };
                     let tab = self.tabs.get(split_other)?;
-                    if tab.ddl_view.is_some() {
+                    if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
                         return None;
                     }
                     let other_tab = self
                         .tabs
                         .iter()
                         .take(split_other)
-                        .filter(|t| t.ddl_view.is_none())
+                        .filter(|t| t.ddl_view.is_none() && t.security_simulator.is_none())
                         .count();
                     Some(crate::workspace_session::EditorSplit {
                         axis,

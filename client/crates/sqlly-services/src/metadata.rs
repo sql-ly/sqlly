@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use sqlly_core::{CellValue, ConnectionProfile, ObjectKind, StudioError, StudioResult};
 use sqlly_intel::metadata::{
     MetadataDialect, MetadataQuery, ObjectPropertiesSpec, ddl::render_sql_type,
-    object_properties_spec, sql_for_engine, tables_partition_of_column,
+    object_properties_spec, sql_for_engine,
 };
 
 use crate::intellisense::procedures::ProcedureParameter;
@@ -64,8 +64,10 @@ pub struct MetadataNode {
     /// Extra display detail (e.g., `"int, nullable"` for columns).
     pub detail: Option<String>,
     /// For a table that is a partition of another (PostgreSQL declarative
-    /// partitioning): the parent's `schema.name`.
-    pub partition_of: Option<String>,
+    /// partitioning), the parent's (schema, name); a sub-partition names its
+    /// intermediate parent. Partitions are still listed as tables — this only
+    /// lets the explorer and diagram group them under the parent.
+    pub partition_of: Option<(String, String)>,
 }
 
 impl MetadataNode {
@@ -77,6 +79,15 @@ impl MetadataNode {
             detail: None,
             partition_of: None,
         }
+    }
+
+    pub fn with_partition_of(
+        mut self,
+        schema: impl Into<String>,
+        table: impl Into<String>,
+    ) -> Self {
+        self.partition_of = Some((schema.into(), table.into()));
+        self
     }
 
     pub fn with_schema(mut self, schema: impl Into<String>) -> Self {
@@ -326,6 +337,29 @@ pub trait MetadataService: Send + Sync {
         Err(StudioError::NotImplemented("list_materialized_views"))
     }
 
+    /// MariaDB packages (`CREATE PACKAGE`); an empty list elsewhere.
+    async fn list_packages(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        let _ = (profile, database, schema);
+        Err(StudioError::NotImplemented("list_packages"))
+    }
+
+    /// SQL Server / Azure SQL external tables, which `list_tables` leaves
+    /// out; an empty list elsewhere.
+    async fn list_external_tables(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        let _ = (profile, database, schema);
+        Err(StudioError::NotImplemented("list_external_tables"))
+    }
+
     async fn object_definition_text(
         &self,
         profile: &ConnectionProfile,
@@ -454,22 +488,7 @@ impl MetadataService for DefaultMetadataService {
         let rows = self
             .collect_rows(profile_with_db(profile, database), &sql)
             .await?;
-        let partition_column = MetadataDialect::for_database_type(profile.database_type)
-            .and_then(tables_partition_of_column);
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let partition_of = partition_column
-                    .and_then(|i| row.get(i).cloned())
-                    .and_then(|cell| cell_to_string(Some(cell)));
-                let mut cells = row.into_iter();
-                let schema = cell_to_string(cells.next())?;
-                let name = cell_to_string(cells.next())?;
-                let mut node = MetadataNode::new(name, ObjectKind::Table).with_schema(schema);
-                node.partition_of = partition_of;
-                Some(node)
-            })
-            .collect())
+        Ok(rows.into_iter().filter_map(table_node_from_row).collect())
     }
 
     async fn list_views(
@@ -688,29 +707,7 @@ impl MetadataService for DefaultMetadataService {
             .await?;
         Ok(rows
             .into_iter()
-            .filter_map(|row| {
-                let mut cells = row.into_iter();
-                let name = cell_to_string(cells.next())?;
-                // A procedure's return value surfaces as an unnamed parameter
-                // (empty name); skip it — it is not an input slot.
-                if name.is_empty() {
-                    return None;
-                }
-                let type_name = cell_to_string(cells.next()).unwrap_or_default();
-                let max_length = cell_to_i64(cells.next());
-                let precision = cell_to_i64(cells.next());
-                let scale = cell_to_i64(cells.next());
-                let is_output = cell_to_bool(cells.next()).unwrap_or(false);
-                let _has_default = cell_to_bool(cells.next()).unwrap_or(false);
-
-                let data_type = parameter_type_detail(&type_name, max_length, precision, scale);
-
-                let mut param = ProcedureParameter::new(name, data_type);
-                if is_output {
-                    param = param.output();
-                }
-                Some(param)
-            })
+            .filter_map(procedure_parameter_from_row)
             .collect())
     }
 
@@ -1034,6 +1031,60 @@ impl MetadataService for DefaultMetadataService {
             .collect())
     }
 
+    async fn list_packages(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        let sql = Self::sql(
+            profile,
+            &MetadataQuery::Packages {
+                schema: schema.map(|s| s.to_string()),
+            },
+        )?;
+        let rows = self
+            .collect_rows(profile_with_db(profile, database), &sql)
+            .await?;
+        // sqlly-core has no package kind; packages hold routines, and the
+        // explorer gives them their own node kind from this listing.
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let mut cells = row.into_iter();
+                let schema = cell_to_string(cells.next())?;
+                let name = cell_to_string(cells.next())?;
+                Some(MetadataNode::new(name, ObjectKind::StoredProcedure).with_schema(schema))
+            })
+            .collect())
+    }
+
+    async fn list_external_tables(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        let sql = Self::sql(
+            profile,
+            &MetadataQuery::ExternalTables {
+                schema: schema.map(|s| s.to_string()),
+            },
+        )?;
+        let rows = self
+            .collect_rows(profile_with_db(profile, database), &sql)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let mut cells = row.into_iter();
+                let schema = cell_to_string(cells.next())?;
+                let name = cell_to_string(cells.next())?;
+                Some(MetadataNode::new(name, ObjectKind::Table).with_schema(schema))
+            })
+            .collect())
+    }
+
     async fn object_definition_text(
         &self,
         profile: &ConnectionProfile,
@@ -1103,6 +1154,61 @@ impl DefaultMetadataService {
     }
 }
 
+/// One row of [`MetadataQuery::ObjectComments`]: the server-side
+/// description of a table or view (`column` is `None`) or of one of its
+/// columns, with names as the catalog spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectCommentRow {
+    pub schema: String,
+    pub table: String,
+    pub column: Option<String>,
+    pub comment: String,
+}
+
+/// Parse [`MetadataQuery::ObjectComments`] rows. An empty or NULL column
+/// name is the table's own description (Oracle reads `''` as NULL); rows
+/// without a table name or with a blank comment are dropped.
+pub fn object_comment_rows(rows: Vec<Vec<CellValue>>) -> Vec<ObjectCommentRow> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let mut cells = row.into_iter();
+            let schema = cell_to_string(cells.next()).unwrap_or_default();
+            let table = cell_to_string(cells.next()).filter(|t| !t.is_empty())?;
+            let column = cell_to_string(cells.next()).filter(|c| !c.is_empty());
+            let comment = cell_to_string(cells.next()).filter(|c| !c.trim().is_empty())?;
+            Some(ObjectCommentRow {
+                schema,
+                table,
+                column,
+                comment,
+            })
+        })
+        .collect()
+}
+
+/// Table and column descriptions in one metadata round trip, through the
+/// service's generic [`MetadataService::run_metadata_query`] path (so it
+/// follows the connection's route — direct, bridge, or relay). See
+/// [`MetadataQuery::ObjectComments`] for the filters.
+pub async fn load_object_comments(
+    metadata: &dyn MetadataService,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: Option<&str>,
+    table: Option<&str>,
+    search: Option<&str>,
+) -> StudioResult<Vec<ObjectCommentRow>> {
+    let query = MetadataQuery::ObjectComments {
+        schema: schema.map(str::to_string),
+        table: table.map(str::to_string),
+        search: search.map(str::to_string),
+    };
+    let rows = metadata
+        .run_metadata_query(profile, database, &query)
+        .await?;
+    Ok(object_comment_rows(rows))
+}
+
 /// Clone the profile with the database overridden for metadata queries.
 pub(crate) fn profile_with_db(profile: &ConnectionProfile, database: &str) -> ConnectionProfile {
     let mut p = profile.clone();
@@ -1113,6 +1219,22 @@ pub(crate) fn profile_with_db(profile: &ConnectionProfile, database: &str) -> Co
         p.database = Some(database.to_string());
     }
     p
+}
+
+/// One `MetadataQuery::Tables` row: schema, name, create/modify dates, then
+/// (PostgreSQL only) the parent schema and name when the table is a partition.
+fn table_node_from_row(row: Vec<CellValue>) -> Option<MetadataNode> {
+    let mut cells = row.into_iter();
+    let schema = cell_to_string(cells.next())?;
+    let name = cell_to_string(cells.next())?;
+    let node = MetadataNode::new(name, ObjectKind::Table).with_schema(schema);
+    let mut cells = cells.skip(2);
+    let parent_schema = cell_to_string(cells.next());
+    let parent_name = cell_to_string(cells.next());
+    Some(match parent_name {
+        Some(parent) => node.with_partition_of(parent_schema.unwrap_or_default(), parent),
+        None => node,
+    })
 }
 
 pub(crate) fn cell_to_string(cell: Option<CellValue>) -> Option<String> {
@@ -1135,6 +1257,32 @@ pub(crate) fn cell_to_i64(cell: Option<CellValue>) -> Option<i64> {
         CellValue::String(s) => s.parse().ok(),
         CellValue::Bytes(_) => None,
     }
+}
+
+/// One `sys.parameters` row (name, type, max_length, precision, scale,
+/// is_output, has_default) as a [`ProcedureParameter`]. A procedure's return
+/// value surfaces as an unnamed parameter (empty name); it is skipped because
+/// it is not an input slot.
+fn procedure_parameter_from_row(row: Vec<CellValue>) -> Option<ProcedureParameter> {
+    let mut cells = row.into_iter();
+    let name = cell_to_string(cells.next())?;
+    if name.is_empty() {
+        return None;
+    }
+    let type_name = cell_to_string(cells.next()).unwrap_or_default();
+    let max_length = cell_to_i64(cells.next());
+    let precision = cell_to_i64(cells.next());
+    let scale = cell_to_i64(cells.next());
+    let is_output = cell_to_bool(cells.next()).unwrap_or(false);
+    let _has_default = cell_to_bool(cells.next()).unwrap_or(false);
+
+    let data_type = parameter_type_detail(&type_name, max_length, precision, scale);
+
+    let mut param = ProcedureParameter::new(name, data_type);
+    if is_output {
+        param = param.output();
+    }
+    Some(param)
 }
 
 /// Format a procedure parameter's SQL type the same way as column types.
@@ -1264,6 +1412,28 @@ mod tests {
         );
     }
 
+    // Regression: https://github.com/dbeaver/dbeaver/issues/41926 (SQL Server's
+    // procedure return value, an unnamed parameter_id 0 row, was exposed as a
+    // nameless OUT parameter).
+    #[test]
+    fn procedure_return_value_row_is_not_a_parameter() {
+        let row = |name: &str, out: bool| {
+            vec![
+                CellValue::String(name.into()),
+                CellValue::String("int".into()),
+                CellValue::I64(4),
+                CellValue::I64(10),
+                CellValue::I64(0),
+                CellValue::Bool(out),
+                CellValue::Bool(false),
+            ]
+        };
+        assert!(procedure_parameter_from_row(row("", true)).is_none());
+        let named = procedure_parameter_from_row(row("@id", false)).expect("named parameter");
+        assert_eq!(named.name, "@id");
+        assert_eq!(named.data_type, "int");
+    }
+
     #[test]
     fn procedure_parameter_type_uses_canonical_type_rendering() {
         assert_eq!(
@@ -1282,6 +1452,84 @@ mod tests {
             parameter_type_detail("int", Some(4), Some(10), Some(0)),
             "int"
         );
+    }
+
+    /// Comment rows: the table's own description has no column (empty on
+    /// most engines, NULL on Oracle), and blank comments never surface.
+    #[test]
+    fn object_comment_rows_split_table_and_column_descriptions() {
+        let s = |v: &str| CellValue::String(v.into());
+        let rows = vec![
+            vec![s("dbo"), s("Orders"), s(""), s("Customer orders")],
+            vec![s("dbo"), s("Orders"), s("Total"), s("Gross amount")],
+            vec![s("HR"), s("EMP"), CellValue::Null, s("Employees")],
+            vec![s("dbo"), s("Orders"), s("Note"), s("   ")],
+            vec![s("dbo"), CellValue::Null, s("x"), s("orphan")],
+        ];
+        let parsed = object_comment_rows(rows);
+        assert_eq!(
+            parsed,
+            vec![
+                ObjectCommentRow {
+                    schema: "dbo".into(),
+                    table: "Orders".into(),
+                    column: None,
+                    comment: "Customer orders".into(),
+                },
+                ObjectCommentRow {
+                    schema: "dbo".into(),
+                    table: "Orders".into(),
+                    column: Some("Total".into()),
+                    comment: "Gross amount".into(),
+                },
+                ObjectCommentRow {
+                    schema: "HR".into(),
+                    table: "EMP".into(),
+                    column: None,
+                    comment: "Employees".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn table_rows_carry_the_partition_parent_when_present() {
+        let s = |v: &str| CellValue::String(v.into());
+        let plain = table_node_from_row(vec![
+            s("dbo"),
+            s("Orders"),
+            CellValue::Null,
+            CellValue::Null,
+        ])
+        .unwrap();
+        assert_eq!(plain.qualified_name(), "dbo.Orders");
+        assert_eq!(plain.partition_of, None);
+
+        let parent = table_node_from_row(vec![
+            s("sales"),
+            s("orders"),
+            CellValue::Null,
+            CellValue::Null,
+            CellValue::Null,
+            CellValue::Null,
+        ])
+        .unwrap();
+        assert_eq!(parent.partition_of, None);
+
+        let partition = table_node_from_row(vec![
+            s("sales"),
+            s("orders_2026"),
+            CellValue::Null,
+            CellValue::Null,
+            s("sales"),
+            s("orders"),
+        ])
+        .unwrap();
+        assert_eq!(
+            partition.partition_of,
+            Some(("sales".to_string(), "orders".to_string()))
+        );
+        assert_eq!(partition.kind, ObjectKind::Table);
     }
 
     #[test]

@@ -559,6 +559,21 @@ pub fn type_name_for(table: &str) -> String {
 mod tests {
     use super::*;
 
+    // https://github.com/HeidiSQL/HeidiSQL/issues/2460
+    #[test]
+    fn enum_with_a_point_value_keeps_enum_as_its_base_type() {
+        let parsed = parse_type("enum('NONE','POINT')");
+        assert_eq!(parsed.base, "enum");
+        assert_eq!(
+            categorize_for(DatabaseType::MySql, "enum('NONE','POINT')"),
+            SqlTypeCategory::Text
+        );
+        assert_eq!(
+            categorize_for(DatabaseType::MySql, "enum('POINT','INTERVAL','BIGINT')"),
+            SqlTypeCategory::Text
+        );
+    }
+
     #[test]
     fn parse_type_splits_base_and_args() {
         assert_eq!(

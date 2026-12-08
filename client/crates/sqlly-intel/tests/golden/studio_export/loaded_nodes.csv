@@ -1,0 +1,6 @@
+id,type,key,caption,CustomerId,Name,Email,OrderId,Total,Status
+n/profile-7/Sales/dbo.Customer/i:1,dbo.Customer,1,"Ada ""The"" Lovelace, Ltd.",1,"Ada ""The"" Lovelace, Ltd.",ada@example.com,,,
+n/profile-7/Sales/dbo.Customer/i:2,dbo.Customer,2,"'=HYPERLINK(""http://x"")",2,"'=HYPERLINK(""http://x"")",'@evil,,,
+n/profile-7/Sales/dbo.Order/i:10,dbo.Order,10,Order 10,1,,,10,125.5,shipped
+n/profile-7/Sales/dbo.Order/i:11,dbo.Order,11,Order 11,1,,,11,-3,'+refund
+n/profile-7/Sales/dbo.Order/i:12,dbo.Order,12,Order 12,2,,,12,9,open

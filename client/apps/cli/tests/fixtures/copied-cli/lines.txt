@@ -2,6 +2,8 @@
 # Parsed by sqlly-cli's clap definition in its copied_cli_lines_parse test.
 ### dump-every-option
 '/opt/SQLLY Tools/sqlly-cli' dump-database 'Prod (RO)' sales /tmp/s --content structure-only --per-object --drop-if-exists --batch-size 250 --no-views --no-routines --no-triggers --no-sequences --schema dbo --schema 'sales data'
+### dump-create-database-disconnect
+'/opt/SQLLY Tools/sqlly-cli' dump-database sql sales /tmp/s.sql --drop-if-exists --create-database --disconnect-sessions --wrap-transaction
 ### dump-native-postgres
 '/opt/SQLLY Tools/sqlly-cli' dump-database pg sales /tmp/s.tar --native --content structure-only --drop-if-exists --schema dbo --schema 'sales data' --pg-format tar --include-owner
 ### dump-native-mysql

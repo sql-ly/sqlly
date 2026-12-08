@@ -159,6 +159,81 @@ fn derived_table_aliases_are_captured() {
             r.use_kind == UseKind::TableSource && r.reference.name.spelling() == "sales"
         })
     );
+    // The alias is recorded tree-wide as a non-catalog source.
+    let derived: Vec<&str> = tree
+        .derived_sources
+        .iter()
+        .map(|d| d.alias.as_str())
+        .collect();
+    assert_eq!(derived, vec!["d"], "{:?}", tree.derived_sources);
+}
+
+// While a member is still being typed (`SELECT t. FROM …`), the FROM after
+// the dot starts the next clause; it is not eaten as the member, so the
+// sources after it are still harvested. `t.[from]` stays a member.
+#[test]
+fn half_typed_member_does_not_swallow_from() {
+    let tree = parse("SELECT t. FROM dbo.Person t", Dialect::SqlServer);
+    assert!(
+        tree.references.iter().any(|r| {
+            r.use_kind == UseKind::TableSource && r.reference.name.spelling() == "Person"
+        }),
+        "{:?}",
+        tree.references
+    );
+    let tree = parse("SELECT t.[from] FROM dbo.Person t", Dialect::SqlServer);
+    assert!(
+        tree.references
+            .iter()
+            .any(|r| { r.use_kind == UseKind::Column && r.reference.name.spelling() == "from" }),
+        "{:?}",
+        tree.references
+    );
+}
+
+// vscode-mssql #23022: `VECTOR_SEARCH(TABLE = dbo.X AS t, …) AS r` is a table
+// source. The searched table is grounded under the inner alias `t`, and `r`
+// is a non-catalog source exposing `distance` — also inside a CTE body.
+#[test]
+fn vector_search_is_a_table_source() {
+    let text = "WITH v AS (SELECT TOP (10) t.Id, r.distance FROM VECTOR_SEARCH(TABLE = dbo.Person AS t, \
+                COLUMN = Embedding, SIMILAR_TO = @qv, METRIC = 'cosine', TOP_N = 10) AS r \
+                ORDER BY r.distance) SELECT v.Id FROM v";
+    let tree = parse(text, Dialect::SqlServer);
+    let sources: Vec<(String, Option<&str>)> = tree
+        .references
+        .iter()
+        .filter(|r| r.use_kind == UseKind::TableSource)
+        .map(|r| (r.reference.display(), r.via_alias.as_deref()))
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            ("dbo.Person".to_string(), Some("t")),
+            ("v".to_string(), None)
+        ],
+        "{:?}",
+        tree.references
+    );
+    assert_eq!(tree.derived_sources.len(), 1, "{:?}", tree.derived_sources);
+    assert_eq!(tree.derived_sources[0].alias, "r");
+    assert_eq!(tree.derived_sources[0].columns, vec!["distance"]);
+
+    // Top-level, unaliased inner table, and the result table hint.
+    let tree = parse(
+        "SELECT Id, distance FROM VECTOR_SEARCH(TABLE = Person, COLUMN = Embedding, \
+         SIMILAR_TO = @qv, METRIC = 'dot') AS r WITH (FORCE_ANN_ONLY) ORDER BY distance",
+        Dialect::SqlServer,
+    );
+    match tree.statements.first() {
+        Some(StatementNode::Select(node)) => {
+            assert_eq!(node.tables.len(), 1, "{node:?}");
+            assert_eq!(node.tables[0].reference.name.spelling(), "Person");
+            assert_eq!(node.tables[0].alias, None);
+            assert_eq!(node.derived_aliases, vec!["r"], "{node:?}");
+        }
+        other => panic!("expected select, got {other:?}"),
+    }
 }
 
 #[test]
@@ -962,4 +1037,16 @@ fn oracle_number_types() {
         t.body.columns[2].ty.as_ref().unwrap().class,
         TypeClass::Character
     );
+}
+
+// https://github.com/pawelsalawa/letos/issues/5407
+#[test]
+fn sqlite_aggregate_order_by_parses_without_recovery() {
+    for sql in [
+        "SELECT string_agg(name, ', ' ORDER BY name) FROM artists",
+        "SELECT group_concat(name, ', ' ORDER BY name DESC) AS names FROM artists GROUP BY genre",
+    ] {
+        let tree = parse(sql, Dialect::Sqlite);
+        assert!(tree.recovery.is_empty(), "{sql}: {:?}", tree.recovery);
+    }
 }

@@ -1310,8 +1310,9 @@ mod tests {
         let json = r#"{"NotEditable":{"reason":"key column [Id] is NULL in this row; the row cannot be identified","message":{"key":"services.row_editing.not_editable.key_column_null","arguments":[["column_name","[Id]"]]}}}"#;
         let outcome: sqlly_services::row_editing::RowEditOpenOutcome =
             serde_json::from_str(json).unwrap();
-        let sqlly_services::row_editing::RowEditOpenOutcome::NotEditable { reason, message } =
-            outcome
+        let sqlly_services::row_editing::RowEditOpenOutcome::NotEditable {
+            reason, message, ..
+        } = outcome
         else {
             panic!("expected NotEditable");
         };

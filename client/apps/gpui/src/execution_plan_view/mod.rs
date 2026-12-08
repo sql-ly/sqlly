@@ -38,7 +38,7 @@ use gpui::{
 use gpui_component::Disableable as _;
 use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
 use sqlly_core::DisplayMessage;
 use sqlly_services::plans::{
@@ -111,6 +111,9 @@ pub enum ExecutionPlanViewEvent {
     PastePlanRequested,
     /// Open generated finding SQL in a new editor tab without running it.
     OpenSqlInNewTab(String),
+    /// Open the Graph Index Advisor with what this plan showed about edge
+    /// table reads (feature 19, from the Graph hops strip).
+    GraphIndexAdvice(crate::graph::plan_overlay::HopEvidence),
     /// A plan was analysed and installed (`failed: false`), or its
     /// background analysis broke (`failed: true`). Everything that shows the
     /// finding count or a digest of the plan re-reads it on this event: a
@@ -785,6 +788,7 @@ impl ExecutionPlanView {
                     Button::new(("plan-mode", i))
                         .small()
                         .label(self.mode_label(mode))
+                        .when(selected, |button| button.primary())
                         .selected(selected)
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.set_view_mode(mode, cx);
@@ -802,6 +806,15 @@ impl ExecutionPlanView {
                             crate::localization::text("query.execution_plan.compare_button")
                         })
                         .on_click(cx.listener(|this, _, _window, cx| this.toggle_comparison(cx))),
+                )
+            })
+            .when(has_plan, |header| {
+                header.child(
+                    div()
+                        .mx(px(s(4.0)))
+                        .h(px(s(20.0)))
+                        .border_l_1()
+                        .border_color(Theme::border()),
                 )
             })
             .child(

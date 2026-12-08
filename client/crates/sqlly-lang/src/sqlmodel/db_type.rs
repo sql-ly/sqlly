@@ -220,11 +220,11 @@ impl DatabaseType {
             Oracle | Db2 | Teradata | Informix | SapHana => Dialect::Oracle,
             // libSQL is SQLite's own grammar served over the network.
             Sqlite | LibSql => Dialect::Sqlite,
-            // Redis is not SQL. The editor, IntelliSense, validation and the
-            // formatter are switched off for it (`ConnectionKind::Resp`);
-            // the MySQL grammar is the harmless choice for highlighting
-            // because it shares Redis's `#` line comments and double-quoted
-            // strings.
+            // Redis is not SQL. Command-engine tabs highlight their words
+            // from the command's own syntax, so this dialect is only the
+            // fallback for code that still asks a command engine for a SQL
+            // grammar; MySQL is harmless there because it shares Redis's
+            // `#` line comments and double-quoted strings.
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 Dialect::MySql
             }

@@ -31,7 +31,7 @@ use sqlly_core::ConnectionProfile;
 use sqlly_datatable::{
     CellValue as GridCell, Column as GridColumn, ColumnKind, GridData, SqllyDataTable,
 };
-use sqlly_intel::metadata::{MetadataQuery, sql_for};
+use sqlly_intel::metadata::MetadataQuery;
 use sqlly_services::{QueryEvent, Services};
 
 use crate::dialog::{Dialog, DialogFrame};
@@ -45,8 +45,18 @@ use crate::theme::Theme;
 /// Actions the host (app.rs) handles.
 #[derive(Debug, Clone)]
 pub enum ObjectEditorEvent {
-    /// Script/definition text to open in a new query tab.
-    OpenQuery(String),
+    /// Script/definition text to open in a new query tab bound to the
+    /// object's own database (`profile`), not whichever database the active
+    /// tab sits on.
+    OpenQuery {
+        sql: String,
+        profile: Box<ConnectionProfile>,
+    },
+    /// An Apply changed the object's server-side shape (a rename, a column
+    /// change, …): the explorer subtree for `server_id` is stale.
+    SchemaChanged {
+        server_id: uuid::Uuid,
+    },
     Closed,
 }
 
@@ -115,6 +125,9 @@ pub struct ObjectEditorView {
     /// until it has: staging against an unknown value would pick the wrong
     /// SQL Server procedure (add vs update) or "clear" a comment unseen.
     description_read: DescriptionRead,
+    /// PostgreSQL routine rename: the overload's identity arguments, read
+    /// once when the dialog opens.
+    routine_signature: object_editor_model::RoutineSignature,
     apply: ApplyState,
     /// Snapshot of the host's production guard when the dialog opened: a
     /// locked production connection stages nothing and applies nothing (the
@@ -298,6 +311,7 @@ impl ObjectEditorView {
             description_input,
             description_generation: 0,
             description_read: DescriptionRead::Pending,
+            routine_signature: object_editor_model::RoutineSignature::NotNeeded,
             apply: ApplyState::Hidden,
             production_read_only,
             status: None,
@@ -310,7 +324,86 @@ impl ObjectEditorView {
         };
         view.ensure_page_loaded(active, cx);
         view.ensure_description_loaded(cx);
+        view.ensure_routine_signature_loaded(cx);
         view
+    }
+
+    /// The connection pointed at the object's own database (the explorer
+    /// node's), not whichever database the profile or the active tab
+    /// happens to name: on PostgreSQL a statement run against another
+    /// database can't see the object's schema at all. A server target has no
+    /// database of its own and keeps the profile's, and so does a database
+    /// target: PostgreSQL refuses to rename the database it is connected to.
+    fn object_profile(&self) -> ConnectionProfile {
+        let mut profile = self.profile.clone();
+        if !self.target.database.is_empty()
+            && !matches!(
+                self.target.kind,
+                EditorObjectKind::Server | EditorObjectKind::Database
+            )
+        {
+            profile.database = Some(self.target.database.clone());
+        }
+        profile
+    }
+
+    /// PostgreSQL names a routine overload by its argument types, so a
+    /// rename needs `pg_get_function_identity_arguments` first. Other
+    /// engines and kinds skip the read.
+    fn ensure_routine_signature_loaded(&mut self, cx: &mut Context<Self>) {
+        use object_editor_model::RoutineSignature;
+        use sqlly_lang::sqlmodel::ConnectionKind;
+        let db = self.profile.database_type;
+        if !matches!(
+            self.target.kind,
+            EditorObjectKind::Procedure | EditorObjectKind::Function
+        ) || db.connection_kind() != ConnectionKind::PostgresWire
+            || !self.target.kind.supports_rename(db)
+        {
+            return;
+        }
+        self.routine_signature = RoutineSignature::Pending;
+        let sql = object_editor_model::pg_routine_identity_sql(
+            self.target.kind,
+            &self.target.schema,
+            &self.target.name,
+        );
+        let profile = self.object_profile();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let hydrated = cx
+                .background_executor()
+                .spawn(async move { crate::sql_credentials::hydrate_profile(profile) })
+                .await;
+            let result = match hydrated {
+                Ok(profile) => collect_rows(&services, &profile, &sql).await,
+                Err(reason) => Err(crate::localization::message(reason)),
+            };
+            this.update(cx, |view, cx| {
+                view.routine_signature = match result {
+                    Ok(rows) => object_editor_model::routine_signature_from_rows(&rows),
+                    Err(message) => RoutineSignature::Failed(message),
+                };
+                if let RoutineSignature::Known(arguments) = &view.routine_signature {
+                    view.target = view
+                        .target
+                        .clone()
+                        .with_routine_arguments(arguments.clone());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Why the General page offers no rename for this object, shown in the
+    /// facet's place. `None` when the rename field is offered.
+    fn rename_unavailable_reason(&self) -> Option<String> {
+        self.target
+            .kind
+            .rename_unsupported_reason(self.profile.database_type)
+            .or_else(|| object_editor_model::routine_signature_block(&self.routine_signature))
     }
 
     // ------------------------------------------------------------------
@@ -852,7 +945,7 @@ impl ObjectEditorView {
         ));
         cx.notify();
 
-        let profile = self.profile.clone();
+        let profile = self.object_profile();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let hydrated = cx
@@ -929,6 +1022,14 @@ impl ObjectEditorView {
                 }
                 self.changes = PendingChanges::default();
                 self.confirm_discard = false;
+                // The explorer shows the object's old shape (a renamed view
+                // kept its old name) until its subtree reloads. Server
+                // settings change nothing the tree shows.
+                if self.target.kind != EditorObjectKind::Server {
+                    cx.emit(ObjectEditorEvent::SchemaChanged {
+                        server_id: self.profile.id.0,
+                    });
+                }
                 // Every loaded page is now stale; drop caches and refetch the
                 // visible page.
                 let pages: Vec<EditorPage> = self.states.keys().copied().collect();
@@ -956,17 +1057,18 @@ impl ObjectEditorView {
     // ------------------------------------------------------------------
 
     fn script_active_page(&self, cx: &mut Context<Self>) {
-        let query = object_editor_model::query_for_page(&self.target, self.active);
         let sql = match self.states.get(&self.active).map(|entry| &entry.state) {
             Some(PageState::Loaded(PageData::Definition(Some(definition)))) => definition.clone(),
-            _ => format!(
-                "-- {} · {}\n{}",
-                self.target.qualified_name(),
-                self.active.title(),
-                sql_for(&query)
+            _ => object_editor_model::script_for_page(
+                &self.target,
+                self.active,
+                self.profile.database_type,
             ),
         };
-        cx.emit(ObjectEditorEvent::OpenQuery(sql));
+        cx.emit(ObjectEditorEvent::OpenQuery {
+            sql,
+            profile: Box::new(self.object_profile()),
+        });
     }
 
     fn request_close(&mut self, cx: &mut Context<Self>) {
@@ -1228,8 +1330,20 @@ impl ObjectEditorView {
         }
 
         // Editable facets for this kind's General page.
-        if self.target.kind.supports_rename() {
-            body = body.child(self.render_rename_facet(cx));
+        if self.target.kind.has_rename_facet() {
+            body = body.child(match self.rename_unavailable_reason() {
+                None => self.render_rename_facet(cx).into_any_element(),
+                // Say why instead of offering a rename the engine can't do.
+                Some(reason) => div()
+                    .pt(px(s(10.0)))
+                    .mt(px(s(6.0)))
+                    .border_t_1()
+                    .border_color(Theme::border())
+                    .text_size(px(Theme::font_size_ratio(0.78)))
+                    .text_color(Theme::text_dim())
+                    .child(reason)
+                    .into_any_element(),
+            });
         }
         if self.target.kind == EditorObjectKind::Statistic {
             body = body.child(self.render_statistic_facets(cx));
@@ -1995,6 +2109,31 @@ async fn run_statements(
     Ok(())
 }
 
+/// Run one catalog read and collect every row (full values, no grid
+/// preview cut).
+async fn collect_rows(
+    services: &Services,
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> Result<Vec<Vec<sqlly_core::CellValue>>, String> {
+    let handle = services
+        .queries
+        .execute_full_values(profile, None, sql, 100)
+        .await
+        .map_err(|e| crate::localization::message(e.message()))?;
+    let mut events = handle.events;
+    let mut rows = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
+            QueryEvent::Error { message } => return Err(message),
+            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            _ => {}
+        }
+    }
+    Ok(rows)
+}
+
 /// The data-row index behind the grid's first selected row. `selected_rows`
 /// reports DISPLAY rows (after the user's header sort/filter); the page data
 /// is indexed by the grid's SOURCE rows, so every selection → data lookup
@@ -2435,6 +2574,115 @@ mod tests {
         row.extend((3..7).map(|_| CellValue::Null));
         row.push(comment.map_or(CellValue::Null, |c| CellValue::String(c.into())));
         row
+    }
+
+    /// Apply runs on the object's own database (the explorer node's), not
+    /// on the database the profile or active tab names: renaming a view in
+    /// docs_lab while the tab sat on `postgres` failed with "schema does not
+    /// exist".
+    #[gpui::test]
+    fn apply_runs_against_the_objects_own_database(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _) = open_editor(
+            cx,
+            sqlly_core::DatabaseType::Postgres,
+            EditorObjectKind::View,
+            InventoryReply::Rows(Vec::new()),
+        );
+        view.update(cx, |view, _| {
+            view.profile.database = Some("postgres".into());
+            assert_eq!(view.object_profile().database.as_deref(), Some("Sales"));
+            // A database target keeps the profile's: PostgreSQL can't rename
+            // the database it is connected to.
+            view.target.kind = EditorObjectKind::Database;
+            assert_eq!(view.object_profile().database.as_deref(), Some("postgres"));
+        });
+    }
+
+    fn record_events(
+        view: &Entity<ObjectEditorView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> std::rc::Rc<std::cell::RefCell<Vec<ObjectEditorEvent>>> {
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &ObjectEditorEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        events
+    }
+
+    /// Script opens its query on the object's own database: scripting a
+    /// view in retest_src while the active tab sat on `postgres` produced a
+    /// query that could not find the view.
+    #[gpui::test]
+    fn script_targets_the_objects_own_database(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _) = open_editor(
+            cx,
+            sqlly_core::DatabaseType::Postgres,
+            EditorObjectKind::View,
+            InventoryReply::Rows(Vec::new()),
+        );
+        let events = record_events(&view, cx);
+        view.update(cx, |view, cx| {
+            view.profile.database = Some("postgres".into());
+            view.script_active_page(cx);
+        });
+        let events = events.borrow();
+        let Some(ObjectEditorEvent::OpenQuery { sql, profile }) = events.last() else {
+            panic!("Script must open a query, got {events:?}");
+        };
+        assert!(!sql.is_empty());
+        assert_eq!(profile.database.as_deref(), Some("Sales"));
+    }
+
+    /// A successful Apply tells the host the explorer is stale, so a renamed
+    /// object stops showing its old name.
+    #[gpui::test]
+    fn successful_apply_reports_a_schema_change(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _) = open_editor(
+            cx,
+            sqlly_core::DatabaseType::Postgres,
+            EditorObjectKind::View,
+            InventoryReply::Rows(Vec::new()),
+        );
+        let events = record_events(&view, cx);
+        let server_id = view.update(cx, |view, cx| {
+            view.changes.rename_object = Some("happy_folks".into());
+            view.finish_apply(Ok(()), cx);
+            view.profile.id.0
+        });
+        assert!(
+            events.borrow().iter().any(|event| matches!(
+                event,
+                ObjectEditorEvent::SchemaChanged { server_id: id } if *id == server_id
+            )),
+            "a successful Apply must report the schema change"
+        );
+    }
+
+    /// A failed Apply changed nothing, and server settings are not in the tree.
+    #[gpui::test]
+    fn failed_or_server_apply_reports_no_schema_change(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _) = open_editor(
+            cx,
+            sqlly_core::DatabaseType::Postgres,
+            EditorObjectKind::View,
+            InventoryReply::Rows(Vec::new()),
+        );
+        let events = record_events(&view, cx);
+        view.update(cx, |view, cx| {
+            view.finish_apply(Err("boom".into()), cx);
+            view.target.kind = EditorObjectKind::Server;
+            view.finish_apply(Ok(()), cx);
+        });
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, ObjectEditorEvent::SchemaChanged { .. }))
+        );
     }
 
     /// Until the live value has been read, the field is withheld: staging

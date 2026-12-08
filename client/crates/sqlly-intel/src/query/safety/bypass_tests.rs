@@ -121,6 +121,21 @@ fn quote_characters_inside_other_quoting_styles_cannot_hide_statements() {
     }
 }
 
+// https://github.com/TabularisDB/tabularis/issues/1561
+#[test]
+fn backslash_before_a_closing_quote_cannot_hide_select_into() {
+    let sql = r"SELECT 'a\' INTO t FROM u WHERE b = '1'";
+    for db in [
+        DatabaseType::Postgres,
+        DatabaseType::MySql,
+        DatabaseType::SqlServer,
+        DatabaseType::Sqlite,
+    ] {
+        assert!(blocked_for(db, sql), "{db:?}: {sql}");
+    }
+    assert!(!classify_select_only(sql).select_only, "any: {sql}");
+}
+
 #[test]
 fn comment_rules_cannot_hide_statements() {
     for (db, sql) in [
@@ -249,6 +264,49 @@ fn each_execution_unit_is_judged() {
         DatabaseType::DuckDb,
         "/* /* */ DELETE FROM t --*/"
     ));
+}
+
+// Regression: https://github.com/clidey/whodb/issues/1300 (an MCP read-only
+// validator let data-changing SQL through behind WITH and EXPLAIN).
+#[test]
+fn with_and_explain_cannot_carry_writes_past_select_only() {
+    for db in [
+        DatabaseType::Postgres,
+        DatabaseType::MySql,
+        DatabaseType::Sqlite,
+        DatabaseType::SqlServer,
+    ] {
+        assert!(
+            blocked_for(db, "EXPLAIN ANALYZE DELETE FROM orders"),
+            "{db:?}"
+        );
+        assert!(
+            blocked_for(db, "EXPLAIN UPDATE orders SET total = 0"),
+            "{db:?}"
+        );
+        assert!(
+            blocked_for(
+                db,
+                "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"
+            ),
+            "{db:?}"
+        );
+        assert!(
+            blocked_for(
+                db,
+                "WITH i AS (INSERT INTO audit VALUES (1) RETURNING id) SELECT id FROM i"
+            ),
+            "{db:?}"
+        );
+        assert!(
+            blocked_for(db, "WITH x AS (SELECT 1) DELETE FROM orders"),
+            "{db:?}"
+        );
+        assert!(
+            !blocked_for(db, "WITH x AS (SELECT 1 AS n) SELECT n FROM x"),
+            "{db:?}"
+        );
+    }
 }
 
 #[test]
@@ -506,4 +564,21 @@ fn select_only_still_refuses_other_set_statements() {
     ] {
         assert!(blocked_for(db, sql), "{db:?}: {sql}");
     }
+}
+
+// https://github.com/microsoft/azuredatastudio/issues/25525 — ADS re-sent its
+// own SET options with every batch, overriding the user's isolation level.
+// The policy pass must hand the batch through without adding any SET.
+#[test]
+fn policy_never_injects_session_sets_around_a_batch() {
+    let sql = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nDBCC USEROPTIONS;";
+    let plain = profile(DatabaseType::SqlServer);
+    assert_eq!(apply_connection_policy(&plain, sql).unwrap(), sql);
+    let mut select_only = profile(DatabaseType::SqlServer);
+    select_only.block_all_but_select = true;
+    let select = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1";
+    assert_eq!(
+        apply_connection_policy(&select_only, select).unwrap(),
+        select
+    );
 }

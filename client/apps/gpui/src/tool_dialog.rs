@@ -89,6 +89,23 @@ pub enum ToolDialogEvent {
         sql: String,
         profile: Box<ConnectionProfile>,
     },
+    /// Put `text` at the caret of the open editor tab (or a new tab when
+    /// none is open). The Command Helper's Insert: the command and its
+    /// required arguments, ready to edit. Nothing runs.
+    InsertInEditor { text: String },
+    /// [`Self::ScriptToEditorForProfileAndRun`] for a database rename: once
+    /// the run succeeds, tabs and the saved connection that pointed at
+    /// `old_name` on `server_id` follow it to `new_name`.
+    RenameDatabaseAndRun {
+        sql: String,
+        profile: Box<ConnectionProfile>,
+        server_id: uuid::Uuid,
+        old_name: String,
+        new_name: String,
+        /// The run already ends other sessions first; an in-use refusal
+        /// then has no retry to offer.
+        disconnect_others: bool,
+    },
     /// Surface a status-bar message.
     Status { level: StatusLevel, message: String },
     /// A database dump finished (export dialog or scheduled run).
@@ -492,6 +509,14 @@ fn tool_grid_config_from(
 }
 
 pub fn build_result_grid(set: &ToolQuerySet, cx: &mut gpui::App) -> Option<Entity<SqllyDataTable>> {
+    build_result_grid_with_column_limit(set, 48, cx)
+}
+
+pub(crate) fn build_result_grid_with_column_limit(
+    set: &ToolQuerySet,
+    max_chars: u32,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
     if set.columns.is_empty() {
         return None;
     }
@@ -506,13 +531,15 @@ pub fn build_result_grid(set: &ToolQuerySet, cx: &mut gpui::App) -> Option<Entit
         .iter()
         .map(|row| row.iter().map(single_line_cell).collect())
         .collect();
-    let data = crate::grid_bridge::build_grid_data(None, &set.columns, &display_rows).ok()?;
+    let mut data = crate::grid_bridge::build_grid_data(None, &set.columns, &display_rows).ok()?;
+    let config = tool_grid_config(&set.columns);
+    crate::grid_bridge::size_preview_columns(&mut data, &config, max_chars);
     // Builder-supplied theme keeps the grid host-themed; a post-build
     // `state.theme` write is overwritten by the widget's own palette on the
     // next render.
     let theme = crate::grid_bridge::build_grid_theme();
     let view = SqllyDataTable::builder(data)
-        .config(tool_grid_config(&set.columns))
+        .config(config)
         .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy)
         .theme(theme)
         .build(cx);

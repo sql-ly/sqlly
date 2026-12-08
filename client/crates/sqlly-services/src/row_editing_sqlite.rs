@@ -22,6 +22,7 @@ use sqlly_core::{CellValue, DatabaseType, MaterializedResultSet, SqlParam, Studi
 
 use crate::row_editing::{
     DescribeColumn, ForeignKeySpec, IncomingForeignKey, LoadedTable, RowEditColumn, TableTarget,
+    fill_enum_values_from_checks,
 };
 use crate::row_editing_engines::RowEditEngine;
 use crate::row_editing_sql as dialect;
@@ -407,14 +408,48 @@ impl RowEditEngine for SqliteEngine<'_> {
             }
         }
 
+        // First unique index other than the primary key: only a suggestion
+        // for the key picker, so a catalog that cannot answer leaves it empty.
+        let unique_rows: Vec<(String, Option<String>)> = self
+            .run_query(
+                "SELECT il.name, ii.name FROM main.pragma_index_list(?1, ?2) AS il \
+                 JOIN main.pragma_index_info(il.name, ?2) AS ii \
+                 WHERE il.\"unique\" = 1 AND il.origin <> 'pk' AND il.partial = 0 \
+                 ORDER BY il.seq, ii.seqno",
+                &name_params,
+            )
+            .await
+            .map(|set| {
+                set.rows
+                    .iter()
+                    .filter_map(|row| Some((cell_str(row.first())?, cell_str(row.get(1)))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unique_key_columns = crate::row_editing::first_unique_index(&unique_rows);
+
+        // CHECK constraints live only in the raw CREATE TABLE text. Best
+        // effort: an unreadable schema table leaves the server as the sole
+        // authority (constraint violations still surface on save).
+        let master = format!("{}.sqlite_master", self.db.quote_identifier(&target.schema));
+        let check_constraints = self
+            .run_query(
+                &format!("SELECT sql FROM {master} WHERE type = 'table' AND name = ?1"),
+                &[SqlParam::String(target.table.clone())],
+            )
+            .await
+            .ok()
+            .and_then(|set| set.rows.first().and_then(|row| cell_str(row.first())))
+            .map(|sql| crate::row_editing_libsql::check_constraints_from_create_sql(&sql))
+            .unwrap_or_default();
+        fill_enum_values_from_checks(&mut columns, &check_constraints);
+
         Ok(Ok(LoadedTable {
             columns,
             key_columns,
+            unique_key_columns,
             foreign_keys,
-            // CHECK constraints live only in the raw CREATE TABLE text;
-            // SQLite has no catalog for them, so the server stays the sole
-            // authority (constraint violations still surface on save).
-            check_constraints: Vec::new(),
+            check_constraints,
             incoming_foreign_keys,
         }))
     }
@@ -500,6 +535,7 @@ mod tests {
             result_set_index: 0,
             columns: set.columns,
             row: set.rows[row].clone(),
+            chosen_keys: Vec::new(),
         }
     }
 
@@ -705,6 +741,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_view_browses_and_opens_without_a_rowid_projection() {
+        // https://github.com/outerbase/studio/issues/185
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(
+            &profile,
+            &format!(
+                "{PERSON_SCHEMA};CREATE VIEW adults AS SELECT name, age FROM person WHERE age > 18"
+            ),
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+
+        let request = grid_request(&profile, "SELECT * FROM adults", 0).await;
+        assert_eq!(request.columns.len(), 2);
+        let outcome = service
+            .open_session(&profile, request)
+            .await
+            .expect("opening a row from a view must not fail with a rowid error");
+        if let RowEditOpenOutcome::NotEditable { reason, .. } = outcome {
+            assert!(!reason.contains("rowid"), "{reason}");
+        }
+    }
+
+    #[tokio::test]
     async fn sqlite_open_insert_session_aligns_duplicate_seed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("insert.db");
@@ -725,6 +787,50 @@ mod tests {
         assert_eq!(session.original_row[0], CellValue::Null, "id not projected");
         assert_eq!(session.original_row[1], CellValue::String("Grace".into()));
         assert_eq!(session.original_row[2], CellValue::Null);
+    }
+
+    #[tokio::test]
+    async fn sqlite_check_in_lists_become_enum_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checks.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(
+            &profile,
+            "CREATE TABLE ticket (\
+             id INTEGER PRIMARY KEY, \
+             status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'won''t fix')), \
+             priority TEXT, \
+             size INT CHECK (size IN (1, 2, 3)), \
+             note TEXT, \
+             CONSTRAINT priority_ok CHECK (priority IN ('low', 'high')), \
+             CHECK (note <> '' AND status <> 'x'));\
+             INSERT INTO ticket (status, priority, size) VALUES ('open', 'low', 1)",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        let request = grid_request(
+            &profile,
+            "SELECT id, status, priority, size, note FROM ticket",
+            0,
+        )
+        .await;
+        let session = editable(service.open_session(&profile, request).await.unwrap());
+        let values = |name: &str| {
+            session
+                .columns
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .enum_values
+                .clone()
+        };
+        // Column-level and table-level CHECK lists both qualify.
+        assert_eq!(values("status"), vec!["open", "closed", "won't fix"]);
+        assert_eq!(values("priority"), vec!["low", "high"]);
+        // Numeric lists and multi-column checks never become a value list.
+        assert!(values("size").is_empty());
+        assert!(values("note").is_empty());
+        assert_eq!(session.check_constraints.len(), 4);
     }
 
     #[tokio::test]
@@ -806,6 +912,67 @@ mod tests {
         );
     }
 
+    // https://github.com/HeidiSQL/HeidiSQL/issues/2473
+    #[tokio::test]
+    async fn fk_label_column_is_a_name_like_column_not_the_second_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fk-label.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(
+            &profile,
+            "CREATE TABLE account (id INTEGER PRIMARY KEY, uuid TEXT, other_id INTEGER, name TEXT);\
+             CREATE TABLE token (id INTEGER PRIMARY KEY, uuid TEXT);\
+             CREATE TABLE login (id INTEGER PRIMARY KEY, \
+             account_id INTEGER REFERENCES account, token_id INTEGER REFERENCES token);\
+             INSERT INTO account (uuid, other_id, name) VALUES ('5f0c…', 4, 'Ada');\
+             INSERT INTO token (uuid) VALUES ('9a1e…');\
+             INSERT INTO login (account_id, token_id) VALUES (1, 1);",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        let request = grid_request(&profile, "SELECT id, account_id, token_id FROM login", 0).await;
+        let session = editable(service.open_session(&profile, request).await.unwrap());
+        let label_for = |table: &str| {
+            session
+                .foreign_keys
+                .iter()
+                .find(|fk| fk.referenced.table == table)
+                .unwrap_or_else(|| panic!("no FK to {table}"))
+                .display_column
+                .clone()
+        };
+        // `uuid` is the second column of both tables; it is never the label.
+        assert_eq!(label_for("account").as_deref(), Some("name"));
+        assert_eq!(label_for("token"), None);
+    }
+
+    // https://github.com/outerbase/studio/issues/403
+    #[tokio::test]
+    async fn fk_declared_after_default_null_is_recognized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fk-default.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(
+            &profile,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);\
+             CREATE TABLE suggestions (id INTEGER PRIMARY KEY, \
+             \"scoreBy\" INTEGER DEFAULT NULL REFERENCES \"users\"(\"id\"));\
+             INSERT INTO users (name) VALUES ('Ada');\
+             INSERT INTO suggestions (\"scoreBy\") VALUES (1);",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        let request = grid_request(&profile, "SELECT id, \"scoreBy\" FROM suggestions", 0).await;
+        let session = editable(service.open_session(&profile, request).await.unwrap());
+        assert_eq!(session.foreign_keys.len(), 1);
+        let fk = &session.foreign_keys[0];
+        assert_eq!(fk.referenced.table, "users");
+        assert_eq!(
+            fk.column_pairs,
+            vec![("scoreBy".to_string(), "id".to_string())]
+        );
+    }
+
     #[tokio::test]
     async fn sqlite_policy_gates_block_editing() {
         let dir = tempfile::tempdir().unwrap();
@@ -881,5 +1048,186 @@ mod tests {
             is_rowid_alias(&["id".to_string(), "b".to_string()], &declared, false),
             None
         );
+    }
+
+    const TAG_SCHEMA: &str = "CREATE TABLE tag (grp TEXT, code TEXT, label TEXT, \
+         UNIQUE (grp, code));\
+         INSERT INTO tag VALUES ('a', 'x', 'same'), ('a', 'y', 'same'), ('b', 'x', 'other');";
+
+    fn with_key(mut request: RowEditOpenRequest, columns: &[&str]) -> RowEditOpenRequest {
+        request.chosen_keys = vec![crate::row_editing::ChosenRowKey {
+            target: crate::row_editing::TableTarget {
+                schema: "main".into(),
+                table: "tag".into(),
+            },
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+        }];
+        request
+    }
+
+    fn key_choice(
+        outcome: RowEditOpenOutcome,
+    ) -> (Option<String>, crate::row_editing::RowKeyChoice) {
+        match outcome {
+            RowEditOpenOutcome::NotEditable {
+                message,
+                key_choice: Some(choice),
+                ..
+            } => (message.map(|m| m.key), *choice),
+            other => panic!("expected a key choice, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_table_without_primary_key_asks_for_a_key_and_suggests_its_unique_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nopk.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(&profile, TAG_SCHEMA).await;
+        let service = DefaultRowEditingService::default();
+
+        let request = grid_request(&profile, "SELECT grp, code, label FROM tag", 0).await;
+        let (message, choice) = key_choice(service.open_session(&profile, request).await.unwrap());
+        assert_eq!(
+            message.as_deref(),
+            Some("services.row_editing.not_editable.no_primary_key")
+        );
+        let offered: Vec<&str> = choice.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(offered, vec!["grp", "code", "label"]);
+        assert_eq!(
+            choice.suggested,
+            vec!["grp".to_string(), "code".to_string()]
+        );
+        assert!(choice.previous.is_empty());
+
+        // A result that leaves out part of the unique index cannot use it.
+        let partial = grid_request(&profile, "SELECT code, label FROM tag", 0).await;
+        let (_, choice) = key_choice(service.open_session(&profile, partial).await.unwrap());
+        assert!(choice.suggested.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sqlite_user_picked_key_addresses_the_row_and_updates_only_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picked.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(&profile, TAG_SCHEMA).await;
+        let service = DefaultRowEditingService::default();
+
+        let request = with_key(
+            grid_request(&profile, "SELECT grp, code, label FROM tag", 1).await,
+            &["grp", "code"],
+        );
+        let session = editable(service.open_session(&profile, request).await.unwrap());
+        assert_eq!(session.key_columns, vec!["grp", "code"]);
+        assert_eq!(
+            session.key_values(),
+            vec![
+                ("grp".to_string(), CellValue::String("a".into())),
+                ("code".to_string(), CellValue::String("y".into())),
+            ]
+        );
+
+        let update = UpdateRowRequest {
+            target: session.target.clone(),
+            key: session.key_values(),
+            rowversion: None,
+            changes: vec![("label".into(), CellValue::String("renamed".into()))],
+            original_values: vec![("label".into(), CellValue::String("same".into()))],
+            expressions: Vec::new(),
+        };
+        assert!(matches!(
+            service.update_row(&profile, update).await.unwrap(),
+            UpdateRowOutcome::Updated { .. }
+        ));
+        let client = sqlly_engines::sqlite::open_client(&profile).await.unwrap();
+        let sets = sqlly_engines::sqlite::query_rows_on_client(
+            &client,
+            "SELECT count(*) FROM tag WHERE label = 'same'",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sets[0].rows[0][0],
+            CellValue::I64(1),
+            "only one row changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_user_picked_key_that_matches_several_rows_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dupe.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(&profile, TAG_SCHEMA).await;
+        let service = DefaultRowEditingService::default();
+
+        let request = with_key(
+            grid_request(&profile, "SELECT grp, code, label FROM tag", 0).await,
+            &["label"],
+        );
+        let (message, choice) = key_choice(service.open_session(&profile, request).await.unwrap());
+        assert_eq!(
+            message.as_deref(),
+            Some("services.row_editing.not_editable.chosen_key_not_unique")
+        );
+        assert_eq!(choice.previous, vec!["label".to_string()]);
+        assert_eq!(choice.preselected(), vec!["label".to_string()]);
+
+        // A picked column that no longer exists asks again, too.
+        let stale = with_key(
+            grid_request(&profile, "SELECT grp, code, label FROM tag", 0).await,
+            &["dropped"],
+        );
+        let (message, _) = key_choice(service.open_session(&profile, stale).await.unwrap());
+        assert_eq!(
+            message.as_deref(),
+            Some("services.row_editing.not_editable.chosen_key_stale")
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_write_through_a_key_that_hits_two_rows_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abort.db");
+        let profile = sqlite_profile(path.to_str().unwrap());
+        seed(&profile, TAG_SCHEMA).await;
+        let service = DefaultRowEditingService::default();
+        let target = crate::row_editing::TableTarget {
+            schema: "main".into(),
+            table: "tag".into(),
+        };
+        // The rows became duplicates after the key was picked: the write must
+        // refuse rather than touch both.
+        let key = vec![("label".to_string(), CellValue::String("same".into()))];
+
+        let update = UpdateRowRequest {
+            target: target.clone(),
+            key: key.clone(),
+            rowversion: None,
+            changes: vec![("code".into(), CellValue::String("z".into()))],
+            original_values: vec![("label".into(), CellValue::String("same".into()))],
+            expressions: Vec::new(),
+        };
+        assert!(service.update_row(&profile, update).await.is_err());
+
+        let delete = DeleteRowRequest {
+            target,
+            key,
+            rowversion: None,
+            original_values: Vec::new(),
+        };
+        assert!(service.delete_row(&profile, delete).await.is_err());
+
+        let client = sqlly_engines::sqlite::open_client(&profile).await.unwrap();
+        let sets = sqlly_engines::sqlite::query_rows_on_client(
+            &client,
+            "SELECT count(*) FROM tag WHERE label = 'same' AND code <> 'z'",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(sets[0].rows[0][0], CellValue::I64(2), "both rows untouched");
     }
 }

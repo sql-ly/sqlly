@@ -21,7 +21,9 @@ use sqlly_core::redis_keys::{effective_delimiter, group_keys};
 use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_services::Services;
 
-use super::load::{LoadState, escape_id_segment};
+use super::load::LoadState;
+// Shared with the FalkorDB graph nodes (`crate::graph::falkordb`).
+pub(crate) use super::load::{escape_id_segment, extract_db_from_id};
 use super::model::{NodeKind, TreeNode};
 
 /// Keys one walk stops at: enough for a busy prefix, bounded for a huge one.
@@ -47,6 +49,16 @@ pub(crate) fn listing_row_cap(limit: usize) -> usize {
 pub(crate) fn keys_command(pattern: &str, limit: usize) -> String {
     let pattern = sqlly_intel::query::safety::redis::quote_argument(pattern.as_bytes());
     format!("SQLLY.KEYS {pattern} {limit}")
+}
+
+/// Rows a key table lists: `DETAIL` costs three commands per key, so the
+/// table is bounded well below the key browser's own walk.
+pub(crate) const KEY_TABLE_LIMIT: usize = 5000;
+
+/// The command behind a key table: every key matching `pattern` with its
+/// encoding, element count, memory and expiry time.
+pub(crate) fn key_table_command(pattern: &str) -> String {
+    format!("{} DETAIL", keys_command(pattern, KEY_TABLE_LIMIT))
 }
 
 /// [`keys_command`] continued from an earlier walk's cursor.
@@ -178,10 +190,85 @@ pub(crate) fn ttl_text(seconds: i64) -> String {
     }
 }
 
+/// The moment and time zone the key rows' expiry times are told in: the
+/// Date display time zone the results grid uses (the connection's own when
+/// it sets one), so a key's expiry reads the same in the tree and in the
+/// key table. Built once per listing; tests pass a fixed one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ExpiryClock {
+    pub now: chrono::DateTime<chrono::Utc>,
+    pub zone: crate::result_cell_format::ResolvedZone,
+}
+
+impl ExpiryClock {
+    /// Now, in the zone results from `profile` are shown in.
+    pub(crate) fn for_profile(profile: &ConnectionProfile) -> Self {
+        let mut prefs = crate::preferences::ResultFormattingPreferences::load();
+        crate::result_cell_format::apply_connection_display_zone(
+            &mut prefs,
+            profile.display_time_zone.as_ref(),
+        );
+        let format = &prefs.defaults.date_format;
+        let zone = crate::result_cell_format::resolve_zone(
+            format.time_zone_mode.clone(),
+            &format.time_zone_identifier,
+        )
+        .unwrap_or(crate::result_cell_format::ResolvedZone::Utc);
+        Self {
+            now: chrono::Utc::now(),
+            zone,
+        }
+    }
+
+    /// When something `ttl_seconds` from now happens, as a clock time in
+    /// this zone (`14:05`), with the day when it is not today
+    /// (`Dec 05 14:05`). A zone other than the computer's own is named
+    /// (`14:05 UTC`) so the time is never ambiguous.
+    pub(crate) fn expiry_text(&self, ttl_seconds: i64) -> String {
+        use crate::result_cell_format::{ResolvedZone, render_in_zone};
+        let Some(at) = chrono::Duration::try_seconds(ttl_seconds.max(0))
+            .and_then(|ttl| self.now.checked_add_signed(ttl))
+        else {
+            return String::new();
+        };
+        let day = |moment| render_in_zone(moment, &self.zone, "%Y-%m-%d");
+        let pattern = if day(at) == day(self.now) {
+            "%H:%M"
+        } else {
+            "%b %d %H:%M"
+        };
+        let time = render_in_zone(at, &self.zone, pattern);
+        match self.zone {
+            ResolvedZone::Local => time,
+            ResolvedZone::Utc | ResolvedZone::AsStored => format!("{time} UTC"),
+            ResolvedZone::Named(tz) => format!("{time} {}", at.with_timezone(&tz).format("%Z")),
+        }
+    }
+}
+
+/// A key row's detail: its type, how long it has left, and when it expires
+/// (in the clock's zone; see [`ExpiryClock::expiry_text`]).
+pub(crate) fn expires_detail(kind: &str, ttl_seconds: i64, clock: &ExpiryClock) -> String {
+    let time = clock.expiry_text(ttl_seconds);
+    crate::localization::format(
+        "explorer.schema_redis.key_expires_at",
+        &[
+            ("kind", kind),
+            ("ttl", ttl_text(ttl_seconds).as_str()),
+            ("time", time.as_str()),
+        ],
+    )
+}
+
 /// The read command the key's type calls for. Module types answer with
 /// their own readers: a time series opens charted (see
-/// [`timeseries_chart_script`]), the probabilistic types with their INFO.
+/// [`timeseries_chart_script`]), the probabilistic types with their INFO,
+/// a vector set with its elements.
 pub(crate) fn read_command(key: &str, kind: &str) -> String {
+    // A FalkorDB graph opens as a sample of its nodes and relationships.
+    if kind == "graphdata" {
+        return sqlly_intel::graph::engines::falkordb::sample_graph_script(key);
+    }
     let key = sqlly_intel::query::safety::redis::quote_argument(key.as_bytes());
     match kind {
         "string" => format!("GET {key}"),
@@ -197,6 +284,9 @@ pub(crate) fn read_command(key: &str, kind: &str) -> String {
         "TopK-TYPE" => format!("TOPK.LIST {key} WITHCOUNT"),
         "CMSk-TYPE" => format!("CMS.INFO {key}"),
         "TDIS-TYPE" => format!("TDIGEST.INFO {key}"),
+        // A Redis 8 vector set: its elements (a count at or above the
+        // set's size returns every element once).
+        "vectorset" => format!("VRANDMEMBER {key} {READER_CAP}"),
         _ => format!("TYPE {key}"),
     }
 }
@@ -620,7 +710,12 @@ pub(crate) fn note_text(listing: &RedisListing) -> String {
 pub(crate) fn replace_listing_children(children: &mut Vec<TreeNode>, fresh: Vec<TreeNode>) {
     let mut kept: Vec<TreeNode> = children
         .drain(..)
-        .filter(|child| matches!(child.kind, NodeKind::RedisIndexesFolder))
+        .filter(|child| {
+            matches!(
+                child.kind,
+                NodeKind::RedisIndexesFolder | NodeKind::RedisGraphsFolder
+            )
+        })
         .collect();
     kept.extend(fresh);
     *children = kept;
@@ -634,6 +729,7 @@ pub(crate) fn nodes_for_window(
     depth: usize,
     delimiter: &str,
     mut listing: RedisListing,
+    clock: &ExpiryClock,
 ) -> Vec<TreeNode> {
     let names: Vec<String> = listing.keys.iter().map(|k| k.key.clone()).collect();
     let grouping = group_keys(&names, &listing.parent_prefix, delimiter);
@@ -648,12 +744,12 @@ pub(crate) fn nodes_for_window(
             },
             depth,
         );
-        let key = if complete {
-            "explorer.schema_redis.folder_key_count"
-        } else {
-            "explorer.schema_redis.folder_key_count_incomplete"
-        };
         let count = folder.count;
+        let key = match (complete, count) {
+            (true, 1) => "explorer.schema_redis.folder_key_count_one",
+            (true, _) => "explorer.schema_redis.folder_key_count",
+            (false, _) => "explorer.schema_redis.folder_key_count_incomplete",
+        };
         node.set_localized_detail(move || {
             crate::localization::format(key, &[("count", &count.to_string())])
         });
@@ -673,7 +769,7 @@ pub(crate) fn nodes_for_window(
         );
         node.load_state = LoadState::Loaded;
         node.detail = Some(match key.ttl_seconds {
-            Some(ttl) => format!("{} · {}", key.kind, ttl_text(ttl)),
+            Some(ttl) => expires_detail(&key.kind, ttl, clock),
             None => key.kind.clone(),
         });
         nodes.push(node);
@@ -701,7 +797,11 @@ pub(crate) fn database_detail(keys: i64, expires: i64) -> String {
         crate::localization::text("explorer.schema_redis.database_empty")
     } else if expires > 0 {
         crate::localization::format(
-            "explorer.schema_redis.database_keys_expiring",
+            if keys == 1 {
+                "explorer.schema_redis.database_keys_expiring_one"
+            } else {
+                "explorer.schema_redis.database_keys_expiring"
+            },
             &[
                 ("count", &keys.to_string()),
                 ("expires", &expires.to_string()),
@@ -709,7 +809,11 @@ pub(crate) fn database_detail(keys: i64, expires: i64) -> String {
         )
     } else {
         crate::localization::format(
-            "explorer.schema_redis.database_keys",
+            if keys == 1 {
+                "explorer.schema_redis.database_keys_one"
+            } else {
+                "explorer.schema_redis.database_keys"
+            },
             &[("count", &keys.to_string())],
         )
     }
@@ -870,13 +974,31 @@ pub(crate) async fn load_redis_children(
             {
                 nodes.push(folder);
             }
-            nodes.extend(nodes_for_window(node_id, child_depth, &delimiter, listing));
+            // FalkorDB graphs (only on a server with the module).
+            if let Some(folder) =
+                crate::graph::falkordb::graphs_folder(services, profile, db, node_id, child_depth)
+                    .await
+            {
+                nodes.push(folder);
+            }
+            let clock = ExpiryClock::for_profile(profile);
+            nodes.extend(nodes_for_window(
+                node_id,
+                child_depth,
+                &delimiter,
+                listing,
+                &clock,
+            ));
             Ok(nodes)
         }
         NodeKind::RedisIndexesFolder => {
             let db = super::load::extract_db_from_id(node_id);
             let indexes = list_indexes(services, profile, &db).await?;
             Ok(index_nodes(node_id, child_depth, &indexes))
+        }
+        NodeKind::RedisGraphsFolder | NodeKind::RedisGraph { .. } => {
+            crate::graph::falkordb::load_children(services, profile, kind, node_id, child_depth)
+                .await
         }
         NodeKind::RedisKeyFolder { prefix } => {
             let db = super::load::extract_db_from_id(node_id);
@@ -886,7 +1008,14 @@ pub(crate) async fn load_redis_children(
             listing.keys = keys;
             listing.cursor = cursor;
             listing.masters = masters_seen(profile);
-            Ok(nodes_for_window(node_id, child_depth, &delimiter, listing))
+            let clock = ExpiryClock::for_profile(profile);
+            Ok(nodes_for_window(
+                node_id,
+                child_depth,
+                &delimiter,
+                listing,
+                &clock,
+            ))
         }
         _ => Ok(Vec::new()),
     }
@@ -965,6 +1094,16 @@ pub(crate) fn redis_key_load_payload(
 mod tests {
     use super::*;
 
+    /// 23:30 UTC, shown in UTC: an hour later is already tomorrow.
+    fn test_clock() -> ExpiryClock {
+        ExpiryClock {
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-04T23:30:00Z")
+                .expect("valid")
+                .with_timezone(&chrono::Utc),
+            zone: crate::result_cell_format::ResolvedZone::Utc,
+        }
+    }
+
     #[test]
     fn widening_a_listing_keeps_the_indexes_folder() {
         let folder = indexes_folder_node("srv:x:db:0", 2, 1);
@@ -973,10 +1112,27 @@ mod tests {
         listing.keys = vec![key("a", "string", None)];
         replace_listing_children(
             &mut children,
-            nodes_for_window("srv:x:db:0", 2, ":", listing),
+            nodes_for_window("srv:x:db:0", 2, ":", listing, &test_clock()),
         );
         assert!(matches!(children[0].kind, NodeKind::RedisIndexesFolder));
         assert!(children.iter().any(|c| c.title == "a"));
+        // The FalkorDB Graphs folder survives the same way.
+        let mut children = vec![crate::graph::falkordb::graphs_folder_node(
+            "srv:x:db:0",
+            2,
+            1,
+        )];
+        let mut listing = RedisListing::new("*".into(), String::new());
+        listing.keys = vec![key("social", "graphdata", None)];
+        replace_listing_children(
+            &mut children,
+            nodes_for_window("srv:x:db:0", 2, ":", listing, &test_clock()),
+        );
+        assert!(matches!(children[0].kind, NodeKind::RedisGraphsFolder));
+        assert_eq!(
+            read_command("social", "graphdata"),
+            "GRAPH.RO_QUERY \"social\" \"MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN n, e, m LIMIT 100\""
+        );
     }
 
     #[test]
@@ -988,12 +1144,12 @@ mod tests {
         ];
         let mut top = RedisListing::new("*".into(), String::new());
         top.keys = keys.clone();
-        let nodes = nodes_for_window("srv:x:db:0", 2, ":", top);
+        let nodes = nodes_for_window("srv:x:db:0", 2, ":", top, &test_clock());
         // Folders only at the top level: no leaf keys yet.
         assert!(redis_key_load_payload(&NodeKind::Database("0".into()), &nodes).is_none());
         let mut user = RedisListing::new("user:*".into(), "user:".into());
         user.keys = keys[..2].to_vec();
-        let under_user = nodes_for_window("srv:x:db:0:f:user", 3, ":", user);
+        let under_user = nodes_for_window("srv:x:db:0:f:user", 3, ":", user, &test_clock());
         let payload = redis_key_load_payload(
             &NodeKind::RedisKeyFolder {
                 prefix: "user:".into(),
@@ -1073,6 +1229,15 @@ mod tests {
         );
     }
 
+    // https://github.com/qishibo/AnotherRedisDesktopManager/issues/1356
+    #[test]
+    fn a_wildcard_free_key_filter_scans_for_that_exact_key() {
+        let mut store = crate::redis_key_filters::RedisFilterStore::default();
+        store.set_filter("p1", "0", Some(" user:42 "));
+        assert_eq!(store.filter("p1", "0"), Some("user:42"));
+        assert_eq!(keys_command("user:42", 100), "SQLLY.KEYS user:42 100");
+    }
+
     #[test]
     fn commands_quote_patterns_and_pick_the_reader_by_type() {
         assert_eq!(keys_command("*", 10), "SQLLY.KEYS * 10");
@@ -1103,6 +1268,7 @@ mod tests {
         assert_eq!(read_command("t", "TopK-TYPE"), "TOPK.LIST t WITHCOUNT");
         assert_eq!(read_command("m", "CMSk-TYPE"), "CMS.INFO m");
         assert_eq!(read_command("d", "TDIS-TYPE"), "TDIGEST.INFO d");
+        assert_eq!(read_command("v", "vectorset"), "VRANDMEMBER v 1000");
     }
 
     #[test]
@@ -1294,6 +1460,42 @@ mod tests {
     }
 
     #[test]
+    fn a_key_with_expiry_says_when_it_expires() {
+        // Fixed clocks: the result never depends on when the test runs
+        // (it used to fail between 23:00 and midnight).
+        let late = test_clock();
+        assert_eq!(
+            expires_detail("string", 3_600, &late),
+            "string · 1h 0m · Dec 05 00:30 UTC"
+        );
+        assert_eq!(
+            expires_detail("string", 600, &late),
+            "string · 10m 0s · 23:40 UTC"
+        );
+        // The day is the display zone's: 22:50 UTC is 23:50 in Berlin, so
+        // twenty minutes later is the next day there but not in UTC.
+        let berlin = ExpiryClock {
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-04T22:50:00Z")
+                .expect("valid")
+                .with_timezone(&chrono::Utc),
+            zone: crate::result_cell_format::ResolvedZone::Named(chrono_tz::Europe::Berlin),
+        };
+        assert_eq!(berlin.expiry_text(1_200), "Dec 05 00:10 CET");
+        let utc = ExpiryClock {
+            zone: crate::result_cell_format::ResolvedZone::Utc,
+            ..berlin
+        };
+        assert_eq!(utc.expiry_text(1_200), "23:10 UTC");
+        let morning = ExpiryClock {
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-04T08:00:00Z")
+                .expect("valid")
+                .with_timezone(&chrono::Utc),
+            ..late
+        };
+        assert_eq!(morning.expiry_text(3_600), "09:00 UTC");
+    }
+
+    #[test]
     fn ttl_text_is_compact() {
         assert_eq!(ttl_text(45), "45s");
         assert_eq!(ttl_text(125), "2m 5s");
@@ -1351,6 +1553,29 @@ mod tests {
         assert_eq!(listing_cursor(&[]), None);
     }
 
+    /// The tree showed "products  1 keys 1": the folder's key count said
+    /// "keys" for one key, and the rail's loaded-children count repeated it.
+    #[test]
+    fn a_folder_with_one_key_says_one_key_once() {
+        let keys = vec![key("products:embeddings", "vectorset", None)];
+        let nodes = nodes_for_window(
+            "srv:x:db:3",
+            2,
+            ":",
+            listing_of(keys, None, 10),
+            &test_clock(),
+        );
+        assert!(matches!(&nodes[0].kind, NodeKind::RedisKeyFolder { .. }));
+        assert_eq!(nodes[0].detail.as_deref(), Some("1 key"));
+        assert!(
+            !crate::schema_tree::render::shows_loaded_child_count(&nodes[0].kind),
+            "the folder's detail already counts its keys"
+        );
+        assert!(crate::schema_tree::render::shows_loaded_child_count(
+            &NodeKind::TablesFolder
+        ));
+    }
+
     #[test]
     fn listing_becomes_folders_then_keys_then_a_note() {
         let keys = vec![
@@ -1364,6 +1589,7 @@ mod tests {
             2,
             ":",
             listing_of(keys.clone(), Some("42"), 10),
+            &test_clock(),
         );
         assert_eq!(nodes.len(), 4);
         assert!(matches!(&nodes[0].kind, NodeKind::RedisKeyFolder { prefix } if prefix == "user:"));
@@ -1376,7 +1602,12 @@ mod tests {
         assert!(
             matches!(&nodes[2].kind, NodeKind::RedisKey { key, kind, ttl_seconds: Some(3600) } if key == "config" && kind == "string")
         );
-        assert_eq!(nodes[2].detail.as_deref(), Some("string · 1h 0m"));
+        // The detail names the type and the time left, then when the key
+        // expires in the display zone (see a_key_with_expiry_says_when_it_expires).
+        assert_eq!(
+            nodes[2].detail.as_deref(),
+            Some("string · 1h 0m · Dec 05 00:30 UTC")
+        );
         let NodeKind::RedisNote { listing } = &nodes[3].kind else {
             panic!("the walk stopped short, so a note row follows");
         };
@@ -1391,7 +1622,7 @@ mod tests {
         // with everything shown has no note at all.
         let mut inner = listing_of(keys, None, 10);
         inner.parent_prefix = "user:".into();
-        let inner = nodes_for_window("srv:x:db:0:kf:user%3A", 3, ":", inner);
+        let inner = nodes_for_window("srv:x:db:0:kf:user%3A", 3, ":", inner, &test_clock());
         assert_eq!(inner.len(), 2);
         assert!(
             inner
@@ -1407,7 +1638,13 @@ mod tests {
             .collect();
         // A complete walk, clipped by the window: the note offers Load more
         // and nothing else.
-        let nodes = nodes_for_window("srv:x:db:0", 2, ":", listing_of(keys.clone(), None, 20));
+        let nodes = nodes_for_window(
+            "srv:x:db:0",
+            2,
+            ":",
+            listing_of(keys.clone(), None, 20),
+            &test_clock(),
+        );
         assert_eq!(nodes.len(), 21, "20 rows plus the note");
         assert!(
             nodes[..20]
@@ -1431,6 +1668,7 @@ mod tests {
             2,
             ":",
             listing_of(keys.clone(), Some("9"), 20),
+            &test_clock(),
         );
         assert_eq!(
             nodes[20].title,
@@ -1446,7 +1684,7 @@ mod tests {
         widened.cursor = None;
         widened.load_more();
         assert_eq!(widened.shown, 20 + TREE_WINDOW);
-        let nodes = nodes_for_window("srv:x:db:0", 2, ":", widened);
+        let nodes = nodes_for_window("srv:x:db:0", 2, ":", widened, &test_clock());
         assert_eq!(nodes.len(), 50);
         assert!(
             nodes
@@ -1467,7 +1705,7 @@ mod tests {
         assert_eq!(listing.shown, 1 + TREE_WINDOW, "the new rows are visible");
         listing.extend(vec![key("c", "set", None)], None);
         assert!(!listing.scan_incomplete());
-        let nodes = nodes_for_window("srv:x:db:0", 2, ":", listing);
+        let nodes = nodes_for_window("srv:x:db:0", 2, ":", listing, &test_clock());
         // a: folder, b, c — the whole continued walk, no note left.
         assert_eq!(nodes.len(), 3);
         assert!(matches!(&nodes[0].kind, NodeKind::RedisKeyFolder { prefix } if prefix == "a:"));
@@ -1497,7 +1735,7 @@ mod tests {
                 TREE_WINDOW,
             );
             listing.parent_prefix = prefix.clone();
-            let nodes = nodes_for_window(&parent_id, depth, ":", listing);
+            let nodes = nodes_for_window(&parent_id, depth, ":", listing, &test_clock());
             let mut labels = Vec::new();
             for node in nodes {
                 match &node.kind {
@@ -1533,6 +1771,8 @@ mod tests {
 
     #[test]
     fn database_detail_counts_keys_and_expiries() {
+        assert_eq!(database_detail(1, 0), "1 key");
+        assert_eq!(database_detail(1, 1), "1 key · expires: 1");
         assert_eq!(database_detail(0, 0), "empty");
         assert_eq!(database_detail(120, 0), "120 keys");
         assert_eq!(database_detail(120, 7), "120 keys · expires: 7");

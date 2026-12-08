@@ -44,18 +44,6 @@ pub struct KeyListing {
     pub cursor: String,
 }
 
-/// Escape glob metacharacters so a literal prefix matches only itself.
-pub fn escape_match_pattern(prefix: &str) -> String {
-    let mut out = String::with_capacity(prefix.len());
-    for c in prefix.chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 pub(crate) fn scan_page(value: Value) -> (String, Vec<Vec<u8>>) {
     let mut iter = match value {
         Value::Array(items) => items.into_iter(),
@@ -162,18 +150,22 @@ pub fn normalize_cursor(cursor: &str) -> String {
 pub async fn probe_keys(client: &RedisClient, keys: Vec<Vec<u8>>) -> StudioResult<Vec<KeyInfo>> {
     let mut out = Vec::with_capacity(keys.len());
     for page in keys.chunks(SCAN_COUNT) {
+        // A user without `TYPE` or `TTL` still gets the key list; the denied
+        // columns come back empty instead of failing the whole listing.
         let mut pipe = redis::pipe();
+        let pipe = pipe.ignore_errors();
         for key in page {
             pipe.cmd("TYPE").arg(key.as_slice());
             pipe.cmd("TTL").arg(key.as_slice());
         }
-        let replies: Vec<Value> = client.run_pipeline(&pipe).await?;
+        let replies: Vec<Value> = client.run_pipeline(pipe).await?;
         let mut replies = replies.into_iter();
         for key in page {
             let kind = match replies.next() {
                 Some(Value::SimpleString(s)) => s,
                 Some(Value::BulkString(b)) => String::from_utf8_lossy(&b).into_owned(),
                 Some(Value::Okay) => "OK".to_string(),
+                Some(Value::ServerError(_)) => "unknown".to_string(),
                 _ => "none".to_string(),
             };
             let ttl = match replies.next() {
@@ -190,6 +182,71 @@ pub async fn probe_keys(client: &RedisClient, keys: Vec<Vec<u8>>) -> StudioResul
     Ok(out)
 }
 
+/// What the key table shows about one key beyond its type and TTL.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyDetail {
+    /// `OBJECT ENCODING`: `int`, `embstr`, `raw`, `listpack`, `skiplist`, …
+    pub encoding: Option<String>,
+    /// How many elements the key holds, counted by its type.
+    pub length: Option<i64>,
+    /// `MEMORY USAGE`, in bytes.
+    pub memory_bytes: Option<i64>,
+}
+
+/// The command that counts a key's elements by its type; `None` for
+/// types without a count (JSON documents, probabilistic sketches, …).
+pub fn length_command(kind: &str) -> Option<&'static str> {
+    match kind {
+        "string" => Some("STRLEN"),
+        "hash" => Some("HLEN"),
+        "list" => Some("LLEN"),
+        "set" => Some("SCARD"),
+        "zset" => Some("ZCARD"),
+        "stream" => Some("XLEN"),
+        _ => None,
+    }
+}
+
+/// Encoding, element count and memory of every key, pipelined in pages
+/// of 1000. Each probe that the server refuses (an ACL rule, a module the
+/// build lacks) leaves its column empty instead of failing the listing.
+pub async fn probe_detail(client: &RedisClient, keys: &[KeyInfo]) -> StudioResult<Vec<KeyDetail>> {
+    let mut out = Vec::with_capacity(keys.len());
+    for page in keys.chunks(SCAN_COUNT) {
+        let mut pipe = redis::pipe();
+        let pipe = pipe.ignore_errors();
+        for key in page {
+            pipe.cmd("OBJECT").arg("ENCODING").arg(key.key.as_slice());
+            if let Some(count) = length_command(&key.kind) {
+                pipe.cmd(count).arg(key.key.as_slice());
+            }
+            pipe.cmd("MEMORY").arg("USAGE").arg(key.key.as_slice());
+        }
+        let replies: Vec<Value> = client.run_pipeline(pipe).await?;
+        let mut replies = replies.into_iter();
+        let text = |value: Option<Value>| match value {
+            Some(Value::SimpleString(s)) => Some(s),
+            Some(Value::BulkString(b)) => Some(String::from_utf8_lossy(&b).into_owned()),
+            _ => None,
+        };
+        let count = |value: Option<Value>| match value {
+            Some(Value::Int(n)) if n >= 0 => Some(n),
+            _ => None,
+        };
+        for key in page {
+            let encoding = text(replies.next());
+            let length = length_command(&key.kind).and_then(|_| count(replies.next()));
+            let memory_bytes = count(replies.next());
+            out.push(KeyDetail {
+                encoding,
+                length,
+                memory_bytes,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The number of logical databases (`CONFIG GET databases`, 16 when the
 /// server refuses or does not know — cluster-mode servers answer 1).
 pub async fn database_count(client: &RedisClient) -> usize {
@@ -198,18 +255,30 @@ pub async fn database_count(client: &RedisClient) -> usize {
     }
     let mut cmd = redis::cmd("CONFIG");
     cmd.arg("GET").arg("databases");
-    match client.run(&cmd).await {
-        Ok(Value::Array(items)) if items.len() >= 2 => match &items[1] {
-            Value::BulkString(b) => String::from_utf8_lossy(b).parse().unwrap_or(16),
-            Value::Int(n) => *n as usize,
-            _ => 16,
-        },
-        Ok(Value::Map(pairs)) if !pairs.is_empty() => match &pairs[0].1 {
-            Value::BulkString(b) => String::from_utf8_lossy(b).parse().unwrap_or(16),
-            Value::Int(n) => *n as usize,
-            _ => 16,
-        },
+    database_count_from_reply(client.run(&cmd).await)
+}
+
+/// The database count in a `CONFIG GET databases` reply (RESP2 array or
+/// RESP3 map), 16 when the reply carries no usable number.
+fn database_count_from_config_reply(reply: &Value) -> usize {
+    let value = match reply {
+        Value::Array(items) if items.len() >= 2 => &items[1],
+        Value::Map(pairs) if !pairs.is_empty() => &pairs[0].1,
+        _ => return 16,
+    };
+    match value {
+        Value::BulkString(b) => String::from_utf8_lossy(b).parse().unwrap_or(16),
+        Value::Int(n) => *n as usize,
         _ => 16,
+    }
+}
+
+/// The database count for a `CONFIG GET databases` result; 16 (Redis's
+/// default) when the command failed.
+fn database_count_from_reply(reply: StudioResult<Value>) -> usize {
+    match reply {
+        Ok(reply) => database_count_from_config_reply(&reply),
+        Err(_) => 16,
     }
 }
 
@@ -389,14 +458,66 @@ fn redis_error_text(text: String) -> StudioError {
     StudioError::QueryExecution(text)
 }
 
+#[test]
+fn every_core_type_has_a_count_and_the_rest_do_not() {
+    for (kind, command) in [
+        ("string", "STRLEN"),
+        ("hash", "HLEN"),
+        ("list", "LLEN"),
+        ("set", "SCARD"),
+        ("zset", "ZCARD"),
+        ("stream", "XLEN"),
+    ] {
+        assert_eq!(length_command(kind), Some(command));
+    }
+    // JSON documents and probabilistic sketches have no element count.
+    assert_eq!(length_command("ReJSON-RL"), None);
+    assert_eq!(length_command("MBbloom--"), None);
+    assert_eq!(length_command("none"), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Regression: https://github.com/TableProApp/TablePro/issues/3036 (a
+    // refused `CONFIG GET databases` on ElastiCache aborted the database
+    // sidebar instead of falling back to 16).
     #[test]
-    fn escapes_glob_metacharacters_only() {
-        assert_eq!(escape_match_pattern("user:"), "user:");
-        assert_eq!(escape_match_pattern("a[b*?\\"), "a\\[b\\*\\?\\\\");
+    fn a_refused_or_odd_config_get_databases_falls_back_to_sixteen() {
+        let refused = Err(StudioError::PermissionDenied(
+            "NOPERM this user has no permissions to run the 'config|get' command".into(),
+        ));
+        assert_eq!(database_count_from_reply(refused), 16);
+        assert_eq!(
+            database_count_from_reply(Err(StudioError::QueryExecution(
+                "ERR unknown command 'CONFIG'".into()
+            ))),
+            16
+        );
+        assert_eq!(database_count_from_reply(Ok(Value::Array(Vec::new()))), 16);
+        assert_eq!(database_count_from_reply(Ok(Value::Nil)), 16);
+        assert_eq!(
+            database_count_from_reply(Ok(Value::Array(vec![
+                Value::BulkString(b"databases".to_vec()),
+                Value::BulkString(b"many".to_vec()),
+            ]))),
+            16
+        );
+        assert_eq!(
+            database_count_from_reply(Ok(Value::Array(vec![
+                Value::BulkString(b"databases".to_vec()),
+                Value::BulkString(b"32".to_vec()),
+            ]))),
+            32
+        );
+        assert_eq!(
+            database_count_from_reply(Ok(Value::Map(vec![(
+                Value::BulkString(b"databases".to_vec()),
+                Value::BulkString(b"8".to_vec()),
+            )]))),
+            8
+        );
     }
 
     #[test]
@@ -419,5 +540,24 @@ mod tests {
         assert_eq!(normalize_cursor(" 0042 "), "42");
         assert_eq!(normalize_cursor("abc"), "0");
         assert_eq!(normalize_cursor("-1"), "0");
+    }
+
+    // https://github.com/dbgate/dbgate/issues/1278 — DbGate listed at most 16
+    // logical databases; the count must come from the server's own config.
+    #[test]
+    fn database_count_reads_the_servers_configured_count_past_16() {
+        let resp2 = Value::Array(vec![
+            Value::BulkString(b"databases".to_vec()),
+            Value::BulkString(b"64".to_vec()),
+        ]);
+        assert_eq!(database_count_from_config_reply(&resp2), 64);
+        let resp3 = Value::Map(vec![(
+            Value::BulkString(b"databases".to_vec()),
+            Value::Int(100),
+        )]);
+        assert_eq!(database_count_from_config_reply(&resp3), 100);
+        // Only an unusable reply falls back to Redis' default of 16.
+        assert_eq!(database_count_from_config_reply(&Value::Array(vec![])), 16);
+        assert_eq!(database_count_from_config_reply(&Value::Nil), 16);
     }
 }

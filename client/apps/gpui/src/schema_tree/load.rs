@@ -151,6 +151,12 @@ pub(crate) fn database_extra_folders(
     }
     if matches!(db, DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase) {
         folders.push(TreeNode::new(
+            format!("{node_id}:externaltables"),
+            crate::localization::text("explorer.schema_tree.external_tables_folder"),
+            NodeKind::ExternalTablesFolder,
+            child_depth,
+        ));
+        folders.push(TreeNode::new(
             format!("{node_id}:synonyms"),
             crate::localization::text("explorer.schema_tree.synonyms_folder"),
             NodeKind::SynonymsFolder,
@@ -162,6 +168,16 @@ pub(crate) fn database_extra_folders(
             format!("{node_id}:extensions"),
             crate::localization::text("explorer.schema_tree.extensions_folder"),
             NodeKind::ExtensionsFolder,
+            child_depth,
+        ));
+    }
+    // Packages are MariaDB's alone (CREATE PACKAGE: 11.4+, or any version
+    // in Oracle mode); MySQL has none.
+    if db == DatabaseType::MariaDb {
+        folders.push(TreeNode::new(
+            format!("{node_id}:packages"),
+            crate::localization::text("explorer.schema_tree.packages_folder"),
+            NodeKind::PackagesFolder,
             child_depth,
         ));
     }
@@ -249,6 +265,8 @@ fn listed_schema(kind: &NodeKind) -> Option<&str> {
         | NodeKind::Sequence { schema, .. }
         | NodeKind::Synonym { schema, .. }
         | NodeKind::Event { schema, .. }
+        | NodeKind::Package { schema, .. }
+        | NodeKind::ExternalTable { schema, .. }
         | NodeKind::Trigger { schema, .. } => Some(schema),
         _ => None,
     }
@@ -270,6 +288,8 @@ fn lists_schema_entries(kind: &NodeKind) -> bool {
             | NodeKind::SequencesFolder
             | NodeKind::SynonymsFolder
             | NodeKind::EventsFolder
+            | NodeKind::PackagesFolder
+            | NodeKind::ExternalTablesFolder
             | NodeKind::DatabaseTriggersFolder
     )
 }
@@ -340,6 +360,14 @@ pub(crate) async fn load_children_async(
         if let Some(hidden) = profile.hidden_schemas_in(&database) {
             prune_hidden_schemas(&mut children, hidden);
         }
+    }
+    if matches!(kind, NodeKind::Database(_))
+        && crate::graph::schema_tree::shows_graph_folder(profile.database_type)
+    {
+        children.push(crate::graph::schema_tree::folder_node(
+            node_id,
+            parent_depth + 1,
+        ));
     }
     Ok(children)
 }
@@ -428,7 +456,19 @@ async fn load_children_unfiltered(
         // Children are preloaded when the folder is built; nothing to fetch.
         NodeKind::SystemDatabasesFolder
         | NodeKind::SystemSchemasFolder
-        | NodeKind::EmptySchemasFolder => Ok(Vec::new()),
+        | NodeKind::EmptySchemasFolder
+        | NodeKind::PropertyGraph { .. }
+        | NodeKind::PropertyGraphPart { .. } => Ok(Vec::new()),
+        NodeKind::PropertyGraphsFolder => {
+            crate::graph::schema_tree::load_graph_folder(
+                services,
+                profile,
+                &extract_db_from_id(node_id),
+                node_id,
+                child_depth,
+            )
+            .await
+        }
         NodeKind::Database(db_name) => match prefs.schema_display {
             SchemaDisplayMode::FlatPrefixed => {
                 Ok(object_folders_for_db(node_id, child_depth, db_type))
@@ -536,20 +576,39 @@ async fn load_children_unfiltered(
                 .await
                 .map_err(|e| e.to_string())?;
             sort_listed_objects(&mut tables);
-            Ok(tables
+            Ok(listed_table_nodes(
+                node_id,
+                tables,
+                child_depth,
+                schema_scope.is_some(),
+            ))
+        }
+        NodeKind::PartitionsFolder { schema, table } => {
+            // Normally built alongside the Tables listing; this path serves a
+            // refresh of the folder itself, re-reading the same listing.
+            let db = extract_db_from_id(node_id);
+            let schema_scope = extract_schema_from_id(node_id);
+            let mut tables = services
+                .metadata
+                .list_tables(profile, &db, schema_scope.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            sort_listed_objects(&mut tables);
+            let mut layout =
+                partition_layout(tables, metadata_table_key, |t| t.partition_of.clone());
+            let parts = layout
+                .children
+                .remove(&(schema.clone(), table.clone()))
+                .unwrap_or_default();
+            Ok(parts
                 .into_iter()
                 .map(|t| {
-                    let schema = t.schema.clone().unwrap_or_default();
-                    let name = t.name;
-                    TreeNode::new(
-                        format!(
-                            "{node_id}:t:{}:{}",
-                            escape_id_segment(&schema),
-                            escape_id_segment(&name)
-                        ),
-                        object_title(&schema, &name, schema_scope.is_some()),
-                        NodeKind::Table { schema, name },
+                    listed_table_node(
+                        node_id,
+                        t,
                         child_depth,
+                        schema_scope.is_some(),
+                        &mut layout.children,
                     )
                 })
                 .collect())
@@ -949,6 +1008,60 @@ async fn load_children_unfiltered(
                 })
                 .collect())
         }
+        NodeKind::ExternalTablesFolder => {
+            let db = extract_db_from_id(node_id);
+            let schema_scope = extract_schema_from_id(node_id);
+            let mut tables = services
+                .metadata
+                .list_external_tables(profile, &db, schema_scope.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            sort_listed_objects(&mut tables);
+            Ok(tables
+                .into_iter()
+                .map(|t| {
+                    let schema = t.schema.clone().unwrap_or_default();
+                    let name = t.name;
+                    TreeNode::new(
+                        format!(
+                            "{node_id}:xt:{}:{}",
+                            escape_id_segment(&schema),
+                            escape_id_segment(&name)
+                        ),
+                        object_title(&schema, &name, schema_scope.is_some()),
+                        NodeKind::ExternalTable { schema, name },
+                        child_depth,
+                    )
+                })
+                .collect())
+        }
+        NodeKind::PackagesFolder => {
+            let db = extract_db_from_id(node_id);
+            let schema_scope = extract_schema_from_id(node_id);
+            let mut packages = services
+                .metadata
+                .list_packages(profile, &db, schema_scope.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            sort_listed_objects(&mut packages);
+            Ok(packages
+                .into_iter()
+                .map(|p| {
+                    let schema = p.schema.clone().unwrap_or_default();
+                    let name = p.name;
+                    TreeNode::new(
+                        format!(
+                            "{node_id}:pkg:{}:{}",
+                            escape_id_segment(&schema),
+                            escape_id_segment(&name)
+                        ),
+                        object_title(&schema, &name, schema_scope.is_some()),
+                        NodeKind::Package { schema, name },
+                        child_depth,
+                    )
+                })
+                .collect())
+        }
         NodeKind::EventsFolder => {
             let db = extract_db_from_id(node_id);
             let schema_scope = extract_schema_from_id(node_id);
@@ -1164,7 +1277,7 @@ async fn load_children_unfiltered(
                 })
                 .collect())
         }
-        NodeKind::View { schema, name } => {
+        NodeKind::View { schema, name } | NodeKind::ExternalTable { schema, name } => {
             let db = extract_db_from_id(node_id);
             let columns = services
                 .metadata
@@ -1231,17 +1344,21 @@ pub(crate) fn escape_id_segment(segment: &str) -> String {
 
 /// Build the (`name`, `qualified`) clipboard payloads for a copy action from
 /// already-resolved parts. `name` is the raw leaf identifier; `qualified` chains
-/// the present segments (`schema` → `parent` → `leaf`), each bracket-quoted with
-/// `]` doubled via [`sqlly_intel::metadata::quote_name`], so a name containing spaces,
-/// dots, `]`, or a reserved word stays a single valid SQL Server identifier.
+/// the present segments (`schema` → `parent` → `leaf`), each quoted in the
+/// connection's own style via [`DatabaseType::quote_identifier`] — `[x]` on
+/// SQL Server, `"x"` on PostgreSQL/SQLite/DuckDB/Oracle, `` `x` `` on the MySQL
+/// family and ClickHouse — with embedded closers escaped, so a name containing
+/// spaces, dots, quote characters, or a reserved word stays a single valid
+/// identifier. Every segment is quoted, matching drag-to-editor.
 /// A `qualified` of `None` means the caller supplied no schema or parent, so
 /// there is nothing to qualify with (e.g. a schema/database folder).
 pub(crate) fn copy_names(
+    db: DatabaseType,
     schema: Option<&str>,
     parent: Option<&str>,
     leaf: &str,
 ) -> (String, Option<String>) {
-    let q = sqlly_intel::metadata::quote_name;
+    let q = |part: &str| db.quote_identifier(part);
     let qualified = match (schema, parent) {
         (Some(s), Some(p)) => Some(format!("{}.{}.{}", q(s), q(p), q(leaf))),
         (Some(s), None) => Some(format!("{}.{}", q(s), q(leaf))),
@@ -1252,10 +1369,11 @@ pub(crate) fn copy_names(
 }
 
 /// Resolve the copy payloads for a node: its raw leaf name and a fully
-/// bracket-quoted qualified identifier. Leaf kinds whose own [`NodeKind`]
-/// carries no name (columns, parameters, foreign keys) are qualified by walking
-/// to their owning table/routine in `roots`.
+/// engine-quoted qualified identifier (see [`copy_names`]). Leaf kinds whose own
+/// [`NodeKind`] carries no name (columns, parameters, foreign keys) are
+/// qualified by walking to their owning table/routine in `roots`.
 pub(crate) fn copy_identity_for(
+    db: DatabaseType,
     roots: &[TreeNode],
     node_id: &str,
     kind: &NodeKind,
@@ -1267,7 +1385,7 @@ pub(crate) fn copy_identity_for(
         | NodeKind::View { schema, name }
         | NodeKind::Procedure { schema, name }
         | NodeKind::Function { schema, name }
-        | NodeKind::Type { schema, name } => copy_names(Some(schema), None, name),
+        | NodeKind::Type { schema, name } => copy_names(db, Some(schema), None, name),
         NodeKind::Index {
             schema,
             table,
@@ -1277,19 +1395,21 @@ pub(crate) fn copy_identity_for(
             schema,
             table,
             name,
-        } => copy_names(Some(schema), Some(table), name),
-        NodeKind::Trigger { schema, name, .. } => copy_names(Some(schema), None, name),
+        } => copy_names(db, Some(schema), Some(table), name),
+        NodeKind::Trigger { schema, name, .. } => copy_names(db, Some(schema), None, name),
         NodeKind::Constraint {
             schema,
             table,
             name,
             ..
-        } => copy_names(Some(schema), Some(table), name),
+        } => copy_names(db, Some(schema), Some(table), name),
         NodeKind::Sequence { schema, name }
         | NodeKind::Synonym { schema, name, .. }
-        | NodeKind::Event { schema, name } => copy_names(Some(schema), None, name),
-        NodeKind::MaterializedView { schema, name } => copy_names(Some(schema), None, name),
-        NodeKind::Extension { name, .. } => copy_names(None, None, name),
+        | NodeKind::Event { schema, name }
+        | NodeKind::Package { schema, name }
+        | NodeKind::ExternalTable { schema, name } => copy_names(db, Some(schema), None, name),
+        NodeKind::MaterializedView { schema, name } => copy_names(db, Some(schema), None, name),
+        NodeKind::Extension { name, .. } => copy_names(db, None, None, name),
         NodeKind::Column | NodeKind::Parameter { .. } => {
             let Some(leaf) = leaf() else {
                 return (None, None);
@@ -1301,7 +1421,7 @@ pub(crate) fn copy_identity_for(
                     | NodeKind::View { schema, name }
                     | NodeKind::Procedure { schema, name }
                     | NodeKind::Function { schema, name },
-                ) => copy_names(Some(schema), Some(name), &leaf),
+                ) => copy_names(db, Some(schema), Some(name), &leaf),
                 _ => (leaf, None),
             }
         }
@@ -1313,7 +1433,7 @@ pub(crate) fn copy_identity_for(
             // the owning table's schema + name.
             match find_parent(roots, node_id).map(|p| &p.kind) {
                 Some(NodeKind::ForeignKeysFolder { schema, table }) => {
-                    copy_names(Some(schema), Some(table), &leaf)
+                    copy_names(db, Some(schema), Some(table), &leaf)
                 }
                 _ => (leaf, None),
             }
@@ -1488,6 +1608,8 @@ pub(crate) fn reset_subtree_loads(node: &mut TreeNode) {
             | NodeKind::ExtensionsFolder
             | NodeKind::EventsFolder
             | NodeKind::MaterializedViewsFolder
+            | NodeKind::PackagesFolder
+            | NodeKind::ExternalTablesFolder
     ) {
         node.expanded = false;
         node.load_state = LoadState::Unloaded;
@@ -1532,6 +1654,145 @@ fn sort_listed_objects(items: &mut [sqlly_services::metadata::MetadataNode]) {
     });
 }
 
+/// A table's (schema, name), the key partitions are grouped by.
+pub(crate) type TableKey = (String, String);
+
+/// A Tables listing split into what the folder shows directly and, per
+/// partitioned table, its direct partitions (PostgreSQL). Order within each
+/// list follows the listing.
+pub(crate) struct PartitionLayout<T> {
+    pub(crate) top: Vec<T>,
+    pub(crate) children: std::collections::HashMap<TableKey, Vec<T>>,
+}
+
+/// Group partitions under their parent table. A partition whose parent is not
+/// in the listing (a schema-scoped listing whose parent lives in another
+/// schema) stays at the top level so it is never lost from the tree.
+pub(crate) fn partition_layout<T>(
+    items: Vec<T>,
+    key: impl Fn(&T) -> TableKey,
+    parent: impl Fn(&T) -> Option<TableKey>,
+) -> PartitionLayout<T> {
+    let present: std::collections::HashSet<TableKey> = items.iter().map(&key).collect();
+    let mut layout = PartitionLayout {
+        top: Vec::new(),
+        children: std::collections::HashMap::new(),
+    };
+    for item in items {
+        match parent(&item).filter(|p| present.contains(p) && *p != key(&item)) {
+            Some(p) => layout.children.entry(p).or_default().push(item),
+            None => layout.top.push(item),
+        }
+    }
+    layout
+}
+
+fn metadata_table_key(t: &sqlly_services::metadata::MetadataNode) -> TableKey {
+    (t.schema.clone().unwrap_or_default(), t.name.clone())
+}
+
+/// The "Partitions" folder for a partitioned table's node, already holding
+/// its partition nodes (so it shows its count without a load).
+pub(crate) fn partitions_folder_node(
+    table_node_id: &str,
+    schema: &str,
+    table: &str,
+    depth: usize,
+    children: Vec<TreeNode>,
+) -> TreeNode {
+    let mut folder = TreeNode::new(
+        format!("{table_node_id}:partitions"),
+        crate::localization::text("explorer.schema_tree.partitions_folder"),
+        NodeKind::PartitionsFolder {
+            schema: schema.to_string(),
+            table: table.to_string(),
+        },
+        depth,
+    );
+    folder.children = children;
+    folder.load_state = LoadState::Loaded;
+    folder
+}
+
+/// The Tables folder's children from a server listing: partitions nested in
+/// their parent's Partitions folder, everything else listed directly.
+fn listed_table_nodes(
+    folder_id: &str,
+    tables: Vec<sqlly_services::metadata::MetadataNode>,
+    depth: usize,
+    schema_scoped: bool,
+) -> Vec<TreeNode> {
+    let mut layout = partition_layout(tables, metadata_table_key, |t| t.partition_of.clone());
+    let top = std::mem::take(&mut layout.top);
+    top.into_iter()
+        .map(|t| listed_table_node(folder_id, t, depth, schema_scoped, &mut layout.children))
+        .collect()
+}
+
+/// One lazily loaded table node. A partitioned table starts out holding just
+/// its Partitions folder; its columns and other folders load on expand and
+/// the folder is carried over ([`keep_partitions_folder`]).
+fn listed_table_node(
+    folder_id: &str,
+    t: sqlly_services::metadata::MetadataNode,
+    depth: usize,
+    schema_scoped: bool,
+    partitions: &mut std::collections::HashMap<
+        TableKey,
+        Vec<sqlly_services::metadata::MetadataNode>,
+    >,
+) -> TreeNode {
+    let schema = t.schema.clone().unwrap_or_default();
+    let name = t.name;
+    let id = format!(
+        "{folder_id}:t:{}:{}",
+        escape_id_segment(&schema),
+        escape_id_segment(&name)
+    );
+    let mut node = TreeNode::new(
+        id.clone(),
+        object_title(&schema, &name, schema_scoped),
+        NodeKind::Table {
+            schema: schema.clone(),
+            name: name.clone(),
+        },
+        depth,
+    );
+    if let Some(parts) = partitions.remove(&(schema.clone(), name.clone())) {
+        let folder_id = format!("{id}:partitions");
+        let children = parts
+            .into_iter()
+            .map(|p| listed_table_node(&folder_id, p, depth + 2, schema_scoped, partitions))
+            .collect();
+        node.children = vec![partitions_folder_node(
+            &id,
+            &schema,
+            &name,
+            depth + 1,
+            children,
+        )];
+    }
+    node
+}
+
+/// A table node's freshly loaded children (columns and folders) never include
+/// its Partitions folder, which came from the Tables listing; move the one the
+/// node already had across so a load or refresh of the table keeps it.
+pub(crate) fn keep_partitions_folder(previous: &mut Vec<TreeNode>, loaded: &mut Vec<TreeNode>) {
+    if loaded
+        .iter()
+        .any(|c| matches!(c.kind, NodeKind::PartitionsFolder { .. }))
+    {
+        return;
+    }
+    if let Some(ix) = previous
+        .iter()
+        .position(|c| matches!(c.kind, NodeKind::PartitionsFolder { .. }))
+    {
+        loaded.push(previous.remove(ix));
+    }
+}
+
 /// Display title for a schema object: bare name inside a schema folder,
 /// `schema.name` in the flat display mode so every schema's objects are
 /// distinguishable in the shared folder.
@@ -1572,6 +1833,27 @@ pub(crate) fn sanitize_display(raw: &str) -> String {
 /// Indexes, Statistics, Foreign Keys, procedure parameters when the snapshot
 /// carries none) stay `Unloaded` and keep their lazy fetch.
 pub(crate) fn build_hydrated_db_children(
+    db_node_id: &str,
+    db_depth: usize,
+    snapshot: &sqlly_lang::sqlmodel::ModelSnapshot,
+    schemas: &[String],
+    prefs: crate::preferences::DataModelPreferences,
+    db_type: DatabaseType,
+) -> Vec<TreeNode> {
+    let mut children =
+        build_hydrated_db_children_inner(db_node_id, db_depth, snapshot, schemas, prefs, db_type);
+    // The snapshot knows nothing about property graphs: the folder stays
+    // unloaded and lazy, exactly as a live load builds it.
+    if crate::graph::schema_tree::shows_graph_folder(db_type) {
+        children.push(crate::graph::schema_tree::folder_node(
+            db_node_id,
+            db_depth + 1,
+        ));
+    }
+    children
+}
+
+fn build_hydrated_db_children_inner(
     db_node_id: &str,
     db_depth: usize,
     snapshot: &sqlly_lang::sqlmodel::ModelSnapshot,
@@ -1701,6 +1983,16 @@ pub(crate) fn build_hydrated_db_children(
     }
 }
 
+/// A data-model table marked as a SQL Server external table; it belongs in
+/// the External Tables folder, not Tables.
+fn is_external_table_entry(entry: &sqlly_lang::sqlmodel::ObjectEntry) -> bool {
+    matches!(
+        &entry.body,
+        sqlly_lang::sqlmodel::ObjectBody::Table(body)
+            if body.options.contains_key(sqlly_intel::metadata::EXTERNAL_TABLE_OPTION)
+    )
+}
+
 /// Fill one Tables/Views/Programmability folder with the snapshot's objects
 /// (optionally scoped to one schema), marking the folder `Loaded`.
 pub(crate) fn fill_folder_from_snapshot(
@@ -1710,6 +2002,18 @@ pub(crate) fn fill_folder_from_snapshot(
     db_type: DatabaseType,
 ) {
     use sqlly_lang::sqlmodel::ObjectKind as MK;
+    // The snapshot holds tables, views and routines only. Sequences,
+    // packages, events, triggers and external tables stay unloaded so their
+    // first expand lists them from the server instead of showing empty.
+    if !matches!(
+        folder.kind,
+        NodeKind::TablesFolder
+            | NodeKind::ViewsFolder
+            | NodeKind::MaterializedViewsFolder
+            | NodeKind::ProgrammabilityFolder
+    ) {
+        return;
+    }
     let node_id = folder.id.clone();
     let child_depth = folder.depth + 1;
     let scoped = schema_scope.is_some();
@@ -1723,7 +2027,7 @@ pub(crate) fn fill_folder_from_snapshot(
     )> = snapshot
         .objects()
         .filter(|e| match (&folder.kind, e.kind) {
-            (NodeKind::TablesFolder, MK::Table) => true,
+            (NodeKind::TablesFolder, MK::Table) => !is_external_table_entry(e),
             (NodeKind::ViewsFolder, MK::View) => true,
             (NodeKind::ViewsFolder, MK::MaterializedView) => !matviews_in_own_folder,
             (NodeKind::MaterializedViewsFolder, MK::MaterializedView) => matviews_in_own_folder,
@@ -1757,6 +2061,35 @@ pub(crate) fn fill_folder_from_snapshot(
             NodeKind::TypesFolder,
             child_depth,
         ));
+    }
+    if matches!(folder.kind, NodeKind::TablesFolder) {
+        let mut layout = partition_layout(
+            entries,
+            |(schema, name, _)| (schema.clone(), name.clone()),
+            |(_, _, entry)| {
+                entry
+                    .table()
+                    .and_then(|t| t.partition_of())
+                    .map(|(s, n)| (s.to_string(), n.to_string()))
+            },
+        );
+        let top = std::mem::take(&mut layout.top);
+        folder.children = top
+            .into_iter()
+            .map(|(schema, name, entry)| {
+                hydrated_table_tree(
+                    &node_id,
+                    &schema,
+                    &name,
+                    entry,
+                    child_depth,
+                    scoped,
+                    &mut layout.children,
+                )
+            })
+            .collect();
+        folder.load_state = LoadState::Loaded;
+        return;
     }
     for (schema, name, entry) in entries {
         children.push(match &folder.kind {
@@ -1820,6 +2153,52 @@ pub(crate) fn hydrated_column_nodes(
             n
         })
         .collect()
+}
+
+/// One snapshot table awaiting placement: schema, name, entry.
+type SnapshotTable<'a> = (
+    String,
+    String,
+    &'a std::sync::Arc<sqlly_lang::sqlmodel::ObjectEntry>,
+);
+
+/// [`hydrated_table_node`] plus, for a partitioned table, its Partitions
+/// folder holding the hydrated partitions (recursively).
+fn hydrated_table_tree(
+    folder_id: &str,
+    schema: &str,
+    name: &str,
+    entry: &std::sync::Arc<sqlly_lang::sqlmodel::ObjectEntry>,
+    depth: usize,
+    schema_scoped: bool,
+    partitions: &mut std::collections::HashMap<TableKey, Vec<SnapshotTable<'_>>>,
+) -> TreeNode {
+    let mut node = hydrated_table_node(folder_id, schema, name, entry, depth, schema_scoped);
+    if let Some(parts) = partitions.remove(&(schema.to_string(), name.to_string())) {
+        let partitions_id = format!("{}:partitions", node.id);
+        let children = parts
+            .into_iter()
+            .map(|(s, n, e)| {
+                hydrated_table_tree(
+                    &partitions_id,
+                    &s,
+                    &n,
+                    e,
+                    depth + 2,
+                    schema_scoped,
+                    partitions,
+                )
+            })
+            .collect();
+        node.children.push(partitions_folder_node(
+            &node.id,
+            schema,
+            name,
+            depth + 1,
+            children,
+        ));
+    }
+    node
 }
 
 pub(crate) fn hydrated_table_node(

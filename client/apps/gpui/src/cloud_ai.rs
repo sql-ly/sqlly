@@ -1393,6 +1393,19 @@ mod tests {
         assert_eq!(accounts.len(), CloudAIProvider::all().len());
     }
 
+    // Regression (Chat2DB #1801, https://github.com/OtterMind/Chat2DB/issues/1801):
+    // a custom OpenAI-compatible host given with a trailing `/v1/` still
+    // reaches `/v1/chat/completions`, not `/v1//chat/completions`.
+    #[test]
+    fn custom_openai_compatible_host_with_trailing_slash_builds_the_chat_endpoint() {
+        for base in ["https://apis.iflow.cn/v1/", "https://apis.iflow.cn/v1"] {
+            assert_eq!(
+                chat_endpoint(&ProviderKind::OpenAiCompatible, base, "deepseek-v3").unwrap(),
+                "https://apis.iflow.cn/v1/chat/completions"
+            );
+        }
+    }
+
     #[test]
     fn models_endpoint_per_kind() {
         assert_eq!(
@@ -1410,6 +1423,22 @@ mod tests {
             ),
             Some("https://generativelanguage.googleapis.com/v1beta/models".into())
         );
+    }
+
+    // https://github.com/OtterMind/Chat2DB/issues/1684
+    #[test]
+    fn chat_endpoint_ignores_trailing_slashes_on_the_base_url() {
+        for base in [
+            "https://llm.example/v1",
+            "https://llm.example/v1/",
+            "https://llm.example/v1//",
+        ] {
+            assert_eq!(
+                chat_endpoint(&ProviderKind::OpenAiCompatible, base, "m").unwrap(),
+                "https://llm.example/v1/chat/completions",
+                "{base}"
+            );
+        }
     }
 
     #[test]
@@ -1702,6 +1731,140 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(err, CloudAIModelsError::Network);
+        }
+    }
+
+    /// OpenAI-compatible endpoints behind gateways and on keyless local runners.
+    mod openai_compatible_endpoints {
+        use super::*;
+        use std::io::{Read, Write};
+
+        /// HTTP server on 127.0.0.1 answering successive connections with
+        /// `responses` in order; returns the base URL and the request lines seen.
+        fn serve_in_order(
+            responses: Vec<&'static str>,
+        ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = seen.clone();
+            std::thread::spawn(move || {
+                for response in responses {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        return;
+                    };
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    log.lock().unwrap().push(request);
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            (format!("http://{addr}/v1"), seen)
+        }
+
+        fn profile_at(base_url: String) -> ProviderProfile {
+            ProviderProfile {
+                base_url,
+                ..ProviderProfile::new(ProviderKind::OpenAiCompatible)
+            }
+        }
+
+        const MODELS_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 28\r\nconnection: close\r\n\r\n{\"data\":[{\"id\":\"local-q4\"}]}";
+
+        // https://github.com/dbeaver/dbeaver/issues/41932 — DBeaver reported a
+        // 302 from a custom OpenAI-compatible base URL as a failure instead of
+        // following it.
+        #[tokio::test]
+        async fn models_fetch_follows_a_redirecting_gateway() {
+            let (base, seen) = serve_in_order(vec![
+                "HTTP/1.1 302 Found\r\nlocation: /gateway/v1/models\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                MODELS_OK,
+            ]);
+            let models = fetch_models_for(&profile_at(base), "k").await.unwrap();
+            assert_eq!(models, vec!["local-q4".to_string()]);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "the redirect was followed");
+            assert!(
+                seen[1].starts_with("GET /gateway/v1/models "),
+                "{}",
+                seen[1]
+            );
+        }
+
+        // https://github.com/TabularisDB/tabularis/issues/1323 — Tabularis
+        // demanded an API key for keyless OpenAI-compatible servers (llama.cpp).
+        #[tokio::test]
+        async fn keyless_openai_compatible_server_gets_no_auth_header_and_lists_models() {
+            assert!(auth_headers(&ProviderKind::OpenAiCompatible, "").is_empty());
+            assert!(auth_headers(&ProviderKind::OpenAiCompatible, "  ").is_empty());
+            let (base, seen) = serve_in_order(vec![MODELS_OK]);
+            let models = fetch_models_for(&profile_at(base), "").await.unwrap();
+            assert_eq!(models, vec!["local-q4".to_string()]);
+            let request = seen.lock().unwrap()[0].to_ascii_lowercase();
+            assert!(!request.contains("authorization:"), "{request}");
+        }
+    }
+
+    // https://github.com/beekeeper-studio/beekeeper-studio/issues/4188
+    #[test]
+    fn openai_compatible_base_url_with_or_without_trailing_slash_hits_the_same_paths() {
+        for base in [
+            "https://openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1/",
+        ] {
+            assert_eq!(
+                models_endpoint(&ProviderKind::OpenAiCompatible, base).as_deref(),
+                Some("https://openrouter.ai/api/v1/models"),
+                "{base}"
+            );
+            assert_eq!(
+                chat_endpoint(&ProviderKind::OpenAiCompatible, base, "m").as_deref(),
+                Ok("https://openrouter.ai/api/v1/chat/completions"),
+                "{base}"
+            );
+        }
+        // An HTML error page is a typed parse error, never a crash.
+        assert!(
+            parse_model_ids_for(
+                &ProviderKind::OpenAiCompatible,
+                b"<!DOCTYPE html><html><body>Not Found</body></html>"
+            )
+            .is_err()
+        );
+    }
+
+    // https://github.com/TablePlus/TablePlus/issues/3800
+    #[test]
+    fn any_host_url_builds_endpoints_without_a_parse_gate() {
+        let kinds = [
+            ProviderKind::OpenRouter,
+            ProviderKind::OpenAi,
+            ProviderKind::Anthropic,
+            ProviderKind::Gemini,
+            ProviderKind::DeepSeek,
+            ProviderKind::OpenAiCompatible,
+            ProviderKind::AnthropicCompatible,
+            ProviderKind::CheaperInference,
+        ];
+        for (base, host) in [
+            ("https://api.openai.com/v1", "api.openai.com"),
+            ("http://localhost:11434/v1/", "localhost:11434"),
+            ("http://[::1]:8080/v1", "[::1]:8080"),
+            (
+                "https://llm.internal.example.co.uk/openai/v1//",
+                "llm.internal.example.co.uk",
+            ),
+            ("192.168.1.20:8000/v1", "192.168.1.20:8000"),
+        ] {
+            assert_eq!(host_from_base_url(base), host, "{base}");
+            for kind in &kinds {
+                let models = models_endpoint(kind, base).expect("models endpoint");
+                assert!(!models.contains("//models"), "{models}");
+                let chat = chat_endpoint(kind, base, "model-1")
+                    .unwrap_or_else(|e| panic!("{base} for {kind:?}: {e}"));
+                assert!(chat.starts_with(base.trim_end_matches('/')), "{chat}");
+            }
         }
     }
 }

@@ -257,6 +257,19 @@ mod tests {
         assert_eq!(texts(sql, DatabaseType::ClickHouse).len(), 3, "{sql}");
     }
 
+    // https://github.com/TableProApp/TablePro/issues/2984
+    #[test]
+    fn oracle_plsql_block_reaches_the_engine_as_one_unit() {
+        let script = "BEGIN\n  DBMS_OUTPUT.PUT_LINE('a');\n  NULL;\nEND;\n/\nSELECT 1 FROM dual;";
+        let parts = texts(script, DatabaseType::Oracle);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].starts_with("BEGIN"), "{parts:?}");
+        assert!(parts[0].contains("PUT_LINE('a');"), "{parts:?}");
+        assert!(parts[0].contains("NULL;"), "{parts:?}");
+        assert!(parts[0].trim_end().ends_with("END;"), "{parts:?}");
+        assert_eq!(parts[1], "SELECT 1 FROM dual");
+    }
+
     #[test]
     fn server_split_engines_get_one_unit() {
         for db in [
@@ -270,5 +283,19 @@ mod tests {
             texts("SELECT 1\nGO\nDELETE FROM t", DatabaseType::SqlServer).len(),
             2
         );
+    }
+
+    // https://github.com/TablePlus/TablePlus/issues/3819 — TablePlus doubled the
+    // quotes inside PHP-serialized strings when importing a MySQL dump. A dump
+    // runs as the file's own bytes: nothing escapes, unescapes or re-quotes.
+    #[test]
+    fn mysql_dump_with_escaped_quotes_is_sent_byte_for_byte() {
+        let sql = "INSERT INTO wp_options VALUES (1, 'widgets', \
+                   'a:1:{s:19:\\\"primary-widget-area\\\";s:4:\\\"it''s\\\";}');\n\
+                   INSERT INTO wp_options VALUES (2, 'x', \"say \\\"hi\\\"\");\n";
+        let units = execution_units(sql, DatabaseType::MySql);
+        assert_eq!(units.len(), 1);
+        assert!(units[0].verbatim);
+        assert_eq!(units[0].text, sql);
     }
 }

@@ -849,6 +849,42 @@ mod tests {
     }
 
     #[test]
+    fn requests_leave_result_overflow_settings_to_the_server() {
+        // https://github.com/dbeaver/cloudbeaver/issues/3971
+        let tls = crate::pg::rustls_config(&profile(), TlsMode::VerifyFull).unwrap();
+        let client = ClickHouseClient {
+            http: reqwest::Client::builder()
+                .tls_backend_preconfigured(tls)
+                .build()
+                .unwrap(),
+            base_url: "http://ch.example.com:8123/".into(),
+            user: "analyst".into(),
+            password: "pw".into(),
+            database: Some("db".into()),
+            session_id: "s1".into(),
+            running: Arc::new(parking_lot::Mutex::new(None)),
+            cancel: CancellationToken::new(),
+        };
+        for wait in [false, true] {
+            let request = client.request("q1", wait).build().unwrap();
+            let keys: Vec<String> = request
+                .url()
+                .query_pairs()
+                .map(|(k, _)| k.into_owned())
+                .collect();
+            assert!(keys.contains(&"default_format".to_string()), "{keys:?}");
+            for key in &keys {
+                assert!(
+                    !key.contains("overflow_mode")
+                        && !key.starts_with("max_result_")
+                        && key != "readonly",
+                    "request overrides server setting {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn base_url_follows_tls_mode_and_brackets_ipv6() {
         let mut p = profile();
         p.encrypt = false;

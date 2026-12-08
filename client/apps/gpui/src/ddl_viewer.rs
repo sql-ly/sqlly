@@ -351,6 +351,7 @@ impl DdlViewerView {
         let show_label = !bar.model.query.is_empty();
         Some(
             div()
+                .debug_selector(|| "ddl-viewer-find-bar".to_string())
                 .flex()
                 .flex_row()
                 .items_center()
@@ -570,7 +571,7 @@ impl DdlViewerView {
                             .child(s)
                     })),
             )
-            .child(actions)
+            .child(actions.debug_selector(|| "ddl-viewer-actions".to_string()))
     }
 
     fn render_body(&mut self) -> impl IntoElement {
@@ -981,6 +982,48 @@ mod tests {
         assert!(
             viewer.read_with(cx, |v, _| v.find.is_none()),
             "Escape closes"
+        );
+    }
+
+    // https://github.com/pgadmin-org/pgadmin4/issues/10910
+    #[gpui::test]
+    fn find_bar_opens_below_the_copy_button_never_over_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let mut viewer = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut v = DdlViewerView::loading(
+                    "dbo.Orders".into(),
+                    false,
+                    sqlly_lang::sqlmodel::Dialect::SqlServer,
+                );
+                v.set_document(document(BODY), cx);
+                v
+            });
+            viewer = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let viewer = viewer.expect("viewer");
+        cx.run_until_parked();
+        let header_before = cx
+            .debug_bounds("ddl-viewer-actions")
+            .expect("the header actions (Find, Copy, ...) are painted");
+        viewer.update(cx, |v, cx| v.open_find(cx));
+        cx.run_until_parked();
+        let actions = cx
+            .debug_bounds("ddl-viewer-actions")
+            .expect("the header actions stay painted");
+        let find_bar = cx
+            .debug_bounds("ddl-viewer-find-bar")
+            .expect("the find bar is painted");
+        assert_eq!(actions, header_before, "opening Find does not move Copy");
+        assert!(
+            find_bar.origin.y >= actions.origin.y + actions.size.height,
+            "the find bar must sit below the Copy button: {actions:?} vs {find_bar:?}"
         );
     }
 

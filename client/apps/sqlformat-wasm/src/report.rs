@@ -5,8 +5,8 @@
 //! problem and the "what changed" counts agree with the formatter exactly.
 
 use serde_json::{Value, json};
-use sqlly_lang::sqlformat::{FormatDecline, FormatReport};
-use sqlly_lang::sqllex::{IdentQuote, LexErrorKind, StrictLexer, Token, TokenKind};
+use sqlly_lang::sqlformat::{FormatDecline, FormatReport, script_tokens};
+use sqlly_lang::sqllex::{IdentQuote, LexErrorKind, StringShape, Token, TokenKind};
 use sqlly_lang::sqlmodel::Dialect;
 
 /// Token classes for highlighting. The page maps each to a CSS class; plain
@@ -61,7 +61,7 @@ pub fn position(text: &str, offset: usize) -> (usize, usize, usize) {
 /// `[class, start, end, class, start, end, …]` list, offsets in UTF-16
 /// code units so the page can slice its JS string directly.
 pub fn highlight(text: &str, dialect: Dialect) -> Vec<u32> {
-    let tokens = StrictLexer::tokenize(text, dialect);
+    let tokens = script_tokens(text, dialect);
     let mut out = Vec::new();
     // Byte offsets climb monotonically, so the UTF-16 conversion is one pass.
     let mut byte = 0usize;
@@ -99,6 +99,9 @@ fn class_of(tokens: &[Token<'_>], i: usize) -> Option<Class> {
         TokenKind::Keyword => Class::Keyword,
         TokenKind::Ident(IdentQuote::None) => return None,
         TokenKind::Ident(_) => Class::QuotedName,
+        // A value spliced in before the server sees the SQL: dbt `{{ … }}`,
+        // sqlcmd `$(var)`, a Snowflake `@stage`, psql `:'var'`.
+        TokenKind::StringLit(StringShape::Verbatim) => Class::Param,
         TokenKind::StringLit(_) => Class::String,
         TokenKind::Number(_) => Class::Number,
         TokenKind::Comment(_) => Class::Comment,
@@ -113,7 +116,7 @@ fn class_of(tokens: &[Token<'_>], i: usize) -> Option<Class> {
 /// when the streams do not pair up (they always should for formatter output).
 pub fn changes(input: &str, output: &str, dialect: Dialect) -> Option<Value> {
     let significant = |text| {
-        StrictLexer::tokenize(text, dialect)
+        script_tokens(text, dialect)
             .into_iter()
             .filter(|t| t.kind != TokenKind::Whitespace)
             .collect::<Vec<_>>()
@@ -205,6 +208,32 @@ fn decline_json(input: &str, declined: FormatDecline) -> Value {
         }
         FormatDecline::Empty => json!({ "code": "empty" }),
         FormatDecline::SafetyCheck => json!({ "code": "safetyCheck" }),
+        FormatDecline::TooDeep {
+            depth,
+            limit,
+            offset,
+        } => {
+            let (line, column, utf16) = position(input, offset);
+            json!({
+                "code": "tooDeep",
+                "depth": depth,
+                "limit": limit,
+                "line": line,
+                "column": column,
+                "offset": utf16,
+            })
+        }
+        FormatDecline::TooLarge { bytes, limit } => json!({
+            "code": "tooLarge",
+            "bytes": bytes,
+            "limit": limit,
+        }),
+        FormatDecline::OutputTooLarge { bytes, limit } => json!({
+            "code": "outputTooLarge",
+            "bytes": bytes,
+            "limit": limit,
+        }),
+        FormatDecline::Internal => json!({ "code": "internal" }),
     }
 }
 
@@ -217,12 +246,18 @@ pub fn format_report_json(input: &str, report: &FormatReport) -> Value {
         (None, true) => "unchanged",
         (None, false) => "formatted",
     };
+    // Input over the size limit is shown as plain text: its highlight list
+    // alone would be tens of megabytes of JSON.
+    let tokens = match report.declined {
+        Some(FormatDecline::TooLarge { .. }) => Vec::new(),
+        _ => highlight(&report.output, report.dialect),
+    };
     let mut v = json!({
         "output": report.output,
         "status": status,
         "dialect": dialect_id(report.dialect),
         "lines": [line_count(input), line_count(&report.output)],
-        "tokens": highlight(&report.output, report.dialect),
+        "tokens": tokens,
     });
     if let Some(declined) = report.declined {
         v["reason"] = decline_json(input, declined);
@@ -238,7 +273,7 @@ pub fn format_report_json(input: &str, report: &FormatReport) -> Value {
 /// The page's view of a minify run, same shape as [`format_report_json`]
 /// minus `changes` (minifying drops ordinary comments by design).
 pub fn minify_report_json(input: &str, output: &str, dialect: Dialect) -> Value {
-    let lex_error = StrictLexer::tokenize(input, dialect)
+    let lex_error = script_tokens(input, dialect)
         .iter()
         .find_map(|t| match t.kind {
             TokenKind::Error(kind) => Some(FormatDecline::LexError {

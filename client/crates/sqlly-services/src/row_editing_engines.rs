@@ -141,6 +141,21 @@ pub(crate) trait RowEditEngine: Send {
         expect_single_inserted_row(set)
     }
 
+    /// The statements a staged batch runs as. Default: the dialect-generic
+    /// builders (bare placeholders); PostgreSQL overrides to type every
+    /// placeholder for the column it targets, because a bare `$n` against an
+    /// enum or domain column is inferred as that type and the driver cannot
+    /// serialize a string into it.
+    async fn batch_statements(
+        &mut self,
+        batch: &crate::row_editing::StagedBatch,
+    ) -> StudioResult<Vec<crate::row_editing::staged::StagedStatement>> {
+        Ok(crate::row_editing::staged::build_batch_statements(
+            self.database_type(),
+            batch,
+        ))
+    }
+
     /// Run a staged batch's statements inside the already-open transaction,
     /// stopping at the first execution error (`Err`) or the first statement
     /// whose affected-row count differs from what it expected. Default: one
@@ -328,6 +343,7 @@ pub(crate) async fn open_session_on<E: RowEditEngine + ?Sized>(
     let LoadedTable {
         mut columns,
         key_columns,
+        unique_key_columns,
         foreign_keys,
         check_constraints,
         incoming_foreign_keys,
@@ -369,11 +385,19 @@ pub(crate) async fn open_session_on<E: RowEditEngine + ?Sized>(
         })));
     }
 
-    if key_columns.is_empty() {
-        return not_editable(crate::row_editing::not_editable::no_primary_key(
-            &dialect::quote_table(db, &provenance.target),
-        ));
-    }
+    // No primary key: use the columns the user picked for this table, or ask
+    // for them.
+    let (key_columns, user_key) = match crate::row_editing::resolve_or_ask(
+        &provenance.target,
+        &dialect::quote_table(db, &provenance.target),
+        &key_columns,
+        &unique_key_columns,
+        &columns,
+        &request.chosen_keys,
+    ) {
+        Ok(resolved) => resolved,
+        Err(ask) => return Ok(ask),
+    };
 
     // 3. The full key must be present in the projection, with usable values.
     let mut key: Vec<(String, CellValue)> = Vec::with_capacity(key_columns.len());
@@ -404,7 +428,14 @@ pub(crate) async fn open_session_on<E: RowEditEngine + ?Sized>(
         }
         1 => fetched_rows.into_iter().next().expect("length checked"),
         n => {
-            return not_editable(crate::row_editing::not_editable::key_matched_many_rows(n));
+            return Ok(crate::row_editing::many_rows_outcome(
+                n,
+                user_key,
+                &provenance.target,
+                &key_columns,
+                &unique_key_columns,
+                &columns,
+            ));
         }
     };
 
@@ -591,12 +622,11 @@ pub(crate) async fn apply_batch_on<E: RowEditEngine + ?Sized>(
     request: crate::row_editing::BatchRequest,
 ) -> StudioResult<crate::row_editing::BatchOutcome> {
     use crate::row_editing::BatchOutcome;
-    use crate::row_editing::staged::build_batch_statements;
 
     if let Some(error) = crate::row_editing::errors::policy_blocked(profile) {
         return Err(error);
     }
-    let statements = build_batch_statements(engine.database_type(), &request.batch);
+    let statements = engine.batch_statements(&request.batch).await?;
     if statements.is_empty() {
         return Ok(BatchOutcome::Committed { statements: 0 });
     }

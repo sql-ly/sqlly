@@ -414,6 +414,31 @@ mod tests {
         assert_eq!(load_password(id).unwrap(), None);
     }
 
+    // https://github.com/sqlectron/sqlectron/issues/526
+    #[test]
+    fn an_edited_password_is_used_on_the_next_connect_without_a_restart() {
+        keyring::mock::install();
+        let id = Uuid::new_v4();
+        let saved = profile_with_secret(SecretRef {
+            provider: SecretProvider::MacOsKeychain,
+            key: id.to_string(),
+        });
+        store_password(id, "wrong").unwrap();
+        // The first attempt warms the in-process cache with the bad value.
+        let first = hydrate_profile(saved.clone()).unwrap();
+        let AuthenticationType::SqlLogin { secret_ref, .. } = &first.authentication else {
+            panic!("expected a SQL login");
+        };
+        assert_eq!(secret_ref.key, "wrong");
+        store_password(id, "right").unwrap();
+        let second = hydrate_profile(saved).unwrap();
+        let AuthenticationType::SqlLogin { secret_ref, .. } = &second.authentication else {
+            panic!("expected a SQL login");
+        };
+        assert_eq!(secret_ref.key, "right");
+        delete_password(id).unwrap();
+    }
+
     #[test]
     fn delete_all_removes_every_known_password() {
         keyring::mock::install();

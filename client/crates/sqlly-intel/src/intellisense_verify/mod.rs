@@ -279,6 +279,116 @@ pub fn assert_has(c: &Completions, expected: &[&str]) {
     }
 }
 
+// ===========================================================================
+// Redis command lines
+// ===========================================================================
+//
+// Redis is not SQL: its completion, hover and warnings come from the command
+// vocabulary (`redis_complete`), not from a schema snapshot. These helpers
+// use the bundled vocabulary so a Redis regression test needs no server.
+
+/// Trigger Redis command completion where `{cursor}` appears in
+/// `text_with_marker`, which must contain the marker exactly once. The
+/// caret's line is all that is read, as in the editor.
+pub fn redis_complete_at(
+    text_with_marker: &str,
+    options: crate::redis_complete::CompletionOptions<'_>,
+) -> crate::redis_complete::RedisCompletion {
+    let (text, cursor) = redis_marker(text_with_marker);
+    crate::redis_complete::complete(&text, cursor, crate::redis_complete::bundled(), options)
+}
+
+/// All labels of a Redis completion, in order.
+pub fn redis_labels(c: &crate::redis_complete::RedisCompletion) -> Vec<String> {
+    c.items.iter().map(|i| i.label.clone()).collect()
+}
+
+/// Labels of a Redis completion whose detail says why they sank to the end
+/// (a command the connection's ACL user may not run).
+pub fn redis_denied_labels(c: &crate::redis_complete::RedisCompletion) -> Vec<String> {
+    c.items
+        .iter()
+        .filter(|i| i.detail == crate::redis_complete::ACL_DENIED_DETAIL)
+        .map(|i| i.label.clone())
+        .collect()
+}
+
+/// The hover card for the command under `{cursor}`.
+pub fn redis_hover(text_with_marker: &str) -> crate::redis_complete::CommandDoc {
+    let (text, offset) = redis_marker(text_with_marker);
+    match crate::redis_complete::hover_at(&text, offset, crate::redis_complete::bundled()) {
+        Some((crate::intellisense::HoverInfo::Command(doc), _)) => *doc,
+        other => panic!("expected a command hover, got {other:?}"),
+    }
+}
+
+/// The signature help shown with the caret at `{cursor}`.
+pub fn redis_signature(text_with_marker: &str) -> crate::intellisense::SignatureHelp {
+    let (text, cursor) = redis_marker(text_with_marker);
+    crate::redis_complete::signature_help_at(&text, cursor, crate::redis_complete::bundled())
+        .expect("expected signature help")
+}
+
+/// The warning and error messages of every command line, in line order.
+pub fn redis_warning_messages(
+    text: &str,
+    options: crate::redis_complete::DiagnosticsOptions,
+) -> Vec<String> {
+    crate::redis_complete::diagnostics(text, crate::redis_complete::bundled(), options)
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+/// The diagnostic of each line that has one, as `(line, message)`. Lines are
+/// one-based, as in the editor's Problems list.
+pub fn redis_problems(
+    text: &str,
+    options: crate::redis_complete::DiagnosticsOptions,
+) -> Vec<(usize, String)> {
+    crate::redis_complete::diagnostics(text, crate::redis_complete::bundled(), options)
+        .into_iter()
+        .map(|d| (d.line, d.message))
+        .collect()
+}
+
+/// A value catalog holding each named server list, as the app fills it from
+/// the connection.
+pub fn redis_values(
+    lists: &[(crate::redis_complete::ValueSet, Vec<String>)],
+) -> crate::redis_complete::ValueCatalog {
+    let catalog = crate::redis_complete::ValueCatalog::new();
+    for (set, values) in lists {
+        catalog.replace(*set, values.clone());
+    }
+    catalog
+}
+
+/// A key index holding `keys` as `(name, type)` pairs in database `db`.
+pub fn redis_keys(db: &str, keys: &[(&str, &str)]) -> crate::redis_complete::RedisKeyIndex {
+    let mut index = crate::redis_complete::RedisKeyIndex::new();
+    index.replace(
+        db,
+        keys.iter()
+            .map(|(name, kind)| crate::redis_complete::KnownKey {
+                name: (*name).to_string(),
+                kind: (*kind).to_string(),
+            }),
+    );
+    index
+}
+
+fn redis_marker(text_with_marker: &str) -> (String, usize) {
+    let cursor = text_with_marker
+        .find("{cursor}")
+        .expect("text must contain a `{cursor}` marker");
+    assert!(
+        !text_with_marker[cursor + "{cursor}".len()..].contains("{cursor}"),
+        "text must contain exactly one `{{cursor}}` marker"
+    );
+    (text_with_marker.replacen("{cursor}", "", 1), cursor)
+}
+
 /// Assert none of the labels in `forbidden` are offered.
 pub fn assert_excludes(c: &Completions, forbidden: &[&str]) {
     let got = labels(c);

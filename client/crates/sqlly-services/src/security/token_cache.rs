@@ -547,6 +547,39 @@ mod tests {
         assert_eq!(reloaded.refresh_token.as_deref(), Some("refresh-new"));
     }
 
+    // https://github.com/microsoft/azuredatastudio/issues/25939
+    #[tokio::test]
+    async fn a_second_database_minutes_later_still_finds_the_account() {
+        let store = InMemoryTokenCacheStore::new();
+        let now = Utc::now();
+        let cref = cache_ref();
+        store
+            .store(
+                &cref,
+                &token("arm-access", Some("refresh-1"), now + Duration::hours(1)),
+            )
+            .await
+            .unwrap();
+        let first = r#"{"access_token":"sql-1","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer"}"#;
+        let second = r#"{"access_token":"sql-2","expires_in":3600,"token_type":"Bearer"}"#;
+        let sql_client = client(vec![
+            Ok(HttpResponse::new(200, first.to_string())),
+            Ok(HttpResponse::new(200, second.to_string())),
+        ]);
+
+        let minted = mint_access_token_for_scope(&store, &cref, &sql_client, now)
+            .await
+            .unwrap();
+        assert_eq!(minted.access_token, "sql-1");
+        let later = now + Duration::minutes(7);
+        let minted = mint_access_token_for_scope(&store, &cref, &sql_client, later)
+            .await
+            .expect("the account must still be cached for the second database");
+        assert_eq!(minted.access_token, "sql-2");
+        assert_eq!(minted.refresh_token.as_deref(), Some("refresh-2"));
+        assert!(store.load(&cref).await.unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn mint_without_cached_token_requires_interactive_sign_in() {
         let store = InMemoryTokenCacheStore::new();

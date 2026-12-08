@@ -1340,6 +1340,24 @@ mod tests {
         );
     }
 
+    // https://github.com/HeidiSQL/HeidiSQL/issues/2419
+    #[test]
+    fn clipboard_actions_bind_the_platform_primary_modifier() {
+        let m = default_bindings();
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for (action, key) in [("Copy", 'c'), ("Cut", 'x'), ("Paste", 'v')] {
+            let strokes = m.get(action).expect(action);
+            assert!(
+                strokes.contains(&format!("{primary}-{key}")),
+                "{action}: {strokes:?}"
+            );
+        }
+    }
+
     #[test]
     fn known_actions_includes_copy_cut_paste() {
         assert!(KNOWN_ACTIONS.contains(&"Copy"));

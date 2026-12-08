@@ -4,7 +4,7 @@ use sqlly_core::CellValue;
 use sqlly_lang::sqlmodel::DatabaseType;
 use sqlly_services::row_editing::{RowEditColumn, RowEditSession};
 
-use crate::row_editor_model::{coerce_text, field_kind_for, validate_text};
+use crate::row_editor_model::{coerce_text, field_kind_for_column, validate_text};
 
 /// Detected separator of the pasted block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +210,7 @@ fn coerce_cell(
     if trimmed.eq_ignore_ascii_case("NULL") {
         return Some((column.name.clone(), CellValue::Null));
     }
-    let kind = field_kind_for(db, &column.data_type);
+    let kind = field_kind_for_column(db, column);
     if let Some(reason) = validate_text(text, kind, column) {
         errors.push(PasteCellError {
             row,
@@ -360,6 +360,25 @@ mod tests {
                 .rows
                 .iter()
                 .all(|row| row.iter().all(|(n, _)| n != "id"))
+        );
+    }
+
+    // Regression (DB Browser for SQLite #3892, https://github.com/sqlitebrowser/sqlitebrowser/issues/3892):
+    // pasting far more lines than the grid holds (1500 CSV lines onto a
+    // 1-row table) maps every line to its own row; nothing is sized by, or
+    // indexed into, the grid's existing rows.
+    #[test]
+    fn large_multi_row_paste_maps_every_line() {
+        let session = sample_session();
+        let text: String = (0..1500).map(|i| format!("name {i}\n")).collect();
+        let (_, cells) = parse_clipboard(&text);
+        assert_eq!(cells.len(), 1500);
+        let mapped = map_rows(&session, DatabaseType::Sqlite, 1, &cells);
+        assert_eq!(mapped.rows.len(), 1500);
+        assert!(mapped.errors.is_empty(), "{:?}", mapped.errors);
+        assert_eq!(
+            mapped.rows[1499],
+            vec![("name".to_string(), CellValue::String("name 1499".into()))]
         );
     }
 

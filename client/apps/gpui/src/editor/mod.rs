@@ -160,11 +160,14 @@ pub fn register_keybindings(cx: &mut App) {
 
 mod bars;
 mod date_helper;
+#[cfg(test)]
+mod dbt_tests;
 mod dialogs;
 mod drag_select;
 #[cfg(test)]
 mod drag_select_tests;
 mod element;
+mod format_decline;
 pub(crate) mod group_by_lint;
 mod identity_lint;
 mod info_cards;
@@ -176,6 +179,7 @@ mod markdown_syntax;
 pub(crate) mod perf_fixture;
 #[cfg(test)]
 mod perf_tests;
+mod redis_key_hover;
 mod render;
 mod shaping;
 mod sql_text;
@@ -199,6 +203,7 @@ pub use types::{DiagnosticFix, DiagnosticSeverity, DiagnosticSource, ValidationD
 
 use bars::*;
 use dialogs::*;
+use format_decline::{FormatTrigger, format_decline_status};
 use shaping::*;
 use sql_text::*;
 use text::*;
@@ -358,6 +363,27 @@ pub struct SqlEditor {
     /// Command IntelliSense for Redis tabs: the vocabulary and scanned key
     /// names the app pushes (bundled vocabulary, no keys, until it does).
     redis_completion: std::sync::Arc<crate::app::RedisCompletionContext>,
+    /// Where the last Redis completion ran, so a late lookup answer only
+    /// refreshes a popup under the same caret.
+    redis_completion_cursor: Option<usize>,
+    /// The user closed the popup while a lookup was still running; its
+    /// answer must not reopen it.
+    redis_lookup_dismissed: bool,
+    /// The last Redis check of this buffer, before the caret's line is
+    /// spared: `(content revision, command findings, FalkorDB graph
+    /// findings)`.
+    redis_lints: std::rc::Rc<(
+        u64,
+        Vec<sqlly_intel::redis_complete::RedisDiagnostic>,
+        Vec<ValidationDiagnostic>,
+    )>,
+    /// The caret line the applied Redis findings were filtered for.
+    redis_lint_caret_line: Option<usize>,
+    /// The connection's property graphs, for graph IntelliSense, lint and
+    /// snippets (`crate::graph::editor_intel`).
+    graph_context: std::sync::Arc<crate::graph::editor_intel::GraphEditorContext>,
+    /// Graph highlight overlay for the current content revision.
+    graph_highlight_cache: crate::graph::highlight::GraphHighlightCache,
     completion_rules: std::sync::Arc<IntelliSenseRuleConfig>,
     accept_history: std::sync::Arc<std::sync::Mutex<AcceptHistory>>,
     completions: std::rc::Rc<Vec<CompletionItem>>,
@@ -460,6 +486,10 @@ pub struct SqlEditor {
     /// DDL navigation gesture config (modifier-click → go to definition).
     /// Pushed by the app at tab creation and on preferences changes.
     ddl_nav_prefs: DdlNavigationPreferences,
+    /// Set when the buffer is a model file inside a dbt project: the
+    /// analyzers then read a same-length plain-SQL view of the Jinja, and
+    /// `ref('…')` / `source('…')` arguments complete from the project.
+    dbt: Option<std::sync::Arc<crate::dbt_support::DbtEditorContext>>,
     /// Active connection engine for literal rendering (paste-as-IN-list).
     database_type: sqlly_lang::sqlmodel::DatabaseType,
     /// Whether `database_type` came from a connection rather than the
@@ -566,6 +596,15 @@ pub struct ResultSource {
 
 pub enum SqlEditorEvent {
     Change,
+    /// Redis completion needs a lookup it cannot run itself (the keys behind
+    /// a typed prefix, a stream's consumer groups); the app runs it and
+    /// pushes the answer back into the completion context.
+    RedisValuesRequested {
+        request: sqlly_intel::redis_complete::ValueRequest,
+        /// The catalog that asked, which names the connection the lookup
+        /// belongs to (the active one may have changed since).
+        catalog: std::sync::Arc<sqlly_intel::redis_complete::ValueCatalog>,
+    },
     /// A notebook completion (a `{{…}}` reference or a slash-menu item) was
     /// accepted; `label` names it.
     NotebookCompletionAccepted {
@@ -642,9 +681,58 @@ pub enum SqlEditorEvent {
     ZoomBy {
         delta: f32,
     },
+    /// A context-menu action produced SQL for a new query tab (Convert
+    /// Cypher … in New Tab); this editor's text is unchanged.
+    OpenInNewTab {
+        sql: String,
+    },
 }
 
 impl EventEmitter<SqlEditorEvent> for SqlEditor {}
+
+/// The graph checks' inputs: engine, the connection's property graphs, and
+/// the caret's byte offset.
+type GraphLintInput = (
+    sqlly_lang::sqlmodel::DatabaseType,
+    std::sync::Arc<crate::graph::editor_intel::GraphEditorContext>,
+    usize,
+);
+
+/// What the debounced lint pass computes for a buffer: SQL INSERT hints and
+/// lints, or the Redis command checks.
+enum LintWork {
+    Sql(
+        (
+            gpui::SharedString,
+            std::sync::Arc<sqlly_intel::intellisense::CompletionCatalog>,
+            u64,
+            sqlly_lang::sqlmodel::Dialect,
+            std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
+            bool,
+            GraphLintInput,
+        ),
+    ),
+    Redis(RedisLintWork),
+}
+
+/// A Redis buffer to check, with the connection's vocabulary.
+struct RedisLintWork {
+    content: String,
+    revision: u64,
+    context: std::sync::Arc<crate::app::RedisCompletionContext>,
+    database_type: sqlly_lang::sqlmodel::DatabaseType,
+    graph_context: std::sync::Arc<crate::graph::editor_intel::GraphEditorContext>,
+}
+
+/// The lint half of a finished pass.
+enum Lints {
+    Sql(Vec<ValidationDiagnostic>),
+    Redis(
+        u64,
+        Vec<sqlly_intel::redis_complete::RedisDiagnostic>,
+        Vec<ValidationDiagnostic>,
+    ),
+}
 
 impl SqlEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -709,6 +797,12 @@ impl SqlEditor {
             schema_snapshot: std::sync::Arc::new(sqlly_lang::sqlmodel::ModelSnapshot::default()),
             completion_procedures: std::sync::Arc::new(Vec::new()),
             redis_completion: std::sync::Arc::new(crate::app::RedisCompletionContext::default()),
+            redis_completion_cursor: None,
+            redis_lookup_dismissed: false,
+            redis_lints: std::rc::Rc::new((0, Vec::new(), Vec::new())),
+            redis_lint_caret_line: None,
+            graph_context: crate::graph::editor_intel::empty_context(),
+            graph_highlight_cache: std::cell::RefCell::new(None),
             completion_rules: std::sync::Arc::new(IntelliSenseRuleConfig::default()),
             accept_history: std::sync::Arc::default(),
             completions: std::rc::Rc::new(Vec::new()),
@@ -747,6 +841,7 @@ impl SqlEditor {
             routine_signatures: std::sync::Arc::new(Vec::new()),
             editor_prefs,
             ddl_nav_prefs: DdlNavigationPreferences::default(),
+            dbt: None,
             database_type: sqlly_lang::sqlmodel::DatabaseType::SqlServer,
             database_type_known: false,
             fim_suggestion: None,
@@ -894,6 +989,7 @@ impl SqlEditor {
                     None
                 };
                 view.ddl_nav_prefs = src.ddl_nav_prefs.clone();
+                view.dbt = src.dbt.clone();
                 view.font = src.font.clone();
                 view.font_size = src.font_size;
                 view.line_height = src.line_height;
@@ -1505,6 +1601,35 @@ impl SqlEditor {
         self.forward_to_shared_view(cx, move |view, cx| view.set_ddl_nav_prefs(prefs, cx));
     }
 
+    /// Attach (or clear) the dbt project context for this buffer and
+    /// re-run the live lints against the new view of the text.
+    pub fn set_dbt_context(
+        &mut self,
+        context: Option<std::sync::Arc<crate::dbt_support::DbtEditorContext>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dbt = context.clone();
+        self.schedule_insert_hints(cx);
+        self.forward_to_shared_view(cx, move |view, cx| view.set_dbt_context(context, cx));
+    }
+
+    pub fn dbt_context(&self) -> Option<&std::sync::Arc<crate::dbt_support::DbtEditorContext>> {
+        self.dbt.as_ref()
+    }
+
+    /// The text validation and other whole-buffer analyzers should read:
+    /// the buffer itself, or for a dbt model the same-length plain-SQL view
+    /// of it, so offsets in their findings map straight back.
+    pub fn analysis_text(&self) -> SharedString {
+        match &self.dbt {
+            Some(dbt) => match dbt.analysis_text(&self.content) {
+                std::borrow::Cow::Borrowed(_) => self.content.clone(),
+                std::borrow::Cow::Owned(text) => text.into(),
+            },
+            None => self.content.clone(),
+        }
+    }
+
     pub fn set_database_type(
         &mut self,
         db: sqlly_lang::sqlmodel::DatabaseType,
@@ -1841,6 +1966,50 @@ impl SqlEditor {
         cx.notify();
     }
 
+    /// The connection's property graphs and engine facts for graph tools.
+    pub fn graph_context(&self) -> std::sync::Arc<crate::graph::editor_intel::GraphEditorContext> {
+        self.graph_context.clone()
+    }
+
+    /// Install the connection's property graphs for graph IntelliSense,
+    /// lint and snippets. Graphs the buffer creates itself need no call.
+    pub fn set_graph_context(
+        &mut self,
+        context: std::sync::Arc<crate::graph::editor_intel::GraphEditorContext>,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_context = context.clone();
+        self.schedule_insert_hints(cx);
+        self.forward_to_shared_view(cx, move |view, cx| {
+            view.graph_context = context;
+            view.schedule_insert_hints(cx);
+        });
+    }
+
+    /// Graph syntax overlay spans for the current content, rebuilt at most
+    /// once per edit.
+    pub(super) fn graph_highlights(
+        &self,
+    ) -> std::rc::Rc<Vec<crate::graph::highlight::GraphHighlight>> {
+        let mut cache = self.graph_highlight_cache.borrow_mut();
+        if let Some((rev, db, spans)) = cache.as_ref()
+            && *rev == self.content_revision
+            && *db == self.database_type
+        {
+            return spans.clone();
+        }
+        let spans = std::rc::Rc::new(if self.is_markdown() {
+            Vec::new()
+        } else {
+            crate::graph::highlight::graph_highlights(
+                &self.content,
+                crate::graph::editor_intel::host_for(self.database_type),
+            )
+        });
+        *cache = Some((self.content_revision, self.database_type, spans.clone()));
+        spans
+    }
+
     /// Install the Redis command vocabulary and scanned key names for this
     /// tab's connection (command engines only; SQL tabs ignore it).
     pub fn set_redis_completion(
@@ -1854,6 +2023,25 @@ impl SqlEditor {
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// A lookup behind the completion popup answered: offer what it found
+    /// in the open popup, and leave a closed popup alone.
+    pub fn refresh_redis_completion(
+        &mut self,
+        context: &std::sync::Arc<crate::app::RedisCompletionContext>,
+        cx: &mut Context<Self>,
+    ) {
+        self.redis_completion = context.clone();
+        let same_caret = self.redis_completion_cursor == Some(self.cursor);
+        if same_caret
+            && !self.redis_lookup_dismissed
+            && let Some((trigger, manual)) = self.last_completion_trigger
+        {
+            self.run_redis_completion(trigger, manual, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn open_result_column_format_dialog(
@@ -1990,6 +2178,8 @@ impl SqlEditor {
             return;
         };
         let next = self.hover_at(offset);
+        // A key card asked for the key's details.
+        self.emit_redis_value_requests(cx);
         if next != self.hover_info {
             self.hover_info = next;
             cx.notify();
@@ -2005,7 +2195,8 @@ impl SqlEditor {
                 &self.content,
                 offset,
                 &self.redis_completion.vocabulary,
-            );
+            )
+            .or_else(|| self.redis_key_hover(offset));
         }
         if self.is_markdown() {
             // Markdown cards are about notebook values only, never SQL.
@@ -2045,6 +2236,9 @@ impl SqlEditor {
     }
 
     fn refresh_signature_help(&mut self, cx: &mut Context<Self>) {
+        if self.database_type.is_command_engine() {
+            self.apply_redis_lints(cx);
+        }
         if !self.editor_prefs.show_signature_help || self.is_markdown() {
             if self.signature_help.is_some() {
                 self.signature_help = None;
@@ -2199,12 +2393,43 @@ impl SqlEditor {
             self.show_directive_completions(items, cx);
             return;
         }
+        // Inside a dbt `ref('…')` / `source('…')` argument the project's
+        // models and sources are the only sensible suggestions.
+        if let Some((items, replace_start)) = self
+            .dbt
+            .as_ref()
+            .and_then(|dbt| crate::dbt_support::jinja_completions(dbt, &self.content, self.cursor))
+        {
+            let show = manual || !items.is_empty();
+            self.completions = std::rc::Rc::new(items);
+            self.completion_index = 0;
+            self.completion_scroll_offset = 0;
+            self.completion_replace_start = replace_start;
+            self.set_completion_visible(show);
+            self.completion_user_navigated = false;
+            self.last_completion_trigger = None;
+            cx.notify();
+            return;
+        }
         if let Some(directive) = self.directive_completions() {
             self.show_directive_completions(directive, cx);
             return;
         }
         if let Some(references) = self.notebook_completions() {
             self.show_directive_completions(references, cx);
+            return;
+        }
+        // Inside a graph pattern / Cypher body the graph engine answers.
+        if self.notebook_refs.is_none()
+            && let Some(graph) = crate::graph::editor_intel::completions(
+                &self.content,
+                self.cursor,
+                self.database_type,
+                &self.graph_context,
+            )
+        {
+            self.last_completion_trigger = Some((trigger, manual));
+            self.show_directive_completions(graph, cx);
             return;
         }
         if let Some(services) = &self.services {
@@ -2217,6 +2442,7 @@ impl SqlEditor {
                 Some(_) => SharedString::from(crate::notebook::editing::intel::mask(&self.content)),
                 None => self.content.clone(),
             };
+            let dbt = self.dbt.clone();
             let cursor = self.cursor;
             let catalog = self.completion_catalog.clone();
             let procedures = self.completion_procedures.clone();
@@ -2224,6 +2450,7 @@ impl SqlEditor {
             let accept_history = self.accept_history.clone();
             let schema_snapshot = self.schema_snapshot.clone();
             let database_type = self.database_type;
+            let graph_context = self.graph_context.clone();
             let generation = self.completion_generation;
             let weak_self = cx.weak_entity();
             let async_cx = cx.to_async();
@@ -2232,8 +2459,11 @@ impl SqlEditor {
                     .background_executor()
                     .spawn(async move {
                         let history = accept_history.lock().ok().map(|guard| guard.clone());
+                        // A dbt model is completed against its plain-SQL
+                        // view, so `{{ ref('x') }} o` gives `o.` columns.
+                        let analyzed = dbt.as_ref().map(|dbt| dbt.analysis_text(&sql));
                         let req = CompletionRequest {
-                            sql: &sql,
+                            sql: analyzed.as_deref().unwrap_or(&sql),
                             cursor,
                             trigger,
                             manual,
@@ -2261,6 +2491,13 @@ impl SqlEditor {
                             return;
                         }
                         let mut items = response.items;
+                        // Graph snippets (`graph-one-hop`, …) for the word typed.
+                        let prefix = &editor.content[response.replace_start.min(cursor)..cursor];
+                        items.extend(crate::graph::editor_intel::snippet_items(
+                            prefix,
+                            database_type,
+                            &graph_context,
+                        ));
                         if let Some(refs) = &editor.notebook_refs {
                             crate::notebook::editing::intel::unmask_items(refs, &mut items);
                         }
@@ -2335,12 +2572,36 @@ impl SqlEditor {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        // FalkorDB `GRAPH.QUERY g "…"`: the Cypher inside gets graph completion.
+        if let Some(graph) = crate::graph::editor_intel::completions(
+            &self.content,
+            self.cursor,
+            self.database_type,
+            &self.graph_context,
+        ) {
+            self.last_completion_trigger = Some((trigger, manual));
+            self.show_directive_completions(graph, cx);
+            return;
+        }
         let line = sqlly_intel::redis_complete::line_context(&self.content, self.cursor);
         if !manual && line.before.is_empty() && line.current.text.is_empty() {
             self.close_completions(cx);
             return;
         }
+        self.redis_lookup_dismissed = false;
+        self.run_redis_completion(trigger, manual, cx);
+    }
+
+    /// Offer what the caret's slot holds now and hand the app any lookup
+    /// the slot queued.
+    fn run_redis_completion(
+        &mut self,
+        trigger: IntelliSenseTriggerKind,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.last_completion_trigger = Some((trigger, manual));
+        self.redis_completion_cursor = Some(self.cursor);
         let history = self.accept_history.lock().ok().map(|guard| guard.clone());
         let context = self.redis_completion.clone();
         let response = sqlly_intel::redis_complete::complete(
@@ -2350,7 +2611,10 @@ impl SqlEditor {
             sqlly_intel::redis_complete::CompletionOptions {
                 database: &context.database,
                 keys: &context.keys,
+                values: &context.values,
                 history: history.as_ref(),
+                snippets: &self.completion_catalog.snippets,
+                graphs: &context.graphs,
             },
         );
         self.completions = std::rc::Rc::new(response.items);
@@ -2359,10 +2623,17 @@ impl SqlEditor {
         self.completion_replace_start = response.replace_start;
         self.set_completion_visible(self.completion_manual_open || !self.completions.is_empty());
         self.completion_user_navigated = false;
+        while let Some(request) = context.values.take_queued() {
+            cx.emit(SqlEditorEvent::RedisValuesRequested {
+                request,
+                catalog: context.values.clone(),
+            });
+        }
         cx.notify();
     }
 
     pub fn close_completions(&mut self, cx: &mut Context<Self>) {
+        self.redis_lookup_dismissed = true;
         let changed = self.completion_visible
             || self.active_value_lookup.is_some()
             || self.value_lookup_pending;
@@ -2870,6 +3141,82 @@ impl SqlEditor {
         .detach();
     }
 
+    /// Run the Redis command checks now (the debounced pass, inline), for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn run_redis_lints_now(&mut self, cx: &mut Context<Self>) {
+        let found = sqlly_intel::redis_complete::diagnostics(
+            &self.content,
+            &self.redis_completion.vocabulary,
+            sqlly_intel::redis_complete::DiagnosticsOptions {
+                cluster: self.redis_completion.cluster,
+                caret_line: None,
+                acl: self.redis_completion.values.acl_rules(),
+            },
+        );
+        let revision = self.content_revision;
+        self.redis_lints = std::rc::Rc::new((revision, found, Vec::new()));
+        self.redis_lint_caret_line = None;
+        self.apply_redis_lints(cx);
+    }
+
+    /// Re-apply the Redis findings for the caret's line: the line being
+    /// edited is spared, so moving off a line is what shows its findings.
+    /// The findings are worked out for every line (none is skipped at
+    /// check time), so this needs no new check. Findings for an older
+    /// revision are left as painted until the debounced check catches up:
+    /// their offsets point into text that has since changed.
+    fn apply_redis_lints(&mut self, cx: &mut Context<Self>) {
+        if self.redis_lints.0 != self.content_revision {
+            return;
+        }
+        let (line, _) = self.line_col_for_offset(self.cursor);
+        let caret_line = Some(line + 1);
+        if self.redis_lint_caret_line == caret_line {
+            return;
+        }
+        self.redis_lint_caret_line = caret_line;
+        let lints = self
+            .redis_lints
+            .1
+            .iter()
+            .filter(|d| Some(d.line) != caret_line)
+            .map(|d| ValidationDiagnostic {
+                severity: match d.severity {
+                    sqlly_intel::redis_complete::RedisDiagnosticSeverity::Error => {
+                        DiagnosticSeverity::Error
+                    }
+                    sqlly_intel::redis_complete::RedisDiagnosticSeverity::Warning => {
+                        DiagnosticSeverity::Warning
+                    }
+                },
+                source: DiagnosticSource::Lint,
+                message: d.message.clone(),
+                line: d.line.saturating_sub(1),
+                identifier: None,
+                start_byte: d.start,
+                end_byte: d.end,
+                explainer: d.explainer.clone(),
+                fix: None,
+            })
+            .collect::<Vec<_>>();
+        // The graph checks know the FalkorDB grammar: they win over a
+        // command finding on the same text.
+        // The caret's line is spared for them too (`line` is 0-based).
+        let graph: Vec<&ValidationDiagnostic> = self
+            .redis_lints
+            .2
+            .iter()
+            .filter(|g| g.line != line)
+            .collect();
+        let mut lints: Vec<ValidationDiagnostic> = lints
+            .into_iter()
+            .filter(|d| !graph.iter().any(|g| diagnostics_overlap(d, g)))
+            .collect();
+        lints.extend(graph.into_iter().cloned());
+        self.apply_lint_diagnostics(lints, cx);
+    }
+
     /// Schedule a debounced INSERT analysis pass (80 ms after the last
     /// keystroke, catalog/snapshot push, or preference toggle): the
     /// `column:` value inlays (behind their preference) and the
@@ -2896,7 +3243,21 @@ impl SqlEditor {
                         editor.refresh_markdown_diagnostics(cx);
                         return None;
                     }
-                    if !insert_hints::may_contain_insert(&editor.content) {
+                    if editor.database_type.is_command_engine() {
+                        // Every line is checked, the caret's included:
+                        // `apply_redis_lints` spares the caret's line, so
+                        // moving off it shows its findings without an edit.
+                        return Some(LintWork::Redis(RedisLintWork {
+                            content: editor.content.to_string(),
+                            revision: editor.content_revision,
+                            context: editor.redis_completion.clone(),
+                            database_type: editor.database_type,
+                            graph_context: editor.graph_context.clone(),
+                        }));
+                    }
+                    // Graph syntax (cached per edit by the highlighter).
+                    let graph_text = !editor.graph_highlights().is_empty();
+                    if !insert_hints::may_contain_insert(&editor.content) && !graph_text {
                         let had = !editor.insert_hints.is_empty();
                         editor.insert_hints = std::rc::Rc::new(Vec::new());
                         editor.insert_hints_revision = Some(editor.content_revision);
@@ -2907,49 +3268,113 @@ impl SqlEditor {
                         }
                         return None;
                     }
-                    Some((
-                        editor.content.clone(),
+                    Some(LintWork::Sql((
+                        editor.analysis_text(),
                         editor.completion_catalog.clone(),
                         editor.content_revision,
                         editor.database_type.family(),
                         editor.schema_snapshot.clone(),
                         editor.editor_prefs.show_insert_value_hints,
-                        editor.database_type.is_command_engine(),
-                    ))
+                        (
+                            editor.database_type,
+                            editor.graph_context.clone(),
+                            editor.cursor,
+                        ),
+                    )))
                 })
                 .ok()
                 .flatten();
-            let Some((
-                content,
-                catalog,
-                revision,
-                dialect,
-                snapshot,
-                hints_enabled,
-                command_engine,
-            )) = work
-            else {
+            let Some(work) = work else {
                 return;
             };
-            let (hints, lints) = async_cx
-                .background_executor()
-                .spawn(async move {
-                    // Redis scripts are not SQL: no INSERT hints, no lints.
-                    if command_engine {
-                        return (Vec::new(), Vec::new());
-                    }
-                    let hints = if hints_enabled {
-                        insert_hints::insert_hints_for_buffer(&content, dialect, &|table| {
-                            insert_hints::catalog_columns_for(&catalog, table)
+            let ((hints, lints), revision) = match work {
+                LintWork::Sql(work) => {
+                    let (
+                        content,
+                        catalog,
+                        revision,
+                        dialect,
+                        snapshot,
+                        hints_enabled,
+                        (database_type, graph_context, caret),
+                    ) = work;
+                    let (hints, lints) = async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            // Graph grammar errors and pattern lint.
+                            let graph_lints = crate::graph::editor_intel::diagnostics(
+                                &content,
+                                database_type,
+                                &graph_context,
+                                Some(caret),
+                            );
+                            let hints = if hints_enabled {
+                                insert_hints::insert_hints_for_buffer(&content, dialect, &|table| {
+                                    insert_hints::catalog_columns_for(&catalog, table)
+                                })
+                            } else {
+                                Vec::new()
+                            };
+                            let mut lints =
+                                Self::identity_lint_diagnostics(&content, dialect, &snapshot);
+                            lints.extend(group_by_lint::group_by_lint_diagnostics(
+                                &content, dialect,
+                            ));
+                            // SQL Server keeps one graph per database: its node and
+                            // edge tables turn on the catalog checks. Its findings
+                            // are checked against the server's own errors, so they
+                            // win over the shared pattern lint on the same text.
+                            use crate::graph::sqlserver_lint::sqlserver_graph_lint;
+                            let sqlserver_graph = graph_context.graphs.iter().find(|g| {
+                                g.dialect == Some(sqlly_lang::graph::GraphDialect::SqlServer)
+                            });
+                            let sqlserver_lints =
+                                sqlserver_graph_lint(&content, dialect, sqlserver_graph);
+                            lints.extend(graph_lints.into_iter().filter(|d| {
+                                !sqlserver_lints.iter().any(|s| diagnostics_overlap(d, s))
+                            }));
+                            lints.extend(sqlserver_lints);
+                            (hints, lints)
                         })
-                    } else {
-                        Vec::new()
-                    };
-                    let mut lints = Self::identity_lint_diagnostics(&content, dialect, &snapshot);
-                    lints.extend(group_by_lint::group_by_lint_diagnostics(&content, dialect));
-                    (hints, lints)
-                })
-                .await;
+                        .await;
+                    ((hints, Lints::Sql(lints)), revision)
+                }
+                LintWork::Redis(work) => {
+                    async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            let found = sqlly_intel::redis_complete::diagnostics(
+                                &work.content,
+                                &work.context.vocabulary,
+                                sqlly_intel::redis_complete::DiagnosticsOptions {
+                                    cluster: work.context.cluster,
+                                    caret_line: None,
+                                    acl: work.context.values.acl_rules(),
+                                },
+                            );
+                            // FalkorDB `GRAPH.*` lines: graph grammar and
+                            // pattern lint, plus the command-level checks
+                            // (missing graph name, open quote or bracket)
+                            // the pattern lint did not already flag.
+                            let mut graph = crate::graph::editor_intel::diagnostics(
+                                &work.content,
+                                work.database_type,
+                                &work.graph_context,
+                                None,
+                            );
+                            for extra in Self::falkordb_lint_diagnostics(&work.content) {
+                                if !graph.iter().any(|d| diagnostics_overlap(d, &extra)) {
+                                    graph.push(extra);
+                                }
+                            }
+                            (
+                                (Vec::new(), Lints::Redis(work.revision, found, graph)),
+                                work.revision,
+                            )
+                        })
+                        .await
+                }
+            };
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |editor, cx| {
@@ -2960,9 +3385,19 @@ impl SqlEditor {
                         return;
                     }
                     editor.insert_hints = std::rc::Rc::new(hints);
-                    editor.insert_hints_revision = Some(revision);
                     editor.insert_hints_version = editor.insert_hints_version.wrapping_add(1);
-                    editor.apply_lint_diagnostics(lints, cx);
+                    match lints {
+                        Lints::Sql(lints) => {
+                            editor.insert_hints_revision = Some(revision);
+                            editor.apply_lint_diagnostics(lints, cx);
+                        }
+                        Lints::Redis(revision, found, graph) => {
+                            editor.insert_hints_revision = Some(revision);
+                            editor.redis_lints = std::rc::Rc::new((revision, found, graph));
+                            editor.redis_lint_caret_line = None;
+                            editor.apply_redis_lints(cx);
+                        }
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -2988,6 +3423,25 @@ impl SqlEditor {
             self.replace_text_with_history(sql, cx);
         }
         cx.notify();
+    }
+
+    /// FalkorDB parse checks on a Redis script's `GRAPH.*` lines, as error
+    /// diagnostics.
+    fn falkordb_lint_diagnostics(content: &str) -> Vec<ValidationDiagnostic> {
+        crate::graph::falkordb::lint_findings(content)
+            .into_iter()
+            .map(|finding| ValidationDiagnostic {
+                severity: DiagnosticSeverity::Error,
+                source: DiagnosticSource::Lint,
+                message: finding.message,
+                line: finding.line,
+                identifier: None,
+                start_byte: finding.start,
+                end_byte: finding.end,
+                explainer: None,
+                fix: None,
+            })
+            .collect()
     }
 
     /// Map IDENTITY_INSERT lint findings to warning diagnostics. Pure so the
@@ -3299,6 +3753,8 @@ impl SqlEditor {
         self.clear_extra_cursors();
         self.undo_group = None;
         self.snippet_session = None;
+        // The live lint's spans point into the old text: recompute it.
+        self.schedule_insert_hints(cx);
         cx.notify();
     }
 
@@ -3405,6 +3861,7 @@ impl SqlEditor {
                 self.comment_state_at(line_number),
                 &self.editor_prefs.syntax_bold,
                 &self.semantic_names(),
+                Self::redis_vocabulary_for(self.database_type, &self.redis_completion).as_deref(),
             ));
             let display = map.display();
             let x = gutter_width + 8.0 + scroll_x;
@@ -5143,6 +5600,7 @@ impl SqlEditor {
         self.cursor = utf8_safe_edit_range(&self.content, clamped..clamped).start;
         self.selection_anchor = None;
         self.scroll_cursor_into_view();
+        self.refresh_signature_help(cx);
         cx.notify();
     }
 
@@ -5395,6 +5853,9 @@ impl SqlEditor {
     /// whether this line opens inside a block comment someone started above.
     /// `bold` picks which word kinds draw bold; `names` resolves plain words
     /// against the data model for the opt-in object kinds.
+    /// The styled runs of one line of editor text. A Redis, Valkey, or
+    /// KeyDB tab colors its words by what the command's syntax says they
+    /// are; every other tab follows the SQL dialect.
     fn syntax_runs(
         line: &str,
         base_font: &Font,
@@ -5402,22 +5863,34 @@ impl SqlEditor {
         entry: crate::sql_syntax::CommentState,
         bold: &crate::preferences::SyntaxBoldPreferences,
         names: &crate::sql_syntax::SemanticNames,
+        redis: Option<&sqlly_intel::redis_complete::CommandVocabulary>,
     ) -> Vec<TextRun> {
         use crate::sql_syntax::{SemanticKind, SyntaxTokenKind, classify_line, semantic_spans};
 
-        let plain_run = |len: usize| TextRun {
-            len,
-            font: base_font.clone(),
-            color: Theme::text(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
         if line.is_empty() {
-            return vec![plain_run(0)];
+            return vec![TextRun {
+                len: 0,
+                font: base_font.clone(),
+                color: Theme::text(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }];
         }
 
-        let (tokens, _exit) = classify_line(dialect, line, entry);
+        if let Some(vocabulary) = redis {
+            return Self::runs_from_spans(
+                line,
+                base_font,
+                Self::redis_spans(line, vocabulary, bold),
+            );
+        }
+
+        // A FalkorDB `GRAPH.*` line colours its Cypher body.
+        let (tokens, _exit) = match crate::graph::falkordb::syntax_tokens(line) {
+            Some(tokens) => (tokens, entry),
+            None => classify_line(dialect, line, entry),
+        };
         // (start, end, color, bold) for every styled span, lexical and
         // data-model alike; the two never overlap.
         let mut spans: Vec<(usize, usize, Hsla, bool)> = tokens
@@ -5455,17 +5928,80 @@ impl SqlEditor {
             }
             spans.sort_by_key(|span| (span.0, span.1));
         }
+        Self::runs_from_spans(line, base_font, spans)
+    }
+
+    /// The command vocabulary a line is colored against: the one this tab's
+    /// connection loaded, and only when the tab runs a command engine.
+    pub(crate) fn redis_vocabulary_for_render(
+        &self,
+    ) -> Option<std::sync::Arc<sqlly_intel::redis_complete::CommandVocabulary>> {
+        Self::redis_vocabulary_for(self.database_type, &self.redis_completion)
+    }
+
+    fn redis_vocabulary_for(
+        database_type: sqlly_lang::sqlmodel::DatabaseType,
+        context: &std::sync::Arc<crate::app::RedisCompletionContext>,
+    ) -> Option<std::sync::Arc<sqlly_intel::redis_complete::CommandVocabulary>> {
+        database_type
+            .is_command_engine()
+            .then(|| context.vocabulary.clone())
+    }
+
+    /// (start, end, color, bold) for every colored word of a Redis command
+    /// line. The command keeps the SQL keyword color so it reads as the
+    /// "verb" of the line; a command's bold-keyword choice follows along.
+    fn redis_spans(
+        line: &str,
+        vocabulary: &sqlly_intel::redis_complete::CommandVocabulary,
+        bold: &crate::preferences::SyntaxBoldPreferences,
+    ) -> Vec<(usize, usize, Hsla, bool)> {
+        use crate::sql_syntax::SyntaxTokenKind;
+        use sqlly_intel::redis_complete::RedisTokenKind;
+
+        sqlly_intel::redis_complete::classify_line(line, vocabulary)
+            .into_iter()
+            .map(|token| {
+                let (kind, weight) = match token.kind {
+                    RedisTokenKind::Command => (SyntaxTokenKind::Keyword, bold.keywords),
+                    RedisTokenKind::Option => (SyntaxTokenKind::Constant, bold.literals),
+                    RedisTokenKind::Key => (SyntaxTokenKind::Variable, false),
+                    RedisTokenKind::String => (SyntaxTokenKind::String, bold.literals),
+                    RedisTokenKind::Number => (SyntaxTokenKind::Number, bold.literals),
+                    RedisTokenKind::Comment => (SyntaxTokenKind::Comment, false),
+                };
+                (token.start, token.end, Theme::syntax_color(kind), weight)
+            })
+            .collect()
+    }
+
+    /// Turns non-overlapping (start, end, color, bold) spans over `line` into
+    /// the runs a shaped line needs. Run lengths must sum to exactly the line
+    /// length or the shaper aborts the app, so an out-of-range or overlapping
+    /// span is clipped, never trusted.
+    fn runs_from_spans(
+        line: &str,
+        base_font: &Font,
+        mut spans: Vec<(usize, usize, Hsla, bool)>,
+    ) -> Vec<TextRun> {
+        let plain_run = |len: usize| TextRun {
+            len,
+            font: base_font.clone(),
+            color: Theme::text(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
         if spans.is_empty() {
             return vec![plain_run(line.len())];
         }
+        spans.sort_by_key(|span| (span.0, span.1));
 
         let mut runs = Vec::new();
         let mut prev_end = 0;
 
         for (start, end, color, weight) in spans {
-            // Clamp to the line and to already-emitted runs: run lengths must
-            // sum to exactly the line length or the shaper aborts the app, so
-            // an out-of-range or overlapping token is clipped, never trusted.
+            // Clamp to the line and to already-emitted runs.
             let start = start.max(prev_end);
             let end = end.min(line.len());
             if end <= start {
@@ -5731,27 +6267,55 @@ impl SqlEditor {
                 self.apply_edits_at_all_cursors(edits, cx);
                 return;
             }
-            let text = self.maybe_format_pasted(text);
+            let (text, status) = self.maybe_format_pasted(text);
             self.replace_selection(&text, cx);
+            if let Some((level, message)) = status {
+                cx.emit(SqlEditorEvent::Status { level, message });
+            }
         }
     }
 
     /// Apply `format_on_paste`: only when the pasted text reads as one or
     /// more complete statements — formatting an expression fragment out of
-    /// context would mangle the line it lands on.
-    fn maybe_format_pasted(&self, text: String) -> String {
-        if self.is_markdown() || !looks_like_statement(&text) {
-            return text;
+    /// context would mangle the line it lands on. A paste the formatter
+    /// declines goes in exactly as copied; past one of the formatter's
+    /// limits it also comes with a status message saying why.
+    fn maybe_format_pasted(
+        &self,
+        text: String,
+    ) -> (String, Option<(crate::app::StatusLevel, String)>) {
+        // The SQL formatter would mangle Redis command lines and Markdown.
+        if self.database_type.is_command_engine()
+            || self.is_markdown()
+            || !looks_like_statement(&text)
+        {
+            return (text, None);
         }
         let prefs = self.sql_formatting_preferences();
         if !prefs.format_on_paste {
-            return text;
+            return (text, None);
         }
         let editor_indent = crate::sql_formatter::EditorIndent {
             style: self.editor_prefs.indent_style,
             width: self.editor_prefs.spaces_per_tab(),
         };
-        crate::sql_formatter::format_sql(&text, &prefs, Some(editor_indent))
+        let report = crate::graph::editor_intel::format_sql_report(
+            &text,
+            &prefs,
+            Some(editor_indent),
+            self.database_type,
+        );
+        let status = report
+            .declined
+            .and_then(|d| format_decline_status(FormatTrigger::Paste, &d, &text, 0));
+        // A declined paste is inserted exactly as copied, even when a graph
+        // statement in it could have been laid out.
+        let text = if report.declined.is_some() {
+            text
+        } else {
+            report.output
+        };
+        (text, status)
     }
     fn handle_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.convert_dialog.is_some() {
@@ -6585,6 +7149,29 @@ impl SqlEditor {
             self.selection_range(),
             &self.schema_snapshot,
         ));
+        actions.extend(
+            crate::graph::convert_actions::context_actions(
+                crate::graph::convert_actions::EditorText {
+                    text: &self.content,
+                    cursor: offset,
+                    selection: self.selection_range(),
+                    database: self.database_type,
+                },
+                &self.graph_context.graphs,
+            )
+            .into_iter()
+            .map(|(label, edit)| {
+                use crate::graph::convert_actions::ConvertEdit;
+                match edit {
+                    ConvertEdit::NewTab(sql) | ConvertEdit::RunInNewTab(sql) => {
+                        EditorContextAction::GraphConvertNewTab { label, sql }
+                    }
+                    ConvertEdit::ReplaceDocument(sql) => {
+                        EditorContextAction::GraphConvert { label, sql }
+                    }
+                }
+            }),
+        );
         actions
     }
 
@@ -7090,34 +7677,50 @@ impl SqlEditor {
     pub fn format_sql_buffer(&mut self, cx: &mut Context<Self>) {
         let prefs = self.sql_formatting_preferences();
         let range = self.selection().unwrap_or(0..self.content.len());
-        self.format_sql_range(range, &prefs, cx);
+        self.format_sql_range(range, &prefs, FormatTrigger::Command, cx);
+    }
+
+    /// [`Self::format_sql_buffer`] for the toolbar's format-before-run: the
+    /// same edit, but it never puts a message in the status bar (the run
+    /// that follows owns it).
+    pub fn format_sql_buffer_before_run(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.sql_formatting_preferences();
+        let range = self.selection().unwrap_or(0..self.content.len());
+        self.format_sql_range(range, &prefs, FormatTrigger::Automatic, cx);
     }
 
     /// Format Document: the whole buffer with the current SQL formatting
     /// settings, whatever is selected, as one undoable edit.
     pub fn format_sql_document(&mut self, cx: &mut Context<Self>) {
         let prefs = self.sql_formatting_preferences();
-        self.format_sql_document_with(&prefs, cx);
+        self.format_sql_range(0..self.content.len(), &prefs, FormatTrigger::Command, cx);
     }
 
     /// Format the entire buffer regardless of selection (format-on-save).
+    /// Quiet: the save's own status message stands, and text the formatter
+    /// declines is saved as written.
     pub fn format_sql_document_with(
         &mut self,
         prefs: &crate::preferences::SqlFormattingPreferences,
         cx: &mut Context<Self>,
     ) {
-        self.format_sql_range(0..self.content.len(), prefs, cx);
+        self.format_sql_range(0..self.content.len(), prefs, FormatTrigger::Automatic, cx);
     }
 
+    /// Format `range` as one undoable edit. When the formatter declines (a
+    /// lex error, a limit, a caught formatter bug), the text stays as it is,
+    /// a `trigger` that should say so emits a status message, and the
+    /// reason is returned.
     fn format_sql_range(
         &mut self,
         range: Range<usize>,
         prefs: &crate::preferences::SqlFormattingPreferences,
+        trigger: FormatTrigger,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<crate::sql_formatter::FormatDecline> {
         // The SQL formatter would mangle Redis command lines and Markdown.
         if self.database_type.is_command_engine() || self.is_markdown() {
-            return;
+            return None;
         }
         self.clear_extra_cursors();
         let editor_indent = crate::sql_formatter::EditorIndent {
@@ -7126,9 +7729,21 @@ impl SqlEditor {
         };
         let range = utf8_safe_edit_range(&self.content, range);
         let target = &self.content[range.clone()];
-        let formatted = crate::sql_formatter::format_sql(target, prefs, Some(editor_indent));
+        let report = crate::graph::editor_intel::format_sql_report(
+            target,
+            prefs,
+            Some(editor_indent),
+            self.database_type,
+        );
+        if let Some(decline) = &report.declined
+            && let Some((level, message)) =
+                format_decline_status(trigger, decline, &self.content, range.start)
+        {
+            cx.emit(SqlEditorEvent::Status { level, message });
+        }
+        let formatted = report.output;
         if formatted == target {
-            return;
+            return report.declined;
         }
         let cursor_was_at_start = self.cursor <= range.start;
         self.selection_anchor = Some(range.start);
@@ -7138,6 +7753,7 @@ impl SqlEditor {
             self.cursor = range.start;
             cx.notify();
         }
+        report.declined
     }
 
     fn handle_trigger_value_lookup(
@@ -8021,6 +8637,12 @@ impl SqlEditor {
             EditorContextAction::AddJoin { sql } | EditorContextAction::ShowDisplayName { sql } => {
                 self.replace_text_with_history(sql, cx);
             }
+            EditorContextAction::GraphConvert { sql, .. } => {
+                self.replace_text_with_history(sql, cx);
+            }
+            EditorContextAction::GraphConvertNewTab { sql, .. } => {
+                cx.emit(SqlEditorEvent::OpenInNewTab { sql });
+            }
             EditorContextAction::FormatColumn { column, kind } => {
                 self.pending_format_sample = None;
                 self.format_dialog = Some(ColumnFormatDialog {
@@ -8849,4 +9471,11 @@ fn add_standard_items(
         }
     }
     menu
+}
+
+/// Whether two diagnostics cover overlapping text (an empty range counts as
+/// one byte), used to drop a second report of the same problem.
+fn diagnostics_overlap(a: &ValidationDiagnostic, b: &ValidationDiagnostic) -> bool {
+    a.start_byte < b.end_byte.max(b.start_byte + 1)
+        && b.start_byte < a.end_byte.max(a.start_byte + 1)
 }

@@ -223,7 +223,7 @@ fn has_transaction_wrapper(db: DatabaseType) -> bool {
     )
 }
 
-fn ordered_ops(batch: &StagedBatch) -> Vec<&StagedOp> {
+pub(crate) fn ordered_ops(batch: &StagedBatch) -> Vec<&StagedOp> {
     let mut deletes = Vec::new();
     let mut updates = Vec::new();
     let mut inserts = Vec::new();

@@ -173,6 +173,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chinese_prc_varchar_decodes_through_its_collation_codepage() {
+        // https://github.com/dbgate/dbgate/issues/1167
+        // Chinese_PRC_CI_AS: LCID 0x0804, sort id 0. The sql_variant
+        // varchar arm decodes its payload with exactly this encoding.
+        let collation = tiberius::Collation::new(0x00d0_0804, 0);
+        let encoding = collation.encoding().expect("Chinese_PRC has a codepage");
+        let gbk = [0xb2, 0xe2, 0xca, 0xd4]; // "测试" in CP936/GBK
+        let text = encoding
+            .decode_without_bom_handling_and_without_replacement(&gbk)
+            .expect("valid GBK")
+            .into_owned();
+        assert_eq!(text, "测试");
+        assert_eq!(
+            column_data_to_cell(ColumnData::String(Some(text.into()))),
+            CellValue::String("测试".into())
+        );
+    }
+
+    #[test]
     fn column_data_maps_to_typed_cell_values() {
         // Integers of every width collapse to I64.
         assert!(matches!(

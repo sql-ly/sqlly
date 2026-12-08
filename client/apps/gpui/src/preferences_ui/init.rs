@@ -929,6 +929,7 @@ impl PreferencesWindow {
             input_values: Default::default(),
             pane_reveal_pending: std::cell::Cell::new(false),
             pane_match_claimed: std::cell::Cell::new(false),
+            section_index: std::cell::Cell::new(0),
             sidebar_reveal_pending: std::cell::Cell::new(false),
             select_slots: std::cell::RefCell::new(std::collections::HashMap::new()),
             scheduled_dumps_cache: std::cell::RefCell::new(Default::default()),

@@ -931,6 +931,38 @@ mod tests {
         }
     }
 
+    // https://github.com/TableProApp/TablePro/issues/2630
+    #[test]
+    fn stream_insert_for_mysql_uses_backticks_and_never_drops_tables() {
+        let cols = sample_columns();
+        let rows = sample_rows(2);
+        for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            let path = temp_export_path("insert_mysql");
+            let progress = TaskProgress::default();
+            let opts = ExportOptions::default_for(ExportFormat::Insert);
+            run_export(
+                &path,
+                ExportFormat::Insert,
+                db,
+                &cols,
+                ExportSource::Rows(rows.clone()),
+                &progress,
+                &opts,
+            )
+            .unwrap();
+            let got = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+            assert!(
+                got.contains("INSERT INTO `Results` (`id`, `name`, `active`)"),
+                "{db:?}: {got}"
+            );
+            assert!(!got.contains('"'), "{db:?}: {got}");
+            let upper = got.to_ascii_uppercase();
+            assert!(!upper.contains("DROP TABLE"), "{db:?}: {got}");
+            assert!(!upper.contains("CASCADE"), "{db:?}: {got}");
+        }
+    }
+
     #[test]
     fn spill_source_pages_every_row() {
         let mut spill_path = std::env::temp_dir();

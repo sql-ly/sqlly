@@ -684,7 +684,6 @@ impl ResultsView {
                     .child(div().flex_1())
                     .child(
                         Button::new("formula-bar-edit")
-                            .ghost()
                             .xsmall()
                             .label(crate::localization::text(
                                 "results.formula_bar.edit_formula_button",
@@ -882,7 +881,6 @@ impl ResultsView {
                         )
                         .child(
                             Button::new("formula-bar-cancel")
-                                .ghost()
                                 .small()
                                 .label(crate::localization::text(
                                     "results.formula_bar.cancel_button",

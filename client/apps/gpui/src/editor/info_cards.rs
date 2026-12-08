@@ -148,11 +148,33 @@ fn title(kind: &str, name: &str, color: Hsla, note: Option<&str>) -> CardLine {
 }
 
 /// Every line of the hover card for `info`, title first.
+/// Names in a card's column list are padded to this many characters at
+/// most, so one long name does not push every value far to the right.
+const MAX_NAME_COLUMN: usize = 24;
+
+/// The width the names of a column list are padded to, so their types (or
+/// a Redis key's values) line up in one column: the longest name, capped.
+fn name_column_width(columns: &[sqlly_intel::intellisense::HoverColumn]) -> usize {
+    columns
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_NAME_COLUMN)
+}
+
+/// `name` padded with spaces to `width` characters (the card font is
+/// monospace), never shortened.
+fn padded_name(name: &str, width: usize) -> String {
+    format!("{name:<width$}")
+}
+
 pub(super) fn hover_card(info: &HoverInfo, width: usize) -> Vec<CardLine> {
     match info {
         HoverInfo::Table {
             qualified_name,
             is_view,
+            description,
             columns,
             more_columns,
         } => {
@@ -162,6 +184,10 @@ pub(super) fn hover_card(info: &HoverInfo, width: usize) -> Vec<CardLine> {
                 ("TABLE", Theme::kind_table())
             };
             let mut lines = vec![title(kind, qualified_name, color, None)];
+            if let Some(description) = description.as_deref().filter(|d| !d.trim().is_empty()) {
+                lines.extend(wrapped(description, Theme::text(), "", width));
+            }
+            let name_width = name_column_width(columns);
             for col in columns {
                 let mut detail = String::new();
                 if !col.data_type.is_empty() {
@@ -175,11 +201,11 @@ pub(super) fn hover_card(info: &HoverInfo, width: usize) -> Vec<CardLine> {
                 if col.is_primary_key {
                     detail.push_str("  PK");
                 }
-                lines.push(CardLine::new().push(&col.name, Theme::text(), false).push(
-                    format!("  {}", detail.trim_start()),
-                    dim(),
-                    false,
-                ));
+                lines.push(
+                    CardLine::new()
+                        .push(padded_name(&col.name, name_width), Theme::text(), false)
+                        .push(format!("  {}", detail.trim_start()), dim(), false),
+                );
             }
             if *more_columns > 0 {
                 lines.push(CardLine::new().push(
@@ -210,10 +236,18 @@ pub(super) fn hover_card(info: &HoverInfo, width: usize) -> Vec<CardLine> {
                 "editor.info_cards.column_in_table",
                 &[("table", table_qualified_name)],
             ));
-            vec![
+            let mut lines = vec![
                 title("COLUMN", &column.name, Theme::kind_column(), None),
                 CardLine::new().push(parts.join("  "), dim(), false),
-            ]
+            ];
+            if let Some(description) = column
+                .description
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())
+            {
+                lines.extend(wrapped(description, Theme::text(), "", width));
+            }
+            lines
         }
         HoverInfo::Routine {
             qualified_name,
@@ -324,12 +358,15 @@ pub(super) fn hover_card(info: &HoverInfo, width: usize) -> Vec<CardLine> {
             for detail in details {
                 lines.push(CardLine::new().push(detail, dim(), false));
             }
+            // A Redis key's fields and values, or a relation's columns and
+            // types, line up as two columns.
+            let name_width = name_column_width(columns);
             for col in columns {
-                lines.push(CardLine::new().push(&col.name, Theme::text(), false).push(
-                    format!("  {}", col.data_type),
-                    dim(),
-                    false,
-                ));
+                lines.push(
+                    CardLine::new()
+                        .push(padded_name(&col.name, name_width), Theme::text(), false)
+                        .push(format!("  {}", col.data_type), dim(), false),
+                );
             }
             if *more_columns > 0 {
                 lines.push(CardLine::new().push(
@@ -530,6 +567,103 @@ mod tests {
         assert!(text.contains(&"Adds a number of date-part units to a date.".to_string()));
         assert!(text.contains(&"datepart: date part — The unit to add.".to_string()));
         assert_eq!(text.last().unwrap(), "Example: DATEADD(day, 7, GETDATE())");
+    }
+
+    /// A table's description sits under its title, and a column's under
+    /// its type line.
+    #[test]
+    fn table_and_column_cards_show_descriptions() {
+        use sqlly_intel::intellisense::HoverColumn;
+        let column = HoverColumn {
+            name: "Total".into(),
+            data_type: "money".into(),
+            nullable: Some(false),
+            is_primary_key: false,
+            description: Some("Gross amount incl. tax".into()),
+        };
+        let table = HoverInfo::Table {
+            qualified_name: "dbo.Orders".into(),
+            is_view: false,
+            description: Some("One row per customer order".into()),
+            columns: vec![column.clone()],
+            more_columns: 0,
+        };
+        let text: Vec<String> = hover_card(&table, CARD_WRAP_COLUMNS)
+            .iter()
+            .map(CardLine::text)
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "TABLE dbo.Orders",
+                "One row per customer order",
+                "Total  money  NOT NULL"
+            ]
+        );
+        let text: Vec<String> = hover_card(
+            &HoverInfo::Column {
+                table_qualified_name: "dbo.Orders".into(),
+                column,
+            },
+            CARD_WRAP_COLUMNS,
+        )
+        .iter()
+        .map(CardLine::text)
+        .collect();
+        assert_eq!(text[0], "COLUMN Total");
+        assert_eq!(text.last().unwrap(), "Gross amount incl. tax");
+    }
+
+    /// A Redis hash's fields and values read as two aligned columns, like
+    /// a table card's columns and types.
+    #[test]
+    fn column_lists_align_their_values() {
+        use sqlly_intel::intellisense::HoverColumn;
+        let field = |name: &str, value: &str| HoverColumn {
+            name: name.into(),
+            data_type: value.into(),
+            nullable: None,
+            is_primary_key: false,
+            description: None,
+        };
+        let card = HoverInfo::Relation {
+            kind_label: "HASH KEY".into(),
+            name: "user:1001".into(),
+            details: vec!["TTL: no expiry".into()],
+            columns: vec![
+                field("name", "Customer 1001"),
+                field("email", "customer1001@example.com"),
+                field("orders", "10"),
+            ],
+            more_columns: 0,
+        };
+        let text: Vec<String> = hover_card(&card, CARD_WRAP_COLUMNS)
+            .iter()
+            .map(CardLine::text)
+            .collect();
+        assert_eq!(
+            &text[2..],
+            [
+                "name    Customer 1001",
+                "email   customer1001@example.com",
+                "orders  10",
+            ]
+        );
+        // One very long name does not push every value off to the right.
+        let long = "a".repeat(40);
+        let card = HoverInfo::Relation {
+            kind_label: "HASH KEY".into(),
+            name: "k".into(),
+            details: Vec::new(),
+            columns: vec![field(&long, "1"), field("b", "2")],
+            more_columns: 0,
+        };
+        let text: Vec<String> = hover_card(&card, CARD_WRAP_COLUMNS)
+            .iter()
+            .map(CardLine::text)
+            .collect();
+        assert_eq!(text[1], format!("{long}  1"));
+        assert_eq!(text[2], format!("b{}  2", " ".repeat(MAX_NAME_COLUMN - 1)));
     }
 
     #[test]

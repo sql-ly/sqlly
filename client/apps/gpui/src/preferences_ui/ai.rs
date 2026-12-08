@@ -68,7 +68,7 @@ impl PreferencesWindow {
             )),
             self.labeled_row(
                 &crate::localization::text("settings.ai.labeled_row.endpoint"),
-                self.read_only_value(crate::query_ai_summary::effective_base_url("")),
+                self.read_only_value(&crate::query_ai_summary::local_runtime_base_url()),
             ),
             div()
                 .flex()
@@ -152,9 +152,11 @@ impl PreferencesWindow {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    let result = crate::query_ai_summary::list_installed_models("")
-                        .await
-                        .map_err(|e| e.to_string());
+                    let result = crate::query_ai_summary::list_installed_models(
+                        &crate::query_ai_summary::local_runtime_base_url(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string());
                     let _ = tx.send(result);
                 })
                 .await

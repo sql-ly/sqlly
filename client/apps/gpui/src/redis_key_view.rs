@@ -2,7 +2,7 @@
 //! a header strip (type, TTL, encoding, memory, length from
 //! `SQLLY.KEYINFO`), a paged grid of the value (`SQLLY.HPAGE` / `LPAGE` /
 //! `SPAGE` / `ZPAGE` / `XPAGE` / `STRPAGE`, with Load more and "showing N of
-//! M"), the value-format picker on the selected value, and per-type edit
+//! M"; a vector set reads one `SQLLY.VPAGE` sample), the value-format picker on the selected value, and per-type edit
 //! affordances that each produce ONE exact command — `SET … [KEEPTTL]`,
 //! `HSET` / `HDEL`, `LSET` / `LPUSH` / `RPUSH` / `LREM`, `SADD` / `SREM`,
 //! `ZADD` / `ZADD XX` / `ZREM`, `JSON.SET` — shown verbatim before Run.
@@ -145,7 +145,7 @@ impl KeyHeader {
 /// The type names as the strip shows them.
 pub fn display_kind(kind: &str) -> String {
     match kind {
-        "ReJSON-RL" => "JSON".to_string(),
+        "ReJSON-RL" | "json" => "JSON".to_string(),
         "zset" => crate::localization::text("explorer.redis_key_view.sorted_set_kind"),
         other => other.to_string(),
     }
@@ -174,6 +174,13 @@ pub fn page_command(kind: &str, key: &[u8], next: Option<&str>, count: usize) ->
         "set" => format!("SQLLY.SPAGE {key} {} {count}", from("0")),
         "zset" => format!("SQLLY.ZPAGE {key} {} {count}", from("0")),
         "stream" => format!("SQLLY.XPAGE {key} {} {count}", from("-")),
+        // `VRANDMEMBER` has no cursor: one sample, no further pages.
+        "vectorset" => {
+            if next.is_some() {
+                return None;
+            }
+            format!("SQLLY.VPAGE {key} 0 {count}")
+        }
         kind if is_json_kind(kind) => {
             if next.is_some() {
                 return None;
@@ -1033,23 +1040,7 @@ impl RedisKeyViewPane {
         if is_json_kind(kind) {
             return crate::localization::text("explorer.redis_key_view.json_coverage");
         }
-        match self.total {
-            Some(total) => crate::localization::format(
-                "explorer.redis_key_view.collection_coverage",
-                &[
-                    ("shown", &self.rows.len().to_string()),
-                    ("total", &total.to_string()),
-                    ("element", &element_name(kind)),
-                ],
-            ),
-            None => crate::localization::format(
-                "explorer.redis_key_view.collection_count",
-                &[
-                    ("count", &self.rows.len().to_string()),
-                    ("element", &element_name(kind)),
-                ],
-            ),
-        }
+        collection_coverage(kind, self.rows.len(), self.total)
     }
 
     // ----- editing -------------------------------------------------------
@@ -2334,12 +2325,45 @@ impl RedisKeyViewPane {
     }
 }
 
+/// The "showing N of M" line for a container key. A vector set read by
+/// `VRANDMEMBER` is a sample when it is capped, never "the first N", so it
+/// says so.
+fn collection_coverage(kind: &str, shown: usize, total: Option<i64>) -> String {
+    match total {
+        Some(total) if kind == "vectorset" && (shown as i64) < total => {
+            crate::localization::format(
+                "explorer.redis_key_view.vectorset_sample_coverage",
+                &[
+                    ("shown", &shown.to_string()),
+                    ("total", &total.to_string()),
+                    ("element", &element_name(kind)),
+                ],
+            )
+        }
+        Some(total) => crate::localization::format(
+            "explorer.redis_key_view.collection_coverage",
+            &[
+                ("shown", &shown.to_string()),
+                ("total", &total.to_string()),
+                ("element", &element_name(kind)),
+            ],
+        ),
+        None => crate::localization::format(
+            "explorer.redis_key_view.collection_count",
+            &[
+                ("count", &shown.to_string()),
+                ("element", &element_name(kind)),
+            ],
+        ),
+    }
+}
+
 /// What the grid's rows are called for a type.
 fn element_name(kind: &str) -> String {
     crate::localization::text(match kind {
         "hash" => "explorer.redis_key_view.element_fields",
         "list" => "explorer.redis_key_view.element_elements",
-        "set" | "zset" => "explorer.redis_key_view.element_members",
+        "set" | "zset" | "vectorset" => "explorer.redis_key_view.element_members",
         "stream" => "explorer.redis_key_view.element_entries",
         _ => "explorer.redis_key_view.element_rows",
     })
@@ -3301,6 +3325,42 @@ mod tests {
         );
     }
 
+    /// Open Value on a vector set said "0 members / No reader for type
+    /// vectorset"; it now reads one sample of members (VRANDMEMBER has no
+    /// cursor, so there is no next page).
+    #[test]
+    fn redis_key_view_reads_vector_sets_as_one_sample() {
+        let k = b"products:embeddings".as_slice();
+        assert_eq!(
+            page_command("vectorset", k, None, 1000).unwrap(),
+            "SQLLY.VPAGE products:embeddings 0 1000"
+        );
+        assert!(page_command("vectorset", k, Some("1000"), 1000).is_none());
+        // The whole set: the plain "showing N of M".
+        assert_eq!(
+            collection_coverage("vectorset", 10, Some(10)),
+            "showing 10 of 10 members"
+        );
+        // A capped sample says it is a sample, not the first N.
+        assert_eq!(
+            collection_coverage("vectorset", 1000, Some(4200)),
+            "showing a sample of 1000 of 4200 members"
+        );
+        assert_eq!(
+            collection_coverage("list", 1000, Some(4200)),
+            "showing 1000 of 4200 elements"
+        );
+    }
+
+    /// Redis 8 reports the core JSON type as `json`; the strip names it the
+    /// same as the module's `ReJSON-RL`.
+    #[test]
+    fn redis_key_view_names_both_json_type_spellings_json() {
+        assert_eq!(display_kind("ReJSON-RL"), "JSON");
+        assert_eq!(display_kind("json"), "JSON");
+        assert_eq!(display_kind("vectorset"), "vectorset");
+    }
+
     #[test]
     fn redis_key_view_parses_pages_and_keeps_empty_trailers() {
         let set = ToolQuerySet {
@@ -3495,6 +3555,36 @@ mod tests {
         };
         let len = (next() % (max_len as u64 + 1)) as usize;
         (0..len).map(|_| (next() & 0xff) as u8).collect()
+    }
+
+    // https://github.com/qishibo/AnotherRedisDesktopManager/issues/1272
+    #[test]
+    fn redis_value_view_and_edit_form_show_the_same_value() {
+        let utf8_cases: Vec<Vec<u8>> = vec![
+            "plain".into(),
+            "  leading and trailing  ".into(),
+            "中文内容和 emoji 👍".into(),
+            format!("zero{}width", char::from_u32(0x200b).unwrap()).into(),
+            "line\nbreak\ttab\r".into(),
+            r#"{"id":"1234567890123456789"}"#.into(),
+        ];
+        for bytes in utf8_cases {
+            let shown = render_payload(&bytes, ValueFormat::Auto);
+            let (editor_text, hex) = editor_text_for(&bytes);
+            assert!(!hex, "{bytes:?}");
+            assert_eq!(shown.text, editor_text, "view and editor disagree");
+            assert!(shown.note.is_none(), "{bytes:?}");
+        }
+        // Bytes that are not UTF-8: the view never comes up blank and says
+        // why, and the editor opens the same bytes as hex.
+        for bytes in [vec![0xff, 0xfe, 0x41], vec![0xc3, 0x28, 0x00]] {
+            let shown = render_payload(&bytes, ValueFormat::Auto);
+            assert!(!shown.text.is_empty(), "{bytes:?}");
+            assert!(shown.note.is_some(), "{bytes:?}");
+            let (editor_text, hex) = editor_text_for(&bytes);
+            assert!(hex);
+            assert_eq!(input_bytes(&editor_text, true).unwrap(), bytes);
+        }
     }
 
     #[test]

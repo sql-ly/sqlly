@@ -6,7 +6,7 @@ use sqlly_services::row_editing::{ColumnExpression, RowEditColumn};
 
 use crate::capabilities;
 use crate::cell_transform::CellTransform;
-use crate::row_editor_model::{FieldKind, field_kind_for};
+use crate::row_editor_model::{FieldKind, field_kind_for_column};
 
 /// Grid / host cell action requested from the context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,8 +15,7 @@ pub enum CellAction {
     SetDefault,
     ServerTime,
     SetBool(Option<bool>),
-    /// Host-side enum write; the grid menu has no catalog so it is unused there.
-    #[allow(dead_code)]
+    /// Stage one of the column's allowed values (Edit Cell ▸ Set Value).
     SetEnum(String),
     LoadFromFile(std::path::PathBuf),
     /// Stage exact bytes (the value viewer's edited, re-compressed value).
@@ -82,7 +81,7 @@ pub fn text_cell_edit(
     column: &RowEditColumn,
     text: &str,
 ) -> Result<crate::pending_changes::CellEdit, String> {
-    let kind = field_kind_for(db, &column.data_type);
+    let kind = field_kind_for_column(db, column);
     if let Some(reason) = crate::row_editor_model::column_read_only_reason(column, kind, false) {
         return Err(reason);
     }
@@ -102,8 +101,40 @@ pub fn text_cell_edit(
     ))
 }
 
+/// Whether `action` applies to a column offering `actions`. `SaveToFile`
+/// and `SetText` are always accepted here (the host checks them itself).
+pub fn action_allowed(actions: &CellActionSet, action: &CellAction) -> bool {
+    match action {
+        CellAction::SetNull => actions.set_null,
+        CellAction::SetDefault => actions.set_default,
+        CellAction::ServerTime => actions.server_time,
+        CellAction::SetBool(_) => actions.bool_choices,
+        CellAction::SetEnum(value) => actions.enum_choices.iter().any(|choice| choice == value),
+        CellAction::LoadFromFile(_) | CellAction::SetBytes(_) => actions.binary,
+        CellAction::SaveToFile(_) => true,
+        CellAction::Transform(_) => actions.transforms,
+        CellAction::NewUuid => actions.new_uuid,
+        CellAction::LocalTimestamp => actions.server_time,
+        CellAction::SqlFunction(expr) => actions.sql_functions.contains(expr),
+        CellAction::SetText(_) => true,
+    }
+}
+
+/// The staged edit for an allowed enum value, typed for the column exactly
+/// as the row editor's dropdown pick would be.
+pub fn enum_cell_edit(
+    db: DatabaseType,
+    column: &RowEditColumn,
+    value: &str,
+) -> crate::pending_changes::CellEdit {
+    crate::pending_changes::CellEdit::Value(crate::row_editor_model::coerce_text(
+        value,
+        field_kind_for_column(db, column),
+    ))
+}
+
 pub fn actions_for(db: DatabaseType, column: &RowEditColumn, editable: bool) -> CellActionSet {
-    let kind = field_kind_for(db, &column.data_type);
+    let kind = field_kind_for_column(db, column);
     let binary = kind == FieldKind::Binary || is_binary_type_for(Some(db), &column.data_type);
     let enum_free = column.enum_values.is_empty();
     // `field_kind` edits JSON/XML/ENUM/SET as text (the row editor needs
@@ -559,6 +590,28 @@ mod tests {
         assert!(!relay_blocks_server_expressions(false, false));
     }
 
+    // Regression (TablePlus Linux #271, https://github.com/TablePlus/TablePlus-Linux/issues/271):
+    // staged-edit Save is never blocked by the engine or server version; on a
+    // direct MySQL/MariaDB connection it is always available.
+    #[test]
+    fn staged_save_is_not_blocked_for_direct_mysql() {
+        let services = sqlly_services::Services::new();
+        for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            let mut profile = sqlly_core::ConnectionProfile::sql_login(
+                "mysql",
+                "localhost",
+                "root",
+                sqlly_core::SecretRef {
+                    provider: sqlly_core::SecretProvider::InMemory,
+                    key: "pw".to_string(),
+                },
+            );
+            profile.database_type = db;
+            profile.port = 3306;
+            assert!(!staged_save_blocked(&profile, &services), "{db:?}");
+        }
+    }
+
     #[test]
     fn new_uuid_needs_uuid_or_wide_text() {
         let db = DatabaseType::Postgres;
@@ -661,9 +714,39 @@ mod tests {
     }
 
     #[test]
-    fn cell_action_enum_variant_is_available() {
-        let action = CellAction::SetEnum("open".into());
-        assert_eq!(action, CellAction::SetEnum("open".into()));
-        assert_ne!(action, CellAction::SetNull);
+    fn set_enum_is_allowed_only_for_the_columns_own_values() {
+        let mut status = column("status", "status_enum");
+        status.enum_values = vec!["open".into(), "closed".into()];
+        let actions = actions_for(DatabaseType::Postgres, &status, true);
+        assert!(action_allowed(
+            &actions,
+            &CellAction::SetEnum("closed".into())
+        ));
+        // A stale menu (the type changed) or a forged id is refused.
+        assert!(!action_allowed(
+            &actions,
+            &CellAction::SetEnum("archived".into())
+        ));
+        // A column with no enum values accepts none.
+        let plain = actions_for(DatabaseType::Postgres, &column("note", "text"), true);
+        assert!(!action_allowed(&plain, &CellAction::SetEnum("open".into())));
+    }
+
+    #[test]
+    fn enum_values_stage_as_typed_values() {
+        use crate::pending_changes::CellEdit;
+        let mut size = column("size", "enum");
+        size.enum_values = vec!["s".into(), "m".into()];
+        assert_eq!(
+            enum_cell_edit(DatabaseType::MySql, &size, "m"),
+            CellEdit::Value(CellValue::String("m".into()))
+        );
+        // A CHECK (n IN (1, 2)) list on an integer column stages a number.
+        let mut level = column("level", "integer");
+        level.enum_values = vec!["1".into(), "2".into()];
+        assert_eq!(
+            enum_cell_edit(DatabaseType::Postgres, &level, "2"),
+            CellEdit::Value(CellValue::I64(2))
+        );
     }
 }

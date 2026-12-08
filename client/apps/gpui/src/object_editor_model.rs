@@ -79,9 +79,9 @@ impl EditorObjectKind {
         })
     }
 
-    /// Renaming is the v1 editable facet on the object itself. Types are
+    /// Kinds that carry a rename facet on at least one engine. Types are
     /// read-only (a type change is drop/create; Script covers it).
-    pub fn supports_rename(self) -> bool {
+    pub fn has_rename_facet(self) -> bool {
         matches!(
             self,
             Self::Table
@@ -90,7 +90,62 @@ impl EditorObjectKind {
                 | Self::Function
                 | Self::Index
                 | Self::Statistic
+                | Self::Trigger
         )
+    }
+
+    /// Whether the rename facet is offered for this kind on `db`.
+    pub fn supports_rename(self, db: sqlly_lang::sqlmodel::DatabaseType) -> bool {
+        self.rename_unsupported_reason(db).is_none()
+    }
+
+    /// Why `db` cannot rename this kind of object in place, or `None` when
+    /// it can. The engines' own limits: MySQL has no rename for routines,
+    /// SQLite's `ALTER TABLE … RENAME` only renames tables, SQL Server
+    /// triggers are drop/create, and engines without rename planning refuse
+    /// every kind.
+    pub fn rename_unsupported_reason(
+        self,
+        db: sqlly_lang::sqlmodel::DatabaseType,
+    ) -> Option<String> {
+        use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
+        if !self.has_rename_facet() {
+            return Some(crate::localization::format(
+                "explorer.object_editor.rename_unsupported",
+                &[
+                    ("kind", &self.noun().to_lowercase()),
+                    ("engine", &db.display_name().to_string()),
+                ],
+            ));
+        }
+        let supported = match db.connection_kind() {
+            ConnectionKind::Tds => self != Self::Trigger,
+            // CockroachDB has no extended statistics and its triggers are
+            // too new to rename reliably; everything else uses the
+            // PostgreSQL forms.
+            ConnectionKind::PostgresWire => {
+                db != DatabaseType::CockroachDb || !matches!(self, Self::Statistic | Self::Trigger)
+            }
+            // MySQL "statistics" are its index cardinality rows, not objects
+            // of their own; routines and triggers have no rename.
+            ConnectionKind::MySqlWire => matches!(self, Self::Table | Self::View | Self::Index),
+            ConnectionKind::SqliteFile | ConnectionKind::HranaHttp => self == Self::Table,
+            _ => {
+                return Some(crate::localization::format(
+                    "explorer.object_editor.changes_unsupported_engine",
+                    &[("engine", &db.display_name())],
+                ));
+            }
+        };
+        (!supported).then(|| {
+            crate::localization::format(
+                "explorer.object_editor.rename_unsupported",
+                &[
+                    ("kind", &self.noun().to_lowercase()),
+                    ("engine", &db.display_name().to_string()),
+                ],
+            )
+        })
     }
 
     /// `sp_rename` object-type category for this kind.
@@ -112,6 +167,11 @@ pub struct EditorTarget {
     pub schema: String,
     pub name: String,
     pub parent: Option<String>,
+    /// PostgreSQL routines only: the identity argument list
+    /// (`pg_get_function_identity_arguments`) that names this overload in
+    /// `ALTER FUNCTION name(args)`. `None` until read; a routine rename
+    /// refuses to plan without it.
+    pub routine_arguments: Option<String>,
 }
 
 impl EditorTarget {
@@ -127,11 +187,17 @@ impl EditorTarget {
             schema: schema.into(),
             name: name.into(),
             parent: None,
+            routine_arguments: None,
         }
     }
 
     pub fn child_of(mut self, parent: impl Into<String>) -> Self {
         self.parent = Some(parent.into());
+        self
+    }
+
+    pub fn with_routine_arguments(mut self, arguments: impl Into<String>) -> Self {
+        self.routine_arguments = Some(arguments.into());
         self
     }
 
@@ -289,6 +355,22 @@ pub fn pages_for(kind: EditorObjectKind) -> Vec<PageSpec> {
         .into_iter()
         .map(|(page, content)| PageSpec { page, content })
         .collect()
+}
+
+/// What the Script button opens for a page: a header naming the object and
+/// page, then the page's catalog query in the connection's own dialect (the
+/// same SQL the page ran), not SQL Server's. An engine with no catalog
+/// dialect (Redis and relatives) gets the header alone.
+pub fn script_for_page(
+    target: &EditorTarget,
+    page: EditorPage,
+    db: sqlly_lang::sqlmodel::DatabaseType,
+) -> String {
+    let header = format!("-- {} · {}", target.qualified_name(), page.title());
+    match sqlly_intel::metadata::sql_for_engine(&query_for_page(target, page), db) {
+        Ok(sql) => format!("{header}\n{sql}"),
+        Err(_) => header,
+    }
 }
 
 /// The metadata query backing a page for a concrete target.
@@ -2062,23 +2144,169 @@ pub fn ddl_plan_for(
         }
     }
     if let Some(new_name) = &changes.rename_object {
-        match kind {
-            ConnectionKind::Tds => statements.push(format!(
-                "EXEC sp_rename N'{}', N'{}', N'{}';",
-                escape_literal(&target.engine_path()),
-                escape_literal(new_name),
-                target.kind.rename_category()
-            )),
-            ConnectionKind::MySqlWire => {
-                statements.push(format!("RENAME TABLE {table_ref} TO {};", q(new_name)))
-            }
-            _ => statements.push(format!(
-                "ALTER TABLE {table_ref} RENAME TO {};",
-                q(new_name)
-            )),
-        }
+        statements.push(rename_object_sql(db, target, new_name)?);
     }
     Ok(statements)
+}
+
+/// The engine's own rename statement for the edited object. Each kind uses
+/// its own `ALTER` form: `query_object()` points indexes and statistics at
+/// their parent table, so the old one-size `ALTER TABLE {table_ref}` renamed
+/// the TABLE when an index was renamed.
+fn rename_object_sql(
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    target: &EditorTarget,
+    new_name: &str,
+) -> Result<String, String> {
+    use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
+    if let Some(reason) = target.kind.rename_unsupported_reason(db) {
+        return Err(reason);
+    }
+    let q = |name: &str| db.quote_identifier(name);
+    let to = q(new_name);
+    let schema_qualified = |name: &str| {
+        if target.schema.is_empty() {
+            q(name)
+        } else {
+            format!("{}.{}", q(&target.schema), q(name))
+        }
+    };
+    let parent = || {
+        target.parent.as_deref().ok_or_else(|| {
+            crate::localization::format(
+                "explorer.object_editor.rename_unsupported",
+                &[
+                    ("kind", &target.kind.noun().to_lowercase()),
+                    ("engine", &db.display_name().to_string()),
+                ],
+            )
+        })
+    };
+    use EditorObjectKind as K;
+    Ok(match db.connection_kind() {
+        ConnectionKind::Tds => format!(
+            "EXEC sp_rename N'{}', N'{}', N'{}';",
+            escape_literal(&target.engine_path()),
+            escape_literal(new_name),
+            target.kind.rename_category()
+        ),
+        ConnectionKind::PostgresWire => match target.kind {
+            K::Table => format!(
+                "ALTER TABLE {} RENAME TO {to};",
+                schema_qualified(&target.name)
+            ),
+            K::View => format!(
+                "ALTER VIEW {} RENAME TO {to};",
+                schema_qualified(&target.name)
+            ),
+            // CockroachDB addresses an index through its table.
+            K::Index if db == DatabaseType::CockroachDb => format!(
+                "ALTER INDEX {}@{} RENAME TO {to};",
+                schema_qualified(parent()?),
+                q(&target.name)
+            ),
+            // A PostgreSQL index lives in its table's schema.
+            K::Index => format!(
+                "ALTER INDEX {} RENAME TO {to};",
+                schema_qualified(&target.name)
+            ),
+            K::Statistic => format!(
+                "ALTER STATISTICS {} RENAME TO {to};",
+                schema_qualified(&target.name)
+            ),
+            K::Trigger => format!(
+                "ALTER TRIGGER {} ON {} RENAME TO {to};",
+                q(&target.name),
+                schema_qualified(parent()?)
+            ),
+            K::Function | K::Procedure => {
+                let Some(arguments) = target.routine_arguments.as_deref() else {
+                    return Err(crate::localization::text(
+                        "explorer.object_editor.rename_routine_arguments_unknown",
+                    ));
+                };
+                format!(
+                    "ALTER {} {}({arguments}) RENAME TO {to};",
+                    if target.kind == K::Function {
+                        "FUNCTION"
+                    } else {
+                        "PROCEDURE"
+                    },
+                    schema_qualified(&target.name)
+                )
+            }
+            _ => unreachable!("rename_unsupported_reason gates other kinds"),
+        },
+        ConnectionKind::MySqlWire => match target.kind {
+            // RENAME TABLE renames views too (within one database).
+            K::Table | K::View => format!("RENAME TABLE {} TO {to};", q(&target.name)),
+            // MySQL 5.7+ / MariaDB 10.5.2+.
+            K::Index => format!(
+                "ALTER TABLE {} RENAME INDEX {} TO {to};",
+                q(parent()?),
+                q(&target.name)
+            ),
+            _ => unreachable!("rename_unsupported_reason gates other kinds"),
+        },
+        // SQLite / libSQL: tables only (gated above).
+        _ => format!("ALTER TABLE {} RENAME TO {to};", q(&target.name)),
+    })
+}
+
+/// The PostgreSQL catalog read for a routine's identity argument lists, one
+/// row per overload of `schema.name` (oid order). A rename names its overload
+/// by this list; with more than one row the editor cannot tell which overload
+/// the tree node meant and refuses.
+pub fn pg_routine_identity_sql(kind: EditorObjectKind, schema: &str, name: &str) -> String {
+    let prokind = if kind == EditorObjectKind::Procedure {
+        "p.prokind = 'p'"
+    } else {
+        // Plain and window functions; aggregates rename via ALTER AGGREGATE.
+        "p.prokind IN ('f', 'w')"
+    };
+    format!(
+        "SELECT pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{}' AND p.proname = '{}' AND {prokind} ORDER BY p.oid",
+        escape_literal(schema),
+        escape_literal(name)
+    )
+}
+
+/// What the editor knows about a PostgreSQL routine's identity arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineSignature {
+    /// Not a PostgreSQL routine; nothing to read.
+    NotNeeded,
+    Pending,
+    /// Exactly one overload: its identity argument list.
+    Known(String),
+    /// Zero or several overloads share the name; the rename cannot tell
+    /// which one the tree node meant.
+    Ambiguous(usize),
+    Failed(String),
+}
+
+/// Reduce [`pg_routine_identity_sql`] rows to the signature state.
+pub fn routine_signature_from_rows(rows: &[Vec<CellValue>]) -> RoutineSignature {
+    match rows {
+        [row] => RoutineSignature::Known(cell_str(row.first()).unwrap_or_default()),
+        _ => RoutineSignature::Ambiguous(rows.len()),
+    }
+}
+
+/// Why the rename facet is withheld for a PostgreSQL routine whose overload
+/// could not be pinned down. `None` while pending or once known.
+pub fn routine_signature_block(signature: &RoutineSignature) -> Option<String> {
+    match signature {
+        RoutineSignature::Ambiguous(count) => Some(crate::localization::format(
+            "explorer.object_editor.rename_routine_overloaded",
+            &[("count", &count.to_string())],
+        )),
+        RoutineSignature::Failed(error) => Some(crate::localization::format(
+            "explorer.object_editor.rename_routine_arguments_failed",
+            &[("error", error)],
+        )),
+        _ => None,
+    }
 }
 
 fn update_statistics_sql(schema: &str, table: &str, statistic: &str, no_recompute: bool) -> String {
@@ -2461,6 +2689,26 @@ mod tests {
     /// connection it was opened from.
     fn server_target() -> EditorTarget {
         EditorTarget::new(EditorObjectKind::Server, "", "", "pg-primary")
+    }
+
+    /// Properties ▸ Script on a PostgreSQL view used to open SQL Server's
+    /// `sys.objects` query; it now scripts the page in the engine's dialect.
+    #[test]
+    fn script_uses_the_connections_dialect() {
+        let view = EditorTarget::new(EditorObjectKind::View, "docs_lab", "docs_demo", "v");
+        let pg = script_for_page(&view, EditorPage::General, DatabaseType::Postgres);
+        assert!(pg.starts_with("-- docs_demo.v · "), "{pg}");
+        assert!(!pg.contains("sys.objects"), "{pg}");
+        assert!(!pg.contains("OBJECT_ID("), "{pg}");
+        let pg_sql = sqlly_intel::metadata::sql_for_engine(
+            &query_for_page(&view, EditorPage::General),
+            DatabaseType::Postgres,
+        )
+        .expect("postgres dialect");
+        assert!(pg.ends_with(&pg_sql), "{pg}");
+
+        let mssql = script_for_page(&view, EditorPage::General, DatabaseType::SqlServer);
+        assert!(mssql.contains("sys.objects"), "{mssql}");
     }
 
     fn database_target() -> EditorTarget {
@@ -3904,6 +4152,28 @@ mod tests {
         );
     }
 
+    // https://github.com/pawelsalawa/sqlitestudio/issues/5551 — SQLiteStudio
+    // rewrote view SQL on a table rename and missed views using a CTE. SQLly's
+    // rename is one engine statement and never touches view definitions.
+    #[test]
+    fn table_rename_is_one_statement_and_never_rewrites_views() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        let mut changes = PendingChanges::default();
+        changes.stage_rename("Orders", "OrdersArchive").unwrap();
+        for db in [
+            DatabaseType::Sqlite,
+            DatabaseType::Postgres,
+            DatabaseType::MySql,
+            DatabaseType::SqlServer,
+        ] {
+            let plan = ddl_plan_for(db, &table_target(), &changes, false, None).unwrap();
+            assert_eq!(plan.len(), 1, "{db:?}: {plan:?}");
+            let upper = plan[0].to_ascii_uppercase();
+            assert!(upper.contains("ORDERSARCHIVE"), "{db:?}: {plan:?}");
+            assert!(!upper.contains("VIEW"), "{db:?}: {plan:?}");
+        }
+    }
+
     #[test]
     fn rename_escapes_single_quotes() {
         let mut changes = PendingChanges::default();
@@ -4039,6 +4309,31 @@ mod tests {
         changes.stage_description("old", "old");
         assert_eq!(changes.description, None);
         assert!(!changes.is_dirty());
+    }
+
+    #[test]
+    fn description_plan_refuses_a_database_target_instead_of_dropping_it() {
+        // Regression (DBeaver #41920, https://github.com/dbeaver/dbeaver/issues/41920):
+        // a description staged on a database is refused with an error, never
+        // accepted and silently discarded.
+        let mut staged = PendingChanges::default();
+        staged.stage_description("", "Sales reporting database");
+        for db in [DatabaseType::SqlServer, DatabaseType::Postgres] {
+            assert!(
+                ddl_plan_for(db, &database_target(), &staged, false, None).is_err(),
+                "{db:?}"
+            );
+        }
+        assert!(
+            ddl_plan_for(
+                DatabaseType::SqlServer,
+                &table_target(),
+                &staged,
+                false,
+                None
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -4184,5 +4479,259 @@ mod tests {
         }
         assert!(statistic_no_recompute(&on));
         assert!(!statistic_no_recompute(&[]));
+    }
+
+    // https://github.com/pawelsalawa/letos/issues/5806
+    #[test]
+    fn renaming_a_view_plans_a_rename_statement() {
+        assert!(EditorObjectKind::View.supports_rename(DatabaseType::SqlServer));
+        let view = EditorTarget::new(EditorObjectKind::View, "Sales", "dbo", "v_orders");
+        let mut changes = PendingChanges::default();
+        changes.stage_rename("v_orders", "v_orders_2").unwrap();
+        assert_eq!(
+            ddl_plan(&view, &changes, false),
+            vec!["EXEC sp_rename N'dbo.v_orders', N'v_orders_2', N'OBJECT';"]
+        );
+        let pg = ddl_plan_for(DatabaseType::Postgres, &view, &changes, false, None).unwrap();
+        assert_eq!(
+            pg,
+            vec!["ALTER VIEW \"dbo\".\"v_orders\" RENAME TO \"v_orders_2\";"]
+        );
+        // MySQL's RENAME TABLE renames views too (within one database).
+        let my = ddl_plan_for(DatabaseType::MySql, &view, &changes, false, None).unwrap();
+        assert_eq!(my, vec!["RENAME TABLE `v_orders` TO `v_orders_2`;"]);
+    }
+
+    fn rename_to(new_name: &str, original: &str) -> PendingChanges {
+        let mut changes = PendingChanges::default();
+        changes.stage_rename(original, new_name).unwrap();
+        changes
+    }
+
+    // Outside SQL Server every renamable kind used to plan ALTER TABLE (or
+    // MySQL RENAME TABLE) against `query_object()`, which for an index is
+    // its PARENT TABLE: an index rename renamed the table instead.
+    #[test]
+    fn postgres_rename_uses_each_kinds_own_alter_form() {
+        let pg = DatabaseType::Postgres;
+        let index = ddl_plan_for(
+            pg,
+            &index_target(),
+            &rename_to("IX_New", "IX_Orders_Date"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            index,
+            vec!["ALTER INDEX \"dbo\".\"IX_Orders_Date\" RENAME TO \"IX_New\";"]
+        );
+
+        let stat = EditorTarget::new(EditorObjectKind::Statistic, "Sales", "dbo", "st_orders")
+            .child_of("Orders");
+        let plan = ddl_plan_for(pg, &stat, &rename_to("st_new", "st_orders"), false, None).unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER STATISTICS \"dbo\".\"st_orders\" RENAME TO \"st_new\";"]
+        );
+
+        let trigger = EditorTarget::new(EditorObjectKind::Trigger, "Sales", "dbo", "tr_audit")
+            .child_of("Orders");
+        assert!(EditorObjectKind::Trigger.supports_rename(pg));
+        let plan = ddl_plan_for(
+            pg,
+            &trigger,
+            &rename_to("tr_audit2", "tr_audit"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER TRIGGER \"tr_audit\" ON \"dbo\".\"Orders\" RENAME TO \"tr_audit2\";"]
+        );
+
+        let function = EditorTarget::new(EditorObjectKind::Function, "Sales", "dbo", "f_total")
+            .with_routine_arguments("integer, text");
+        let plan =
+            ddl_plan_for(pg, &function, &rename_to("f_sum", "f_total"), false, None).unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER FUNCTION \"dbo\".\"f_total\"(integer, text) RENAME TO \"f_sum\";"]
+        );
+
+        let procedure = EditorTarget::new(EditorObjectKind::Procedure, "Sales", "dbo", "p_close")
+            .with_routine_arguments("");
+        let plan =
+            ddl_plan_for(pg, &procedure, &rename_to("p_end", "p_close"), false, None).unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER PROCEDURE \"dbo\".\"p_close\"() RENAME TO \"p_end\";"]
+        );
+    }
+
+    #[test]
+    fn postgres_routine_rename_refuses_without_its_argument_list() {
+        let function = EditorTarget::new(EditorObjectKind::Function, "Sales", "dbo", "f_total");
+        let err = ddl_plan_for(
+            DatabaseType::Postgres,
+            &function,
+            &rename_to("f_sum", "f_total"),
+            false,
+            None,
+        )
+        .expect_err("no signature, no statement");
+        assert!(err.contains("argument"), "{err}");
+    }
+
+    #[test]
+    fn postgres_trigger_rename_needs_its_table() {
+        let trigger = EditorTarget::new(EditorObjectKind::Trigger, "Sales", "dbo", "tr_ddl");
+        assert!(
+            ddl_plan_for(
+                DatabaseType::Postgres,
+                &trigger,
+                &rename_to("tr_ddl2", "tr_ddl"),
+                false,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cockroach_index_rename_names_its_table() {
+        let plan = ddl_plan_for(
+            DatabaseType::CockroachDb,
+            &index_target(),
+            &rename_to("IX_New", "IX_Orders_Date"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER INDEX \"dbo\".\"Orders\"@\"IX_Orders_Date\" RENAME TO \"IX_New\";"]
+        );
+    }
+
+    #[test]
+    fn mysql_rename_renames_indexes_on_their_table_and_refuses_routines() {
+        let my = DatabaseType::MySql;
+        let plan = ddl_plan_for(
+            my,
+            &index_target(),
+            &rename_to("IX_New", "IX_Orders_Date"),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            vec!["ALTER TABLE `Orders` RENAME INDEX `IX_Orders_Date` TO `IX_New`;"]
+        );
+        for kind in [EditorObjectKind::Procedure, EditorObjectKind::Function] {
+            assert!(!kind.supports_rename(my), "{kind:?}");
+            assert!(!kind.supports_rename(DatabaseType::MariaDb), "{kind:?}");
+            let target = EditorTarget::new(kind, "Sales", "", "routine");
+            let err = ddl_plan_for(my, &target, &rename_to("r2", "routine"), false, None)
+                .expect_err("MySQL cannot rename routines");
+            assert!(err.contains("MySQL"), "{err}");
+        }
+    }
+
+    #[test]
+    fn sqlite_renames_tables_only() {
+        for db in [DatabaseType::Sqlite, DatabaseType::LibSql] {
+            assert!(EditorObjectKind::Table.supports_rename(db));
+            for kind in [
+                EditorObjectKind::View,
+                EditorObjectKind::Index,
+                EditorObjectKind::Trigger,
+                EditorObjectKind::Statistic,
+                EditorObjectKind::Procedure,
+                EditorObjectKind::Function,
+            ] {
+                assert!(!kind.supports_rename(db), "{db:?} {kind:?}");
+                let target = EditorTarget::new(kind, "main", "", "obj").child_of("Orders");
+                let err = ddl_plan_for(db, &target, &rename_to("obj2", "obj"), false, None)
+                    .expect_err("SQLite renames tables only");
+                assert!(!err.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rename_support_follows_engine_and_kind() {
+        use EditorObjectKind as K;
+        // SQL Server keeps its sp_rename set; triggers stay drop/create.
+        for kind in [
+            K::Table,
+            K::View,
+            K::Procedure,
+            K::Function,
+            K::Index,
+            K::Statistic,
+        ] {
+            assert!(kind.supports_rename(DatabaseType::SqlServer), "{kind:?}");
+        }
+        assert!(!K::Trigger.supports_rename(DatabaseType::SqlServer));
+        // Engines with no rename planning at all never offer the facet.
+        for db in [
+            DatabaseType::Oracle,
+            DatabaseType::DuckDb,
+            DatabaseType::ClickHouse,
+        ] {
+            assert!(!K::Table.supports_rename(db), "{db:?}");
+            assert!(K::Table.rename_unsupported_reason(db).is_some(), "{db:?}");
+        }
+        // Kinds without a rename facet anywhere.
+        for kind in [
+            K::Server,
+            K::Database,
+            K::Schema,
+            K::Constraint,
+            K::Type,
+            K::Column,
+        ] {
+            assert!(!kind.supports_rename(DatabaseType::Postgres), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn postgres_routine_identity_sql_filters_kind_and_escapes() {
+        let sql = pg_routine_identity_sql(EditorObjectKind::Function, "o'k", "f'n");
+        assert!(sql.contains("pg_get_function_identity_arguments"), "{sql}");
+        assert!(sql.contains("'o''k'") && sql.contains("'f''n'"), "{sql}");
+        assert!(sql.contains("prokind IN ('f', 'w')"), "{sql}");
+        let sql = pg_routine_identity_sql(EditorObjectKind::Procedure, "dbo", "p");
+        assert!(sql.contains("prokind = 'p'"), "{sql}");
+    }
+
+    #[test]
+    fn routine_signature_needs_exactly_one_overload() {
+        let one = vec![vec![CellValue::String("integer, text".into())]];
+        assert_eq!(
+            routine_signature_from_rows(&one),
+            RoutineSignature::Known("integer, text".into())
+        );
+        let no_args = vec![vec![CellValue::String(String::new())]];
+        assert_eq!(
+            routine_signature_from_rows(&no_args),
+            RoutineSignature::Known(String::new())
+        );
+        let two = vec![
+            vec![CellValue::String("integer".into())],
+            vec![CellValue::String("text".into())],
+        ];
+        let state = routine_signature_from_rows(&two);
+        assert_eq!(state, RoutineSignature::Ambiguous(2));
+        assert!(routine_signature_block(&state).is_some());
+        assert_eq!(
+            routine_signature_from_rows(&[]),
+            RoutineSignature::Ambiguous(0)
+        );
+        assert!(routine_signature_block(&RoutineSignature::Pending).is_none());
+        assert!(routine_signature_block(&RoutineSignature::Failed("boom".into())).is_some());
     }
 }

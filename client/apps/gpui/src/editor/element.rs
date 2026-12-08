@@ -569,6 +569,7 @@ impl Element for EditorElement {
         let syntax_bold = self.editor.read(cx).editor_prefs.syntax_bold;
         let semantic_names = self.editor.read(cx).semantic_names();
         let markdown = self.editor.read(cx).is_markdown();
+        let redis_vocabulary = self.editor.read(cx).redis_vocabulary_for_render();
         let probe = ShapeProbe::current(&font, font_size, tab_width, dialect)
             .with_bold(syntax_bold, &semantic_names)
             .with_markdown(markdown);
@@ -579,6 +580,8 @@ impl Element for EditorElement {
             .sync_probe(&probe);
 
         let hints = self.editor.read(cx).insert_hints_snapshot();
+        // Graph syntax overlay (GRAPH_TABLE, Cypher, property graph DDL).
+        let graph_spans = self.editor.read(cx).graph_highlights();
 
         for display_line in vrange.clone() {
             let absolute_line = fold_map
@@ -615,7 +618,17 @@ impl Element for EditorElement {
             // The key carries the entry depth too: identical text highlights
             // differently inside and outside a block comment, so the two must
             // not share a cache slot.
-            let cache_key_buf = (!label_store.is_empty() || comment_entry.is_inside()).then(|| {
+            let graph_overlay = if graph_spans.is_empty() || markdown {
+                Vec::new()
+            } else {
+                crate::graph::highlight::line_overlay(&graph_spans, line_start, line_end)
+            };
+            let in_cypher = comment_entry.cypher_tag.is_some();
+            let cache_key_buf = (!label_store.is_empty()
+                || comment_entry.is_inside()
+                || in_cypher
+                || !graph_overlay.is_empty())
+            .then(|| {
                 use std::fmt::Write as _;
                 let mut key = String::with_capacity(line_text.len() + label_store.len() * 20);
                 key.push_str(line_text);
@@ -624,6 +637,16 @@ impl Element for EditorElement {
                 }
                 if comment_entry.is_inside() {
                     let _ = write!(key, "\u{0}c:{}", comment_entry.depth);
+                }
+                if let Some(tag) = comment_entry.cypher_tag {
+                    let _ = write!(key, "\u{0}cy:{}", tag.as_str());
+                }
+                if !graph_overlay.is_empty() {
+                    let _ = write!(
+                        key,
+                        "\u{0}g:{}",
+                        crate::graph::highlight::overlay_key(&graph_overlay)
+                    );
                 }
                 key
             });
@@ -655,8 +678,12 @@ impl Element for EditorElement {
                         comment_entry,
                         &syntax_bold,
                         &semantic_names,
+                        redis_vocabulary.as_deref(),
                     )
                 };
+                if !graph_overlay.is_empty() {
+                    runs = crate::graph::highlight::restyle_runs(runs, &graph_overlay, &font);
+                }
                 if let Some((link_start, link_end)) = link_hover_range
                     && link_start < line_end
                     && link_end > line_start
@@ -1774,8 +1801,20 @@ impl Element for EditorElement {
                     };
 
                     let is_selected = completion_selected == Some(i + completion_scroll_offset);
-                    let matched_color = Theme::text().opacity(popup_alpha);
-                    let unmatched_color = Theme::text_dim().opacity(popup_alpha);
+                    // A Redis command the connection's ACL user may not run
+                    // is drawn faded with no highlighter fill: still offered,
+                    // plainly second-class.
+                    let refused = item.detail == sqlly_intel::redis_complete::ACL_DENIED_DETAIL;
+                    let matched_color = if refused {
+                        Theme::text_dim().opacity(popup_alpha * 0.6)
+                    } else {
+                        Theme::text().opacity(popup_alpha)
+                    };
+                    let unmatched_color = if refused {
+                        matched_color
+                    } else {
+                        Theme::text_dim().opacity(popup_alpha)
+                    };
                     // A column the query's GROUP BY still needs is drawn bold
                     // (its detail below is tinted too) so it reads as required.
                     let font = if item.detail == sqlly_intel::intellisense::REQUIRED_GROUP_BY_DETAIL
@@ -1793,6 +1832,11 @@ impl Element for EditorElement {
                     match_font.weight = gpui::FontWeight::BOLD;
                     let match_fill = Theme::match_highlight().opacity(popup_alpha);
                     let match_ink = Theme::match_highlight_text().opacity(popup_alpha);
+                    let (match_fill, match_ink) = if refused {
+                        (None, unmatched_color)
+                    } else {
+                        (Some(match_fill), match_ink)
+                    };
 
                     let mut runs: Vec<TextRun> = Vec::new();
                     let mut prev_end = 0usize;
@@ -1811,7 +1855,7 @@ impl Element for EditorElement {
                             len: *end - *start,
                             font: match_font.clone(),
                             color: match_ink,
-                            background_color: Some(match_fill),
+                            background_color: match_fill,
                             underline: None,
                             strikethrough: None,
                         });

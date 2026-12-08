@@ -130,6 +130,32 @@ pub fn text_cells(text: &str, tab_cells: usize) -> usize {
         + text.matches('\t').count() * tab_cells
 }
 
+pub(crate) fn size_preview_columns(
+    data: &mut sqlly_datatable::GridData,
+    config: &sqlly_datatable::GridConfig,
+    max_chars: u32,
+) {
+    const SAMPLE_ROWS: usize = 100;
+
+    let formats = config.resolve_all(&data.columns);
+    for (index, (column, format)) in data.columns.iter_mut().zip(&formats).enumerate() {
+        let widest = data
+            .rows
+            .iter()
+            .take(SAMPLE_ROWS)
+            .filter_map(|row| row.get(index))
+            .map(|cell| {
+                let (text, _) = sqlly_datatable::format::format_cell(cell, format);
+                widest_value_cells([text.as_str()], DEFAULT_TAB_CELLS)
+            })
+            .max()
+            .unwrap_or_default();
+        column.width = column
+            .width
+            .max(auto_column_width(&column.name, widest, max_chars));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cell value conversion
 // ---------------------------------------------------------------------------
@@ -318,33 +344,9 @@ fn coerce_numeric_text(cell: GridCell, kind: ColumnKind) -> GridCell {
     cell
 }
 
-/// A 16-byte value as UUID or ULID text; any other length falls back to the
-/// `binary=hex` rendering so nothing is hidden or misread as an id.
-fn binary_id_text(bytes: &[u8], format: BinaryFormat) -> String {
-    let id = match format {
-        BinaryFormat::Uuid => crate::binary_ids::uuid_text(bytes),
-        BinaryFormat::Ulid => crate::binary_ids::ulid_text(bytes),
-        BinaryFormat::Hex | BinaryFormat::Base64 => None,
-    };
-    id.unwrap_or_else(|| crate::binary_ids::hex_text(bytes))
-}
-
 fn convert_cell_with_binary(value: &CoreCell, binary: Option<BinaryFormat>) -> GridCell {
     match (value, binary) {
-        (CoreCell::Bytes(bytes), Some(BinaryFormat::Hex)) => GridCell::Text(
-            bytes
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<Vec<_>>()
-                .join(""),
-        ),
-        (CoreCell::Bytes(bytes), Some(BinaryFormat::Base64)) => {
-            use base64::Engine as _;
-            GridCell::Text(base64::engine::general_purpose::STANDARD.encode(bytes))
-        }
-        (CoreCell::Bytes(bytes), Some(format @ (BinaryFormat::Uuid | BinaryFormat::Ulid))) => {
-            GridCell::Text(binary_id_text(bytes, format))
-        }
+        (CoreCell::Bytes(bytes), Some(format)) => GridCell::Text(format.encode(bytes)),
         _ => convert_cell(value),
     }
 }
@@ -484,20 +486,7 @@ fn apply_date_display(cell: GridCell, plan: &CellPlan) -> GridCell {
 
 fn convert_cell_owned_with_binary(value: CoreCell, binary: Option<BinaryFormat>) -> GridCell {
     match (value, binary) {
-        (CoreCell::Bytes(bytes), Some(BinaryFormat::Hex)) => GridCell::Text(
-            bytes
-                .iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<Vec<_>>()
-                .join(""),
-        ),
-        (CoreCell::Bytes(bytes), Some(BinaryFormat::Base64)) => {
-            use base64::Engine as _;
-            GridCell::Text(base64::engine::general_purpose::STANDARD.encode(bytes))
-        }
-        (CoreCell::Bytes(bytes), Some(format @ (BinaryFormat::Uuid | BinaryFormat::Ulid))) => {
-            GridCell::Text(binary_id_text(&bytes, format))
-        }
+        (CoreCell::Bytes(bytes), Some(format)) => GridCell::Text(format.encode(&bytes)),
         (value, _) => convert_cell_owned(value),
     }
 }
@@ -1857,6 +1846,15 @@ mod tests {
         assert_eq!(convert_cell(&CoreCell::F64(1.5)), GridCell::Decimal(1.5));
     }
 
+    // Regression: https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn infinite_decimals_reach_the_grid_as_numbers_not_null() {
+        for v in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(convert_cell(&CoreCell::F64(v)), GridCell::Decimal(v));
+            assert_eq!(convert_cell_owned(CoreCell::F64(v)), GridCell::Decimal(v));
+        }
+    }
+
     #[test]
     fn convert_cell_string() {
         assert_eq!(
@@ -2136,6 +2134,27 @@ mod tests {
     }
 
     #[test]
+    fn convert_row_with_formats_applies_binary_lowercase_hex_hint() {
+        use crate::query_format::QueryColumnFormat;
+        let columns = vec![ResultColumn {
+            name: "Blob".into(),
+            data_type: "varbinary".into(),
+            nullable: true,
+        }];
+        let row = vec![CoreCell::Bytes(vec![0xDE, 0xAD])];
+        let hints = vec![QueryFormatHint {
+            column: "Blob".into(),
+            format: QueryColumnFormat::Binary(BinaryFormat::HexLower),
+            width_dp: None,
+            zone: None,
+        }];
+        let cells = convert_row_with_formats(None, &row, &columns, &hints, None);
+        assert_eq!(cells[0], GridCell::Text("dead".into()));
+        let owned = convert_rows_owned_with_formats(None, vec![row], &columns, &hints, None);
+        assert_eq!(owned[0][0], GridCell::Text("dead".into()));
+    }
+
+    #[test]
     fn convert_row_pads_short_row() {
         let row = vec![CoreCell::I64(1)];
         let result = convert_row(&row, 3);
@@ -2373,6 +2392,34 @@ mod tests {
         assert_eq!(data.column_count(), 2);
         assert_eq!(data.cell(0, 0), Some(&GridCell::Integer(1)));
         assert_eq!(data.cell(0, 1), Some(&GridCell::None));
+    }
+
+    // Regression: https://github.com/antares-sql/antares/issues/634 (result
+    // columns sharing a name and type were hidden from the grid).
+    #[test]
+    fn build_grid_data_keeps_columns_that_share_a_name_and_type() {
+        let col = |name: &str| ResultColumn {
+            name: name.into(),
+            data_type: "name".into(),
+            nullable: true,
+        };
+        let columns = vec![
+            col("relname"),
+            col("relkind"),
+            col("relname"),
+            col("relkind"),
+        ];
+        let rows = vec![vec![
+            CoreCell::String("orders".into()),
+            CoreCell::String("r".into()),
+            CoreCell::String("orders_pkey".into()),
+            CoreCell::String("i".into()),
+        ]];
+        let data = build_grid_data(Some(DatabaseType::Postgres), &columns, &rows)
+            .expect("duplicate names are valid");
+        assert_eq!(data.column_count(), 4);
+        assert_eq!(data.cell(0, 2), Some(&GridCell::Text("orders_pkey".into())));
+        assert_eq!(data.cell(0, 3), Some(&GridCell::Text("i".into())));
     }
 
     #[test]

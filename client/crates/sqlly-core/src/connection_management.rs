@@ -577,6 +577,26 @@ mod tests {
         profile
     }
 
+    // Regression (Sqlectron #590, https://github.com/sqlectron/sqlectron/issues/590):
+    // a valid non-default port is accepted and persisted as a JSON number;
+    // only port 0 (unparsable input) is refused, with a field error.
+    #[test]
+    fn non_default_port_validates_and_persists_as_a_number() {
+        let mut p = profile("mssql", "db.test", "app", ConnectionEnvironment::Dev);
+        p.port = 60550;
+        let form = ConnectionOptionsForm::from_profile(ConnectionOptionsFormMode::CreateManual, &p);
+        assert!(form.validate().iter().all(|e| e.field != "port"));
+
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["port"], serde_json::json!(60550));
+        let back: ConnectionProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(back.port, 60550);
+
+        let mut form = form;
+        form.port = 0;
+        assert!(form.validate().iter().any(|e| e.field == "port"));
+    }
+
     #[test]
     fn sql_tree_groups_by_client_project_environment_server_database() {
         let mut store = RegisteredServerStore::new();

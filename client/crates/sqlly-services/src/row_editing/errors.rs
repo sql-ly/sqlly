@@ -104,6 +104,90 @@ pub(crate) fn delete_affected_rows(count: impl std::fmt::Display) -> StudioError
     )
 }
 
+const UPDATE_ROLLED_BACK_KEY: &str = "services.row_editing.errors.update_rolled_back";
+const DELETE_ROLLED_BACK_KEY: &str = "services.row_editing.errors.delete_rolled_back";
+const UPDATE_ROLLED_BACK_TEXT: (&str, &str) = (
+    "the update would have changed ",
+    " rows, so it was rolled back (the key metadata is inconsistent)",
+);
+const DELETE_ROLLED_BACK_TEXT: (&str, &str) = (
+    "the delete would have removed ",
+    " rows, so it was rolled back (the key metadata is inconsistent)",
+);
+
+/// [`update_affected_rows`] for a row addressed by key columns the user
+/// picked: the cause is their choice, not the table's metadata.
+pub(crate) fn update_affected_rows_chosen_key(count: impl std::fmt::Display) -> StudioError {
+    StudioError::QueryExecutionMessage(
+        message(
+            "services.row_editing.errors.update_rolled_back_chosen_key",
+            format!(
+                "Query execution error: the update would have changed {count} rows, so it was rolled back (the key columns you picked matched more than one row; pick columns that identify a single row)"
+            ),
+        )
+        .with_arg("count", count.to_string()),
+    )
+}
+
+/// [`delete_affected_rows`] for a row addressed by key columns the user
+/// picked.
+pub(crate) fn delete_affected_rows_chosen_key(count: impl std::fmt::Display) -> StudioError {
+    StudioError::QueryExecutionMessage(
+        message(
+            "services.row_editing.errors.delete_rolled_back_chosen_key",
+            format!(
+                "Query execution error: the delete would have removed {count} rows, so it was rolled back (the key columns you picked matched more than one row; pick columns that identify a single row)"
+            ),
+        )
+        .with_arg("count", count.to_string()),
+    )
+}
+
+/// Rewords a write's "would have touched several rows" refusal for a row
+/// addressed by user-picked key columns. Writes carry only key values, so
+/// the caller (which knows how the key was chosen) applies this. Matches the
+/// keyed error from an in-process service and the English text a remote
+/// engine sends back; any other error is returned unchanged.
+pub fn for_chosen_key(error: StudioError) -> StudioError {
+    let shown = error.message();
+    let count_arg = || {
+        shown
+            .arguments()
+            .find(|(name, _)| *name == "count")
+            .map(|(_, value)| value.to_string())
+    };
+    match shown.key() {
+        Some(UPDATE_ROLLED_BACK_KEY) => {
+            if let Some(count) = count_arg() {
+                return update_affected_rows_chosen_key(count);
+            }
+        }
+        Some(DELETE_ROLLED_BACK_KEY) => {
+            if let Some(count) = count_arg() {
+                return delete_affected_rows_chosen_key(count);
+            }
+        }
+        _ => {}
+    }
+    let text = error.to_string();
+    if let Some(count) = count_between(&text, UPDATE_ROLLED_BACK_TEXT) {
+        return update_affected_rows_chosen_key(count);
+    }
+    if let Some(count) = count_between(&text, DELETE_ROLLED_BACK_TEXT) {
+        return delete_affected_rows_chosen_key(count);
+    }
+    error
+}
+
+/// The row count between `prefix` and `suffix` in `text`, when it is a
+/// plain number.
+fn count_between<'t>(text: &'t str, (prefix, suffix): (&str, &str)) -> Option<&'t str> {
+    let start = text.find(prefix)? + prefix.len();
+    let rest = &text[start..];
+    let count = &rest[..rest.find(suffix)?];
+    (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())).then_some(count)
+}
+
 /// An INSERT … RETURNING / OUTPUT that did not hand back exactly one row.
 pub(crate) fn insert_returned_rows(count: impl std::fmt::Display) -> StudioError {
     StudioError::QueryExecutionMessage(
@@ -182,6 +266,110 @@ pub(crate) fn libsql_transaction_already_open() -> StudioError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_and_count(error: &StudioError) -> (Option<&'static str>, Option<String>) {
+        let shown = error.message();
+        let count = shown
+            .arguments()
+            .find(|(name, _)| *name == "count")
+            .map(|(_, value)| value.to_string());
+        (shown.key(), count)
+    }
+
+    #[test]
+    fn a_primary_key_rollback_keeps_the_metadata_wording() {
+        let update = update_affected_rows(3);
+        assert_eq!(
+            key_and_count(&update),
+            (Some(UPDATE_ROLLED_BACK_KEY), Some("3".into()))
+        );
+        assert!(
+            update
+                .to_string()
+                .ends_with("(the key metadata is inconsistent)"),
+            "{update}"
+        );
+        let delete = delete_affected_rows(2);
+        assert_eq!(
+            key_and_count(&delete),
+            (Some(DELETE_ROLLED_BACK_KEY), Some("2".into()))
+        );
+        assert!(
+            delete
+                .to_string()
+                .ends_with("(the key metadata is inconsistent)"),
+            "{delete}"
+        );
+    }
+
+    #[test]
+    fn a_chosen_key_rollback_blames_the_picked_columns() {
+        for (error, key, verb) in [
+            (
+                for_chosen_key(update_affected_rows(3)),
+                "services.row_editing.errors.update_rolled_back_chosen_key",
+                "the update would have changed 3 rows",
+            ),
+            (
+                for_chosen_key(delete_affected_rows(3)),
+                "services.row_editing.errors.delete_rolled_back_chosen_key",
+                "the delete would have removed 3 rows",
+            ),
+        ] {
+            assert_eq!(key_and_count(&error), (Some(key), Some("3".into())));
+            let text = error.to_string();
+            assert!(text.contains(verb), "{text}");
+            assert!(
+                text.contains("the key columns you picked matched more than one row"),
+                "{text}"
+            );
+            assert!(!text.contains("metadata"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_remote_engines_english_rollback_is_reworded_too() {
+        // A bridge sends the error back as text inside a plain query error.
+        let remote = StudioError::QueryExecution(format!(
+            "row_edit update_row: {}",
+            update_affected_rows(12)
+        ));
+        assert_eq!(
+            key_and_count(&for_chosen_key(remote)),
+            (
+                Some("services.row_editing.errors.update_rolled_back_chosen_key"),
+                Some("12".into())
+            )
+        );
+        let remote = StudioError::QueryExecution(format!(
+            "row_edit delete_row: {}",
+            delete_affected_rows(4)
+        ));
+        assert_eq!(
+            key_and_count(&for_chosen_key(remote)),
+            (
+                Some("services.row_editing.errors.delete_rolled_back_chosen_key"),
+                Some("4".into())
+            )
+        );
+    }
+
+    #[test]
+    fn other_errors_pass_through_unchanged() {
+        let error = for_chosen_key(insert_affected_rows(2));
+        assert_eq!(
+            key_and_count(&error).0,
+            Some("services.row_editing.errors.insert_affected_rows")
+        );
+        let error = for_chosen_key(StudioError::QueryExecution(
+            "the update would have changed many rows, so it was rolled back (the key metadata is inconsistent)"
+                .into(),
+        ));
+        assert_eq!(
+            key_and_count(&error).0,
+            Some("services.errors.query_execution")
+        );
+    }
 
     #[test]
     fn unsupported_engine_displays_the_capability_prefix_once() {

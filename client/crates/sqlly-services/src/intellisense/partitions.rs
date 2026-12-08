@@ -83,9 +83,8 @@ mod tests {
     fn table(name: &str, partition_of: Option<&str>) -> ObjectFragment {
         let dialect = Dialect::Postgres;
         let mut body = TableBody::default();
-        if let Some(parent) = partition_of {
-            body.options
-                .insert(TableBody::PARTITION_OF_OPTION.into(), parent.into());
+        if let Some((schema, parent)) = partition_of.and_then(|p| p.split_once('.')) {
+            body.set_partition_of(schema, parent);
         }
         ObjectFragment {
             reference: ObjectRef::new(

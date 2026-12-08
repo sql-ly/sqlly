@@ -22,7 +22,7 @@ pub mod schema;
 
 use serde_json::{Map, Value};
 use sqlly_lang::sqlformat::{
-    Preset, SqlDialect, SqlFormattingPreferences, format_sql, format_sql_report, lex_dialect_for,
+    Preset, SqlDialect, SqlFormattingPreferences, format_sql_report_catching, lex_dialect_for,
     minify,
 };
 
@@ -97,7 +97,7 @@ pub fn resolve_prefs(
 /// options are an error.
 pub fn format(sql: &str, dialect: &str, options_json: &str) -> Result<String, String> {
     let prefs = resolve_prefs(dialect, options_json)?;
-    Ok(format_sql(sql, &prefs, None))
+    Ok(format_sql_report_catching(sql, &prefs, None).output)
 }
 
 /// Collapse `sql` onto as few lines as possible (the app's Minify SQL).
@@ -110,7 +110,7 @@ pub fn minify_sql(sql: &str, dialect: &str) -> Result<String, String> {
 /// [`report::format_report_json`]).
 pub fn format_report(sql: &str, dialect: &str, options_json: &str) -> Result<String, String> {
     let prefs = resolve_prefs(dialect, options_json)?;
-    let report = format_sql_report(sql, &prefs, None);
+    let report = format_sql_report_catching(sql, &prefs, None);
     Ok(report::format_report_json(sql, &report).to_string())
 }
 
@@ -191,7 +191,7 @@ mod bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlly_lang::sqlformat::{CommaStyle, IndentStyle, KeywordCase};
+    use sqlly_lang::sqlformat::{CommaStyle, IndentStyle, KeywordCase, format_sql};
 
     const QUERY: &str = "select id, name, email from customers c join orders o on o.customer_id = c.id where c.active = 1 and o.total > 100 order by name";
 

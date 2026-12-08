@@ -1918,6 +1918,22 @@ mod tests {
         assert!(s.tabs[0].content.is_none());
     }
 
+    // https://github.com/beekeeper-studio/beekeeper-studio/issues/4357 — open
+    // tabs vanished after an update. A session written by a newer build, with
+    // fields this build does not know, must still restore every tab.
+    #[test]
+    fn session_from_a_newer_build_keeps_its_tabs() {
+        let json = r#"{"version":1,"future_session_field":{"x":1},"tabs":[
+            {"title":"Keep A","split_mode":"none","content":"SELECT 1","future_tab_field":[1,2]},
+            {"title":"Keep B","split_mode":"none","content":"SELECT 2"}
+        ],"selected_tab":1,"layout":{"future_layout_field":true}}"#;
+        let s = decode_session(json);
+        let titles: Vec<&str> = s.tabs.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["Keep A", "Keep B"]);
+        assert_eq!(s.tabs[1].content.as_deref(), Some("SELECT 2"));
+        assert_eq!(s.selected_tab, 1);
+    }
+
     #[test]
     fn tab_state_content_skipped_when_none() {
         let s = WorkspaceSession {

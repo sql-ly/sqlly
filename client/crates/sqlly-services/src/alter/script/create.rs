@@ -149,6 +149,17 @@ fn fk_constraint(db: DatabaseType, fk: &ForeignKeyDef, warnings: &mut Vec<String
     sql
 }
 
+/// `serial` / `bigserial` / `smallserial` for the integer type a serial
+/// column has (`format_type` spelling).
+fn pg_serial_keyword(data_type: &str) -> Option<&'static str> {
+    match data_type.trim().to_ascii_lowercase().as_str() {
+        "integer" | "int" | "int4" => Some("serial"),
+        "bigint" | "int8" => Some("bigserial"),
+        "smallint" | "int2" => Some("smallserial"),
+        _ => None,
+    }
+}
+
 /// One column's definition line in the engine's CREATE TABLE spelling.
 fn column_line(
     db: DatabaseType,
@@ -244,6 +255,29 @@ fn column_line(
             }
         }
         _ => {
+            // A PostgreSQL serial reads as identity, but is not one: keep
+            // it `serial` when its sequence is exactly what `serial` makes,
+            // otherwise keep its own `DEFAULT nextval(…)`.
+            let serial = extras
+                .and_then(|e| e.pg_serial)
+                .filter(|_| generated.is_none() && col.identity);
+            if let Some(serial) = serial {
+                if serial.standard
+                    && !col.nullable
+                    && let Some(keyword) = pg_serial_keyword(&col.data_type)
+                {
+                    return format!("{name} {keyword} NOT NULL");
+                }
+                s.push_str(null);
+                if let Some(def) = &col.default {
+                    warnings.push(format!(
+                        "{}.{}: default {def} needs its sequence to exist before this script runs",
+                        snapshot.table, col.name
+                    ));
+                    s.push_str(&format!(" DEFAULT {def}"));
+                }
+                return s;
+            }
             if let Some(g) = generated {
                 let kind = if g.stored { "STORED" } else { "VIRTUAL" };
                 s.push_str(&format!(
@@ -493,9 +527,14 @@ fn render_from_snapshot(
         }
     }
 
-    sql.push_str(&format!("CREATE TABLE {table_q} (\n    "));
-    sql.push_str(&lines.join(",\n    "));
-    sql.push_str("\n)");
+    if lines.is_empty() {
+        // A PostgreSQL table may have no columns at all.
+        sql.push_str(&format!("CREATE TABLE {table_q} ()"));
+    } else {
+        sql.push_str(&format!("CREATE TABLE {table_q} (\n    "));
+        sql.push_str(&lines.join(",\n    "));
+        sql.push_str("\n)");
+    }
     if family == Dialect::Postgres
         && let Some(partition_key) = &snapshot.storage.partition_key
     {
@@ -922,7 +961,7 @@ mod tests {
 
     use crate::alter::snapshot::{
         CheckConstraintDef, ColumnExtras, GeneratedColumn, IndexDef, PartitionDef, PartitionOf,
-        TableStorage,
+        PgSerial, TableStorage,
     };
 
     fn col(name: &str, ty: &str, nullable: bool) -> ColumnDef {
@@ -1486,6 +1525,107 @@ mod tests {
         );
         assert!(
             script.sql.contains("[total] AS ([id]*(2)) PERSISTED,"),
+            "{}",
+            script.sql
+        );
+    }
+
+    // Regression: https://github.com/jakob/Postico/issues/778
+    #[test]
+    fn postgres_generated_column_never_renders_its_expression_as_a_default() {
+        let mut username = col("username", "text", true);
+        // pg_attrdef holds the generation expression too, so a catalog read
+        // can hand it back as the column default.
+        username.default = Some("(data ->> 'username'::text)".into());
+        let mut t = table(
+            "public",
+            "accounts",
+            vec![
+                col("id", "integer", false),
+                col("data", "jsonb", true),
+                username,
+            ],
+            &["id"],
+        );
+        t.column_extras.insert(
+            "username".into(),
+            extras(|e| {
+                e.generated = Some(GeneratedColumn {
+                    expression: "data ->> 'username'::text".into(),
+                    stored: true,
+                })
+            }),
+        );
+        let script = render_create_tables(DatabaseType::Postgres, &[t], &HashSet::new());
+        let sql = &script.sql;
+        assert!(
+            sql.contains(
+                "\"username\" text GENERATED ALWAYS AS (data ->> 'username'::text) STORED NULL,"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("DEFAULT"), "{sql}");
+    }
+
+    /// A serial is not an identity column: a sequence exactly like the one
+    /// `serial` makes is written as `serial`/`bigserial`, any other owned
+    /// sequence keeps its `DEFAULT nextval(…)`, and a real identity column
+    /// stays identity.
+    #[test]
+    fn postgres_serial_columns_stay_serial() {
+        let serial = |name: &str, ty: &str, default: &str| {
+            let mut c = col(name, ty, false);
+            c.identity = true;
+            c.default = Some(default.into());
+            c
+        };
+        let mut ident = col("ident", "integer", false);
+        ident.identity = true;
+        let mut t = table(
+            "sales",
+            "tickets",
+            vec![
+                serial("id", "integer", "nextval('sales.tickets_id_seq'::regclass)"),
+                serial(
+                    "big",
+                    "bigint",
+                    "nextval('sales.tickets_big_seq'::regclass)",
+                ),
+                serial("odd", "integer", "nextval('sales.odd_numbers'::regclass)"),
+                ident,
+            ],
+            &["id"],
+        );
+        let standard = |standard: bool| extras(|e| e.pg_serial = Some(PgSerial { standard }));
+        t.column_extras.insert("id".into(), standard(true));
+        t.column_extras.insert("big".into(), standard(true));
+        t.column_extras.insert("odd".into(), standard(false));
+        let script = render_create_tables(DatabaseType::Postgres, &[t], &HashSet::new());
+        let sql = &script.sql;
+        assert!(sql.contains("\"id\" serial NOT NULL,"), "{sql}");
+        assert!(sql.contains("\"big\" bigserial NOT NULL,"), "{sql}");
+        assert!(
+            sql.contains(
+                "\"odd\" integer NOT NULL DEFAULT nextval('sales.odd_numbers'::regclass),"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("\"ident\" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL"),
+            "{sql}"
+        );
+        assert_eq!(sql.matches("GENERATED").count(), 1, "{sql}");
+    }
+
+    /// PostgreSQL allows a table with no columns.
+    #[test]
+    fn postgres_table_with_no_columns() {
+        let t = table("sales", "no_cols", vec![], &[]);
+        let script = render_create_tables(DatabaseType::Postgres, &[t], &HashSet::new());
+        assert!(
+            script
+                .sql
+                .contains("CREATE TABLE \"sales\".\"no_cols\" ();"),
             "{}",
             script.sql
         );

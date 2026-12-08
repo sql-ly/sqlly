@@ -69,6 +69,20 @@ pub struct ColumnExtras {
     /// SQL Server column collation, set only when it differs from the
     /// database default (a matching one is implied and not restated).
     pub collation: Option<String>,
+    /// PostgreSQL column whose default draws from a sequence it owns (a
+    /// `serial`, not an identity column). The structure model reads it as
+    /// identity; the CREATE script keeps it a serial.
+    pub pg_serial: Option<PgSerial>,
+}
+
+/// See [`ColumnExtras::pg_serial`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PgSerial {
+    /// The sequence is exactly what `serial` / `bigserial` / `smallserial`
+    /// makes (named `<table>_<column>_seq`, default settings), so the column
+    /// is written as one; otherwise it keeps its `DEFAULT nextval(…)` and
+    /// the sequence has to exist first.
+    pub standard: bool,
 }
 
 /// Table-level storage options the CREATE script restates (SQL Server), plus

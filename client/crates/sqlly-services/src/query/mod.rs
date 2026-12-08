@@ -1048,6 +1048,68 @@ mod tests {
         assert!(terminal.is_some(), "stream ended without a terminal event");
     }
 
+    // Regression (HeidiSQL #2426, https://github.com/HeidiSQL/HeidiSQL/issues/2426):
+    // cancelling a heavy query and re-running it on the same executor works
+    // every time; nothing left over from the cancel trips the next run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rerun_after_cancel_runs_cleanly() {
+        const HEAVY: &str = "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM c) \
+                             SELECT count(*) FROM c";
+        let executor = DefaultQueryExecutor::new();
+        let profile = sqlite_memory_profile();
+        let wait = std::time::Duration::from_secs(5);
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let mut handle = executor.execute(&profile, HEAVY, 32).await.unwrap();
+            assert!(ids.insert(handle.task_id.clone()), "fresh task id per run");
+            tokio::time::timeout(wait, async {
+                while let Some(event) = handle.events.recv().await {
+                    if matches!(event, QueryEvent::Started) {
+                        return;
+                    }
+                }
+                panic!("event stream closed before query started");
+            })
+            .await
+            .expect("query must start");
+            executor.cancel(&handle.task_id).await.unwrap();
+            let terminal = tokio::time::timeout(wait, async {
+                while let Some(event) = handle.events.recv().await {
+                    match event {
+                        QueryEvent::Cancelled | QueryEvent::Error { .. } => return true,
+                        QueryEvent::Completed { .. } => panic!("must not complete"),
+                        _ => {}
+                    }
+                }
+                false
+            })
+            .await
+            .expect("terminal event after cancel");
+            assert!(terminal);
+        }
+
+        let mut handle = executor
+            .execute(&profile, "SELECT 42 AS answer", 32)
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        let completed = tokio::time::timeout(wait, async {
+            while let Some(event) = handle.events.recv().await {
+                match event {
+                    QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
+                    QueryEvent::Completed { .. } => return true,
+                    QueryEvent::Error { message } => panic!("rerun failed: {message}"),
+                    _ => {}
+                }
+            }
+            false
+        })
+        .await
+        .expect("rerun completes");
+        assert!(completed);
+        assert_eq!(rows, vec![vec![CellValue::I64(42)]]);
+    }
+
     /// Engines without a native driver fail with a capability error, not a
     /// protocol mismatch or a hang.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

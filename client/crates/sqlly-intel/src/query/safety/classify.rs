@@ -125,13 +125,19 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
 /// drops or renames an object, so the object explorer and IntelliSense
 /// catalog are stale once it has run. `ALTER TABLE ... ADD COLUMN` counts;
 /// GRANT/REVOKE and TRUNCATE leave the tree's shape alone and do not.
+/// Property graph DDL counts too (`CREATE PROPERTY GRAPH`, and Apache AGE's
+/// `SELECT create_graph('g')` family), so graph IntelliSense reloads.
 pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
+    let age = db.connection_kind() == sqlly_core::ConnectionKind::PostgresWire;
     unit_views(sql, Destination::Engine(db)).iter().any(|u| {
         statement_words(u.views.primary())
             .into_iter()
             .filter(|s| !is_statistics_sentinel(&u.unit.text[s.start..s.end]))
             .any(|s| {
                 let is_schema_verb = |k: &str| matches!(k, "CREATE" | "ALTER" | "DROP" | "RENAME");
+                if age && s.words.iter().any(|w| AGE_GRAPH_DDL.contains(&w.as_str())) {
+                    return true;
+                }
                 match s.words.first().map(String::as_str) {
                     Some(first) if is_schema_verb(first) => true,
                     // T-SQL control flow wraps DDL in one statement:
@@ -144,6 +150,17 @@ pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
             })
     })
 }
+
+/// Apache AGE functions that create or drop a graph or label (each a
+/// PostgreSQL schema or table under the hood), uppercased.
+const AGE_GRAPH_DDL: &[&str] = &[
+    "CREATE_GRAPH",
+    "DROP_GRAPH",
+    "CREATE_VLABEL",
+    "CREATE_ELABEL",
+    "DROP_LABEL",
+    "ALTER_GRAPH",
+];
 
 fn kind_hint(sql: &str, dest: Destination) -> StatementKindHint {
     let units = unit_views(sql, dest);
@@ -829,6 +846,42 @@ mod tests {
         assert_eq!(result.reason.as_deref(), Some("empty query"));
     }
 
+    // https://github.com/achristmascarl/rainfrog/issues/46
+    #[test]
+    fn zero_statement_queries_classify_without_panicking() {
+        for db in [
+            DatabaseType::Postgres,
+            DatabaseType::MySql,
+            DatabaseType::SqlServer,
+            DatabaseType::Sqlite,
+        ] {
+            for sql in [
+                "",
+                "   \n\t",
+                ";",
+                "-- just a note",
+                "/* block */",
+                "-- a\n;\n/* b */",
+            ] {
+                assert_eq!(
+                    statement_kind_hint_for(db, sql),
+                    StatementKindHint::Other,
+                    "{db:?} {sql:?}"
+                );
+                assert!(
+                    !classify_select_only_for(db, sql).select_only,
+                    "{db:?} {sql:?}"
+                );
+                assert!(!changes_schema_for(db, sql), "{db:?} {sql:?}");
+                let _ = is_single_statement_for(db, sql);
+                assert!(
+                    find_dangerous_artifact_for(db, sql).is_none(),
+                    "{db:?} {sql:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn select_classifier_still_blocks_keywordless_and_exec() {
         assert!(!classify_select_only("foo 42").select_only);
@@ -1000,6 +1053,42 @@ mod tests {
             "IF OBJECT_ID('t') IS NOT NULL DROP TABLE t"
         ));
         assert!(changes_schema_for(MySql, "RENAME TABLE a TO b"));
+    }
+
+    /// Graph IntelliSense reloads after any of these runs (D2 demo: a new
+    /// tab knew nothing about the graph the draft had just created).
+    #[test]
+    fn changes_schema_spots_property_graph_ddl() {
+        use sqlly_core::DatabaseType::{DuckDb, MySql, Oracle, Postgres};
+        let draft = "-- Draft property graph. Review it before you run it.\nCREATE PROPERTY GRAPH chinook_graph\n  VERTEX TABLES (public.artist KEY (artist_id) LABEL \"Artist\" PROPERTIES (artist_id, name));";
+        assert!(changes_schema_for(Postgres, draft));
+        assert!(changes_schema_for(Oracle, draft));
+        assert!(changes_schema_for(DuckDb, draft));
+        assert!(changes_schema_for(
+            Postgres,
+            "ALTER PROPERTY GRAPH g ADD VERTEX TABLES (tag)"
+        ));
+        assert!(changes_schema_for(
+            Postgres,
+            "DROP PROPERTY GRAPH IF EXISTS g"
+        ));
+        // Apache AGE creates graphs and labels with functions.
+        assert!(changes_schema_for(
+            Postgres,
+            "SELECT * FROM ag_catalog.create_graph('g')"
+        ));
+        assert!(changes_schema_for(Postgres, "SELECT drop_graph('g', true)"));
+        assert!(changes_schema_for(
+            Postgres,
+            "SELECT create_vlabel('g', 'Person')"
+        ));
+        // Only as calls, not as text, and only where AGE can run.
+        assert!(!changes_schema_for(Postgres, "SELECT 'create_graph' AS s"));
+        assert!(!changes_schema_for(MySql, "SELECT create_graph('g')"));
+        assert!(!changes_schema_for(
+            Postgres,
+            "SELECT * FROM GRAPH_TABLE (g MATCH (a IS \"Artist\") COLUMNS (a.name))"
+        ));
     }
 
     #[test]

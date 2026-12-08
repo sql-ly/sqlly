@@ -16,6 +16,19 @@ pub(crate) fn is_recoverable_server_error(err: &tiberius::error::Error) -> bool 
     matches!(err, tiberius::error::Error::Server(_))
 }
 
+/// A failure of the socket itself (reset, closed, end of file, a TLS error
+/// on a dead link) rather than anything the server said. When it happens on
+/// a batch's first request, before the server answered at all, nothing of
+/// the run started, so the run is safe to repeat on a fresh connection.
+/// Protocol, decoding and server errors are not: the server may already have
+/// executed the batch.
+pub(crate) fn is_transport_failure(err: &tiberius::error::Error) -> bool {
+    matches!(
+        err,
+        tiberius::error::Error::Io { .. } | tiberius::error::Error::Tls(_)
+    )
+}
+
 /// Formats a server error the way SSMS prints it into the Messages pane.
 /// `line_shift` is added to the server-reported (batch-relative, 1-based) line
 /// so the printed `Line` is relative to the whole script the app submitted.
@@ -59,7 +72,26 @@ pub(crate) fn batch_line_shift(
 
 #[cfg(test)]
 mod tests {
-    use super::batch_line_shift;
+    use super::{batch_line_shift, is_recoverable_server_error, is_transport_failure};
+
+    #[test]
+    fn only_socket_failures_count_as_transport_failures() {
+        let reset =
+            tiberius::error::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(is_transport_failure(&reset));
+        let eof =
+            tiberius::error::Error::from(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        assert!(is_transport_failure(&eof));
+        assert!(is_transport_failure(&tiberius::error::Error::Tls(
+            "handshake".into()
+        )));
+        // The server may have run the batch before the client failed to
+        // decode the answer: never a transport failure.
+        let protocol = tiberius::error::Error::Protocol("bad token".into());
+        assert!(!is_transport_failure(&protocol));
+        assert!(!is_recoverable_server_error(&protocol));
+        assert!(!is_transport_failure(&tiberius::error::Error::Utf8));
+    }
 
     #[test]
     fn batch_line_shift_single_batch_no_wrap_is_zero() {

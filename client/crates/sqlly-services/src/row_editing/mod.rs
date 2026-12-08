@@ -30,6 +30,7 @@
 //! - [`service`]: `DefaultRowEditingService`, which dispatches on
 //!   `DatabaseType::connection_kind()` exactly like the query executor does.
 
+mod chosen_key;
 pub(crate) mod errors;
 mod introspect;
 pub(crate) mod not_editable;
@@ -41,11 +42,19 @@ mod sql;
 pub(crate) mod staged;
 mod types;
 
+pub use chosen_key::{
+    ChosenRowKey, KeyResolution, RowKeyChoice, RowKeyChoiceColumn, first_unique_index,
+    key_choice_for, resolve_row_key,
+};
+pub(crate) use chosen_key::{many_rows_outcome, resolve_or_ask};
+pub use errors::for_chosen_key as rolled_back_for_chosen_key;
 pub(crate) use introspect::LoadedTable;
 pub use introspect::{
     DescribeColumn, FkColumnRow, IncomingFkColumnRow, Provenance, analyze_provenance,
-    declared_char_length, enum_values_from_check, fill_enum_values_from_checks, group_foreign_keys,
+    declared_char_length, enum_values_from_check, enum_values_from_tsql_check,
+    fill_enum_values_from_checks, fill_enum_values_from_tsql_checks, group_foreign_keys,
     group_incoming_foreign_keys, parse_describe_result, parse_mysql_enum_list,
+    unescape_mysql_check_clause,
 };
 pub use replace::{
     ReplaceEdit, column_replaceable, is_plain_text_column, is_plain_text_type, plan_replacements,

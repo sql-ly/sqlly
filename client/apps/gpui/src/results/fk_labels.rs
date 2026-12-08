@@ -44,6 +44,14 @@ impl ResultsView {
         self.fk_label_services = services;
     }
 
+    /// The connection this result came from, for graph expand queries.
+    pub(crate) fn graph_connection(&self) -> (Option<ConnectionProfile>, Option<Services>) {
+        (
+            self.fk_label_profile.clone(),
+            self.fk_label_services.clone(),
+        )
+    }
+
     pub fn clear_fk_label_cache(&mut self) {
         self.fk_label_cache.clear();
         self.fk_labels_by_slot.clear();
@@ -175,46 +183,49 @@ impl ResultsView {
         }
     }
 
-    pub(super) fn maybe_start_fk_labels(&mut self, slot: usize, cx: &mut Context<Self>) {
+    /// Whether it started the metadata read (see [`Self::rediscover_fk_labels`]).
+    pub(super) fn maybe_start_fk_labels(&mut self, slot: usize, cx: &mut Context<Self>) -> bool {
         if !self.fk_labels_enabled() || self.layout_scope.is_none() {
-            return;
+            return false;
         }
         let Some(sql) = self.query_sql.clone() else {
-            return;
+            return false;
         };
         if single_table_target(&sql).is_none() {
-            return;
+            return false;
         }
         let Some(rs) = self.result_sets.get(slot) else {
-            return;
+            return false;
         };
         if rs.rows.is_empty() {
-            return;
+            return false;
         }
-        self.rediscover_fk_labels(slot, cx);
+        self.rediscover_fk_labels(slot, cx)
     }
 
-    pub(super) fn rediscover_fk_labels(&mut self, slot: usize, cx: &mut Context<Self>) {
+    /// Re-read the slot's FK metadata; `true` when the read started. Its
+    /// session also fills the slot's Edit Cell ▸ Set Value choices.
+    pub(super) fn rediscover_fk_labels(&mut self, slot: usize, cx: &mut Context<Self>) -> bool {
         if !self.fk_labels_enabled() || self.layout_scope.is_none() {
-            return;
+            return false;
         }
         let Some(sql) = self.query_sql.clone() else {
-            return;
+            return false;
         };
         if single_table_target(&sql).is_none() {
-            return;
+            return false;
         }
         let Some(profile) = self.fk_label_profile.clone() else {
-            return;
+            return false;
         };
         let Some(services) = self.fk_label_services.clone() else {
-            return;
+            return false;
         };
         let Some(rs) = self.result_sets.get(slot) else {
-            return;
+            return false;
         };
         if rs.rows.is_empty() {
-            return;
+            return false;
         }
         while self.fk_label_fetch_generation.len() <= slot {
             self.fk_label_fetch_generation.push(0);
@@ -233,7 +244,10 @@ impl ResultsView {
             result_set_index: slot,
             columns: columns.clone(),
             row,
+            chosen_keys: Vec::new(),
         };
+        let db = profile.database_type;
+        let run_generation = self.run_generation;
         let weak = cx.weak_entity();
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -250,6 +264,11 @@ impl ResultsView {
                 if this.fk_label_fetch_generation.get(slot) != Some(&generation) {
                     return;
                 }
+                let session = match &outcome {
+                    Ok(Ok(RowEditOpenOutcome::Editable(session))) => Some(session.as_ref()),
+                    _ => None,
+                };
+                this.fill_enum_values_from_session(slot, run_generation, db, session);
                 let overrides = this.fk_label_overrides(slot);
                 let mut fks = match outcome {
                     Ok(Ok(RowEditOpenOutcome::Editable(session))) => {
@@ -280,6 +299,7 @@ impl ResultsView {
             });
         })
         .detach();
+        true
     }
 
     fn fetch_fk_labels(&mut self, slot: usize, generation: u64, cx: &mut Context<Self>) {
@@ -360,7 +380,9 @@ impl ResultsView {
         apply_fk_value_labels(config, &state.fks, rows, &mut self.fk_label_cache, mode);
     }
 
-    fn refresh_fk_label_paint(&mut self, slot: usize, cx: &mut Context<Self>) {
+    /// Rebuild `slot`'s grid config (FK labels, header tooltips, ...) and
+    /// push it to the live grid.
+    pub(super) fn refresh_fk_label_paint(&mut self, slot: usize, cx: &mut Context<Self>) {
         let Some(Some(grid)) = self.grid_views.get(slot).cloned() else {
             return;
         };

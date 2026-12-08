@@ -58,6 +58,39 @@ fn request(
     ContextMenuRequest::for_test(target, selection, vec![values], columns(cols))
 }
 
+fn row_header_target() -> ContextMenuTarget {
+    ContextMenuTarget::RowHeader {
+        display_row_index: 0,
+        source_row_index: 0,
+    }
+}
+
+fn keyless_tag() -> crate::row_key_choices::KeylessTable {
+    crate::row_key_choices::KeylessTable {
+        target: sqlly_services::row_editing::TableTarget {
+            schema: "dbo".into(),
+            table: "tag".into(),
+        },
+        columns: Vec::new(),
+    }
+}
+
+/// The `int_text` grid over `table` (`None`: the table has a primary key, or
+/// its metadata has not loaded), where the user picked `picked` for any
+/// table.
+fn row_key_provider(
+    table: Option<crate::row_key_choices::KeylessTable>,
+    picked: Option<Vec<String>>,
+) -> ResultGridMenuProvider {
+    let shared = crate::row_key_choices::SharedKeylessTable::default();
+    *shared.borrow_mut() = table;
+    provider(
+        DatabaseType::SqlServer,
+        &[("id", "int"), ("name", "nvarchar")],
+    )
+    .with_row_key_menu(shared, std::rc::Rc::new(move |_| picked.clone()))
+}
+
 /// A crypto wallet address: text that merely starts with `0x`.
 const WALLET: &str = "0x52908400098527886E0F7030069857D2E4169EE7";
 
@@ -149,6 +182,41 @@ pub(super) fn scenarios() -> Vec<(&'static str, Vec<ContextMenuItem>)> {
             vec![GridCell::Boolean(true)],
         )),
     ));
+    let enum_menu = |state| crate::cell_enum_menu::shared(state);
+    let order_status = || {
+        crate::cell_enum_menu::EnumMenuState::Loaded(std::collections::HashMap::from([(
+            1,
+            crate::cell_enum_menu::EnumColumnChoices {
+                values: vec!["open".into(), "shipped".into(), "closed".into()],
+                nullable: true,
+                multi: false,
+            },
+        )]))
+    };
+    let enum_kinds = [("id", ColumnKind::Integer), ("status", ColumnKind::Text)];
+    let enum_types = [("id", "int4"), ("status", "order_status")];
+    out.push((
+        "cell / enum",
+        provider(DatabaseType::Postgres, &enum_types)
+            .with_enum_menu(enum_menu(order_status()))
+            .menu_items(&request(
+                cell_target(1),
+                None,
+                &enum_kinds,
+                vec![GridCell::Integer(7), GridCell::Text("shipped".into())],
+            )),
+    ));
+    out.push((
+        "cell / enum loading",
+        provider(DatabaseType::Postgres, &enum_types)
+            .with_enum_menu(enum_menu(crate::cell_enum_menu::EnumMenuState::Loading))
+            .menu_items(&request(
+                cell_target(1),
+                None,
+                &enum_kinds,
+                vec![GridCell::Integer(7), GridCell::Text("shipped".into())],
+            )),
+    ));
     out.push((
         "cell / JSON",
         provider(DatabaseType::Postgres, &[("doc", "jsonb")]).menu_items(&request(
@@ -216,6 +284,27 @@ pub(super) fn scenarios() -> Vec<(&'static str, Vec<ContextMenuItem>)> {
         )),
     ));
     out.push((
+        "multi-cell / two json cells in a row",
+        provider(
+            DatabaseType::Postgres,
+            &[("before", "jsonb"), ("after", "jsonb")],
+        )
+        .menu_items(&ContextMenuRequest::for_test(
+            cell_target(1),
+            Some(ContextMenuSelection {
+                row_start: 0,
+                row_end: 0,
+                column_start: 0,
+                column_end: 1,
+            }),
+            vec![vec![
+                GridCell::Text(r#"{"a":1}"#.into()),
+                GridCell::Text(r#"{"a":2}"#.into()),
+            ]],
+            columns(&[("before", ColumnKind::Text), ("after", ColumnKind::Text)]),
+        )),
+    ));
+    out.push((
         "multi-cell / rectangle",
         provider(DatabaseType::Postgres, &[("id", "int4"), ("name", "text")]).menu_items(
             &ContextMenuRequest::for_test(
@@ -241,6 +330,15 @@ pub(super) fn scenarios() -> Vec<(&'static str, Vec<ContextMenuItem>)> {
                 display_row_index: 0,
                 source_row_index: 0,
             },
+            None,
+            &int_text_kinds,
+            row(),
+        )),
+    ));
+    out.push((
+        "row header / table with a picked key",
+        row_key_provider(Some(keyless_tag()), Some(vec!["code".into()])).menu_items(&request(
+            row_header_target(),
             None,
             &int_text_kinds,
             row(),
@@ -383,6 +481,70 @@ fn grid_menus_never_show_an_empty_submenu() {
     for (name, items) in scenarios() {
         assert_no_empty_submenus(name, &items);
     }
+}
+
+fn row_header_ids(provider: &ResultGridMenuProvider) -> Vec<String> {
+    let kinds = [("id", ColumnKind::Integer), ("name", ColumnKind::Text)];
+    ids(&provider.menu_items(&request(
+        row_header_target(),
+        None,
+        &kinds,
+        vec![GridCell::Integer(7), GridCell::Text("hello".into())],
+    )))
+}
+
+/// Change Row Key Columns… closes the Row submenu, after a separator, only
+/// when the table has no primary key and the user picked its key columns.
+#[test]
+fn change_row_key_shows_only_for_a_picked_key() {
+    let items =
+        row_key_provider(Some(keyless_tag()), Some(vec!["code".into()])).menu_items(&request(
+            row_header_target(),
+            None,
+            &[("id", ColumnKind::Integer), ("name", ColumnKind::Text)],
+            vec![GridCell::Integer(7), GridCell::Text("hello".into())],
+        ));
+    let row = submenu(
+        &items,
+        &crate::localization::text("results.grid_menu.row.submenu"),
+    );
+    assert!(matches!(
+        &row[row.len() - 2..],
+        [ContextMenuItem::Separator, ContextMenuItem::Action { id, label }]
+            if id == action_id::CHANGE_ROW_KEY && label == "Change Row Key Columns…"
+    ));
+
+    let offered = |provider: &ResultGridMenuProvider| {
+        row_header_ids(provider)
+            .iter()
+            .any(|id| id == action_id::CHANGE_ROW_KEY)
+    };
+    // No key picked yet: the row actions ask for one when they need it.
+    assert!(!offered(&row_key_provider(Some(keyless_tag()), None)));
+    assert!(!offered(&row_key_provider(
+        Some(keyless_tag()),
+        Some(Vec::new())
+    )));
+    // A table with a real primary key never offers it, whatever is stored.
+    assert!(!offered(&row_key_provider(None, Some(vec!["code".into()]))));
+    // Grids the host gives no row-key state (pivot, transposed) never do.
+    assert!(!offered(&provider(
+        DatabaseType::SqlServer,
+        &[("id", "int"), ("name", "nvarchar")]
+    )));
+}
+
+/// The cell menu has no row actions, so no key change either.
+#[test]
+fn change_row_key_stays_off_the_cell_menu() {
+    let items =
+        row_key_provider(Some(keyless_tag()), Some(vec!["code".into()])).menu_items(&request(
+            cell_target(0),
+            None,
+            &[("id", ColumnKind::Integer), ("name", ColumnKind::Text)],
+            vec![GridCell::Integer(7), GridCell::Text("hello".into())],
+        ));
+    assert!(!ids(&items).iter().any(|id| id == action_id::CHANGE_ROW_KEY));
 }
 
 fn submenu<'a>(items: &'a [ContextMenuItem], label: &str) -> &'a [ContextMenuItem] {
@@ -541,6 +703,88 @@ fn binary_columns_keep_the_binary_menu() {
     }
 }
 
+fn enum_provider(marker: usize) -> ResultGridMenuProvider {
+    let types = [("id", "int4"), ("status", "order_status")];
+    provider(DatabaseType::Postgres, &types)
+        .with_columns(result_columns(&types), marker)
+        .with_enum_menu(crate::cell_enum_menu::shared(
+            crate::cell_enum_menu::EnumMenuState::Loaded(std::collections::HashMap::from([(
+                1,
+                crate::cell_enum_menu::EnumColumnChoices {
+                    values: vec!["open".into(), "closed".into()],
+                    nullable: false,
+                    multi: false,
+                },
+            )])),
+        ))
+}
+
+fn enum_picks(items: &[ContextMenuItem]) -> Vec<String> {
+    let mut lines = Vec::new();
+    flatten(items, &mut lines);
+    lines
+        .into_iter()
+        .filter(|line| line.starts_with(crate::cell_enum_menu::SET_ENUM_PREFIX))
+        .collect()
+}
+
+/// Edit Cell ▸ Set Value lists the clicked enum column's values, the
+/// current one marked, and nothing on its other columns.
+#[test]
+fn only_the_enum_column_offers_set_value() {
+    let kinds = [("id", ColumnKind::Integer), ("status", ColumnKind::Text)];
+    let values = || vec![GridCell::Integer(7), GridCell::Text("open".into())];
+    let on_enum = enum_provider(0).menu_items(&request(cell_target(1), None, &kinds, values()));
+    let edit_cell = submenu(&on_enum, "Edit Cell");
+    assert_eq!(
+        enum_picks(submenu(edit_cell, "Set Value")),
+        vec![
+            format!(
+                "cell_set_enum:open :: {}",
+                crate::localization::format(
+                    "results.grid_menu.edit_cell.enum_current",
+                    &[("value", "open")]
+                )
+            ),
+            "cell_set_enum:closed :: closed".to_string(),
+        ]
+    );
+    let on_id = enum_provider(0).menu_items(&request(cell_target(0), None, &kinds, values()));
+    assert!(enum_picks(&on_id).is_empty());
+}
+
+/// With edits staged the marker column leads the grid, so grid column 2 is
+/// result column 1.
+#[test]
+fn set_value_follows_the_staged_edit_marker_column() {
+    let kinds = [
+        ("", ColumnKind::Text),
+        ("id", ColumnKind::Integer),
+        ("status", ColumnKind::Text),
+    ];
+    let values = vec![
+        GridCell::Text(String::new()),
+        GridCell::Integer(7),
+        GridCell::Text("closed".into()),
+    ];
+    let items = enum_provider(1).menu_items(&request(cell_target(2), None, &kinds, values));
+    assert_eq!(enum_picks(&items).len(), 2);
+}
+
+/// Grids that share no enum state (pivot, transposed) list no values.
+#[test]
+fn grids_without_enum_state_offer_no_set_value() {
+    let kinds = [("id", ColumnKind::Integer), ("status", ColumnKind::Text)];
+    let types = [("id", "int4"), ("status", "order_status")];
+    let items = provider(DatabaseType::Postgres, &types).menu_items(&request(
+        cell_target(1),
+        None,
+        &kinds,
+        vec![GridCell::Integer(7), GridCell::Text("open".into())],
+    ));
+    assert!(enum_picks(&items).is_empty());
+}
+
 /// Widen / Narrow Column live in the column header's Column submenu, right
 /// after the grid's Move Column Left/Right, and nowhere a menu has no
 /// column to resize (the row header) or in Tools ▸ Layout.
@@ -596,4 +840,49 @@ fn widen_and_narrow_sit_beside_move_column() {
             "{name}: {ids:?}"
         );
     }
+}
+
+/// Compare Cells is offered exactly when two cells are selected and the
+/// right-click landed on one of them: never for one cell or a larger block.
+#[test]
+fn compare_cells_needs_exactly_two_selected_cells() {
+    let all = scenarios();
+    let offers = |name: &str| {
+        let items = &all.iter().find(|(n, _)| *n == name).expect("scenario").1;
+        ids(items).iter().any(|id| id == action_id::COMPARE_CELLS)
+    };
+    assert!(offers("multi-cell / two json cells in a row"));
+    assert!(offers("multi-cell / one column"));
+    assert!(!offers("multi-cell / rectangle"));
+    assert!(!offers("cell / text"));
+
+    // A right-click outside the two-cell selection is about another cell.
+    let outside = provider(
+        DatabaseType::SqlServer,
+        &[("id", "int"), ("name", "nvarchar")],
+    )
+    .menu_items(&ContextMenuRequest::for_test(
+        ContextMenuTarget::Cell {
+            display_row_index: 2,
+            source_row_index: 2,
+            column_index: 1,
+        },
+        Some(ContextMenuSelection {
+            row_start: 0,
+            row_end: 1,
+            column_start: 0,
+            column_end: 0,
+        }),
+        vec![
+            vec![GridCell::Integer(7), GridCell::Text("a".into())],
+            vec![GridCell::Integer(8), GridCell::Text("b".into())],
+            vec![GridCell::Integer(9), GridCell::Text("c".into())],
+        ],
+        columns(&[("id", ColumnKind::Integer), ("name", ColumnKind::Text)]),
+    ));
+    assert!(
+        !ids(&outside)
+            .iter()
+            .any(|id| id == action_id::COMPARE_CELLS)
+    );
 }

@@ -20,7 +20,7 @@ use super::intel::{SlashAction, SlashItem, SnippetScope};
 use super::{BOOKMARK_KEY, DraggedCells, EditingCommand, FOLDED_KEY, PINNED_KEY, t};
 use crate::icon_catalog::AppIcon;
 use crate::notebook::cells::{self, CellRenderCx};
-use crate::notebook::rails::{icon_button, quiet_text, text_button};
+use crate::notebook::rails::{action_button, icon_button, quiet_text, text_button};
 use crate::notebook::view::{Hovered, NotebookView};
 use crate::theme::Theme;
 
@@ -211,22 +211,32 @@ impl NotebookView {
         let count = self.selection().len();
         let action =
             |id: &'static str, key: &str, command: EditingCommand, cx: &mut Context<Self>| {
-                text_button(id, t(key))
+                action_button(id, t(key))
+                    .small()
                     .on_click(cx.listener(move |this, _, _, cx| this.editing_command(command, cx)))
                     .into_any_element()
             };
         let convert = |id: &'static str, key: &str, kind: &'static str, cx: &mut Context<Self>| {
-            text_button(id, t(key))
+            action_button(id, t(key))
+                .small()
                 .on_click(cx.listener(move |this, _, _, cx| this.convert_selection(kind, cx)))
                 .into_any_element()
         };
-        let buttons = vec![
-            action(
-                "nb-bulk-run",
-                "notebook.editing.bulk.run",
-                EditingCommand::RunSelected,
-                cx,
-            ),
+        let group = |buttons: Vec<AnyElement>| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(s(4.0)))
+                .children(buttons)
+        };
+        let run = action(
+            "nb-bulk-run",
+            "notebook.editing.bulk.run",
+            EditingCommand::RunSelected,
+            cx,
+        );
+        let clipboard = group(vec![
             action(
                 "nb-bulk-copy",
                 "notebook.editing.bulk.copy",
@@ -245,6 +255,8 @@ impl NotebookView {
                 EditingCommand::Duplicate,
                 cx,
             ),
+        ]);
+        let arrange = group(vec![
             action(
                 "nb-bulk-up",
                 "notebook.editing.bulk.move_up",
@@ -263,6 +275,8 @@ impl NotebookView {
                 EditingCommand::ToggleCollapse,
                 cx,
             ),
+        ]);
+        let convert_or_mark = group(vec![
             convert(
                 "nb-bulk-markdown",
                 "notebook.editing.bulk.to_markdown",
@@ -287,7 +301,12 @@ impl NotebookView {
                 EditingCommand::ToggleBookmark,
                 cx,
             ),
-            text_button("nb-bulk-delete", t("notebook.editing.bulk.delete"))
+        ]);
+        let selection = group(vec![
+            action_button("nb-bulk-delete", t("notebook.editing.bulk.delete"))
+                .danger()
+                .outline()
+                .small()
                 .on_click(cx.listener(|this, _, _, cx| this.delete_selection(cx)))
                 .into_any_element(),
             action(
@@ -296,7 +315,7 @@ impl NotebookView {
                 EditingCommand::ClearSelection,
                 cx,
             ),
-        ];
+        ]);
         Some(
             div()
                 .id("nb-bulk-bar")
@@ -305,7 +324,7 @@ impl NotebookView {
                 .flex_wrap()
                 .flex_none()
                 .items_center()
-                .gap(px(s(4.0)))
+                .gap(px(s(10.0)))
                 .px(px(s(10.0)))
                 .py(px(s(4.0)))
                 .border_b_1()
@@ -323,7 +342,11 @@ impl NotebookView {
                             &[("count", count)],
                         )),
                 )
-                .children(buttons)
+                .child(run)
+                .child(clipboard)
+                .child(arrange)
+                .child(convert_or_mark)
+                .child(selection)
                 .into_any_element(),
         )
     }

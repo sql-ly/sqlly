@@ -845,7 +845,11 @@ impl ParamWidget {
                 }
                 col.into_any_element()
             }
-            Control::Number(input) => NumberInput::new(input).small().into_any_element(),
+            Control::Number(input) => div()
+                .w_full()
+                .max_w(px(s(180.0)))
+                .child(NumberInput::new(input).small())
+                .into_any_element(),
             Control::Toggle => {
                 let on = matches!(self.status.value, Some(ParamValue::Boolean(true)));
                 let this = cx.entity();
@@ -865,6 +869,7 @@ impl ParamWidget {
                 .into_any_element(),
             Control::Choice(select) => {
                 let select = select.clone();
+                let secret = self.def.ty == ParamType::SecretRef;
                 let mut row = div()
                     .flex()
                     .flex_row()
@@ -877,12 +882,11 @@ impl ParamWidget {
                                 .placeholder(t("notebook.params.widget.choose_placeholder")),
                         ),
                     );
-                if self.def.ty == ParamType::SecretRef {
+                if secret {
                     row =
-                        row.child(
+                        row.max_w(px(s(440.0))).child(
                             Button::new(self.id("add-secret", cx))
-                                .ghost()
-                                .xsmall()
+                                .small()
                                 .label(t("notebook.params.secret.add"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_secret_form(window, cx)
@@ -919,6 +923,8 @@ impl ParamWidget {
                 div()
                     .flex()
                     .flex_row()
+                    .w_full()
+                    .max_w(px(s(260.0)))
                     .items_center()
                     .gap(px(s(8.0)))
                     .child(

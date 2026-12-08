@@ -71,36 +71,9 @@ use super::browse::{KeyInfo, KeyListing, SCAN_COUNT};
 use super::shape::{self, Shaped};
 use super::{RedisClient, redis_error};
 
-/// Number of hash slots in a Redis Cluster.
-pub const SLOT_COUNT: u16 = 16384;
-
-/// The hash slot of a key: CRC16 (XMODEM) of the key, or of its `{tag}`
-/// when the key has a non-empty hash tag, modulo 16384 — exactly what
-/// `CLUSTER KEYSLOT` answers.
-pub fn key_slot(key: &[u8]) -> u16 {
-    crc16_xmodem(hash_tag(key).unwrap_or(key)) % SLOT_COUNT
-}
-
-fn hash_tag(key: &[u8]) -> Option<&[u8]> {
-    let open = key.iter().position(|&b| b == b'{')?;
-    let close = key[open + 1..].iter().position(|&b| b == b'}')?;
-    (close > 0).then(|| &key[open + 1..open + 1 + close])
-}
-
-fn crc16_xmodem(bytes: &[u8]) -> u16 {
-    let mut crc: u16 = 0;
-    for &byte in bytes {
-        crc ^= (byte as u16) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
+pub use sqlly_intel::query::safety::redis::{
+    SLOT_COUNT, crc16_xmodem, key_slot, multi_key_arguments,
+};
 
 // ---------------------------------------------------------------------------
 // Node connections that count redirects
@@ -928,73 +901,6 @@ impl redis::io::AsyncDNSResolver for SharedDialer {
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// Byte-exact key arguments of a multi-key command, `None` when the command
-/// takes at most one key (or is not known to take several).
-pub fn multi_key_arguments(command: &RedisCommand) -> Option<Vec<&[u8]>> {
-    let args = &command.args;
-    let name = command.name();
-    let all_from = |start: usize| -> Vec<&[u8]> {
-        args.iter()
-            .skip(start)
-            .map(Vec::as_slice)
-            .collect::<Vec<_>>()
-    };
-    let numkeys_at = |at: usize| -> Vec<&[u8]> {
-        let n = command.arg_text(at).trim().parse::<usize>().unwrap_or(0);
-        args.iter()
-            .skip(at + 1)
-            .take(n)
-            .map(Vec::as_slice)
-            .collect()
-    };
-    let keys: Vec<&[u8]> = match name.as_str() {
-        "MGET" | "DEL" | "UNLINK" | "EXISTS" | "TOUCH" | "WATCH" | "SDIFF" | "SINTER"
-        | "SUNION" | "SDIFFSTORE" | "SINTERSTORE" | "SUNIONSTORE" | "PFCOUNT" | "PFMERGE" => {
-            all_from(1)
-        }
-        "RENAME" | "RENAMENX" | "SMOVE" | "LMOVE" | "RPOPLPUSH" | "BLMOVE" | "BRPOPLPUSH"
-        | "COPY" | "GEOSEARCHSTORE" | "ZRANGESTORE" => {
-            args.iter().skip(1).take(2).map(Vec::as_slice).collect()
-        }
-        "BLPOP" | "BRPOP" | "BZPOPMIN" | "BZPOPMAX" => args
-            .iter()
-            .skip(1)
-            .take(args.len().saturating_sub(2))
-            .map(Vec::as_slice)
-            .collect(),
-        "MSET" | "MSETNX" => args.iter().skip(1).step_by(2).map(Vec::as_slice).collect(),
-        "EVAL" | "EVALSHA" | "EVAL_RO" | "EVALSHA_RO" | "FCALL" | "FCALL_RO" => numkeys_at(2),
-        "ZUNION" | "ZINTER" | "ZDIFF" | "SINTERCARD" | "ZINTERCARD" | "LMPOP" | "ZMPOP" => {
-            numkeys_at(1)
-        }
-        "BLMPOP" | "BZMPOP" => numkeys_at(2),
-        "ZUNIONSTORE" | "ZINTERSTORE" | "ZDIFFSTORE" => {
-            let mut keys = vec![args.get(1).map(Vec::as_slice).unwrap_or_default()];
-            keys.extend(numkeys_at(2));
-            keys
-        }
-        "BITOP" => all_from(2),
-        "JSON.MGET" => args
-            .iter()
-            .skip(1)
-            .take(args.len().saturating_sub(2))
-            .map(Vec::as_slice)
-            .collect(),
-        "XREAD" | "XREADGROUP" => {
-            let at = args
-                .iter()
-                .position(|a| a.eq_ignore_ascii_case(b"STREAMS"))?;
-            let rest = &args[at + 1..];
-            rest.iter()
-                .take(rest.len() / 2)
-                .map(Vec::as_slice)
-                .collect()
-        }
-        _ => return None,
-    };
-    (keys.len() > 1).then_some(keys)
-}
-
 pub fn refusal_message(command: &RedisCommand) -> Option<sqlly_core::DisplayMessage> {
     let name = command.name();
     let fallback = refusal(command)?;
@@ -1317,6 +1223,16 @@ pub fn proportional_quotas(sizes: &[i64], sample: usize) -> Vec<usize> {
 /// and TTLs probed), the summed key count, and whether every master's walk
 /// covered it.
 pub async fn sample_across(client: &RedisClient, sample: usize) -> StudioResult<(KeyListing, i64)> {
+    sample_across_matching(client, sample, None).await
+}
+
+/// [`sample_across`] over only the keys matching `pattern`; the total is
+/// then the matching keys found, not the masters' `DBSIZE`.
+pub async fn sample_across_matching(
+    client: &RedisClient,
+    sample: usize,
+    pattern: Option<&str>,
+) -> StudioResult<(KeyListing, i64)> {
     let sizes = dbsize_per_master(client).await?;
     let counts: Vec<i64> = sizes.iter().map(|(_, n)| *n).collect();
     let quotas = proportional_quotas(&counts, sample);
@@ -1326,19 +1242,24 @@ pub async fn sample_across(client: &RedisClient, sample: usize) -> StudioResult<
         if quota == 0 {
             continue;
         }
-        let (mut keys, cursor) = scan_node(client, node, "*", quota, "0").await?;
+        let (mut keys, cursor) =
+            scan_node(client, node, pattern.unwrap_or("*"), quota, "0").await?;
         complete &= cursor == "0" && keys.len() <= quota;
         keys.truncate(quota);
         raw.extend(keys);
     }
     let keys = super::browse::probe_keys(client, raw).await?;
+    let total = match pattern {
+        Some(_) => keys.len() as i64,
+        None => counts.iter().sum(),
+    };
     Ok((
         KeyListing {
             keys,
             complete,
             cursor: "0".to_string(),
         },
-        counts.iter().sum(),
+        total,
     ))
 }
 

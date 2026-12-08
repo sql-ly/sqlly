@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <key id="n_type" for="node" attr.name="type" attr.type="string"/>
+  <key id="n_label" for="node" attr.name="label" attr.type="string"/>
+  <key id="n_x" for="node" attr.name="x" attr.type="double"/>
+  <key id="n_y" for="node" attr.name="y" attr.type="double"/>
+  <key id="e_type" for="edge" attr.name="type" attr.type="string"/>
+  <key id="np0" for="node" attr.name="CustomerId" attr.type="long"/>
+  <key id="np1" for="node" attr.name="Name" attr.type="string"/>
+  <key id="np2" for="node" attr.name="Email" attr.type="string"/>
+  <key id="np3" for="node" attr.name="OrderId" attr.type="long"/>
+  <key id="np4" for="node" attr.name="Total" attr.type="double"/>
+  <key id="np5" for="node" attr.name="Status" attr.type="string"/>
+  <graph id="G" edgedefault="directed">
+    <node id="n/profile-7/Sales/dbo.Customer/i:1">
+      <data key="n_type">dbo.Customer</data>
+      <data key="n_label">Ada &quot;The&quot; Lovelace, Ltd.</data>
+      <data key="n_x">0</data>
+      <data key="n_y">0</data>
+      <data key="np0">1</data>
+      <data key="np1">Ada &quot;The&quot; Lovelace, Ltd.</data>
+      <data key="np2">ada@example.com</data>
+    </node>
+    <node id="n/profile-7/Sales/dbo.Customer/i:2">
+      <data key="n_type">dbo.Customer</data>
+      <data key="n_label">=HYPERLINK(&quot;http://x&quot;)</data>
+      <data key="n_x">200</data>
+      <data key="n_y">0</data>
+      <data key="np0">2</data>
+      <data key="np1">=HYPERLINK(&quot;http://x&quot;)</data>
+      <data key="np2">@evil</data>
+    </node>
+    <node id="n/profile-7/Sales/dbo.Order/i:10">
+      <data key="n_type">dbo.Order</data>
+      <data key="n_label">Order 10</data>
+      <data key="n_x">-80</data>
+      <data key="n_y">90</data>
+      <data key="np0">1</data>
+      <data key="np3">10</data>
+      <data key="np4">125.5</data>
+      <data key="np5">shipped</data>
+    </node>
+    <node id="n/profile-7/Sales/dbo.Order/i:11">
+      <data key="n_type">dbo.Order</data>
+      <data key="n_label">Order 11</data>
+      <data key="n_x">80</data>
+      <data key="n_y">90</data>
+      <data key="np0">1</data>
+      <data key="np3">11</data>
+      <data key="np4">-3</data>
+      <data key="np5">+refund</data>
+    </node>
+    <node id="n/profile-7/Sales/dbo.Order/i:12">
+      <data key="n_type">dbo.Order</data>
+      <data key="n_label">Order 12</data>
+      <data key="n_x">200</data>
+      <data key="n_y">120</data>
+      <data key="np0">2</data>
+      <data key="np3">12</data>
+      <data key="np4">9</data>
+      <data key="np5">open</data>
+    </node>
+    <edge id="e/v/fk%3Adbo.Order.FK_Order_Customer/#n%2Fprofile-7%2FSales%2Fdbo.Order%2Fi%3A10&gt;n%2Fprofile-7%2FSales%2Fdbo.Customer%2Fi%3A1" source="n/profile-7/Sales/dbo.Order/i:10" target="n/profile-7/Sales/dbo.Customer/i:1">
+      <data key="e_type">fk:dbo.Order.FK_Order_Customer</data>
+    </edge>
+    <edge id="e/v/fk%3Adbo.Order.FK_Order_Customer/#n%2Fprofile-7%2FSales%2Fdbo.Order%2Fi%3A11&gt;n%2Fprofile-7%2FSales%2Fdbo.Customer%2Fi%3A1" source="n/profile-7/Sales/dbo.Order/i:11" target="n/profile-7/Sales/dbo.Customer/i:1">
+      <data key="e_type">fk:dbo.Order.FK_Order_Customer</data>
+    </edge>
+    <edge id="e/v/fk%3Adbo.Order.FK_Order_Customer/#n%2Fprofile-7%2FSales%2Fdbo.Order%2Fi%3A12&gt;n%2Fprofile-7%2FSales%2Fdbo.Customer%2Fi%3A2" source="n/profile-7/Sales/dbo.Order/i:12" target="n/profile-7/Sales/dbo.Customer/i:2">
+      <data key="e_type">fk:dbo.Order.FK_Order_Customer</data>
+    </edge>
+  </graph>
+</graphml>

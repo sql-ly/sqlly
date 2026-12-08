@@ -55,19 +55,59 @@ pub struct TableBody {
     pub checks: Vec<CheckDef>,
     /// Dialect-specific table options (engine=InnoDB, fillfactor, …).
     pub options: BTreeMap<String, String>,
+    /// Server-side descriptions of the table and its columns. Defaulted and
+    /// skipped when empty, so data models persisted before descriptions
+    /// existed still load (they simply carry none until the next refresh).
+    #[serde(default, skip_serializing_if = "Descriptions::is_empty")]
+    pub descriptions: Descriptions,
+}
+
+/// The descriptions a database keeps for a table and its columns
+/// (`MS_Description`, `COMMENT ON`, `COMMENT '…'`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Descriptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    /// Column description by lower-cased column name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, String>,
+}
+
+impl Descriptions {
+    pub fn is_empty(&self) -> bool {
+        self.table.is_none() && self.columns.is_empty()
+    }
+
+    /// The description of `column`, matched ignoring case.
+    pub fn column(&self, column: &str) -> Option<&str> {
+        self.columns.get(&column.to_lowercase()).map(String::as_str)
+    }
 }
 
 impl TableBody {
-    /// [`Self::options`] key marking the table as a partition of another
-    /// table (PostgreSQL declarative partitioning); the value is the parent's
-    /// `schema.name`.
+    /// Option key holding the schema of the table this one is a partition of.
+    pub const PARTITION_OF_SCHEMA_OPTION: &'static str = "partition_of_schema";
+    /// Option key holding the name of the table this one is a partition of.
     pub const PARTITION_OF_OPTION: &'static str = "partition_of";
 
-    /// The parent table's `schema.name` when this table is a partition.
-    pub fn partition_of(&self) -> Option<&str> {
-        self.options
-            .get(Self::PARTITION_OF_OPTION)
+    /// The (schema, table) this table is a partition of, when it is one
+    /// (PostgreSQL declarative partitioning; a sub-partition names its
+    /// intermediate parent). A partition is still a table in its own right.
+    pub fn partition_of(&self) -> Option<(&str, &str)> {
+        let name = self.options.get(Self::PARTITION_OF_OPTION)?;
+        let schema = self
+            .options
+            .get(Self::PARTITION_OF_SCHEMA_OPTION)
             .map(String::as_str)
+            .unwrap_or("");
+        Some((schema, name.as_str()))
+    }
+
+    pub fn set_partition_of(&mut self, schema: impl Into<String>, table: impl Into<String>) {
+        self.options
+            .insert(Self::PARTITION_OF_SCHEMA_OPTION.to_string(), schema.into());
+        self.options
+            .insert(Self::PARTITION_OF_OPTION.to_string(), table.into());
     }
 
     pub fn column(&self, name: &SqlName) -> Option<&ColumnDef> {
@@ -299,5 +339,44 @@ mod tests {
         assert!(inc.covers(&r));
         let other = ObjectRef::new(None, Some(name("sales", d)), name("Anything", d));
         assert!(!inc.covers(&other));
+    }
+
+    #[test]
+    fn partition_parent_round_trips_through_table_options() {
+        let mut body = TableBody::default();
+        assert_eq!(body.partition_of(), None);
+        body.set_partition_of("sales", "orders");
+        assert_eq!(body.partition_of(), Some(("sales", "orders")));
+        // Stored as plain options so persisted snapshots carry it.
+        assert_eq!(
+            body.options
+                .get(TableBody::PARTITION_OF_OPTION)
+                .map(String::as_str),
+            Some("orders")
+        );
+        let restored: TableBody =
+            serde_json::from_str(&serde_json::to_string(&body).unwrap()).unwrap();
+        assert_eq!(restored.partition_of(), Some(("sales", "orders")));
+    }
+
+    /// Persisted data models written before descriptions existed still
+    /// load, and a body without descriptions serializes exactly as before.
+    #[test]
+    fn table_body_descriptions_are_optional_on_disk() {
+        let legacy = r#"{"columns":[],"primary_key":null,"unique_keys":[],"foreign_keys":[],"checks":[],"options":{}}"#;
+        let body: TableBody = serde_json::from_str(legacy).expect("legacy body loads");
+        assert!(body.descriptions.is_empty());
+        assert_eq!(serde_json::to_string(&body).unwrap(), legacy);
+
+        let mut described = TableBody::default();
+        described.descriptions.table = Some("Orders".into());
+        described
+            .descriptions
+            .columns
+            .insert("total".into(), "Gross".into());
+        let json = serde_json::to_string(&described).unwrap();
+        let back: TableBody = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.descriptions.column("TOTAL"), Some("Gross"));
+        assert_eq!(back, described);
     }
 }

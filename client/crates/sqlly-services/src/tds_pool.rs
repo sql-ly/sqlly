@@ -49,6 +49,12 @@ pub const REAPER_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(not(target_arch = "wasm32"))]
 pub const ROW_EDIT_LANE: &str = "rowed";
 
+/// Lane prefix for isolated one-shot sessions (such as Security Simulator
+/// impersonation or role-switched probes) that must always open a fresh
+/// physical connection and drop it on completion, error, timeout, or cancel.
+#[cfg(not(target_arch = "wasm32"))]
+pub const EPHEMERAL_LANE_PREFIX: &str = "ephemeral:";
+
 /// Whether a pooled client is still within its idle TTL. Pure helper shared
 /// by checkout and the reaper (and unit-tested directly).
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,6 +114,9 @@ impl<C: Send + 'static> WarmPool<C> {
     /// is removed either way: a fresh client is now owned by the caller until
     /// [`checkin`](Self::checkin); a stale one is dropped here.
     pub fn checkout(&self, key: &str) -> Option<C> {
+        if key.starts_with(EPHEMERAL_LANE_PREFIX) {
+            return None;
+        }
         let entry = self.inner.lock().expect("warm pool poisoned").remove(key);
         match entry {
             Some(entry) if is_fresh(entry.last_used, Instant::now()) => {
@@ -124,8 +133,12 @@ impl<C: Send + 'static> WarmPool<C> {
     }
 
     /// Return a healthy client under `key`. Replaces (and drops) any existing
-    /// entry for the key.
+    /// entry for the key. Ephemeral keys are dropped immediately and never pooled.
     pub fn checkin(&self, key: String, client: C) {
+        if key.starts_with(EPHEMERAL_LANE_PREFIX) {
+            drop(client);
+            return;
+        }
         self.inner.lock().expect("warm pool poisoned").insert(
             key,
             WarmEntry {
@@ -260,6 +273,31 @@ mod tests {
                 username: None,
             });
         profile
+    }
+
+    #[test]
+    fn ephemeral_lanes_are_never_pooled() {
+        let pool: WarmPool<u32> = WarmPool::new();
+        let profile = sql_profile("srv", Some("db1"), "u");
+        let lane = format!(
+            "{}{}",
+            crate::security_simulator::PROBE_LANE_PREFIX,
+            "0f6c1f2e"
+        );
+        assert!(lane.starts_with(EPHEMERAL_LANE_PREFIX));
+        let key = WarmPool::<u32>::pool_key(Some(&lane), &profile);
+
+        // A client returned on an ephemeral lane is dropped, so nothing can reuse its session
+        // (an impersonated or role-switched identity) afterwards.
+        pool.checkin(key.clone(), 1);
+        assert_eq!(pool.idle_len(), 0);
+        assert!(pool.checkout(&key).is_none());
+        assert_eq!(pool.warm_hits(), 0);
+
+        // An ordinary lane for the same profile still pools normally.
+        let tab = WarmPool::<u32>::pool_key(Some("tab-1"), &profile);
+        pool.checkin(tab.clone(), 2);
+        assert_eq!(pool.checkout(&tab), Some(2));
     }
 
     #[test]

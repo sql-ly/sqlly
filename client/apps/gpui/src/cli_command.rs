@@ -212,6 +212,16 @@ fn dump_line(
     if options.include_privileges {
         line.flag("--include-privileges");
     }
+    if options.create_database {
+        line.flag("--create-database");
+        if options.drop_if_exists && options.disconnect_sessions {
+            line.flag("--disconnect-sessions");
+        }
+    }
+    // Never with --per-object: the CLI would only report it as ignored.
+    if options.wrap_in_transaction && options.layout == DumpLayout::SingleFile {
+        line.flag("--wrap-transaction");
+    }
     for schema in options.schemas.iter().flatten() {
         line.value("--schema", schema);
     }
@@ -277,6 +287,11 @@ fn native_dump_line(
     }
     if options.drop_if_exists {
         line.flag("--drop-if-exists");
+    }
+    // pg_dump `--create` / mysqldump `--databases`; neither tool can wrap
+    // its output in a transaction, so that option never reaches this line.
+    if options.create_database {
+        line.flag("--create-database");
     }
     match kind {
         ConnectionKind::PostgresWire => {
@@ -620,6 +635,105 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dump_commands_pass_create_database_and_transaction_wrap() {
+        let options = DumpOptions {
+            drop_if_exists: true,
+            create_database: true,
+            wrap_in_transaction: true,
+            ..DumpOptions::default()
+        };
+        assert_eq!(
+            dump_command(CLI, "sql", "sales", "/tmp/s.sql", &options),
+            "sqlly-cli dump-database sql sales /tmp/s.sql --drop-if-exists --create-database --wrap-transaction"
+        );
+        let wrap_only = DumpOptions {
+            wrap_in_transaction: true,
+            ..DumpOptions::default()
+        };
+        assert_eq!(
+            dump_command(CLI, "pg", "sales", "/tmp/s.sql", &wrap_only),
+            "sqlly-cli dump-database pg sales /tmp/s.sql --wrap-transaction"
+        );
+        let pg = native_dump_command(
+            CLI,
+            "pg",
+            "sales",
+            "/tmp/s.sql",
+            &options,
+            ConnectionKind::PostgresWire,
+            native(PgFormat::Plain, true, true),
+        );
+        assert_eq!(
+            pg,
+            "sqlly-cli dump-database pg sales /tmp/s.sql --native --drop-if-exists --create-database --pg-format plain"
+        );
+        let my = native_dump_command(
+            CLI,
+            "my",
+            "sales",
+            "/tmp/s.sql",
+            &options,
+            ConnectionKind::MySqlWire,
+            native(PgFormat::Custom, true, true),
+        );
+        assert_eq!(
+            my,
+            "sqlly-cli dump-database my sales /tmp/s.sql --native --drop-if-exists --create-database"
+        );
+    }
+
+    #[test]
+    fn dump_commands_pass_disconnect_sessions_only_with_create_and_drop() {
+        let options = DumpOptions {
+            drop_if_exists: true,
+            create_database: true,
+            disconnect_sessions: true,
+            ..DumpOptions::default()
+        };
+        assert_eq!(
+            dump_command(CLI, "sql", "sales", "/tmp/s.sql", &options),
+            "sqlly-cli dump-database sql sales /tmp/s.sql --drop-if-exists --create-database --disconnect-sessions"
+        );
+        for partial in [
+            DumpOptions {
+                drop_if_exists: false,
+                ..options.clone()
+            },
+            DumpOptions {
+                create_database: false,
+                ..options.clone()
+            },
+        ] {
+            let cmd = dump_command(CLI, "sql", "sales", "/tmp/s.sql", &partial);
+            assert!(!cmd.contains("--disconnect-sessions"), "{cmd}");
+        }
+        // Vendor tools have no SQL Server equivalent.
+        let my = native_dump_command(
+            CLI,
+            "my",
+            "sales",
+            "/tmp/s.sql",
+            &options,
+            ConnectionKind::MySqlWire,
+            native(PgFormat::Custom, true, true),
+        );
+        assert!(!my.contains("--disconnect-sessions"), "{my}");
+    }
+
+    #[test]
+    fn dump_commands_leave_out_the_transaction_wrap_for_one_file_per_object() {
+        let per_object = DumpOptions {
+            layout: DumpLayout::FilePerObject,
+            wrap_in_transaction: true,
+            ..DumpOptions::default()
+        };
+        assert_eq!(
+            dump_command(CLI, "pg", "sales", "/tmp/s", &per_object),
+            "sqlly-cli dump-database pg sales /tmp/s --per-object"
+        );
+    }
+
     fn native(pg_format: PgFormat, pg_no_owner: bool, stxn: bool) -> NativeSettings {
         NativeSettings {
             pg_format,
@@ -927,6 +1041,22 @@ mod tests {
             (
                 "dump-every-option",
                 dump_command(cli, "Prod (RO)", "sales", "/tmp/s", &every_option),
+            ),
+            (
+                "dump-create-database-disconnect",
+                dump_command(
+                    cli,
+                    "sql",
+                    "sales",
+                    "/tmp/s.sql",
+                    &DumpOptions {
+                        drop_if_exists: true,
+                        create_database: true,
+                        disconnect_sessions: true,
+                        wrap_in_transaction: true,
+                        ..DumpOptions::default()
+                    },
+                ),
             ),
             (
                 "dump-native-postgres",

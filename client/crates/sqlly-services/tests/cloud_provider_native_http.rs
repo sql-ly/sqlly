@@ -115,3 +115,79 @@ async fn cloud_provider_call_sends_no_origin_and_needs_no_cors() {
         heads[0]
     );
 }
+
+/// An OpenAI-compatible endpoint that fails every call with a 500 and a JSON
+/// error body.
+async fn failing_provider() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..read]);
+                let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&request[..pos]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if request.len() >= pos + 4 + content_length {
+                    break;
+                }
+            }
+            let body = r#"{"error":{"code":"1211","message":"model glm-4 does not exist"}}"#;
+            let response = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+        }
+    });
+    format!("http://{addr}/api/paas/v4/chat/completions")
+}
+
+// https://github.com/OtterMind/Chat2DB/issues/1740
+#[tokio::test]
+async fn provider_server_error_reaches_the_user_with_status_and_body() {
+    let provider = CloudLlmProvider::new(CloudProviderSpec {
+        wire: CloudWire::OpenAiChat,
+        endpoint: failing_provider().await,
+        headers: vec![("authorization".into(), "Bearer test-key".into())],
+        model: "glm-4".into(),
+        provider_id: "custom:glm-4".into(),
+        reasoning: CloudReasoning::None,
+    })
+    .unwrap();
+
+    let error = provider
+        .complete(CompletionRequest {
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "hello".into(),
+            }],
+            model: None,
+            capability: None,
+            max_tokens: Some(16),
+            temperature: None,
+            metadata: serde_json::Value::Null,
+        })
+        .await
+        .expect_err("a 500 from the provider must be an error, not an empty answer");
+
+    let text = error.to_string();
+    assert!(text.contains("500"), "{text}");
+    assert!(text.contains("model glm-4 does not exist"), "{text}");
+}

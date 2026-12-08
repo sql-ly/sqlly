@@ -17,4 +17,12 @@ regexes = [
   '''0123456789abcdefghijABCDEFGHIJ012345''',
   '''pl4nted-row-secret''',
   '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N''',
+  # Placeholder PEM body ("AAAA") in the pg TLS symlink test (2026-12-04).
+  '''-----BEGIN PRIVATE KEY-----\\nAAAA\\n-----END PRIVATE KEY-----''',
+  # Throwaway passphrase-protected ed25519 key in the ssh tunnel test (2026-12-04).
+  '''MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBAEy\+HAuiOEnt/14zn''',
+  # Throwaway EC DPoP key in the AWS login-cache test (2026-12-08).
+  '''MHcCAQEEIFDZHUzOG1Pzq\+6F0mjMlOSp1syN9LRPBuHMoCFXTcXhoAoGCCqGSM49''',
+  # Fake API key in the Security Simulator conformance tests (2026-12-08).
+  '''sk-1234567890abcdefghijklmnop''',
 ]

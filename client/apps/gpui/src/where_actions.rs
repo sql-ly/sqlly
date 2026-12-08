@@ -989,6 +989,20 @@ mod tests {
         }
     }
 
+    // https://github.com/dbgate/dbgate/issues/1144
+    #[test]
+    fn a_date_cell_filters_on_the_stored_date_with_no_time_shift() {
+        let date = CellValue::String("2025-06-17".into());
+        let value = val(&date, "2025-06-17", WhereValueKind::Date);
+        for db in [DatabaseType::MySql, DatabaseType::Postgres] {
+            assert_eq!(
+                single_sql_literal_for(db, &value).as_deref(),
+                Some("'2025-06-17'"),
+                "{db:?}"
+            );
+        }
+    }
+
     #[test]
     fn classify_integer_value() {
         assert_eq!(

@@ -204,6 +204,29 @@ pub fn delete_conversation(id: &str) {
     });
 }
 
+/// Delete every saved conversation and empty the history index.
+pub fn delete_all_conversations() {
+    let _ = delete_all_conversations_with(
+        |name| load_text(StorageArea::Data, name),
+        |name, contents| store_text(StorageArea::Data, name, contents),
+        |name| remove(StorageArea::Data, name),
+    );
+}
+
+fn delete_all_conversations_with(
+    load: impl Fn(&str) -> Option<String>,
+    store: impl Fn(&str, &str) -> Result<(), String>,
+    remove_file: impl Fn(&str),
+) -> Result<(), String> {
+    let index: ConversationIndex = load(INDEX_FILE)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    for entry in &index.entries {
+        remove_file(&conversation_file(&entry.id));
+    }
+    write_index(&ConversationIndex::default(), store)
+}
+
 pub fn search_index(index: &ConversationIndex, query: &str) -> Vec<ConversationSummary> {
     if query.trim().is_empty() {
         let mut entries = index.entries.clone();
@@ -474,6 +497,40 @@ mod tests {
         assert!(index.entries.iter().all(|e| e.id != "id-000"));
         assert!(!dir.path().join("ai-conversations/id-000.json").exists());
         assert!(dir.path().join("ai-conversations/id-052.json").exists());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn delete_all_removes_every_conversation_and_empties_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..3 {
+            let conversation = Conversation {
+                id: format!("id-{i}"),
+                title: format!("Chat {i}"),
+                lane: "ask".into(),
+                server_id: "s".into(),
+                database: None,
+                created_at: format!("2026-12-02T00:0{i}:00Z"),
+                updated_at: format!("2026-12-02T00:0{i}:00Z"),
+                pinned_context: vec![],
+                messages: vec![],
+            };
+            save_conversation_to(dir.path(), &conversation).unwrap();
+        }
+        assert_eq!(load_index_from(dir.path()).entries.len(), 3);
+        let root = dir.path();
+        delete_all_conversations_with(
+            |name| std::fs::read_to_string(root.join(name)).ok(),
+            |name, contents| std::fs::write(root.join(name), contents).map_err(|e| e.to_string()),
+            |name| {
+                let _ = std::fs::remove_file(root.join(name));
+            },
+        )
+        .unwrap();
+        assert!(load_index_from(root).entries.is_empty());
+        for i in 0..3 {
+            assert!(!root.join(format!("ai-conversations/id-{i}.json")).exists());
+        }
     }
 
     #[test]

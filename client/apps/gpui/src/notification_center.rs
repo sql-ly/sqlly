@@ -20,6 +20,10 @@ pub enum NotificationKind {
     /// A file/export deliverable finished writing — a result export, a table
     /// data export, or generated schema documentation.
     ExportSaved,
+    /// A problem found while starting up (an unreadable local file, a
+    /// provisioned connection that could not be added): the toast fades, so
+    /// it is kept here too.
+    StartupWarning,
 }
 
 impl NotificationKind {
@@ -29,6 +33,7 @@ impl NotificationKind {
             Self::QueryFailed => "notifications.kind.query_failed",
             Self::UpdateAvailable => "notifications.kind.update_available",
             Self::ExportSaved => "notifications.kind.export_saved",
+            Self::StartupWarning => "notifications.kind.startup_warning",
         };
         crate::localization::text(key)
     }
@@ -78,6 +83,18 @@ impl NotificationCenter {
             },
         );
         self.items.truncate(NOTIFICATION_CAP);
+    }
+
+    /// Keep the launch-time warnings (also shown as toasts, which fade) in
+    /// the center, unread.
+    pub fn push_startup_warnings(
+        &mut self,
+        warnings: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        for message in warnings {
+            self.push(NotificationKind::StartupWarning, message.clone(), now);
+        }
     }
 
     pub fn items(&self) -> &[AppNotification] {
@@ -248,6 +265,24 @@ mod tests {
         chrono::DateTime::parse_from_rfc3339("2026-08-25T10:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc)
+    }
+
+    /// The bad-provisioned-connection warning at launch was a toast only and
+    /// gone after a few seconds; it now stays in the bell's history, unread.
+    #[test]
+    fn startup_warnings_are_kept_in_the_center() {
+        let mut center = NotificationCenter::default();
+        center.push_startup_warnings(&[], now());
+        assert!(center.items().is_empty());
+        let warning =
+            "Some managed connections could not be added:\nSQLLY_CONNECTION_X: missing server"
+                .to_string();
+        center.push_startup_warnings(std::slice::from_ref(&warning), now());
+        assert_eq!(center.unread_count(), 1);
+        let item = &center.items()[0];
+        assert_eq!(item.kind, NotificationKind::StartupWarning);
+        assert_eq!(item.message, warning);
+        assert_eq!(item.kind.label(), "Startup warning");
     }
 
     #[test]

@@ -83,6 +83,7 @@ pub fn length_commands(kind: &str) -> &'static [&'static [&'static str]] {
         "zset" => &[&["ZCARD"]],
         "stream" => &[&["XLEN"]],
         "ReJSON-RL" | "json" => &[&["JSON.OBJLEN"], &["JSON.ARRLEN"]],
+        "vectorset" => &[&["VCARD"]],
         _ => &[],
     }
 }
@@ -223,6 +224,7 @@ mod tests {
             &[&["JSON.OBJLEN"][..], &["JSON.ARRLEN"][..]][..]
         );
         assert!(length_commands("MBbloom--").is_empty());
+        assert_eq!(length_commands("vectorset"), &[&["VCARD"][..]][..]);
         assert!(length_commands("none").is_empty());
     }
 

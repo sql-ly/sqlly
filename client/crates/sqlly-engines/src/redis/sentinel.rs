@@ -565,6 +565,7 @@ const REPLICA_VIRTUAL_COMMANDS: &[&str] = &[
     "SQLLY.SPAGE",
     "SQLLY.ZPAGE",
     "SQLLY.XPAGE",
+    "SQLLY.VPAGE",
     "SQLLY.STRPAGE",
 ];
 

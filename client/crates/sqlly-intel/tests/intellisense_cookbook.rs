@@ -1782,6 +1782,29 @@ fn item_with_label<'a>(
         })
 }
 
+// Regression (DBCode #1207, https://github.com/dbcodeio/public/issues/1207):
+// a short table-name prefix after FROM keeps table completions live and
+// ahead of keywords; the partial word is not treated as a finished table.
+#[test]
+fn short_prefix_after_from_keeps_tables_ahead_of_keywords() {
+    let snap = snapshot();
+    let c = complete_at("SELECT * FROM C{cursor}", &snap);
+    dump("from: one-letter prefix keeps tables", &c);
+    assert_has(&c, &["Sales.Customer"]);
+    let first_table = c
+        .items
+        .iter()
+        .position(|i| i.kind == CompletionItemKind::Table)
+        .expect("a table completion");
+    assert!(
+        c.items[..first_table]
+            .iter()
+            .all(|i| i.kind != CompletionItemKind::Keyword),
+        "keywords outrank tables: {:#?}",
+        labels(&c)
+    );
+}
+
 #[test]
 fn metadata_table_object_carries_name_schema_and_why() {
     let snap = snapshot();

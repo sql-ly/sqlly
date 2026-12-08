@@ -1438,6 +1438,26 @@ mod tests {
         );
     }
 
+    // https://github.com/microsoft/azuredatastudio/issues/25762
+    #[test]
+    fn desc_outranks_snippets_at_every_keystroke() {
+        for typed in ["de", "des", "desc", "DESC"] {
+            let sql = format!("SELECT * FROM Sales.SalesOrder ORDER BY OrderId {typed}");
+            let items = complete(&sql, sql.len(), &cookbook_catalog());
+            let desc = items
+                .iter()
+                .position(|item| item.label == "DESC" && item.kind == CompletionKind::Keyword)
+                .unwrap_or_else(|| panic!("{typed}: no DESC in {:?}", labels(&items)));
+            assert!(
+                items[..desc]
+                    .iter()
+                    .all(|item| item.kind != CompletionKind::Snippet),
+                "{typed}: a snippet outranks DESC: {:?}",
+                labels(&items)
+            );
+        }
+    }
+
     // ---- Latency budget with clause context ---------------------------
 
     #[test]

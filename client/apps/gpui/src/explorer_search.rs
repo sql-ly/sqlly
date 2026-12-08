@@ -53,11 +53,17 @@ impl ObjectScope {
 
     fn matches_kind(self, kind: &NodeKind) -> bool {
         match self {
-            ObjectScope::Tables => matches!(kind, NodeKind::Table { .. }),
-            ObjectScope::Views => matches!(kind, NodeKind::View { .. }),
-            ObjectScope::Routines => {
-                matches!(kind, NodeKind::Procedure { .. } | NodeKind::Function { .. })
+            ObjectScope::Tables => {
+                matches!(
+                    kind,
+                    NodeKind::Table { .. } | NodeKind::ExternalTable { .. }
+                )
             }
+            ObjectScope::Views => matches!(kind, NodeKind::View { .. }),
+            ObjectScope::Routines => matches!(
+                kind,
+                NodeKind::Procedure { .. } | NodeKind::Function { .. } | NodeKind::Package { .. }
+            ),
             ObjectScope::Columns => {
                 matches!(kind, NodeKind::Column | NodeKind::Parameter { .. })
             }
@@ -288,12 +294,15 @@ pub(crate) fn is_structural_kind(kind: &NodeKind) -> bool {
             | NodeKind::TypesFolder
             | NodeKind::TriggersFolder { .. }
             | NodeKind::ConstraintsFolder { .. }
+            | NodeKind::PartitionsFolder { .. }
             | NodeKind::DatabaseTriggersFolder
             | NodeKind::SequencesFolder
             | NodeKind::SynonymsFolder
             | NodeKind::ExtensionsFolder
             | NodeKind::EventsFolder
             | NodeKind::MaterializedViewsFolder
+            | NodeKind::PackagesFolder
+            | NodeKind::ExternalTablesFolder
             | NodeKind::PinnedFolder { .. }
             | NodeKind::Error
             | NodeKind::AzureAccount
@@ -323,6 +332,8 @@ pub(crate) fn is_rankable_object(kind: &NodeKind) -> bool {
             | NodeKind::Extension { .. }
             | NodeKind::Event { .. }
             | NodeKind::MaterializedView { .. }
+            | NodeKind::Package { .. }
+            | NodeKind::ExternalTable { .. }
     )
 }
 
@@ -394,6 +405,19 @@ mod tests {
         assert!(compiled.allows_kind(&NodeKind::Server {
             id: uuid::Uuid::nil()
         }));
+    }
+
+    // Regression: https://github.com/dbeaver/dbeaver/issues/42872 (a backslash
+    // in plain search text was copied into a regex and threw).
+    #[test]
+    fn plain_search_with_a_backslash_matches_literally() {
+        let q = ExplorerQuery::parse(r"CORP\user", BTreeSet::new());
+        assert_eq!(q.mode, QueryMode::Ranked(r"CORP\user".to_string()));
+        let compiled = CompiledQuery::compile(&q);
+        assert!(compiled.error_message().is_none());
+        let title = r"CORP\users_audit";
+        assert!(compiled.match_title(title, &title.to_lowercase()).is_some());
+        assert!(compiled.highlight_range(title, &title.to_lowercase()) == Some(0..9));
     }
 
     #[test]

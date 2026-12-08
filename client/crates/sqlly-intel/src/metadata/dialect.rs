@@ -159,6 +159,15 @@ pub fn sql_for_engine(
     {
         return Ok("SELECT '' AS name, '' AS value, '' AS source WHERE 1 = 0".to_string());
     }
+    // CockroachDB has no declarative partitioning that PostgreSQL's catalog
+    // describes, so its tables and counts skip the partition lookups.
+    if db == DatabaseType::CockroachDb {
+        match query {
+            MetadataQuery::Tables { schema } => return Ok(pg_tables(schema.as_deref(), false)),
+            MetadataQuery::SchemaObjectCounts => return Ok(pg_schema_object_counts(false)),
+            _ => {}
+        }
+    }
     sql_for_dialect(query, dialect)
 }
 
@@ -319,8 +328,8 @@ const PG_INDEX_KEY_HAS_OPTIONS: &str = "CASE WHEN k.ord <= ix.indnkeyatts AND ((
 fn postgres_sql(query: &MetadataQuery) -> String {
     match query {
         MetadataQuery::Schemas => "SELECT nspname AS name FROM pg_catalog.pg_namespace WHERE nspname NOT LIKE 'pg_temp%' AND nspname NOT LIKE 'pg_toast%' ORDER BY nspname".to_string(),
-        MetadataQuery::SchemaObjectCounts => "SELECT n.nspname AS name, (SELECT COUNT(*) FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r','p','v','m')) + (SELECT COUNT(*) FROM pg_catalog.pg_proc p WHERE p.pronamespace = n.oid) AS object_count FROM pg_catalog.pg_namespace n WHERE n.nspname NOT LIKE 'pg_temp%' AND n.nspname NOT LIKE 'pg_toast%' ORDER BY n.nspname".to_string(),
-        MetadataQuery::Tables { schema } => pg_relations("'r','p'", schema.as_deref()),
+        MetadataQuery::SchemaObjectCounts => pg_schema_object_counts(true),
+        MetadataQuery::Tables { schema } => pg_tables(schema.as_deref(), true),
         MetadataQuery::Views { schema } => pg_relations("'v','m'", schema.as_deref()),
         MetadataQuery::ProgrammableObjects { schema } => {
             // Type codes reuse the SQL Server vocabulary the consumer maps:
@@ -333,6 +342,16 @@ fn postgres_sql(query: &MetadataQuery) -> String {
                 "SELECT n.nspname AS schema_name, p.proname AS name, CASE WHEN p.prokind = 'p' THEN 'P' WHEN p.proretset THEN 'TF' ELSE 'FN' END AS type, NULL AS create_date, NULL AS modify_date FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE {filter} ORDER BY schema_name, name"
             )
         }
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::Postgres,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { schema } => pg_object_inventory(schema.as_deref()),
         MetadataQuery::Columns { schema, object } => format!(
             "SELECT c.column_name AS name, c.data_type AS type_name, COALESCE(c.character_maximum_length, -1) AS max_length, COALESCE(c.numeric_precision, 0) AS precision, COALESCE(c.numeric_scale, 0) AS scale, (c.is_nullable = 'YES')::int AS is_nullable, (c.is_identity = 'YES' OR {PG_SERIAL_DEFAULT})::int AS is_identity, (c.is_generated <> 'NEVER')::int AS is_computed FROM information_schema.columns c WHERE c.table_schema = '{}' AND c.table_name = '{}' ORDER BY c.ordinal_position",
@@ -369,7 +388,7 @@ fn postgres_sql(query: &MetadataQuery) -> String {
             lit(table)
         ),
         MetadataQuery::Constraints { schema, table } => format!(
-            "SELECT con.conname AS name, CASE con.contype WHEN 'p' THEN 'PRIMARY_KEY_CONSTRAINT' WHEN 'u' THEN 'UNIQUE_CONSTRAINT' WHEN 'f' THEN 'FOREIGN_KEY_CONSTRAINT' WHEN 'c' THEN 'CHECK_CONSTRAINT' ELSE UPPER(con.contype::text) END AS type_desc FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class cl ON cl.oid = con.conrelid JOIN pg_catalog.pg_namespace ns ON ns.oid = cl.relnamespace WHERE ns.nspname = '{}' AND cl.relname = '{}' ORDER BY name",
+            "SELECT con.conname AS name, CASE con.contype WHEN 'p' THEN 'PRIMARY_KEY_CONSTRAINT' WHEN 'u' THEN 'UNIQUE_CONSTRAINT' WHEN 'f' THEN 'FOREIGN_KEY_CONSTRAINT' WHEN 'c' THEN 'CHECK_CONSTRAINT' ELSE UPPER(con.contype::text) END AS type_desc FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class cl ON cl.oid = con.conrelid JOIN pg_catalog.pg_namespace ns ON ns.oid = cl.relnamespace WHERE ns.nspname = '{}' AND cl.relname = '{}' AND con.contype <> 'n' ORDER BY name",
             lit(schema),
             lit(table)
         ),
@@ -427,6 +446,10 @@ fn postgres_sql(query: &MetadataQuery) -> String {
                 "SELECT schemaname AS schema_name, matviewname AS name, ispopulated::int AS is_populated FROM pg_catalog.pg_matviews WHERE 1 = 1{schema_filter} ORDER BY schema_name, name"
             )
         }
+        MetadataQuery::Packages { .. } => "SELECT '' AS schema_name, '' AS name, NULL::timestamp AS create_date, NULL::timestamp AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTables { .. } => "SELECT '' AS schema_name, '' AS name, NULL::timestamp AS create_date, NULL::timestamp AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTableDefinition { .. } => "SELECT NULL::text AS location, NULL::text AS data_source, NULL::text AS file_format, NULL::text AS reject_type, NULL::text AS reject_value, NULL::text AS reject_sample_value, NULL::text AS rejected_row_location, NULL::text AS distribution, NULL::text AS sharding_column, NULL::text AS remote_schema_name, NULL::text AS remote_object_name WHERE 1 = 0".to_string(),
+        MetadataQuery::PackageDefinition { .. } => "SELECT '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::TriggerDefinition { schema, name } => format!(
             "SELECT pg_catalog.pg_get_triggerdef(tg.oid, true) AS definition FROM pg_catalog.pg_trigger tg JOIN pg_catalog.pg_class c ON c.oid = tg.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{schema}' AND tg.tgname = '{name}' AND NOT tg.tgisinternal",
             schema = lit(schema),
@@ -557,31 +580,53 @@ fn pg_object_inventory(schema: Option<&str>) -> String {
 }
 
 fn pg_relations(relkinds: &str, schema: Option<&str>) -> String {
-    let filter = match schema {
+    format!(
+        "SELECT n.nspname AS schema_name, c.relname AS name, NULL AS create_date, NULL AS modify_date FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ({relkinds}) AND {filter} ORDER BY schema_name, name",
+        filter = pg_relation_scope(schema)
+    )
+}
+
+fn pg_relation_scope(schema: Option<&str>) -> String {
+    match schema {
         // A system schema explored on its own (via the System Schemas folder)
         // still lists its relations; the unscoped/flat listing excludes the
         // catalog schemas so system tables aren't mixed in with the user's,
         // matching how SQL Server's flat listing draws only from `sys.objects`.
         Some(s) => format!("n.nspname = '{}'", lit(s)),
         None => "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_temp%' AND n.nspname NOT LIKE 'pg_toast%'".to_string(),
-    };
+    }
+}
+
+/// PostgreSQL tables, partitions included: IntelliSense and direct queries
+/// treat a partition as an ordinary table. Two trailing columns name a
+/// partition's direct parent (NULL for anything that is not a partition) so
+/// the explorer and the relationships diagram can group partitions under it;
+/// a sub-partition names its intermediate parent. Without `partitions`
+/// (engines lacking `relispartition`) both columns are always NULL.
+fn pg_tables(schema: Option<&str>, partitions: bool) -> String {
+    let filter = pg_relation_scope(schema);
+    if !partitions {
+        return format!(
+            "SELECT n.nspname AS schema_name, c.relname AS name, NULL AS create_date, NULL AS modify_date, NULL AS partition_parent_schema, NULL AS partition_parent_name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND {filter} ORDER BY schema_name, name"
+        );
+    }
     format!(
-        "SELECT n.nspname AS schema_name, c.relname AS name, NULL AS create_date, NULL AS modify_date, {PG_PARTITION_OF} AS partition_of FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ({relkinds}) AND {filter} ORDER BY schema_name, name"
+        "SELECT n.nspname AS schema_name, c.relname AS name, NULL AS create_date, NULL AS modify_date, pn.nspname AS partition_parent_schema, pc.relname AS partition_parent_name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_inherits i ON c.relispartition AND i.inhrelid = c.oid LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE c.relkind IN ('r','p') AND {filter} ORDER BY schema_name, name"
     )
 }
 
-/// PostgreSQL (over `pg_class c`): the parent's `schema.name` when the
-/// relation is a declarative partition, else NULL. Read through
-/// `pg_inherits` rather than `relispartition` (PostgreSQL 10+) so older
-/// servers still answer; a parent of relkind `p` tells a partition from a
-/// classic inheritance child, which stays an ordinary table.
-const PG_PARTITION_OF: &str = "(SELECT pn.nspname || '.' || pc.relname FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE i.inhrelid = c.oid AND pc.relkind = 'p' LIMIT 1)";
-
-/// Column index of `partition_of` (the parent's `schema.name`, NULL for an
-/// ordinary table) in this dialect's [`MetadataQuery::Tables`] listing;
-/// `None` where the listing has no such column.
-pub fn tables_partition_of_column(dialect: MetadataDialect) -> Option<usize> {
-    (dialect == MetadataDialect::Postgres).then_some(4)
+/// PostgreSQL schema object counts. With `partitions` (servers with
+/// declarative partitioning) a partition is not counted on its own: the
+/// explorer lists it under its parent table, which is counted once.
+fn pg_schema_object_counts(partitions: bool) -> String {
+    let skip_partitions = if partitions {
+        " AND NOT c.relispartition"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT n.nspname AS name, (SELECT COUNT(*) FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r','p','v','m'){skip_partitions}) + (SELECT COUNT(*) FROM pg_catalog.pg_proc p WHERE p.pronamespace = n.oid) AS object_count FROM pg_catalog.pg_namespace n WHERE n.nspname NOT LIKE 'pg_temp%' AND n.nspname NOT LIKE 'pg_toast%' ORDER BY n.nspname"
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -609,13 +654,31 @@ fn mysql_schema_scope(schema: Option<&str>) -> String {
     }
 }
 
+/// MariaDB package source over `information_schema.routines p` (the
+/// `PACKAGE` specification) LEFT JOINed to `b` (its `PACKAGE BODY`): both
+/// halves as `CREATE OR REPLACE` statements inside a `DELIMITER $$` block,
+/// because package bodies hold `;`. A package written under
+/// `sql_mode=ORACLE` only parses in that mode, so the script switches to it
+/// and restores the session's own mode afterwards. A withheld body or spec
+/// (definer rights) collapses the row to NULL, like routine definitions.
+const MYSQL_PACKAGE_SOURCE: &str = "CONCAT(IF(p.sql_mode LIKE '%ORACLE%', 'SET @sqlly_saved_sql_mode = @@sql_mode;\\nSET sql_mode = ''ORACLE'';\\n', ''), 'DELIMITER $$\\nCREATE OR REPLACE PACKAGE `', REPLACE(p.routine_schema, '`', '``'), '`.`', REPLACE(p.routine_name, '`', '``'), '` ', p.routine_definition, '\\n$$\\n', IF(b.routine_name IS NULL, '', CONCAT('CREATE OR REPLACE PACKAGE BODY `', REPLACE(b.routine_schema, '`', '``'), '`.`', REPLACE(b.routine_name, '`', '``'), '` ', b.routine_definition, '\\n$$\\n')), 'DELIMITER ;', IF(p.sql_mode LIKE '%ORACLE%', '\\nSET sql_mode = @sqlly_saved_sql_mode;', ''))";
+
+/// The `FROM … WHERE` that [`MYSQL_PACKAGE_SOURCE`] reads one package from.
+fn mysql_package_from(schema: &str, name: &str) -> String {
+    format!(
+        "FROM information_schema.routines p LEFT JOIN information_schema.routines b ON b.routine_schema = p.routine_schema AND b.routine_name = p.routine_name AND b.routine_type = 'PACKAGE BODY' WHERE p.routine_schema = '{}' AND p.routine_name = '{}' AND p.routine_type = 'PACKAGE'",
+        mysql_lit(schema),
+        mysql_lit(name)
+    )
+}
+
 fn mysql_sql(query: &MetadataQuery) -> String {
     // `information_schema.*_privileges.grantee` is the quoted `'user'@'host'`
     // form, which CURRENT_USER() returns unquoted — rebuild it to compare.
     let current_grantee = "CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
     match query {
         MetadataQuery::Schemas => "SELECT DATABASE() AS name".to_string(),
-        MetadataQuery::SchemaObjectCounts => "SELECT DATABASE() AS name, (SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = DATABASE()) + (SELECT COUNT(*) FROM information_schema.routines r WHERE r.routine_schema = DATABASE()) AS object_count".to_string(),
+        MetadataQuery::SchemaObjectCounts => "SELECT DATABASE() AS name, (SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = DATABASE()) + (SELECT COUNT(*) FROM information_schema.routines r WHERE r.routine_schema = DATABASE() AND r.routine_type <> 'PACKAGE BODY') AS object_count".to_string(),
         MetadataQuery::Tables { schema } => format!(
             "SELECT t.table_schema AS schema_name, t.table_name AS name, t.create_time AS create_date, t.update_time AS modify_date FROM information_schema.tables t WHERE t.table_schema = {} AND t.table_type = 'BASE TABLE' ORDER BY schema_name, name",
             mysql_schema_scope(schema.as_deref())
@@ -627,16 +690,26 @@ fn mysql_sql(query: &MetadataQuery) -> String {
         MetadataQuery::ProgrammableObjects { schema } => {
             let scope = mysql_schema_scope(schema.as_deref());
             format!(
-                "SELECT r.routine_schema AS schema_name, r.routine_name AS name, CASE r.routine_type WHEN 'PROCEDURE' THEN 'P' ELSE 'FN' END AS type, r.created AS create_date, r.last_altered AS modify_date FROM information_schema.routines r WHERE r.routine_schema = {scope} UNION ALL SELECT t.trigger_schema, t.trigger_name, 'TR', t.created, NULL FROM information_schema.triggers t WHERE t.trigger_schema = {scope} ORDER BY 1, 2"
+                "SELECT r.routine_schema AS schema_name, r.routine_name AS name, CASE r.routine_type WHEN 'PROCEDURE' THEN 'P' ELSE 'FN' END AS type, r.created AS create_date, r.last_altered AS modify_date FROM information_schema.routines r WHERE r.routine_schema = {scope} AND r.routine_type IN ('PROCEDURE', 'FUNCTION') UNION ALL SELECT t.trigger_schema, t.trigger_name, 'TR', t.created, NULL FROM information_schema.triggers t WHERE t.trigger_schema = {scope} ORDER BY 1, 2"
             )
         }
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::MySql,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { schema } => {
             let scope = mysql_schema_scope(schema.as_deref());
             format!(
                 "SELECT kind, schema_name, name, row_estimate, size_kb, create_date, modify_date, comment FROM (\
                  SELECT CASE t.table_type WHEN 'VIEW' THEN 'VIEW' ELSE 'TABLE' END AS kind, t.table_schema AS schema_name, t.table_name AS name, t.table_rows AS row_estimate, (t.data_length + t.index_length) DIV 1024 AS size_kb, t.create_time AS create_date, t.update_time AS modify_date, IF(t.table_type = 'VIEW', NULL, t.table_comment) AS comment FROM information_schema.tables t WHERE t.table_schema = {scope} \
                  UNION ALL \
-                 SELECT r.routine_type, r.routine_schema, r.routine_name, NULL, NULL, r.created, r.last_altered, r.routine_comment FROM information_schema.routines r WHERE r.routine_schema = {scope} \
+                 SELECT r.routine_type, r.routine_schema, r.routine_name, NULL, NULL, r.created, r.last_altered, r.routine_comment FROM information_schema.routines r WHERE r.routine_schema = {scope} AND r.routine_type <> 'PACKAGE BODY' \
                  UNION ALL \
                  SELECT 'TRIGGER', t.trigger_schema, t.trigger_name, NULL, NULL, t.created, NULL, NULL FROM information_schema.triggers t WHERE t.trigger_schema = {scope}\
                  ) inventory ORDER BY kind, schema_name, name"
@@ -730,7 +803,7 @@ fn mysql_sql(query: &MetadataQuery) -> String {
             c = mysql_lit(column)
         ),
         MetadataQuery::ObjectGeneral { schema, object } => format!(
-            "SELECT schema_name, name, type_desc, create_date, modify_date FROM (SELECT t.table_schema AS schema_name, t.table_name AS name, IF(t.table_type = 'VIEW', 'VIEW', 'USER_TABLE') AS type_desc, t.create_time AS create_date, t.update_time AS modify_date FROM information_schema.tables t WHERE t.table_schema = '{s}' AND t.table_name = '{o}' UNION ALL SELECT r.routine_schema, r.routine_name, IF(r.routine_type = 'PROCEDURE', 'SQL_STORED_PROCEDURE', 'SQL_SCALAR_FUNCTION'), r.created, r.last_altered FROM information_schema.routines r WHERE r.routine_schema = '{s}' AND r.routine_name = '{o}') objects LIMIT 1",
+            "SELECT schema_name, name, type_desc, create_date, modify_date FROM (SELECT t.table_schema AS schema_name, t.table_name AS name, IF(t.table_type = 'VIEW', 'VIEW', 'USER_TABLE') AS type_desc, t.create_time AS create_date, t.update_time AS modify_date FROM information_schema.tables t WHERE t.table_schema = '{s}' AND t.table_name = '{o}' UNION ALL SELECT r.routine_schema, r.routine_name, CASE r.routine_type WHEN 'PROCEDURE' THEN 'SQL_STORED_PROCEDURE' WHEN 'PACKAGE' THEN 'PACKAGE' ELSE 'SQL_SCALAR_FUNCTION' END, r.created, r.last_altered FROM information_schema.routines r WHERE r.routine_schema = '{s}' AND r.routine_name = '{o}' AND r.routine_type <> 'PACKAGE BODY') objects LIMIT 1",
             s = mysql_lit(schema),
             o = mysql_lit(object)
         ),
@@ -819,10 +892,21 @@ fn mysql_sql(query: &MetadataQuery) -> String {
         // withholds it (definer rights), the row collapses to NULL and the
         // caller reports "no definition" instead of a bodyless header.
         MetadataQuery::ObjectDefinition { schema, object } => format!(
-            "SELECT definition FROM (SELECT 1 AS ord, CONCAT('CREATE OR REPLACE VIEW `', v.table_schema, '`.`', v.table_name, '` AS\\n', v.view_definition) AS definition FROM information_schema.views v WHERE v.table_schema = '{s}' AND v.table_name = '{o}' UNION ALL SELECT 2, CONCAT('CREATE ', r.routine_type, ' `', r.routine_schema, '`.`', r.routine_name, '`(', COALESCE(p.params, ''), ')', IF(r.routine_type = 'FUNCTION', CONCAT(' RETURNS ', r.dtd_identifier), ''), '\\n', r.routine_definition) FROM information_schema.routines r LEFT JOIN (SELECT specific_schema, specific_name, GROUP_CONCAT(CONCAT_WS(' ', parameter_mode, parameter_name, dtd_identifier) ORDER BY ordinal_position SEPARATOR ', ') AS params FROM information_schema.parameters WHERE parameter_mode IS NOT NULL GROUP BY specific_schema, specific_name) p ON p.specific_schema = r.routine_schema AND p.specific_name = r.routine_name WHERE r.routine_schema = '{s}' AND r.routine_name = '{o}' UNION ALL SELECT 3, CONCAT('CREATE TRIGGER `', REPLACE(t.trigger_schema, '`', '``'), '`.`', REPLACE(t.trigger_name, '`', '``'), '` ', t.action_timing, ' ', t.event_manipulation, ' ON `', REPLACE(t.event_object_table, '`', '``'), '` FOR EACH ROW', {MYSQL_TRIGGER_FOLLOWS}, '\\n', t.action_statement) FROM information_schema.triggers t {MYSQL_TRIGGER_PREVIOUS} WHERE t.trigger_schema = '{s}' AND t.trigger_name = '{o}') d WHERE definition IS NOT NULL ORDER BY ord LIMIT 1",
+            "SELECT definition FROM (SELECT 1 AS ord, CONCAT('CREATE OR REPLACE VIEW `', v.table_schema, '`.`', v.table_name, '` AS\\n', v.view_definition) AS definition FROM information_schema.views v WHERE v.table_schema = '{s}' AND v.table_name = '{o}' UNION ALL SELECT 2, CONCAT('CREATE ', r.routine_type, ' `', r.routine_schema, '`.`', r.routine_name, '`(', COALESCE(p.params, ''), ')', IF(r.routine_type = 'FUNCTION', CONCAT(' RETURNS ', r.dtd_identifier), ''), '\\n', r.routine_definition) FROM information_schema.routines r LEFT JOIN (SELECT specific_schema, specific_name, GROUP_CONCAT(CONCAT_WS(' ', parameter_mode, parameter_name, dtd_identifier) ORDER BY ordinal_position SEPARATOR ', ') AS params FROM information_schema.parameters WHERE parameter_mode IS NOT NULL GROUP BY specific_schema, specific_name) p ON p.specific_schema = r.routine_schema AND p.specific_name = r.routine_name WHERE r.routine_schema = '{s}' AND r.routine_name = '{o}' AND r.routine_type IN ('PROCEDURE', 'FUNCTION') UNION ALL SELECT 3, CONCAT('CREATE TRIGGER `', REPLACE(t.trigger_schema, '`', '``'), '`.`', REPLACE(t.trigger_name, '`', '``'), '` ', t.action_timing, ' ', t.event_manipulation, ' ON `', REPLACE(t.event_object_table, '`', '``'), '` FOR EACH ROW', {MYSQL_TRIGGER_FOLLOWS}, '\\n', t.action_statement) FROM information_schema.triggers t {MYSQL_TRIGGER_PREVIOUS} WHERE t.trigger_schema = '{s}' AND t.trigger_name = '{o}' UNION ALL SELECT 4, {MYSQL_PACKAGE_SOURCE} {package_from}) d WHERE definition IS NOT NULL ORDER BY ord LIMIT 1",
             s = mysql_lit(schema),
-            o = mysql_lit(object)
+            o = mysql_lit(object),
+            package_from = mysql_package_from(schema, object)
         ),
+        MetadataQuery::Packages { schema } => format!(
+            "SELECT r.routine_schema AS schema_name, r.routine_name AS name, r.created AS create_date, r.last_altered AS modify_date FROM information_schema.routines r WHERE r.routine_schema = {} AND r.routine_type = 'PACKAGE' ORDER BY schema_name, name",
+            mysql_schema_scope(schema.as_deref())
+        ),
+        MetadataQuery::PackageDefinition { schema, name } => format!(
+            "SELECT {MYSQL_PACKAGE_SOURCE} AS definition {}",
+            mysql_package_from(schema, name)
+        ),
+        MetadataQuery::ExternalTables { .. } => "SELECT '' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date FROM DUAL WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTableDefinition { .. } => "SELECT NULL AS location, NULL AS data_source, NULL AS file_format, NULL AS reject_type, NULL AS reject_value, NULL AS reject_sample_value, NULL AS rejected_row_location, NULL AS distribution, NULL AS sharding_column, NULL AS remote_schema_name, NULL AS remote_object_name FROM DUAL WHERE 1 = 0".to_string(),
     }
 }
 
@@ -839,6 +923,16 @@ fn sqlite_sql(query: &MetadataQuery) -> String {
         MetadataQuery::Schemas => "SELECT name FROM main.pragma_database_list ORDER BY seq".to_string(),
         MetadataQuery::SchemaObjectCounts => "SELECT 'main' AS name, (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%') AS object_count".to_string(),
         MetadataQuery::Tables { .. } => "SELECT 'main' AS schema_name, name, NULL AS create_date, NULL AS modify_date FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name".to_string(),
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::Sqlite,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { .. } => "SELECT CASE type WHEN 'table' THEN 'TABLE' WHEN 'view' THEN 'VIEW' WHEN 'trigger' THEN 'TRIGGER' END AS kind, 'main' AS schema_name, name, NULL AS row_estimate, NULL AS size_kb, NULL AS create_date, NULL AS modify_date, NULL AS comment FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%' ORDER BY kind, schema_name, name".to_string(),
         MetadataQuery::Views { .. } => "SELECT 'main' AS schema_name, name, NULL AS create_date, NULL AS modify_date FROM sqlite_master WHERE type = 'view' ORDER BY name".to_string(),
         // No stored routines in SQLite: an empty set keeps the folder honest.
@@ -879,6 +973,10 @@ fn sqlite_sql(query: &MetadataQuery) -> String {
         MetadataQuery::AvailableExtensions => "SELECT '' AS name, '' AS version, '' AS description, 0 AS installed WHERE 1 = 0".to_string(),
         MetadataQuery::Events { .. } => "SELECT '' AS schema_name, '' AS name, '' AS status, '' AS event_type, '' AS interval_or_at, '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::MaterializedViews { .. } => "SELECT '' AS schema_name, '' AS name, 0 AS is_populated WHERE 1 = 0".to_string(),
+        MetadataQuery::Packages { .. } => "SELECT '' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTables { .. } => "SELECT '' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTableDefinition { .. } => "SELECT NULL AS location, NULL AS data_source, NULL AS file_format, NULL AS reject_type, NULL AS reject_value, NULL AS reject_sample_value, NULL AS rejected_row_location, NULL AS distribution, NULL AS sharding_column, NULL AS remote_schema_name, NULL AS remote_object_name WHERE 1 = 0".to_string(),
+        MetadataQuery::PackageDefinition { .. } => "SELECT '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::TriggerDefinition { name, .. } => format!(
             "SELECT sql AS definition FROM sqlite_master WHERE type = 'trigger' AND name = '{}'",
             lit(name)
@@ -1014,6 +1112,16 @@ fn duckdb_sql(query: &MetadataQuery) -> String {
             "SELECT schema_name, function_name AS name, CASE function_type WHEN 'table_macro' THEN 'TF' ELSE 'FN' END AS type, NULL AS create_date, NULL AS modify_date FROM duckdb_functions() WHERE {} AND function_type IN ('macro', 'table_macro') ORDER BY schema_name, function_name",
             duckdb_scope(schema.as_deref())
         ),
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::DuckDb,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { schema } => {
             let scope = duckdb_scope(schema.as_deref());
             format!(
@@ -1084,6 +1192,10 @@ fn duckdb_sql(query: &MetadataQuery) -> String {
         MetadataQuery::AvailableExtensions => "SELECT extension_name AS name, COALESCE(extension_version, '') AS version, COALESCE(description, '') AS description, CASE WHEN installed THEN 1 ELSE 0 END AS installed FROM duckdb_extensions() ORDER BY extension_name".to_string(),
         MetadataQuery::Events { .. } => "SELECT '' AS schema_name, '' AS name, '' AS status, '' AS event_type, '' AS interval_or_at, '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::MaterializedViews { .. } => "SELECT '' AS schema_name, '' AS name, 0 AS is_populated WHERE 1 = 0".to_string(),
+        MetadataQuery::Packages { .. } => "SELECT '' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTables { .. } => "SELECT '' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date WHERE 1 = 0".to_string(),
+        MetadataQuery::ExternalTableDefinition { .. } => "SELECT NULL AS location, NULL AS data_source, NULL AS file_format, NULL AS reject_type, NULL AS reject_value, NULL AS reject_sample_value, NULL AS rejected_row_location, NULL AS distribution, NULL AS sharding_column, NULL AS remote_schema_name, NULL AS remote_object_name WHERE 1 = 0".to_string(),
+        MetadataQuery::PackageDefinition { .. } => "SELECT '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::TriggerDefinition { .. } => "SELECT '' AS definition WHERE 1 = 0".to_string(),
         MetadataQuery::ConstraintDefinition { schema, table, name } => format!(
             "SELECT constraint_text AS definition FROM duckdb_constraints() WHERE database_name = current_database() AND schema_name = '{}' AND table_name = '{}' AND {cname} = '{}'",
@@ -1232,6 +1344,16 @@ fn clickhouse_sql(query: &MetadataQuery) -> String {
             "SELECT {} AS schema_name, name, 'FN' AS type, NULL AS create_date, NULL AS modify_date FROM system.functions WHERE {CH_USER_FUNCTIONS} ORDER BY name",
             ch_scope(schema.as_deref())
         ),
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::ClickHouse,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { schema } => {
             let scope = ch_scope(schema.as_deref());
             format!(
@@ -1294,6 +1416,10 @@ fn clickhouse_sql(query: &MetadataQuery) -> String {
             "SELECT database AS schema_name, name, 1 AS is_populated FROM system.tables WHERE database = {} AND engine = 'MaterializedView' ORDER BY database, name",
             ch_scope(schema.as_deref())
         ),
+        MetadataQuery::Packages { .. } => ch_empty("'' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date"),
+        MetadataQuery::PackageDefinition { .. } => ch_empty("'' AS definition"),
+        MetadataQuery::ExternalTables { .. } => ch_empty("'' AS schema_name, '' AS name, NULL AS create_date, NULL AS modify_date"),
+        MetadataQuery::ExternalTableDefinition { .. } => ch_empty("NULL AS location, NULL AS data_source, NULL AS file_format, NULL AS reject_type, NULL AS reject_value, NULL AS reject_sample_value, NULL AS rejected_row_location, NULL AS distribution, NULL AS sharding_column, NULL AS remote_schema_name, NULL AS remote_object_name"),
         MetadataQuery::TriggerDefinition { .. } => ch_empty("'' AS definition"),
         MetadataQuery::ConstraintDefinition { schema, table, name } => format!(
             "SELECT definition FROM (SELECT concat('PRIMARY KEY (', primary_key, ')') AS definition FROM system.tables WHERE database = '{s}' AND name = '{t}' AND primary_key <> '' AND '{n}' = 'PRIMARY' UNION ALL SELECT expression FROM system.constraints WHERE database = '{s}' AND table = '{t}' AND name = '{n}') d LIMIT 1",
@@ -1433,6 +1559,16 @@ fn oracle_sql(query: &MetadataQuery) -> String {
             "SELECT o.owner AS schema_name, o.object_name AS name, CASE o.object_type WHEN 'FUNCTION' THEN 'FN' WHEN 'TRIGGER' THEN 'TR' ELSE 'P' END AS type, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_objects o WHERE {} AND o.object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER') ORDER BY o.owner, o.object_name",
             oracle_scope("o", schema.as_deref())
         ),
+        MetadataQuery::ObjectComments {
+            schema,
+            table,
+            search,
+        } => crate::metadata::comments::object_comments_sql(
+            MetadataDialect::Oracle,
+            schema.as_deref(),
+            table.as_deref(),
+            search.as_deref(),
+        ),
         MetadataQuery::ObjectInventory { schema } => {
             let scope = oracle_scope("o", schema.as_deref());
             format!(
@@ -1529,6 +1665,20 @@ fn oracle_sql(query: &MetadataQuery) -> String {
         MetadataQuery::MaterializedViews { schema } => format!(
             "SELECT m.owner AS schema_name, m.mview_name AS name, CASE WHEN m.last_refresh_date IS NULL THEN 0 ELSE 1 END AS is_populated FROM all_mviews m WHERE {} ORDER BY m.owner, m.mview_name",
             oracle_scope("m", schema.as_deref())
+        ),
+        // Oracle packages ride along with the procedures (ProgrammableObjects)
+        // and script through ObjectDefinition's GET_DDL('PACKAGE').
+        MetadataQuery::Packages { .. } => oracle_empty(
+            "CAST(NULL AS VARCHAR2(128)) AS schema_name, CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS DATE) AS create_date, CAST(NULL AS DATE) AS modify_date",
+        ),
+        MetadataQuery::PackageDefinition { .. } => {
+            oracle_empty("CAST(NULL AS CLOB) AS definition")
+        }
+        MetadataQuery::ExternalTables { .. } => oracle_empty(
+            "CAST(NULL AS VARCHAR2(128)) AS schema_name, CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS DATE) AS create_date, CAST(NULL AS DATE) AS modify_date",
+        ),
+        MetadataQuery::ExternalTableDefinition { .. } => oracle_empty(
+            "CAST(NULL AS VARCHAR2(4000)) AS location, CAST(NULL AS VARCHAR2(4000)) AS data_source, CAST(NULL AS VARCHAR2(4000)) AS file_format, CAST(NULL AS VARCHAR2(4000)) AS reject_type, CAST(NULL AS VARCHAR2(4000)) AS reject_value, CAST(NULL AS VARCHAR2(4000)) AS reject_sample_value, CAST(NULL AS VARCHAR2(4000)) AS rejected_row_location, CAST(NULL AS VARCHAR2(4000)) AS distribution, CAST(NULL AS VARCHAR2(4000)) AS sharding_column, CAST(NULL AS VARCHAR2(4000)) AS remote_schema_name, CAST(NULL AS VARCHAR2(4000)) AS remote_object_name",
         ),
         MetadataQuery::TriggerDefinition { schema, name } => format!(
             "SELECT DBMS_METADATA.GET_DDL('TRIGGER', t.trigger_name, t.owner) AS definition FROM all_triggers t WHERE t.owner = '{}' AND t.trigger_name = '{}'",
@@ -1635,28 +1785,177 @@ fn oracle_sql(query: &MetadataQuery) -> String {
 mod tests {
     use super::*;
 
+    // Regression (lazysql #251, https://github.com/jorgerojas26/lazysql/issues/251):
+    // the PostgreSQL constraints listing reads pg_constraint directly, so
+    // CHECK constraints (no key columns) are not dropped by an inner join on
+    // information_schema.key_column_usage, and no key or check contype is
+    // filtered out.
+    #[test]
+    fn postgres_constraints_listing_keeps_check_constraints() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::Constraints {
+                schema: "public".into(),
+                table: "orders".into(),
+            },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(sql.contains("FROM pg_catalog.pg_constraint con"), "{sql}");
+        assert!(sql.contains("WHEN 'c' THEN 'CHECK_CONSTRAINT'"), "{sql}");
+        assert!(sql.contains("ELSE UPPER(con.contype::text)"), "{sql}");
+        assert!(!sql.contains("key_column_usage"), "{sql}");
+        assert!(!sql.contains("con.contype IN"), "{sql}");
+        assert!(!sql.contains("con.contype ="), "{sql}");
+    }
+
+    // Regression (dbcode #1240 side finding, https://github.com/dbcodeio/public/issues/1240):
+    // PostgreSQL 18 stores every NOT NULL column as a pg_constraint row with
+    // contype 'n' (`orders_id_not_null`). The Constraints folder must not
+    // list them as constraints typed `N`; NOT NULL already shows on columns.
+    // Verified on PostgreSQL 18.6.
+    #[test]
+    fn postgres_constraints_listing_skips_pg18_not_null_constraints() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::Constraints {
+                schema: "public".into(),
+                table: "orders".into(),
+            },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(sql.contains("con.contype <> 'n'"), "{sql}");
+    }
+
+    // Regression (TablePlus #3784, https://github.com/TablePlus/TablePlus/issues/3784):
+    // a schema's Tables folder lists by an exact catalog filter on that
+    // schema, never through the session's search_path.
+    #[test]
+    fn postgres_schema_tables_listing_filters_by_exact_namespace() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::Tables {
+                schema: Some("robo".into()),
+            },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(sql.contains("n.nspname = 'robo'"), "{sql}");
+        assert!(!sql.contains("search_path"), "{sql}");
+        assert!(!sql.contains("current_schema"), "{sql}");
+        assert!(!sql.contains("pg_table_is_visible"), "{sql}");
+    }
+
     /// DBeaver #42745: the PostgreSQL tables listing tells a child partition
     /// from an ordinary table (its parent, at the advertised column), so
     /// completion can keep partitions out of the way.
+    // https://github.com/dbeaver/dbeaver/issues/42627
     #[test]
-    fn postgres_tables_listing_names_each_partitions_parent() {
+    fn postgres_tables_listing_keeps_child_partitions() {
+        for schema in [None, Some("public".to_string())] {
+            let sql = sql_for_dialect(&MetadataQuery::Tables { schema }, MetadataDialect::Postgres)
+                .unwrap();
+            // Child partitions are ordinary relkind 'r' tables; the parent
+            // is 'p'. Both are listed, and nothing filters partitions out.
+            assert!(sql.contains("c.relkind IN ('r','p')"), "{sql}");
+            assert!(!sql.contains("NOT c.relispartition"), "{sql}");
+        }
+    }
+
+    // https://github.com/dbcodeio/public/issues/1240
+    #[test]
+    fn postgres_server_status_names_no_bgwriter_column_pg17_removed() {
+        let pg = sql_for_dialect(&MetadataQuery::ServerStatus, MetadataDialect::Postgres).unwrap();
+        // PostgreSQL 17 moved these to pg_stat_checkpointer / pg_stat_io;
+        // naming one fails the whole status query on PG 17 and 18.
+        for gone in [
+            "checkpoints_timed",
+            "checkpoints_req",
+            "checkpoint_write_time",
+            "checkpoint_sync_time",
+            "buffers_checkpoint",
+            "buffers_backend",
+            "buffers_backend_fsync",
+        ] {
+            assert!(!pg.contains(gone), "{gone} in {pg}");
+        }
+    }
+
+    #[test]
+    fn postgres_tables_report_each_partitions_direct_parent() {
         let sql = sql_for_dialect(
             &MetadataQuery::Tables { schema: None },
             MetadataDialect::Postgres,
         )
         .unwrap();
-        assert!(sql.contains("pg_catalog.pg_inherits"), "{sql}");
-        assert!(sql.contains("pc.relkind = 'p'"), "{sql}");
-        let select_list = &sql[..sql.find(" FROM pg_catalog.pg_class c").unwrap()];
-        let partition_of = select_list.find("AS partition_of").unwrap();
-        // The fifth output column (index 4), after the four the listing had.
-        assert!(select_list[..partition_of].contains("AS modify_date"));
-        assert_eq!(
-            tables_partition_of_column(MetadataDialect::Postgres),
-            Some(4)
+        // Partitions stay in the listing (IntelliSense and direct queries
+        // need them) but carry their parent in two trailing columns.
+        assert!(sql.contains("c.relkind IN ('r','p')"), "{sql}");
+        assert!(
+            sql.contains("pn.nspname AS partition_parent_schema"),
+            "{sql}"
         );
-        assert_eq!(tables_partition_of_column(MetadataDialect::SqlServer), None);
-        assert_eq!(tables_partition_of_column(MetadataDialect::MySql), None);
+        assert!(sql.contains("pc.relname AS partition_parent_name"), "{sql}");
+        assert!(
+            sql.contains(
+                "LEFT JOIN pg_catalog.pg_inherits i ON c.relispartition AND i.inhrelid = c.oid"
+            ),
+            "{sql}"
+        );
+        // The first four columns keep their positions for positional readers.
+        assert!(
+            sql.starts_with("SELECT n.nspname AS schema_name, c.relname AS name, NULL AS create_date, NULL AS modify_date, "),
+            "{sql}"
+        );
+        let scoped = sql_for_dialect(
+            &MetadataQuery::Tables {
+                schema: Some("sa'les".into()),
+            },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(scoped.contains("n.nspname = 'sa''les'"), "{scoped}");
+        assert!(scoped.contains("partition_parent_name"), "{scoped}");
+        // Views have no partitions and keep the plain four-column shape.
+        let views = sql_for_dialect(
+            &MetadataQuery::Views { schema: None },
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(!views.contains("partition_parent"), "{views}");
+    }
+
+    #[test]
+    fn postgres_schema_counts_skip_partitions() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::SchemaObjectCounts,
+            MetadataDialect::Postgres,
+        )
+        .unwrap();
+        assert!(
+            sql.contains("c.relkind IN ('r','p','v','m') AND NOT c.relispartition"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn cockroach_tables_and_counts_never_read_partition_columns() {
+        for query in [
+            MetadataQuery::Tables { schema: None },
+            MetadataQuery::SchemaObjectCounts,
+        ] {
+            let sql = sql_for_engine(&query, DatabaseType::CockroachDb).unwrap();
+            assert!(!sql.contains("NOT c.relispartition"), "{sql}");
+            assert!(!sql.contains("pg_inherits"), "{sql}");
+        }
+        let tables = sql_for_engine(
+            &MetadataQuery::Tables { schema: None },
+            DatabaseType::CockroachDb,
+        )
+        .unwrap();
+        // Same column shape as Postgres so the reader needs no branch.
+        assert!(
+            tables.contains("NULL AS partition_parent_schema, NULL AS partition_parent_name"),
+            "{tables}"
+        );
     }
 
     #[test]
@@ -1871,6 +2170,11 @@ mod tests {
                 object: "o".into(),
             },
             MetadataQuery::AllColumns,
+            MetadataQuery::ObjectComments {
+                schema: None,
+                table: Some("t".into()),
+                search: Some("x".into()),
+            },
             MetadataQuery::AllForeignKeys,
             MetadataQuery::AllPrimaryKeys,
             MetadataQuery::ProcedureParameters {
@@ -1905,6 +2209,16 @@ mod tests {
             MetadataQuery::AvailableExtensions,
             MetadataQuery::Events { schema: None },
             MetadataQuery::MaterializedViews { schema: None },
+            MetadataQuery::Packages { schema: None },
+            MetadataQuery::PackageDefinition {
+                schema: "s".into(),
+                name: "p".into(),
+            },
+            MetadataQuery::ExternalTables { schema: None },
+            MetadataQuery::ExternalTableDefinition {
+                schema: "s".into(),
+                table: "t".into(),
+            },
             MetadataQuery::TriggerDefinition {
                 schema: "s".into(),
                 name: "tr".into(),
@@ -1946,6 +2260,72 @@ mod tests {
         ] {
             assert!(sql_for_dialect(&stats, dialect).is_ok(), "{dialect:?}");
         }
+    }
+
+    /// MySQL explorer queries are what reach a proxy (DBScale) or a
+    /// MariaDB with a broken `mysql.proc`; each must be one statement read
+    /// from `information_schema`.
+    #[test]
+    fn mysql_explorer_queries_are_single_statements_off_information_schema() {
+        // https://github.com/antares-sql/antares/issues/852
+        // https://github.com/dbcodeio/public/issues/1075
+        let s = || "s".to_string();
+        let variants = [
+            MetadataQuery::Schemas,
+            MetadataQuery::SchemaObjectCounts,
+            MetadataQuery::Databases,
+            MetadataQuery::Tables { schema: None },
+            MetadataQuery::Views { schema: None },
+            MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataQuery::ProgrammableObjects { schema: Some(s()) },
+            MetadataQuery::Columns {
+                schema: s(),
+                object: s(),
+            },
+            MetadataQuery::AllColumns,
+            MetadataQuery::AllForeignKeys,
+            MetadataQuery::AllPrimaryKeys,
+            MetadataQuery::ProcedureParameters {
+                schema: s(),
+                object: s(),
+            },
+            MetadataQuery::Indexes {
+                schema: s(),
+                table: s(),
+            },
+            MetadataQuery::TableIndexColumns {
+                schema: s(),
+                table: s(),
+            },
+            MetadataQuery::Triggers {
+                schema: s(),
+                table: s(),
+            },
+            MetadataQuery::Constraints {
+                schema: s(),
+                table: s(),
+            },
+            MetadataQuery::Events { schema: None },
+        ];
+        for variant in &variants {
+            let sql = sql_for_dialect(variant, MetadataDialect::MySql).unwrap();
+            let lower = sql.to_ascii_lowercase();
+            assert!(!lower.contains("mysql.proc"), "{variant:?}: {sql}");
+            assert!(
+                !sql.trim_end().trim_end_matches(';').contains(';'),
+                "{variant:?} is a multi-statement batch: {sql}"
+            );
+        }
+        let routines = sql_for_dialect(
+            &MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataDialect::MySql,
+        )
+        .unwrap()
+        .to_ascii_lowercase();
+        assert!(
+            routines.contains("information_schema.routines"),
+            "{routines}"
+        );
     }
 
     #[test]
@@ -2016,6 +2396,27 @@ mod tests {
                     "{dialect:?} must cover {variant:?}"
                 );
             }
+        }
+    }
+
+    // Regression: https://github.com/phpmyadmin/phpmyadmin/issues/19558
+    #[test]
+    fn table_columns_come_back_in_physical_order_not_alphabetical() {
+        let q = MetadataQuery::Columns {
+            schema: "s".into(),
+            object: "t".into(),
+        };
+        for (dialect, order_by) in [
+            (MetadataDialect::SqlServer, "ORDER BY c.column_id"),
+            (MetadataDialect::Postgres, "ORDER BY c.ordinal_position"),
+            (MetadataDialect::MySql, "ORDER BY c.ordinal_position"),
+            (MetadataDialect::Sqlite, "ORDER BY c.cid"),
+            (MetadataDialect::DuckDb, "ORDER BY column_index"),
+            (MetadataDialect::ClickHouse, "ORDER BY position"),
+            (MetadataDialect::Oracle, "ORDER BY c.column_id"),
+        ] {
+            let sql = sql_for_dialect(&q, dialect).unwrap();
+            assert!(sql.trim_end().ends_with(order_by), "{dialect:?}: {sql}");
         }
     }
 
@@ -2178,6 +2579,131 @@ mod tests {
         assert!(!one.contains("has_options"), "{one}");
     }
 
+    /// MariaDB keeps a package's specification and body as two
+    /// information_schema.ROUTINES rows (`PACKAGE`, `PACKAGE BODY`). The
+    /// listing shows the package once, routine listings no longer mistake
+    /// either row for a function, and the definition is the spec followed by
+    /// the body inside a DELIMITER block (the bodies hold `;`), switching to
+    /// Oracle mode and back when the package was written in it.
+    #[test]
+    fn mariadb_packages_list_once_and_script_spec_then_body() {
+        let packages = sql_for_dialect(
+            &MetadataQuery::Packages {
+                schema: Some("it's".into()),
+            },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(
+            packages.contains("r.routine_type = 'PACKAGE'"),
+            "{packages}"
+        );
+        assert!(
+            packages.contains("r.routine_schema = 'it''s'"),
+            "{packages}"
+        );
+        let current = sql_for_dialect(
+            &MetadataQuery::Packages { schema: None },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(
+            current.contains("r.routine_schema = DATABASE()"),
+            "{current}"
+        );
+
+        let routines = sql_for_dialect(
+            &MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(
+            routines.contains("r.routine_type IN ('PROCEDURE', 'FUNCTION')"),
+            "{routines}"
+        );
+        for query in [
+            MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::SchemaObjectCounts,
+            MetadataQuery::ObjectGeneral {
+                schema: "s".into(),
+                object: "p".into(),
+            },
+        ] {
+            let sql = sql_for_dialect(&query, MetadataDialect::MySql).unwrap();
+            assert!(sql.contains("<> 'PACKAGE BODY'"), "{query:?}: {sql}");
+        }
+
+        let def = sql_for_dialect(
+            &MetadataQuery::PackageDefinition {
+                schema: "s`1".into(),
+                name: "p'kg".into(),
+            },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(def.contains("p.routine_type = 'PACKAGE'"), "{def}");
+        assert!(def.contains("b.routine_type = 'PACKAGE BODY'"), "{def}");
+        assert!(def.contains("p.routine_schema = 's`1'"), "{def}");
+        assert!(def.contains("p.routine_name = 'p''kg'"), "{def}");
+        assert!(
+            def.contains("'DELIMITER $$\\nCREATE OR REPLACE PACKAGE `'"),
+            "{def}"
+        );
+        assert!(def.contains("'CREATE OR REPLACE PACKAGE BODY `'"), "{def}");
+        assert!(def.contains("REPLACE(p.routine_name, '`', '``')"), "{def}");
+        let spec = def.find("p.routine_definition").unwrap();
+        let body = def.find("b.routine_definition").unwrap();
+        assert!(spec < body, "spec before body: {def}");
+        assert!(def.contains("p.sql_mode LIKE '%ORACLE%'"), "{def}");
+        assert!(def.contains("SET sql_mode = ''ORACLE''"), "{def}");
+        assert!(
+            def.contains("SET sql_mode = @sqlly_saved_sql_mode"),
+            "{def}"
+        );
+
+        // Go to Definition on a bare name finds a package after the
+        // procedure, function, view and trigger forms.
+        let object = sql_for_dialect(
+            &MetadataQuery::ObjectDefinition {
+                schema: "s".into(),
+                object: "pkg".into(),
+            },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(
+            object.contains("r.routine_type IN ('PROCEDURE', 'FUNCTION')"),
+            "{object}"
+        );
+        assert!(
+            object.contains("CREATE OR REPLACE PACKAGE BODY"),
+            "{object}"
+        );
+
+        for dialect in [
+            MetadataDialect::SqlServer,
+            MetadataDialect::Postgres,
+            MetadataDialect::Sqlite,
+            MetadataDialect::DuckDb,
+            MetadataDialect::ClickHouse,
+            MetadataDialect::Oracle,
+        ] {
+            for query in [
+                MetadataQuery::Packages { schema: None },
+                MetadataQuery::PackageDefinition {
+                    schema: "s".into(),
+                    name: "p".into(),
+                },
+            ] {
+                let sql = sql_for_dialect(&query, dialect).unwrap();
+                assert!(
+                    sql.contains("1 = 0") || sql.ends_with("WHERE 0"),
+                    "{dialect:?} {query:?} must be an empty set: {sql}"
+                );
+            }
+        }
+    }
+
     /// Several MySQL/MariaDB triggers on the same table, timing and event fire
     /// in ACTION_ORDER; a CREATE without `FOLLOWS` puts a re-created trigger
     /// last. Both trigger definitions name the trigger it follows, and quote
@@ -2232,6 +2758,77 @@ mod tests {
         assert!(sql.contains("aclexplode("), "{sql}");
         assert!(sql.contains("a.grantee = 0"), "{sql}");
         assert!(sql.contains("rolname = CURRENT_USER"), "{sql}");
+    }
+
+    #[test]
+    fn postgres_schema_browse_is_not_narrowed_to_public() {
+        // https://github.com/gridex/gridex/issues/80
+        let pg = |q: MetadataQuery| sql_for_dialect(&q, MetadataDialect::Postgres).unwrap();
+        for sql in [
+            pg(MetadataQuery::Schemas),
+            pg(MetadataQuery::SchemaObjectCounts),
+            pg(MetadataQuery::Tables { schema: None }),
+            pg(MetadataQuery::Views { schema: None }),
+            pg(MetadataQuery::ObjectInventory { schema: None }),
+        ] {
+            assert!(!sql.to_ascii_lowercase().contains("'public'"), "{sql}");
+        }
+        assert!(pg(MetadataQuery::Schemas).contains("pg_catalog.pg_namespace"));
+    }
+
+    #[test]
+    fn postgres_foreign_keys_come_from_pg_constraint_not_information_schema() {
+        // https://github.com/clidey/whodb/issues/1501
+        let sql =
+            sql_for_dialect(&MetadataQuery::AllForeignKeys, MetadataDialect::Postgres).unwrap();
+        assert!(sql.contains("pg_catalog.pg_constraint"), "{sql}");
+        assert!(!sql.contains("information_schema"), "{sql}");
+        assert!(!sql.contains("constraint_column_usage"), "{sql}");
+    }
+
+    #[test]
+    fn postgres_introspection_never_references_extension_libraries() {
+        // https://github.com/dbcodeio/public/issues/1087
+        let s = || "public".to_string();
+        let t = || "orders".to_string();
+        let queries = [
+            MetadataQuery::Databases,
+            MetadataQuery::Schemas,
+            MetadataQuery::SchemaObjectCounts,
+            MetadataQuery::Tables { schema: None },
+            MetadataQuery::Views { schema: None },
+            MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::Columns {
+                schema: s(),
+                object: t(),
+            },
+            MetadataQuery::AllColumns,
+            MetadataQuery::AllForeignKeys,
+            MetadataQuery::AllPrimaryKeys,
+            MetadataQuery::Indexes {
+                schema: s(),
+                table: t(),
+            },
+            MetadataQuery::Triggers {
+                schema: s(),
+                table: t(),
+            },
+            MetadataQuery::Constraints {
+                schema: s(),
+                table: t(),
+            },
+            MetadataQuery::Types { schema: None },
+            MetadataQuery::Sequences { schema: None },
+            MetadataQuery::Extensions,
+            MetadataQuery::MaterializedViews { schema: None },
+        ];
+        for query in &queries {
+            let sql = sql_for_dialect(query, MetadataDialect::Postgres).unwrap();
+            let lower = sql.to_ascii_lowercase();
+            assert!(!lower.contains("vector"), "{query:?}: {sql}");
+            assert!(!lower.contains("$libdir"), "{query:?}: {sql}");
+        }
     }
 
     #[test]
@@ -2492,6 +3089,186 @@ mod tests {
             assert!(lower.contains("like '%persistent%'"), "{sql}");
             assert!(!lower.contains("like '%generated%'"), "{sql}");
             assert!(lower.contains(" as is_computed"), "{sql}");
+        }
+    }
+
+    // https://github.com/vrana/adminer/issues/1307 — Adminer's routine page
+    // called REGEXP_REPLACE, which MySQL 5.5 lacks, so routines would not open.
+    #[test]
+    fn mysql_routine_introspection_avoids_mysql8_only_functions() {
+        let (schema, object) = ("shop".to_string(), "add_order".to_string());
+        let queries = [
+            MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::ProcedureParameters {
+                schema: schema.clone(),
+                object: object.clone(),
+            },
+            MetadataQuery::ObjectDefinition {
+                schema: schema.clone(),
+                object: object.clone(),
+            },
+            MetadataQuery::ObjectGeneral { schema, object },
+        ];
+        for query in &queries {
+            let sql = sql_for_dialect(query, MetadataDialect::MySql)
+                .unwrap()
+                .to_ascii_uppercase();
+            for newer in [
+                "REGEXP_REPLACE",
+                "REGEXP_SUBSTR",
+                "REGEXP_INSTR",
+                "REGEXP_LIKE",
+                "JSON_TABLE",
+                " OVER (",
+                " OVER(",
+                "WITH RECURSIVE",
+            ] {
+                assert!(!sql.contains(newer), "{query:?} uses {newer}: {sql}");
+            }
+        }
+    }
+
+    // https://github.com/vrana/adminer/issues/1245
+    #[test]
+    fn mysql_structure_queries_are_scoped_to_the_one_table_viewed() {
+        let schema = "shop".to_string();
+        let table = "orders".to_string();
+        let queries = [
+            MetadataQuery::Columns {
+                schema: schema.clone(),
+                object: table.clone(),
+            },
+            MetadataQuery::Indexes {
+                schema: schema.clone(),
+                table: table.clone(),
+            },
+            MetadataQuery::Constraints {
+                schema: schema.clone(),
+                table: table.clone(),
+            },
+            MetadataQuery::Triggers {
+                schema: schema.clone(),
+                table: table.clone(),
+            },
+        ];
+        for query in &queries {
+            let sql = sql_for_dialect(query, MetadataDialect::MySql)
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(sql.contains("_schema = 'shop'"), "{sql}");
+            assert!(
+                sql.contains("table_name = 'orders'")
+                    || sql.contains("event_object_table = 'orders'"),
+                "{sql}"
+            );
+        }
+    }
+
+    // https://github.com/dbcodeio/public/issues/1059
+    #[test]
+    fn mysql_introspection_never_reads_the_legacy_mysql_proc_table() {
+        let variants = [
+            MetadataQuery::Schemas,
+            MetadataQuery::SchemaObjectCounts,
+            MetadataQuery::Tables { schema: None },
+            MetadataQuery::Views { schema: None },
+            MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::Columns {
+                schema: "s".into(),
+                object: "o".into(),
+            },
+            MetadataQuery::AllColumns,
+            MetadataQuery::AllForeignKeys,
+            MetadataQuery::AllPrimaryKeys,
+            MetadataQuery::ProcedureParameters {
+                schema: "s".into(),
+                object: "o".into(),
+            },
+            MetadataQuery::Indexes {
+                schema: "s".into(),
+                table: "t".into(),
+            },
+            MetadataQuery::Triggers {
+                schema: "s".into(),
+                table: "t".into(),
+            },
+            MetadataQuery::DatabaseTriggers { schema: None },
+            MetadataQuery::Events { schema: None },
+            MetadataQuery::ObjectGeneral {
+                schema: "s".into(),
+                object: "o".into(),
+            },
+            MetadataQuery::ObjectDefinition {
+                schema: "s".into(),
+                object: "o".into(),
+            },
+            MetadataQuery::TriggerDefinition {
+                schema: "s".into(),
+                name: "tr".into(),
+            },
+        ];
+        for variant in &variants {
+            let sql = sql_for_dialect(variant, MetadataDialect::MySql)
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(!sql.contains("mysql.proc"), "{variant:?}: {sql}");
+        }
+    }
+
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/1946
+    #[test]
+    fn mysql_column_collation_comes_from_the_column_not_the_connection() {
+        let sql = sql_for_dialect(
+            &MetadataQuery::ColumnGeneral {
+                schema: "shop".into(),
+                table: "order_view".into(),
+                column: "note".into(),
+            },
+            MetadataDialect::MySql,
+        )
+        .unwrap();
+        assert!(sql.contains("c.COLLATION_NAME AS collation_name"), "{sql}");
+        assert!(sql.contains("FROM information_schema.COLUMNS c"), "{sql}");
+        let lower = sql.to_ascii_lowercase();
+        // No fallback to a connection/server default for NULL view columns.
+        assert!(!lower.contains("collation_connection"), "{sql}");
+        assert!(!lower.contains("collation_server"), "{sql}");
+        assert!(!lower.contains("coalesce(c.collation_name"), "{sql}");
+        assert!(!lower.contains("ifnull(c.collation_name"), "{sql}");
+    }
+
+    // https://github.com/TableProApp/TablePro/issues/3835
+    #[test]
+    fn mysql_routine_listings_never_pull_routine_bodies() {
+        for query in [
+            MetadataQuery::ProgrammableObjects { schema: None },
+            MetadataQuery::ObjectInventory { schema: None },
+        ] {
+            let sql = sql_for_dialect(&query, MetadataDialect::MySql)
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(sql.contains("information_schema.routines"), "{sql}");
+            assert!(!sql.contains("routine_definition"), "{sql}");
+        }
+    }
+
+    // https://github.com/dbgate/dbgate/issues/1142
+    #[test]
+    fn object_inventory_row_counts_are_catalog_estimates_on_every_dialect() {
+        let query = MetadataQuery::ObjectInventory { schema: None };
+        for (dialect, source) in [
+            (MetadataDialect::SqlServer, "sys.partitions"),
+            (MetadataDialect::Postgres, "reltuples"),
+            (MetadataDialect::MySql, "table_rows"),
+        ] {
+            let sql = sql_for_dialect(&query, dialect).unwrap();
+            assert!(sql.contains(source), "{dialect:?}: {sql}");
+            assert!(
+                !sql.to_ascii_uppercase().contains("COUNT(*)"),
+                "{dialect:?} must not count rows: {sql}"
+            );
         }
     }
 }

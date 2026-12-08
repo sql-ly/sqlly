@@ -407,6 +407,14 @@ pub(crate) fn object_tooltip(
         NodeKind::Statistic { .. } => Some("explorer.schema_render.kind_statistic"),
         NodeKind::RedisKeyFolder { .. } => Some("explorer.schema_render.kind_key_prefix"),
         NodeKind::RedisIndex { .. } => Some("explorer.schema_render.kind_search_index"),
+        NodeKind::RedisGraph { .. } => Some("graph.engines.falkordb.kind_graph"),
+        NodeKind::RedisGraphLabel {
+            relationship: false,
+            ..
+        } => Some("graph.engines.falkordb.kind_label"),
+        NodeKind::RedisGraphLabel {
+            relationship: true, ..
+        } => Some("graph.engines.falkordb.kind_relationship"),
         _ => None,
     };
     // A key's tooltip spells out its type and exact TTL; the row shows a
@@ -613,6 +621,7 @@ pub(crate) fn is_folder_kind(kind: &NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::TablesFolder
+            | NodeKind::PartitionsFolder { .. }
             | NodeKind::ViewsFolder
             | NodeKind::ProgrammabilityFolder
             | NodeKind::SystemDatabasesFolder
@@ -621,6 +630,14 @@ pub(crate) fn is_folder_kind(kind: &NodeKind) -> bool {
             | NodeKind::PinnedFolder { .. }
             | NodeKind::RedisKeyFolder { .. }
     )
+}
+
+/// Whether a loaded folder row paints its child count on the rail. A Redis
+/// key folder does not: its detail already counts the keys under it (and
+/// its children are subfolders plus keys, a different number), so the two
+/// side by side read as "1 keys 1".
+pub(crate) fn shows_loaded_child_count(kind: &NodeKind) -> bool {
+    is_folder_kind(kind) && !matches!(kind, NodeKind::RedisKeyFolder { .. })
 }
 
 /// Place the explorer's context menu at a window-space click point. The
@@ -679,9 +696,13 @@ pub(crate) fn context_menu_shadow() -> Vec<gpui::BoxShadow> {
 /// into a column of saturated icons.
 pub(crate) fn kind_color(kind: &NodeKind) -> gpui::Hsla {
     match kind {
-        NodeKind::Table { .. } | NodeKind::Pinned { .. } => calm_kind(Theme::kind_table()),
+        NodeKind::Table { .. } | NodeKind::Pinned { .. } | NodeKind::ExternalTable { .. } => {
+            calm_kind(Theme::kind_table())
+        }
         NodeKind::View { .. } | NodeKind::ForeignKey { .. } => calm_kind(Theme::kind_view()),
-        NodeKind::Procedure { .. } | NodeKind::Type { .. } => calm_kind(Theme::kind_procedure()),
+        NodeKind::Procedure { .. } | NodeKind::Type { .. } | NodeKind::Package { .. } => {
+            calm_kind(Theme::kind_procedure())
+        }
         NodeKind::Function { .. } => calm_kind(Theme::kind_function()),
         NodeKind::Index { .. }
         | NodeKind::Statistic { .. }
@@ -750,7 +771,9 @@ fn dragged_identifier_for(
         | NodeKind::Function { schema, name }
         | NodeKind::Sequence { schema, name }
         | NodeKind::Synonym { schema, name, .. }
-        | NodeKind::Event { schema, name } => Some(DraggedIdentifier {
+        | NodeKind::Event { schema, name }
+        | NodeKind::Package { schema, name }
+        | NodeKind::ExternalTable { schema, name } => Some(DraggedIdentifier {
             server_id,
             database,
             schema: Some(schema.clone()).filter(|s| !s.is_empty()),
@@ -1588,6 +1611,16 @@ impl Render for SchemaTree {
                                 row.child(
                                     div()
                                         .ml(px(Theme::scaled(8.0)))
+                                        // A long detail (a FalkorDB label's
+                                        // property list, an edge's endpoint
+                                        // pairs) must not squeeze the name to
+                                        // nothing: it gets at most half the row
+                                        // and ellipsizes; the tooltip has it all.
+                                        .max_w(gpui::relative(0.5))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .text_size(px(Theme::font_size_ratio(0.74)))
                                         .text_color(fg_dim)
                                         .child(localized_column_attributes(d)),
@@ -1612,32 +1645,33 @@ impl Render for SchemaTree {
                         // A folder that has loaded says how much it found.
                         // "(0)" would read as a glitch, so nothing found says so
                         // in words.
-                        let row =
-                            if matches!(load_state, LoadState::Loaded) && is_folder_kind(&kind) {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .ml(px(Theme::scaled(8.0)))
-                                        // Keep the count off the rail's right
-                                        // edge; without this it sits almost
-                                        // flush against the scroll boundary.
-                                        .mr(px(Theme::scaled(4.0)))
-                                        .text_size(px(Theme::font_size_ratio(0.74)))
-                                        .text_color(fg_quiet)
-                                        // Tabular figures, so counts down the
-                                        // rail share one right edge.
-                                        .font_features(tabular_figures())
-                                        .child(if child_count == 0 {
-                                            crate::localization::text(
-                                                "explorer.schema_render.folder_empty",
-                                            )
-                                        } else {
-                                            format!("{child_count}")
-                                        }),
-                                )
-                            } else {
-                                row
-                            };
+                        let row = if matches!(load_state, LoadState::Loaded)
+                            && shows_loaded_child_count(&kind)
+                        {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .ml(px(Theme::scaled(8.0)))
+                                    // Keep the count off the rail's right
+                                    // edge; without this it sits almost
+                                    // flush against the scroll boundary.
+                                    .mr(px(Theme::scaled(4.0)))
+                                    .text_size(px(Theme::font_size_ratio(0.74)))
+                                    .text_color(fg_quiet)
+                                    // Tabular figures, so counts down the
+                                    // rail share one right edge.
+                                    .font_features(tabular_figures())
+                                    .child(if child_count == 0 {
+                                        crate::localization::text(
+                                            "explorer.schema_render.folder_empty",
+                                        )
+                                    } else {
+                                        format!("{child_count}")
+                                    }),
+                            )
+                        } else {
+                            row
+                        };
 
                         let row = match &load_state {
                             LoadState::Loading => {
@@ -1842,6 +1876,27 @@ impl Render for SchemaTree {
                                             sql: crate::schema_tree::redis::index_info_command(
                                                 name,
                                             ),
+                                            title: None,
+                                            server_id: server_uuid_from_id(&node_id_for_click),
+                                            database: Some(extract_db_from_id(&node_id_for_click))
+                                                .filter(|d| !d.is_empty()),
+                                        });
+                                        return;
+                                    }
+
+                                    // Double-clicking a FalkorDB label or
+                                    // relationship type runs a sample of it
+                                    // (a graph node expands instead).
+                                    if is_double
+                                        && matches!(
+                                            kind_for_click,
+                                            NodeKind::RedisGraphLabel { .. }
+                                        )
+                                        && let Some(sql) =
+                                            crate::graph::falkordb::open_command(&kind_for_click)
+                                    {
+                                        cx.emit(SchemaTreeEvent::RunCommandInNewTab {
+                                            sql,
                                             title: None,
                                             server_id: server_uuid_from_id(&node_id_for_click),
                                             database: Some(extract_db_from_id(&node_id_for_click))

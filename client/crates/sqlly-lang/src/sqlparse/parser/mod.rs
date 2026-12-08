@@ -15,13 +15,14 @@ mod tests;
 use crate::sqllex::{TokenCursor, TokenKind};
 use crate::sqlmodel::{Dialect, ObjectRef, Span, SqlName, TypeRef};
 
-use crate::sqlparse::tree::{CteDef, StatementNode, SymbolUse};
+use crate::sqlparse::tree::{CteDef, DerivedSource, StatementNode, SymbolUse};
 
 pub(crate) struct StatementParser<'c, 'a> {
     pub(crate) cur: &'c mut TokenCursor<'a>,
     pub(crate) dialect: Dialect,
     pub(crate) references: &'c mut Vec<SymbolUse>,
     pub(crate) ctes: &'c mut Vec<CteDef>,
+    pub(crate) derived: &'c mut Vec<DerivedSource>,
 }
 
 impl<'c, 'a> StatementParser<'c, 'a> {

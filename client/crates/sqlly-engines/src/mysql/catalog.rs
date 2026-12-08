@@ -79,3 +79,38 @@ fn value_to_string(value: &Value) -> Option<String> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // https://github.com/sequelpro/sequelpro/issues/3801 — Sequel Pro crashed on
+    // connect when a database name arrived as binary data instead of a string.
+    #[test]
+    fn binary_and_non_utf8_names_read_as_text() {
+        assert_eq!(
+            value_to_string(&Value::Bytes(b"sales".to_vec())),
+            Some("sales".to_string())
+        );
+        assert_eq!(
+            value_to_string(&Value::Bytes(b"caf\xe9".to_vec())),
+            Some("caf\u{FFFD}".to_string())
+        );
+        assert_eq!(value_to_string(&Value::Int(7)), Some("7".to_string()));
+        assert_eq!(value_to_string(&Value::NULL), None);
+    }
+
+    #[test]
+    fn binary_catalog_names_decode_to_text_instead_of_failing() {
+        // https://github.com/sequelpro/sequelpro/issues/3861
+        assert_eq!(
+            value_to_string(&Value::Bytes(b"wp_site".to_vec())).as_deref(),
+            Some("wp_site")
+        );
+        // Non-UTF-8 bytes degrade to replacement characters, never a panic.
+        assert_eq!(
+            value_to_string(&Value::Bytes(vec![b'd', 0xff, b'b'])).as_deref(),
+            Some("d\u{fffd}b")
+        );
+    }
+}

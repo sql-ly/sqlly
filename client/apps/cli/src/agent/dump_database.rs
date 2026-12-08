@@ -34,6 +34,9 @@ pub struct DumpArgs {
     pub mysqldump_option: Vec<String>,
     pub strip_definer: bool,
     pub include_privileges: bool,
+    pub create_database: bool,
+    pub disconnect_sessions: bool,
+    pub wrap_transaction: bool,
 }
 
 pub async fn run(args: DumpArgs, json: bool) -> ExitCode {
@@ -123,6 +126,22 @@ fn native_ignored_options(
     if args.no_sequences {
         ignored.push("--no-sequences");
     }
+    // Neither tool can wrap its output in a transaction; pg_dump writes
+    // CREATE DATABASE only into a plain file, and a data-only dump has no
+    // tables to restore into a new database.
+    if args.create_database
+        && (args.content == DumpContentArg::DataOnly
+            || (kind == ConnectionKind::PostgresWire && args.pg_format != PgFormatArg::Plain))
+    {
+        ignored.push("--create-database");
+    }
+    // Single-user mode is a SQL Server switch; neither vendor tool runs there.
+    if args.disconnect_sessions {
+        ignored.push("--disconnect-sessions");
+    }
+    if args.wrap_transaction {
+        ignored.push("--wrap-transaction");
+    }
     match kind {
         ConnectionKind::PostgresWire => {
             if args.no_routines {
@@ -157,6 +176,28 @@ fn native_ignored_options(
     ignored
 }
 
+/// Portable-dump options the engine cannot honor (CREATE DATABASE where a
+/// SQL script cannot switch databases, disconnecting sessions where nothing
+/// is dropped or the engine is not SQL Server, a transaction wrap where it
+/// would not be atomic, including a --per-object dump). Reported on stderr
+/// like the native ones; the dump still runs.
+fn builtin_ignored_options(
+    opts: &sqlly_services::DumpOptions,
+    db: sqlly_lang::sqlmodel::DatabaseType,
+) -> Vec<&'static str> {
+    let mut ignored = Vec::new();
+    if opts.create_database && !opts.creates_database(db) {
+        ignored.push("--create-database");
+    }
+    if opts.disconnect_sessions && !opts.disconnects_sessions(db) {
+        ignored.push("--disconnect-sessions");
+    }
+    if opts.wrap_in_transaction && !opts.wraps_in_transaction(db) {
+        ignored.push("--wrap-transaction");
+    }
+    ignored
+}
+
 async fn run_inner(args: DumpArgs) -> Result<DumpReport, CliError> {
     refuse_native_only_conflicts(&args)?;
     let store = load_store(&store_path())?;
@@ -186,6 +227,9 @@ async fn run_inner(args: DumpArgs) -> Result<DumpReport, CliError> {
         args.schema.clone(),
     );
     opts.include_privileges = args.include_privileges;
+    opts.create_database = args.create_database;
+    opts.disconnect_sessions = args.disconnect_sessions;
+    opts.wrap_in_transaction = args.wrap_transaction;
 
     let services = Services::new();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -237,6 +281,14 @@ async fn run_inner(args: DumpArgs) -> Result<DumpReport, CliError> {
         return Ok(report);
     }
 
+    let ignored = builtin_ignored_options(&opts, profile.database_type);
+    if !ignored.is_empty() {
+        eprintln!(
+            "warning: the {} SQL dump has no equivalent for {}; ignored",
+            profile.database_type.display_name(),
+            ignored.join(", ")
+        );
+    }
     let mut last_progress = Instant::now() - Duration::from_secs(1);
     let report = run_database_dump(
         &services,
@@ -361,6 +413,9 @@ mod tests {
             mysqldump_option: Vec::new(),
             strip_definer: false,
             include_privileges: false,
+            create_database: false,
+            disconnect_sessions: false,
+            wrap_transaction: false,
         }
     }
 
@@ -445,6 +500,134 @@ mod tests {
             native_ignored_options(&p, ConnectionKind::MySqlWire),
             vec!["--include-privileges"]
         );
+    }
+
+    #[test]
+    fn create_database_and_transaction_wrap_reach_the_dump_or_are_reported() {
+        use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
+        let a = DumpArgs {
+            create_database: true,
+            wrap_transaction: true,
+            ..args(true)
+        };
+        // pg_dump only writes CREATE DATABASE into a plain file.
+        assert_eq!(
+            native_ignored_options(&a, ConnectionKind::PostgresWire),
+            vec!["--create-database", "--wrap-transaction"]
+        );
+        let plain = DumpArgs {
+            pg_format: PgFormatArg::Plain,
+            ..a.clone()
+        };
+        assert_eq!(
+            native_ignored_options(&plain, ConnectionKind::PostgresWire),
+            vec!["--wrap-transaction"]
+        );
+        assert_eq!(
+            native_ignored_options(&a, ConnectionKind::MySqlWire),
+            vec!["--wrap-transaction"]
+        );
+        let data = DumpArgs {
+            content: DumpContentArg::DataOnly,
+            ..a.clone()
+        };
+        assert_eq!(
+            native_ignored_options(&data, ConnectionKind::MySqlWire),
+            vec!["--create-database", "--wrap-transaction"]
+        );
+
+        let opts = sqlly_services::DumpOptions {
+            create_database: true,
+            wrap_in_transaction: true,
+            ..Default::default()
+        };
+        assert!(builtin_ignored_options(&opts, DatabaseType::SqlServer).is_empty());
+        assert_eq!(
+            builtin_ignored_options(&opts, DatabaseType::Postgres),
+            vec!["--create-database"]
+        );
+        assert_eq!(
+            builtin_ignored_options(&opts, DatabaseType::MySql),
+            vec!["--wrap-transaction"]
+        );
+        assert_eq!(
+            builtin_ignored_options(&opts, DatabaseType::Sqlite),
+            vec!["--create-database", "--wrap-transaction"]
+        );
+        assert!(builtin_ignored_options(&Default::default(), DatabaseType::Sqlite).is_empty());
+    }
+
+    #[test]
+    fn disconnect_sessions_reaches_a_sql_server_drop_or_is_reported() {
+        use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
+        let opts = sqlly_services::DumpOptions {
+            drop_if_exists: true,
+            create_database: true,
+            disconnect_sessions: true,
+            ..Default::default()
+        };
+        assert!(builtin_ignored_options(&opts, DatabaseType::SqlServer).is_empty());
+        assert!(opts.disconnects_sessions(DatabaseType::SqlServer));
+        // MySQL drops regardless of other sessions; nothing to disconnect.
+        assert_eq!(
+            builtin_ignored_options(&opts, DatabaseType::MySql),
+            vec!["--disconnect-sessions"]
+        );
+        assert_eq!(
+            builtin_ignored_options(&opts, DatabaseType::Postgres),
+            vec!["--create-database", "--disconnect-sessions"]
+        );
+        // Without --drop-if-exists there is no DROP to unblock.
+        let no_drop = sqlly_services::DumpOptions {
+            drop_if_exists: false,
+            ..opts.clone()
+        };
+        assert_eq!(
+            builtin_ignored_options(&no_drop, DatabaseType::SqlServer),
+            vec!["--disconnect-sessions"]
+        );
+        let a = DumpArgs {
+            disconnect_sessions: true,
+            ..args(true)
+        };
+        for kind in [ConnectionKind::PostgresWire, ConnectionKind::MySqlWire] {
+            assert_eq!(
+                native_ignored_options(&a, kind),
+                vec!["--disconnect-sessions"]
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_transaction_is_reported_as_ignored_for_per_object_dumps() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        let a = DumpArgs {
+            per_object: true,
+            wrap_transaction: true,
+            ..args(false)
+        };
+        let mut opts = dump_options_from_args(
+            a.content,
+            a.per_object,
+            a.drop_if_exists,
+            a.batch_size,
+            a.no_views,
+            a.no_routines,
+            a.no_triggers,
+            a.no_sequences,
+            a.schema.clone(),
+        );
+        opts.wrap_in_transaction = a.wrap_transaction;
+        for db in [DatabaseType::SqlServer, DatabaseType::Postgres] {
+            assert_eq!(
+                builtin_ignored_options(&opts, db),
+                vec!["--wrap-transaction"],
+                "{db:?}"
+            );
+            assert!(!opts.wraps_in_transaction(db), "{db:?}");
+        }
+        opts.layout = sqlly_services::DumpLayout::SingleFile;
+        assert!(builtin_ignored_options(&opts, DatabaseType::SqlServer).is_empty());
     }
 
     #[test]

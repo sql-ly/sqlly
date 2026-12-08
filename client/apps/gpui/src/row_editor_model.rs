@@ -136,6 +136,17 @@ pub fn field_kind_for(db: DatabaseType, data_type: &str) -> FieldKind {
     field_kind(data_type)
 }
 
+/// [`field_kind_for`] for a catalog column. A column whose type name is not
+/// in the map but that carries an allowed-value list (a PostgreSQL enum such
+/// as `order_status`) edits as text picked from that list; the save path
+/// casts the text to the column's type.
+pub fn field_kind_for_column(db: DatabaseType, column: &RowEditColumn) -> FieldKind {
+    match field_kind_for(db, &column.data_type) {
+        FieldKind::Unsupported if !column.enum_values.is_empty() => FieldKind::Text,
+        kind => kind,
+    }
+}
+
 /// Renders a cell value as editable text. `None` means NULL.
 pub fn cell_to_draft(cell: &CellValue) -> FieldDraft {
     match cell {
@@ -593,9 +604,16 @@ pub struct RowEditorModel {
     pub fields: Vec<FieldState>,
     /// How edited JSON fields are written back on save.
     pub json_storage: crate::json_edit_format::JsonEditStorage,
+    /// The engine the row lives on; table names in messages use its quoting.
+    pub database_type: DatabaseType,
 }
 
 impl RowEditorModel {
+    /// The edited table as the engine quotes it, for titles and messages.
+    pub fn table_display_name(&self) -> String {
+        self.session.target.quoted_for(self.database_type)
+    }
+
     pub fn new(session: RowEditSession, database_type: DatabaseType) -> Self {
         Self::build(session, EditMode::Edit, None, database_type, false)
     }
@@ -667,8 +685,8 @@ impl RowEditorModel {
                 } else {
                     (original.clone(), cell_to_draft(original))
                 };
-                FieldState {
-                    kind: field_kind_for(database_type, &column.data_type),
+                let mut field = FieldState {
+                    kind: field_kind_for_column(database_type, column),
                     original: original_cell,
                     draft,
                     error: None,
@@ -677,13 +695,28 @@ impl RowEditorModel {
                     fk_lead,
                     fk_label,
                     for_insert,
+                };
+                // A column the new row must supply (NOT NULL, no default, not
+                // generated) starts as an empty value to type into: NULL is
+                // not a value it can take, and its NULL placeholder used to
+                // leave nothing to click. The blank is the baseline, so the
+                // untouched form is not "changed"; saving it blank still
+                // reports the column as required.
+                if field.draft == FieldDraft::Null
+                    && field.is_required_for_insert()
+                    && field.kind != FieldKind::Binary
+                {
+                    field.original = CellValue::String(String::new());
+                    field.draft = FieldDraft::Text(String::new());
                 }
+                field
             })
             .collect();
         Self {
             session,
             fields,
             json_storage: Default::default(),
+            database_type,
         }
     }
 
@@ -986,7 +1019,7 @@ impl RowEditorModel {
             .find(|f| f.constraint_name == name)
             .cloned()
         {
-            let referenced = fk.referenced.quoted();
+            let referenced = fk.referenced.quoted_for(self.database_type);
             let mut mapped = false;
             for (local, _) in &fk.column_pairs {
                 if let Some(field) = self
@@ -1245,6 +1278,22 @@ mod tests {
     }
 
     #[test]
+    fn switching_a_boolean_to_false_is_saved() {
+        // https://github.com/vrana/adminer/issues/1391
+        for data_type in ["bit", "boolean"] {
+            let mut model = model_with(col("Active", data_type), CellValue::Bool(true));
+            // The editor's true/false dropdown writes the choice as text.
+            model.set_text(1, "false".into());
+            let request = model.build_update_request().expect("false is a change");
+            assert_eq!(
+                request.changes,
+                vec![("Active".to_string(), CellValue::Bool(false))],
+                "{data_type}"
+            );
+        }
+    }
+
+    #[test]
     fn guid_and_temporal_lexical_parse() {
         let mut model = model_with(col("A", "uniqueidentifier"), CellValue::Null);
         model.set_text(1, "0BB60E32-7EAD-4B12-A132-D9D2BB57A25A".into());
@@ -1288,6 +1337,34 @@ mod tests {
         assert_eq!(
             model.fields[1].read_only_reason(),
             Some("spatial type — view only".to_string())
+        );
+    }
+
+    /// A PostgreSQL enum column reports its own type name (`order_status`),
+    /// which no type map knows; the row editor marked it "type not editable"
+    /// even though the catalog handed over its allowed values.
+    #[test]
+    fn user_defined_enum_columns_edit_as_their_value_list() {
+        let mut status = col("status", "order_status");
+        status.enum_values = vec!["pending".into(), "shipped".into()];
+        let mut model = model_with(status.clone(), CellValue::String("pending".into()));
+        assert_eq!(model.fields[1].kind, FieldKind::Text);
+        assert!(model.fields[1].is_editable());
+        assert_eq!(model.fields[1].read_only_reason(), None);
+        model.set_text(1, "shipped".into());
+        let request = model.build_update_request().expect("valid");
+        assert_eq!(
+            request.changes,
+            vec![("status".to_string(), CellValue::String("shipped".into()))]
+        );
+        assert_eq!(
+            field_kind_for_column(DatabaseType::Postgres, &status),
+            FieldKind::Text
+        );
+        // Without a value list an unknown type stays read-only.
+        assert_eq!(
+            field_kind_for_column(DatabaseType::Postgres, &col("x", "order_status")),
+            FieldKind::Unsupported
         );
     }
 
@@ -1584,6 +1661,88 @@ mod tests {
         );
     }
 
+    /// A new row's NOT NULL columns start as empty values the user can type
+    /// into (they used to start as an unclickable NULL with no NULL toggle);
+    /// nullable, defaulted and generated columns still start unset.
+    #[test]
+    fn insert_form_starts_required_columns_as_typeable_blanks() {
+        let mut id = col("id", "int");
+        id.is_primary_key = true;
+        id.is_identity = true;
+        id.nullable = false;
+        let mut name = col("name", "varchar");
+        name.nullable = false;
+        let mut qty = col("qty", "int");
+        qty.nullable = false;
+        let mut status = col("status", "varchar");
+        status.nullable = false;
+        status.default_definition = Some("'new'".into());
+        let note = col("note", "varchar");
+        let mut photo = col("photo", "varbinary");
+        photo.nullable = false;
+        let session = session(
+            vec![id, name, qty, status, note, photo],
+            vec![CellValue::Null; 6],
+        );
+        let mut model = RowEditorModel::new_insert(session, None, DatabaseType::SqlServer);
+        let drafts: Vec<_> = model.fields.iter().map(|f| f.draft.clone()).collect();
+        assert_eq!(
+            drafts,
+            vec![
+                FieldDraft::Null,
+                FieldDraft::Text(String::new()),
+                FieldDraft::Text(String::new()),
+                FieldDraft::Null,
+                FieldDraft::Null,
+                FieldDraft::Null,
+            ]
+        );
+        assert!(!model.has_changes(), "an untouched form has no edits");
+        // Still required: a blank cannot be saved.
+        assert!(!model.validate());
+        assert!(model.fields[1].error.is_some());
+        assert!(model.fields[2].error.is_some());
+
+        model.set_text(1, "Ada".into());
+        model.set_text(2, "3".into());
+        model.set_bytes(5, vec![1]);
+        let request = model.build_insert_request().expect("valid");
+        assert_eq!(
+            request.values,
+            vec![
+                ("name".to_string(), CellValue::String("Ada".into())),
+                ("qty".to_string(), CellValue::I64(3)),
+                ("photo".to_string(), CellValue::Bytes(vec![1])),
+            ]
+        );
+    }
+
+    // Regression: https://github.com/TabularisDB/tabularis/issues/826 (a new
+    // row's date field auto-filled a value that could not be accepted or left
+    // to the column default without retyping it).
+    #[test]
+    fn blank_insert_leaves_date_columns_unset_and_omits_them() {
+        let mut id = col("Id", "int");
+        id.is_primary_key = true;
+        id.is_identity = true;
+        id.nullable = false;
+        let mut created = col("Created", "date");
+        created.default_definition = Some("(getdate())".into());
+        let due = col("Due", "datetime2");
+        let session = session(
+            vec![id, created, due],
+            vec![CellValue::Null, CellValue::Null, CellValue::Null],
+        );
+        let mut model = RowEditorModel::new_insert(session, None, DatabaseType::SqlServer);
+        assert_eq!(model.fields[1].draft, FieldDraft::Null);
+        assert_eq!(model.fields[2].draft, FieldDraft::Null);
+        assert!(!model.fields[1].is_dirty());
+        assert!(!model.fields[2].is_dirty());
+        let request = model.build_insert_request().expect("valid blank insert");
+        assert!(request.values.is_empty(), "{:?}", request.values);
+        assert!(request.expressions.is_empty());
+    }
+
     #[test]
     fn duplicate_seeds_settable_columns_only() {
         let mut id = col("Id", "int");
@@ -1601,6 +1760,34 @@ mod tests {
         assert!(model.fields[1].is_dirty());
     }
 
+    // Regression: https://github.com/dbgate/dbgate/issues/1111
+    #[test]
+    fn duplicate_insert_omits_computed_and_rowversion_columns() {
+        let mut id = col("Id", "int");
+        id.is_primary_key = true;
+        id.is_identity = true;
+        id.nullable = false;
+        let name = col("Name", "nvarchar");
+        let mut total = col("Total", "decimal");
+        total.is_computed = true;
+        let mut version = col("RowVer", "timestamp");
+        version.is_rowversion = true;
+        let session = session(vec![id, name, total, version], vec![CellValue::Null; 4]);
+        let seed = vec![
+            CellValue::I64(7),
+            CellValue::String("Grace".into()),
+            CellValue::F64(12.5),
+            CellValue::Bytes(vec![0, 0, 0, 0, 0, 0, 7, 209]),
+        ];
+        let mut model = RowEditorModel::new_insert(session, Some(seed), DatabaseType::SqlServer);
+        assert!(!model.fields[2].is_editable());
+        assert!(!model.fields[3].is_editable());
+        let request = model.build_insert_request().expect("valid");
+        let names: Vec<_> = request.values.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Name"]);
+        assert!(request.expressions.is_empty());
+    }
+
     #[test]
     fn duplicate_without_key_clears_primary_key_but_keeps_other_columns() {
         let mut code = col("code", "nvarchar");
@@ -1614,7 +1801,10 @@ mod tests {
         ];
         let model =
             RowEditorModel::new_insert_without_key(session, Some(seed), DatabaseType::SqlServer);
-        assert_eq!(model.fields[0].draft, FieldDraft::Null);
+        // Cleared to an empty value to type the new key into (a NOT NULL
+        // key cannot be NULL).
+        assert_eq!(model.fields[0].draft, FieldDraft::Text(String::new()));
+        assert!(!model.fields[0].is_dirty());
         assert!(model.fields[0].is_editable());
         assert_eq!(model.fields[1].draft, FieldDraft::Text("Widget".into()));
     }

@@ -324,6 +324,22 @@ mod tests {
         );
     }
 
+    // https://github.com/pgadmin-org/pgadmin4/issues/10783 — pgAdmin could
+    // not parse the PostgreSQL 19 RC2 version string and refused to connect.
+    #[test]
+    fn version_parse_reads_prerelease_postgres_as_its_major() {
+        let pg19 = Some(ServerVersion {
+            major: 19,
+            minor: 0,
+        });
+        for raw in ["19rc2", "19beta1", "19devel", "19rc2 (Debian 19~rc2-1)"] {
+            assert_eq!(ServerVersion::parse(raw), pg19, "{raw}");
+        }
+        // Unparseable text falls back to PG 12 defaults rather than failing.
+        assert_eq!(ServerVersion::parse("unknown"), None);
+        assert_eq!(effective_pg_version(None), PG12);
+    }
+
     #[test]
     fn version_parse_mysql_and_mariadb() {
         assert_eq!(

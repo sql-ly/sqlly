@@ -790,6 +790,30 @@ mod tests {
         );
     }
 
+    // https://github.com/beekeeper-studio/beekeeper-studio/issues/4256 — with
+    // nothing saved, Beekeeper's sidebar hid folders that still existed.
+    #[test]
+    fn empty_folders_still_show_when_there_are_no_files() {
+        let tree = LibraryTree {
+            folders: vec![PathBuf::from("archive"), PathBuf::from("archive/old")],
+            entries: Vec::new(),
+        };
+        let rows = visible_rows(&tree, &HashSet::new());
+        assert_eq!(
+            rows,
+            vec![
+                LibraryRow::Folder {
+                    relative: PathBuf::from("archive"),
+                    depth: 0
+                },
+                LibraryRow::Folder {
+                    relative: PathBuf::from("archive/old"),
+                    depth: 1
+                },
+            ]
+        );
+    }
+
     /// The app's layout around the library: a narrow sidebar that clips its
     /// body, beside the editor area.
     struct NarrowSidebarHost {

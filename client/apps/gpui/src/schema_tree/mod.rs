@@ -26,8 +26,10 @@ mod render;
 mod selection;
 
 pub use load::LoadState;
+pub(crate) use load::is_system_schema;
 pub use menus::{
-    ExplorerMenuAction, ExplorerTool, MaintenanceMode, MenuAvailability, maintenance_scope,
+    ExplorerMenuAction, ExplorerTool, MaintenanceMode, MenuAvailability, MenuEntry,
+    create_to_uses_catalog_script, maintenance_scope,
 };
 pub use model::{
     FavoriteObject, GroupIdentities, NodeKind, PinnedKind, TreeNode, pinned_for_server,
@@ -63,11 +65,9 @@ use render::{FlatNode, database_names_from_roots, flatten_tree, flatten_tree_fil
 use gpui::AppContext;
 #[cfg(test)]
 use load::{
-    ServerHealth, copy_names, extract_schema_from_id, is_system_database, is_system_schema,
-    object_title, sanitize_display, server_health, unescape_id_segment,
+    ServerHealth, copy_names, extract_schema_from_id, is_system_database, object_title,
+    sanitize_display, server_health, unescape_id_segment,
 };
-#[cfg(test)]
-use menus::MenuEntry;
 #[cfg(test)]
 use render::{
     align_info_for, failed_load_inline_word, object_tooltip, viewport_window, with_load_state,
@@ -187,10 +187,12 @@ pub enum SchemaTreeEvent {
         server_id: Option<Uuid>,
         database: Option<String>,
     },
-    /// Export the database node as a SQL dump via the export dialog.
+    /// Export the database node as a SQL dump via the export dialog, scoped
+    /// to `schema` when raised from a schema folder.
     ExportDatabaseSql {
         server_id: Option<Uuid>,
         database: Option<String>,
+        schema: Option<String>,
     },
     /// Run a .sql file against this database via the run-file dialog.
     RunSqlFile {
@@ -778,9 +780,11 @@ impl SchemaTree {
     }
 
     /// Resolve the copy payloads for a node against the loaded tree. Thin wrapper
-    /// over [`copy_identity_for`] bound to `self.roots`.
+    /// over [`copy_identity_for`] bound to `self.roots`, quoting in the engine
+    /// style of the node's own connection.
     fn copy_identity(&self, node_id: &str, kind: &NodeKind) -> (Option<String>, Option<String>) {
-        copy_identity_for(&self.roots, node_id, kind)
+        let db = self.database_type_for(server_uuid_from_id(node_id));
+        copy_identity_for(db, &self.roots, node_id, kind)
     }
 
     /// Select `node_id` and open its context menu at `position`.
@@ -819,6 +823,8 @@ impl SchemaTree {
             | NodeKind::Sequence { schema, name }
             | NodeKind::Synonym { schema, name, .. }
             | NodeKind::Event { schema, name }
+            | NodeKind::Package { schema, name }
+            | NodeKind::ExternalTable { schema, name }
             | NodeKind::MaterializedView { schema, name } => {
                 (Some(schema.clone()), Some(name.clone()))
             }
@@ -1143,6 +1149,8 @@ impl SchemaTree {
             | NodeKind::Sequence { schema, name }
             | NodeKind::Synonym { schema, name, .. }
             | NodeKind::Event { schema, name }
+            | NodeKind::Package { schema, name }
+            | NodeKind::ExternalTable { schema, name }
             | NodeKind::MaterializedView { schema, name } => {
                 (Some(schema.clone()), Some(name.clone()))
             }
@@ -1693,6 +1701,13 @@ impl SchemaTree {
                     cx.emit(SchemaTreeEvent::ActivateServer(sid));
                 }
             }
+            // Enter on a Redis key opens the key view, as a double-click does.
+            NodeKind::RedisKey { key, kind, .. } => cx.emit(SchemaTreeEvent::OpenRedisKey {
+                key,
+                kind,
+                server_id: server_uuid_from_id(&id),
+                database: Some(extract_db_from_id(&id)).filter(|d| !d.is_empty()),
+            }),
             kind if kind.is_expandable() => self.toggle_expand(&id, cx),
             _ => {}
         }
@@ -2479,6 +2494,10 @@ impl SchemaTree {
                                 if matches!(node_info.0, NodeKind::Server { .. }) {
                                     cx.emit(SchemaTreeEvent::DatabasesLoaded { profile_id });
                                 }
+                                let mut children = children;
+                                if matches!(node_info.0, NodeKind::Table { .. }) {
+                                    load::keep_partitions_folder(&mut node.children, &mut children);
+                                }
                                 node.children = children;
                                 node.load_state = LoadState::Loaded;
                                 if matches!(node_info.0, NodeKind::Server { .. }) {
@@ -2663,12 +2682,18 @@ impl SchemaTree {
             return;
         };
         let delimiter = sqlly_core::redis_keys::effective_delimiter(&profile);
+        let clock = redis::ExpiryClock::for_profile(&profile);
         if !scan_more {
             let mut widened = (*listing).clone();
             widened.load_more();
             if let Some(node) = find_node_any_mut(&mut self.roots, &parent_id) {
-                let fresh =
-                    redis::nodes_for_window(&parent_id, node.depth + 1, &delimiter, widened);
+                let fresh = redis::nodes_for_window(
+                    &parent_id,
+                    node.depth + 1,
+                    &delimiter,
+                    widened,
+                    &clock,
+                );
                 redis::replace_listing_children(&mut node.children, fresh);
             }
             self.bump_tree_revision();
@@ -2732,11 +2757,16 @@ impl SchemaTree {
                                 );
                                 let mut extended = (*listing).clone();
                                 extended.extend(keys, next);
+                                let clock = redis::ExpiryClock {
+                                    now: chrono::Utc::now(),
+                                    ..clock
+                                };
                                 let fresh = redis::nodes_for_window(
                                     &parent_id,
                                     node.depth + 1,
                                     &delimiter,
                                     extended,
+                                    &clock,
                                 );
                                 redis::replace_listing_children(&mut node.children, fresh);
                             }
@@ -2779,7 +2809,10 @@ impl SchemaTree {
         let was_expanded = find_node_any_mut(&mut self.roots, node_id).map(|n| {
             let mut expanded_ids = std::collections::HashSet::new();
             collect_expanded_ids(&n.children, &mut expanded_ids);
-            n.children.clear();
+            // A partitioned table's Partitions folder came from the Tables
+            // listing, not this node's own load; it survives the refresh.
+            n.children
+                .retain(|c| matches!(c.kind, NodeKind::PartitionsFolder { .. }));
             n.load_state = LoadState::Unloaded;
             // Drop whatever is already in flight. `load_children` below bumps
             // this again for the replacement load; doing it here too covers the
@@ -3100,6 +3133,8 @@ fn script_object_kind(kind: &NodeKind) -> Option<crate::table_actions::ScriptObj
         NodeKind::Event { .. } => K::Event,
         NodeKind::MaterializedView { .. } => K::MaterializedView,
         NodeKind::Constraint { .. } => K::Constraint,
+        NodeKind::Package { .. } => K::Package,
+        NodeKind::ExternalTable { .. } => K::ExternalTable,
         _ => return None,
     })
 }
@@ -3654,6 +3689,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn enter_on_a_redis_key_opens_the_key_view(cx: &mut gpui::TestAppContext) {
+        let services = Services::new();
+        let log =
+            crate::log_console::DiagnosticLog::new(crate::log_console::DiagnosticLogLevel::Off);
+        let tree = cx.new(|cx| SchemaTree::new(services, log, cx));
+        let opened: Rc<std::cell::RefCell<Vec<(String, String, String)>>> =
+            Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|cx| {
+            cx.subscribe(&tree, move |_, event: &SchemaTreeEvent, _cx| {
+                if let SchemaTreeEvent::OpenRedisKey {
+                    key,
+                    kind,
+                    database,
+                    ..
+                } = event
+                {
+                    seen.borrow_mut().push((
+                        key.clone(),
+                        kind.clone(),
+                        database.clone().unwrap_or_default(),
+                    ));
+                }
+            })
+            .detach();
+        });
+        let server_id = Uuid::nil();
+        tree.update(cx, |tree, cx| {
+            let database = TreeNode::new(
+                format!("srv:{server_id}:db:0"),
+                "db 0",
+                NodeKind::Database("0".to_string()),
+                1,
+            );
+            let root = TreeNode::new(
+                format!("srv:{server_id}"),
+                "cache",
+                NodeKind::Server { id: server_id },
+                0,
+            );
+            let mut root = root;
+            let mut database = database;
+            let key_id = format!("{}:k:cache%3Auser", database.id);
+            database.children.push(TreeNode::new(
+                key_id.clone(),
+                "cache:user",
+                NodeKind::RedisKey {
+                    key: "cache:user".to_string(),
+                    kind: "string".to_string(),
+                    ttl_seconds: None,
+                },
+                2,
+            ));
+            root.children.push(database);
+            tree.roots = vec![root];
+            tree.selected = Some(key_id);
+            tree.activate_selection(cx);
+        });
+        assert_eq!(
+            *opened.borrow(),
+            vec![(
+                "cache:user".to_string(),
+                "string".to_string(),
+                "0".to_string()
+            )]
+        );
+    }
+
+    #[gpui::test]
     fn quick_open_candidates_flattens_loaded_objects_only(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let services = Services::new();
@@ -4190,6 +4294,40 @@ mod tests {
             sanitize_display("Ünïcode_Ω_日本語_📊"),
             "Ünïcode_Ω_日本語_📊"
         );
+    }
+
+    // https://github.com/sqlitebrowser/sqlitebrowser/issues/3893
+    #[test]
+    fn identifier_titles_keep_leading_and_repeated_spaces() {
+        assert_eq!(
+            object_title("main", " sqlite_my_test1", true),
+            " sqlite_my_test1"
+        );
+        assert_eq!(
+            object_title("main", "              Field1", true),
+            "              Field1"
+        );
+        assert_eq!(object_title(" s", "a  b ", false), " s.a  b ");
+        assert_eq!(sanitize_display("   "), "   ");
+    }
+
+    // https://github.com/phpmyadmin/phpmyadmin/issues/20272
+    #[test]
+    fn system_database_match_is_whole_name_never_substring() {
+        for (name, db) in [
+            ("ws4_system", DatabaseType::MySql),
+            ("sys_archive", DatabaseType::MySql),
+            ("mastermind", DatabaseType::SqlServer),
+            ("tempdb_archive", DatabaseType::SqlServer),
+            ("old_model", DatabaseType::SqlServer),
+            ("msdb2", DatabaseType::SqlServer),
+            ("postgres_app", DatabaseType::Postgres),
+            ("my_template1", DatabaseType::Postgres),
+        ] {
+            assert!(!is_system_database(name, db), "{name} on {db:?}");
+        }
+        assert!(is_system_database("TempDB", DatabaseType::SqlServer));
+        assert!(is_system_database("template1", DatabaseType::Postgres));
     }
 
     #[test]
@@ -5042,6 +5180,8 @@ mod tests {
             | NodeKind::Sequence { schema, name }
             | NodeKind::Synonym { schema, name, .. }
             | NodeKind::Event { schema, name }
+            | NodeKind::Package { schema, name }
+            | NodeKind::ExternalTable { schema, name }
             | NodeKind::MaterializedView { schema, name } => {
                 (Some(schema.clone()), Some(name.clone()))
             }
@@ -5404,6 +5544,97 @@ mod tests {
         );
         // Reading is not writing: the analyzer stays available.
         assert_eq!(enabled(ExplorerMenuAction::RedisMemoryAnalyzer), Some(true));
+    }
+
+    #[test]
+    fn falkordb_graph_menu_runs_reads_and_reviews_the_delete() {
+        let ctx = ctx_for_kind(NodeKind::RedisGraph {
+            name: "social".into(),
+        });
+        let mut availability = full_availability();
+        availability.db = sqlly_lang::sqlmodel::DatabaseType::Redis;
+        let labels = |items: &[MenuEntry]| -> Vec<String> {
+            items
+                .iter()
+                .filter_map(|entry| match entry {
+                    MenuEntry::Action { label, .. } => Some(label.to_string()),
+                    MenuEntry::ActionOwned { label, .. } => Some(label.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let items = menu_entries_for_context(&ctx, &availability);
+        let got = labels(&items);
+        for wanted in [
+            "Open Sample",
+            "Statistics",
+            "Explain…",
+            "Profile…",
+            "Delete Graph…",
+        ] {
+            assert!(got.iter().any(|l| l == wanted), "{wanted} in {got:?}");
+        }
+        availability.can_mutate = false;
+        let items = menu_entries_for_context(&ctx, &availability);
+        let delete_enabled = items.iter().find_map(|entry| match entry {
+            MenuEntry::Action {
+                action, enabled, ..
+            }
+            | MenuEntry::ActionOwned {
+                action, enabled, ..
+            } if *action == ExplorerMenuAction::RedisGraphDelete => Some(*enabled),
+            _ => None,
+        });
+        assert_eq!(delete_enabled, Some(false));
+
+        let db = sqlly_lang::sqlmodel::DatabaseType::Redis;
+        let event = |action: ExplorerMenuAction, ctx: &ExplorerActionContext| {
+            super::menus::action_to_event_for(db, &action, ctx)
+        };
+        match event(ExplorerMenuAction::RedisGraphOpen, &ctx) {
+            SchemaTreeEvent::RunCommandInNewTab { sql, .. } => {
+                assert!(sql.starts_with("GRAPH.RO_QUERY \"social\""), "{sql}")
+            }
+            _ => panic!("Open Sample runs at once"),
+        }
+        match event(ExplorerMenuAction::RedisGraphStats, &ctx) {
+            SchemaTreeEvent::RunCommandInNewTab { sql, .. } => {
+                assert_eq!(sql.lines().count(), 5)
+            }
+            _ => panic!("Statistics runs at once"),
+        }
+        for (action, needle) in [
+            (ExplorerMenuAction::RedisGraphExplain, "GRAPH.EXPLAIN"),
+            (ExplorerMenuAction::RedisGraphProfile, "GRAPH.PROFILE"),
+            (
+                ExplorerMenuAction::RedisGraphDelete,
+                "GRAPH.DELETE \"social\"",
+            ),
+        ] {
+            match event(action.clone(), &ctx) {
+                SchemaTreeEvent::OpenSqlInNewTab { sql, .. } => {
+                    assert!(sql.contains(needle), "{action:?}: {sql}")
+                }
+                _ => panic!("{action:?} opens a script for review"),
+            }
+        }
+        let label = ctx_for_kind(NodeKind::RedisGraphLabel {
+            graph: "social".into(),
+            label: "Person".into(),
+            relationship: false,
+        });
+        let mut label_availability = full_availability();
+        label_availability.db = db;
+        assert!(
+            labels(&menu_entries_for_context(&label, &label_availability))
+                .contains(&"Open First 100".to_string())
+        );
+        match event(ExplorerMenuAction::RedisGraphOpen, &label) {
+            SchemaTreeEvent::RunCommandInNewTab { sql, .. } => {
+                assert!(sql.contains("MATCH (n:Person)"), "{sql}")
+            }
+            _ => panic!("a label opens its first rows"),
+        }
     }
 
     #[test]
@@ -5777,6 +6008,7 @@ mod tests {
                 "Server Dashboard…",
                 "SQL Agent…",
                 "Security…",
+                "Security Simulator…",
                 "Connection Health…",
                 "Disk Usage…",
             ]
@@ -6022,34 +6254,128 @@ mod tests {
     fn copy_names_quotes_and_chains_present_segments() {
         // Schema + name (table-like).
         assert_eq!(
-            copy_names(Some("dbo"), None, "Users"),
+            copy_names(DatabaseType::SqlServer, Some("dbo"), None, "Users"),
             ("Users".into(), Some("[dbo].[Users]".into()))
         );
         // Schema + parent + leaf (column-like).
         assert_eq!(
-            copy_names(Some("dbo"), Some("Users"), "Id"),
+            copy_names(DatabaseType::SqlServer, Some("dbo"), Some("Users"), "Id"),
             ("Id".into(), Some("[dbo].[Users].[Id]".into()))
         );
         // Names with spaces, dots, and reserved words each stay one bracketed
         // segment; a literal `]` is doubled so the identifier can't break out.
         assert_eq!(
-            copy_names(Some("my schema"), Some("Order.Lines"), "we]rd"),
+            copy_names(
+                DatabaseType::SqlServer,
+                Some("my schema"),
+                Some("Order.Lines"),
+                "we]rd"
+            ),
             (
                 "we]rd".into(),
                 Some("[my schema].[Order.Lines].[we]]rd]".into())
             )
         );
         assert_eq!(
-            copy_names(Some("dbo"), None, "Order"),
+            copy_names(DatabaseType::SqlServer, Some("dbo"), None, "Order"),
             ("Order".into(), Some("[dbo].[Order]".into()))
         );
         // Parent but no schema still qualifies with what's present.
         assert_eq!(
-            copy_names(None, Some("Users"), "Id"),
+            copy_names(DatabaseType::SqlServer, None, Some("Users"), "Id"),
             ("Id".into(), Some("[Users].[Id]".into()))
         );
         // Nothing to qualify with -> name only.
-        assert_eq!(copy_names(None, None, "Id"), ("Id".into(), None));
+        assert_eq!(
+            copy_names(DatabaseType::SqlServer, None, None, "Id"),
+            ("Id".into(), None)
+        );
+    }
+
+    /// Copy Qualified Name quotes in the connection's own style, not always
+    /// SQL Server brackets, and escapes that style's closing quote.
+    #[test]
+    fn copy_names_quote_in_the_engine_style() {
+        let qualified = |db: DatabaseType, schema: &str, parent: Option<&str>, leaf: &str| {
+            copy_names(db, Some(schema), parent, leaf).1.unwrap()
+        };
+        // SQL Server: brackets, `]` doubled.
+        assert_eq!(
+            qualified(DatabaseType::SqlServer, "dbo", None, "we]rd"),
+            "[dbo].[we]]rd]"
+        );
+        // Double-quote engines: `"` doubled; a `]` or backtick is plain text.
+        for db in [
+            DatabaseType::Postgres,
+            DatabaseType::Sqlite,
+            DatabaseType::DuckDb,
+            DatabaseType::Oracle,
+        ] {
+            assert_eq!(
+                qualified(db, "public", Some("Order Lines"), "say \"hi\""),
+                "\"public\".\"Order Lines\".\"say \"\"hi\"\"\"",
+                "{db:?}"
+            );
+            assert_eq!(
+                qualified(db, "public", None, "a]b`c"),
+                "\"public\".\"a]b`c\"",
+                "{db:?}"
+            );
+        }
+        // MySQL family: backticks, `` ` `` doubled; a `"` is plain text.
+        for db in [
+            DatabaseType::MySql,
+            DatabaseType::MariaDb,
+            DatabaseType::PlanetScale,
+            DatabaseType::TiDb,
+        ] {
+            assert_eq!(
+                qualified(db, "shop", Some("orders"), "we`ird \"x\""),
+                "`shop`.`orders`.`we``ird \"x\"`",
+                "{db:?}"
+            );
+        }
+        // ClickHouse: backticks, and a trailing `\` cannot escape the closer.
+        assert_eq!(
+            qualified(DatabaseType::ClickHouse, "default", None, r"a`b\"),
+            r"`default`.`a``b\\`"
+        );
+        // Copy Name stays the bare name on every engine.
+        for db in [
+            DatabaseType::SqlServer,
+            DatabaseType::Postgres,
+            DatabaseType::MySql,
+        ] {
+            assert_eq!(copy_names(db, Some("s"), None, "we\"i`r]d").0, "we\"i`r]d");
+        }
+    }
+
+    #[test]
+    fn copy_identity_quotes_columns_in_the_engine_style() {
+        let roots = copy_identity_fixture();
+        let column = |db| {
+            copy_identity_for(
+                db,
+                &roots,
+                "srv:x:db:Sales:t:dbo:Orders:c:Order Id",
+                &NodeKind::Column,
+            )
+        };
+        assert_eq!(
+            column(DatabaseType::Postgres),
+            (
+                Some("Order Id".into()),
+                Some("\"dbo\".\"Orders\".\"Order Id\"".into())
+            )
+        );
+        assert_eq!(
+            column(DatabaseType::MariaDb).1.as_deref(),
+            Some("`dbo`.`Orders`.`Order Id`")
+        );
+        assert_eq!(
+            column(DatabaseType::SqlServer).1.as_deref(),
+            Some("[dbo].[Orders].[Order Id]")
+        );
     }
 
     /// Build `dbo.Orders` with a column and a foreign key, and `dbo.GetOrders`
@@ -6117,6 +6443,7 @@ mod tests {
         // Table: [schema].[name].
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "srv:x:db:Sales:t:dbo:Orders",
                 &NodeKind::Table {
@@ -6130,6 +6457,7 @@ mod tests {
         // Column: [schema].[table].[column], via its parent table.
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "srv:x:db:Sales:t:dbo:Orders:c:Order Id",
                 &NodeKind::Column,
@@ -6143,6 +6471,7 @@ mod tests {
         // Parameter: [schema].[routine].[parameter], via its parent procedure.
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "srv:x:db:Sales:p:dbo:GetOrders:param:@since",
                 &NodeKind::Parameter {
@@ -6159,6 +6488,7 @@ mod tests {
         // Foreign key: [schema].[table].[constraint], via its Foreign Keys folder.
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "srv:x:db:Sales:t:dbo:Orders:foreignkeys:out:FK_Orders_Customers",
                 &NodeKind::ForeignKey { outgoing: true },
@@ -6176,6 +6506,7 @@ mod tests {
         // Index carries schema+table+name in its own kind (no tree walk needed).
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "unrelated",
                 &NodeKind::Index {
@@ -6192,6 +6523,7 @@ mod tests {
         // A schema folder copies its canonical name but has nothing to qualify.
         assert_eq!(
             copy_identity_for(
+                DatabaseType::SqlServer,
                 &roots,
                 "unrelated",
                 &NodeKind::SchemaFolder {
@@ -6209,12 +6541,22 @@ mod tests {
             0,
         )];
         assert_eq!(
-            copy_identity_for(&servers, "srv:x", &NodeKind::Server { id: Uuid::nil() }),
+            copy_identity_for(
+                DatabaseType::SqlServer,
+                &servers,
+                "srv:x",
+                &NodeKind::Server { id: Uuid::nil() }
+            ),
             (Some("prod-sql".into()), None)
         );
         // Only a node that isn't in the tree at all has nothing to copy.
         assert_eq!(
-            copy_identity_for(&roots, "unrelated", &NodeKind::Server { id: Uuid::nil() }),
+            copy_identity_for(
+                DatabaseType::SqlServer,
+                &roots,
+                "unrelated",
+                &NodeKind::Server { id: Uuid::nil() }
+            ),
             (None, None)
         );
     }
@@ -6230,7 +6572,12 @@ mod tests {
             0,
         )];
         assert_eq!(
-            copy_identity_for(&roots, "srv:x:t", &NodeKind::TablesFolder),
+            copy_identity_for(
+                DatabaseType::SqlServer,
+                &roots,
+                "srv:x:t",
+                &NodeKind::TablesFolder
+            ),
             (Some("Tables".into()), None)
         );
     }
@@ -6241,7 +6588,12 @@ mod tests {
         // the raw name still copies.
         let orphan = vec![TreeNode::new("lonely:c:Id", "Id", NodeKind::Column, 0)];
         assert_eq!(
-            copy_identity_for(&orphan, "lonely:c:Id", &NodeKind::Column),
+            copy_identity_for(
+                DatabaseType::SqlServer,
+                &orphan,
+                "lonely:c:Id",
+                &NodeKind::Column
+            ),
             (Some("Id".into()), None)
         );
     }
@@ -6573,6 +6925,25 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    fn export_sql_from_a_schema_folder_scopes_the_dump_to_that_schema() {
+        let ctx = ctx_for_kind(NodeKind::SchemaFolder {
+            schema: "reporting".into(),
+        });
+        match action_to_event(&ExplorerMenuAction::ExportDatabaseSql, &ctx) {
+            SchemaTreeEvent::ExportDatabaseSql { schema, .. } => {
+                assert_eq!(schema.as_deref(), Some("reporting"));
+            }
+            _ => panic!("expected ExportDatabaseSql"),
+        }
+        // The database node's own command still dumps the whole database.
+        let ctx = ctx_for_kind(NodeKind::Database("sales".into()));
+        match action_to_event(&ExplorerMenuAction::ExportDatabaseSql, &ctx) {
+            SchemaTreeEvent::ExportDatabaseSql { schema, .. } => assert_eq!(schema, None),
+            _ => panic!("expected ExportDatabaseSql"),
+        }
+    }
+
+    #[test]
     fn action_to_event_select_top_rows_emits_insert_sql() {
         let ctx = ctx_for_kind(NodeKind::Table {
             schema: "dbo".into(),
@@ -6777,6 +7148,136 @@ mod tests {
         });
         let event = action_to_event(&ExplorerMenuAction::ViewData, &ctx);
         assert!(matches!(event, SchemaTreeEvent::OpenSqlInNewTab { .. }));
+    }
+
+    /// A MariaDB package offers its source and a DROP PACKAGE script, and
+    /// nothing that would treat it as a procedure (no Execute, no
+    /// Properties page that cannot describe it).
+    #[test]
+    fn package_menu_scripts_create_and_drop_package() {
+        let ctx = ctx_for_kind(NodeKind::Package {
+            schema: "app".into(),
+            name: "pkg".into(),
+        });
+        let availability = menus::MenuAvailability {
+            is_connected: true,
+            is_loading: false,
+            can_mutate: true,
+            has_connection: true,
+            db: sqlly_lang::sqlmodel::DatabaseType::MariaDb,
+            custom_actions: Vec::new(),
+            connections_read_only: false,
+            redis_scan_more: false,
+            pin_groups: Vec::new(),
+        };
+        let entries = menus::menu_entries_for_context(&ctx, &availability);
+        let actions: Vec<&ExplorerMenuAction> = entries
+            .iter()
+            .filter_map(|e| match e {
+                menus::MenuEntry::Action { action, .. }
+                | menus::MenuEntry::ActionOwned { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            actions.contains(&&ExplorerMenuAction::ScriptCreate),
+            "{actions:?}"
+        );
+        assert!(
+            actions.contains(&&ExplorerMenuAction::ScriptDrop),
+            "{actions:?}"
+        );
+        assert!(
+            !actions.contains(&&ExplorerMenuAction::Properties),
+            "{actions:?}"
+        );
+
+        let event = menus::action_to_event_for(
+            sqlly_lang::sqlmodel::DatabaseType::MariaDb,
+            &ExplorerMenuAction::ScriptDrop,
+            &ctx,
+        );
+        let SchemaTreeEvent::OpenSqlInNewTab { sql, .. } = event else {
+            panic!("expected a DROP script");
+        };
+        assert!(sql.contains("DROP PACKAGE IF EXISTS `app`.`pkg`;"), "{sql}");
+        assert!(matches!(
+            action_to_event(&ExplorerMenuAction::ScriptCreate, &ctx),
+            SchemaTreeEvent::ExplorerActionRequested { .. }
+        ));
+    }
+
+    /// An external table reads and scripts like a table but offers none of
+    /// the actions that would fail on it (row editing, DELETE/TRUNCATE,
+    /// structure design, rename, maintenance), and its DROP is DROP
+    /// EXTERNAL TABLE, which has no IF EXISTS form.
+    #[test]
+    fn external_table_menu_offers_only_actions_that_apply() {
+        let ctx = ctx_for_kind(NodeKind::ExternalTable {
+            schema: "dbo".into(),
+            name: "ext_sales".into(),
+        });
+        let availability = menus::MenuAvailability {
+            is_connected: true,
+            is_loading: false,
+            can_mutate: true,
+            has_connection: true,
+            db: sqlly_lang::sqlmodel::DatabaseType::SqlServer,
+            custom_actions: Vec::new(),
+            connections_read_only: false,
+            redis_scan_more: false,
+            pin_groups: Vec::new(),
+        };
+        fn collect(entries: &[menus::MenuEntry], out: &mut Vec<ExplorerMenuAction>) {
+            for e in entries {
+                match e {
+                    menus::MenuEntry::Action { action, .. }
+                    | menus::MenuEntry::ActionOwned { action, .. } => out.push(action.clone()),
+                    menus::MenuEntry::SubmenuOwned { entries, .. } => collect(entries, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut actions = Vec::new();
+        collect(
+            &menus::menu_entries_for_context(&ctx, &availability),
+            &mut actions,
+        );
+        for wanted in [
+            ExplorerMenuAction::SelectTopRows { limit: 1000 },
+            ExplorerMenuAction::CountRows,
+            ExplorerMenuAction::ScriptCreate,
+            ExplorerMenuAction::ScriptDrop,
+        ] {
+            assert!(actions.contains(&wanted), "{wanted:?} in {actions:?}");
+        }
+        for refused in [
+            ExplorerMenuAction::DeleteAllRows,
+            ExplorerMenuAction::TruncateTable,
+            ExplorerMenuAction::EditStructure,
+            ExplorerMenuAction::Rename,
+            ExplorerMenuAction::ScriptInsert,
+            ExplorerMenuAction::ScriptMerge,
+            ExplorerMenuAction::ScriptAlter,
+            ExplorerMenuAction::DropTable,
+        ] {
+            assert!(!actions.contains(&refused), "{refused:?} in {actions:?}");
+        }
+
+        let SchemaTreeEvent::OpenSqlInNewTab { sql, .. } =
+            action_to_event(&ExplorerMenuAction::ScriptDrop, &ctx)
+        else {
+            panic!("expected a DROP script");
+        };
+        assert!(
+            sql.contains("DROP EXTERNAL TABLE [dbo].[ext_sales];"),
+            "{sql}"
+        );
+        assert!(!sql.contains("IF EXISTS"), "{sql}");
+        assert!(matches!(
+            action_to_event(&ExplorerMenuAction::ScriptCreate, &ctx),
+            SchemaTreeEvent::ExplorerActionRequested { .. }
+        ));
     }
 
     #[test]
@@ -7723,6 +8224,67 @@ mod tests {
         snap
     }
 
+    /// A table the data model marks as external (IntelliSense still completes
+    /// it) stays out of the hydrated Tables folder; it belongs to External
+    /// Tables, which loads from the server.
+    #[test]
+    fn hydrated_tables_folder_leaves_out_external_tables() {
+        use sqlly_lang::sqlmodel as m;
+        let snapshot = tables_snapshot(&[("dbo", "Orders"), ("dbo", "ext_sales")]);
+        let fragments = snapshot
+            .objects()
+            .map(|entry| {
+                let mut body = m::TableBody::default();
+                if entry.reference.name.spelling() == "ext_sales" {
+                    body.options.insert(
+                        sqlly_intel::metadata::EXTERNAL_TABLE_OPTION.to_string(),
+                        "1".to_string(),
+                    );
+                }
+                m::ObjectFragment {
+                    reference: entry.reference.clone(),
+                    kind: m::ObjectKind::Table,
+                    dialect: m::Dialect::SqlServer,
+                    body: m::ObjectBody::Table(body),
+                    provenance: m::Provenance::Database {
+                        profile: "p".into(),
+                    },
+                    fidelity: m::Fidelity::Exact,
+                    references: vec![],
+                }
+            })
+            .collect();
+        let (snapshot, _) = m::ModelSnapshot::empty().apply(
+            1,
+            fragments,
+            &std::collections::BTreeSet::new(),
+            m::IncompleteRegions::default(),
+        );
+        let prefs = crate::preferences::DataModelPreferences {
+            schema_display: crate::preferences::SchemaDisplayMode::FlatPrefixed,
+            ..Default::default()
+        };
+        let hydrated = build_hydrated_db_children(
+            "srv:x:db:mydb",
+            1,
+            &snapshot,
+            &["dbo".to_string()],
+            prefs,
+            sqlly_lang::sqlmodel::DatabaseType::SqlServer,
+        );
+        let tables = hydrated
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::TablesFolder))
+            .expect("tables folder");
+        let titles: Vec<&str> = tables.children.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, vec!["dbo.Orders"]);
+        assert!(
+            hydrated
+                .iter()
+                .any(|n| matches!(n.kind, NodeKind::ExternalTablesFolder))
+        );
+    }
+
     /// Case-sensitive server order (MySQL with lower_case_table_names=0,
     /// Postgres C collation, SQLite BINARY): every upper-case name sorts
     /// before every lower-case one.
@@ -7793,6 +8355,40 @@ mod tests {
         assert_eq!(live, snapshot, "live and snapshot order must agree");
     }
 
+    /// The snapshot knows only tables, views and routines: hydrating from it
+    /// must leave the other object folders (MariaDB packages, events,
+    /// sequences, triggers) unloaded, or their first expand shows nothing.
+    #[test]
+    fn snapshot_hydration_leaves_non_snapshot_folders_lazy() {
+        let prefs = crate::preferences::DataModelPreferences::default();
+        let hydrated = build_hydrated_db_children(
+            "srv:x:db:lending",
+            1,
+            &tables_snapshot(&CASE_SENSITIVE_TABLES),
+            &[],
+            prefs,
+            sqlly_lang::sqlmodel::DatabaseType::MariaDb,
+        );
+        let state = |kind: fn(&NodeKind) -> bool| {
+            hydrated
+                .iter()
+                .find(|n| kind(&n.kind))
+                .map(|n| n.load_state.clone())
+                .expect("folder present")
+        };
+        assert!(matches!(
+            state(|k| matches!(k, NodeKind::TablesFolder)),
+            LoadState::Loaded
+        ));
+        for lazy in [
+            state(|k| matches!(k, NodeKind::PackagesFolder)),
+            state(|k| matches!(k, NodeKind::EventsFolder)),
+            state(|k| matches!(k, NodeKind::SequencesFolder)),
+        ] {
+            assert!(matches!(lazy, LoadState::Unloaded), "{lazy:?}");
+        }
+    }
+
     /// Schema folders loaded live are ordered case-insensitively, exactly like
     /// the snapshot-hydrated schema level.
     #[test]
@@ -7854,6 +8450,226 @@ mod tests {
         );
         let titles: Vec<String> = live.iter().map(|n| n.title.to_string()).collect();
         assert_eq!(titles, vec!["dbo.ORDERS", "dbo.Orders", "dbo.orders"]);
+    }
+
+    fn partitioned_orders() -> Vec<sqlly_services::metadata::MetadataNode> {
+        vec![
+            schema_table("public", "customers"),
+            schema_table("public", "orders"),
+            schema_table("public", "orders_2025").with_partition_of("public", "orders"),
+            schema_table("public", "orders_2026").with_partition_of("public", "orders"),
+            schema_table("public", "orders_2026_q1").with_partition_of("public", "orders_2026"),
+        ]
+    }
+
+    fn titles(nodes: &[TreeNode]) -> Vec<String> {
+        nodes.iter().map(|n| n.title.to_string()).collect()
+    }
+
+    fn partitions_folder(node: &TreeNode) -> &TreeNode {
+        node.children
+            .iter()
+            .find(|c| matches!(c.kind, NodeKind::PartitionsFolder { .. }))
+            .unwrap_or_else(|| panic!("{} has no Partitions folder", node.title))
+    }
+
+    /// DataGrip DBE-27376: partitions belong under their parent table, in a
+    /// counted Partitions folder, not alongside it in the Tables folder.
+    #[test]
+    fn partitions_nest_under_their_parent_table() {
+        let mut fake = fake_metadata();
+        fake.tables = partitioned_orders();
+        let services = fake.services();
+        let prefs = crate::preferences::DataModelPreferences {
+            schema_display: crate::preferences::SchemaDisplayMode::FlatPrefixed,
+            ..Default::default()
+        };
+        let live = load_with_prefs(
+            &services,
+            &test_profile(),
+            &NodeKind::TablesFolder,
+            "srv:x:db:mydb:tables",
+            prefs,
+        );
+        assert_eq!(titles(&live), vec!["public.customers", "public.orders"]);
+        assert!(live[0].children.is_empty());
+
+        let orders = &live[1];
+        assert!(matches!(orders.load_state, LoadState::Unloaded));
+        let folder = partitions_folder(orders);
+        assert_eq!(folder.id, "srv:x:db:mydb:tables:t:public:orders:partitions");
+        assert_eq!(folder.title, "Partitions");
+        assert!(matches!(folder.load_state, LoadState::Loaded));
+        assert!(
+            render::is_folder_kind(&folder.kind),
+            "the folder states its count"
+        );
+        assert_eq!(
+            titles(&folder.children),
+            vec!["public.orders_2025", "public.orders_2026"]
+        );
+        // Partitions are ordinary tables: expandable, scriptable, queryable.
+        let p2026 = &folder.children[1];
+        assert!(matches!(
+            &p2026.kind,
+            NodeKind::Table { schema, name } if schema == "public" && name == "orders_2026"
+        ));
+        assert_eq!(p2026.depth, folder.depth + 1);
+        assert_eq!(extract_db_from_id(&p2026.id), "mydb");
+        // Sub-partitions nest one level further.
+        let sub = partitions_folder(p2026);
+        assert_eq!(titles(&sub.children), vec!["public.orders_2026_q1"]);
+        assert!(folder.children[0].children.is_empty());
+    }
+
+    /// A schema-scoped listing that holds a partition but not its parent
+    /// (the parent lives in another schema) still shows the partition.
+    #[test]
+    fn partition_whose_parent_is_not_listed_stays_top_level() {
+        let mut fake = fake_metadata();
+        fake.tables = vec![
+            schema_table("archive", "orders_2019").with_partition_of("public", "orders"),
+            schema_table("public", "orders"),
+        ];
+        let services = fake.services();
+        let live = load_with(
+            &services,
+            &NodeKind::TablesFolder,
+            "srv:x:db:mydb:sch:archive:tables",
+        )
+        .expect("load");
+        assert_eq!(titles(&live), vec!["orders_2019"]);
+        assert!(live[0].children.is_empty());
+    }
+
+    /// Refreshing a Partitions folder re-reads the listing and rebuilds the
+    /// same nodes (same ids) the Tables folder built.
+    #[test]
+    fn partitions_folder_reloads_its_partitions() {
+        let mut fake = fake_metadata();
+        fake.tables = partitioned_orders();
+        let services = fake.services();
+        let reloaded = load_with(
+            &services,
+            &NodeKind::PartitionsFolder {
+                schema: "public".into(),
+                table: "orders".into(),
+            },
+            "srv:x:db:mydb:tables:t:public:orders:partitions",
+        )
+        .expect("load");
+        assert_eq!(
+            titles(&reloaded),
+            vec!["public.orders_2025", "public.orders_2026"]
+        );
+        assert_eq!(
+            reloaded[0].id,
+            "srv:x:db:mydb:tables:t:public:orders:partitions:t:public:orders_2025"
+        );
+        assert_eq!(
+            titles(&partitions_folder(&reloaded[1]).children),
+            vec!["public.orders_2026_q1"]
+        );
+    }
+
+    /// Expanding (or refreshing) a partitioned table loads its columns and
+    /// folders; the Partitions folder from the listing must survive that.
+    #[test]
+    fn table_load_keeps_its_partitions_folder() {
+        let mut fake = fake_metadata();
+        fake.tables = partitioned_orders();
+        let services = fake.services();
+        let mut live =
+            load_with(&services, &NodeKind::TablesFolder, "srv:x:db:mydb:tables").expect("load");
+        let orders = &mut live[1];
+        let mut loaded =
+            load_with(&services, &orders.kind.clone(), &orders.id.clone()).expect("table load");
+        assert!(
+            !loaded
+                .iter()
+                .any(|c| matches!(c.kind, NodeKind::PartitionsFolder { .. }))
+        );
+        load::keep_partitions_folder(&mut orders.children, &mut loaded);
+        let last = loaded.last().expect("children");
+        assert!(matches!(last.kind, NodeKind::PartitionsFolder { .. }));
+        assert_eq!(last.children.len(), 2);
+        // A second load that already carries one is left alone.
+        let before = loaded.len();
+        load::keep_partitions_folder(&mut Vec::new(), &mut loaded);
+        assert_eq!(loaded.len(), before);
+    }
+
+    /// The cached model (IntelliSense's view, which keeps every partition as
+    /// a table) hydrates the Tables folder with the same grouping.
+    #[test]
+    fn snapshot_hydration_groups_partitions_like_the_live_listing() {
+        use sqlly_lang::sqlmodel as m;
+        let d = m::Dialect::Postgres;
+        let name = |s: &str| m::SqlName::new(s, d, false);
+        let table = |schema: &str, t: &str, parent: Option<&str>| {
+            let mut body = m::TableBody::default();
+            if let Some(p) = parent {
+                body.set_partition_of(schema, p);
+            }
+            m::ObjectFragment {
+                reference: m::ObjectRef::new(None, Some(name(schema)), name(t)),
+                kind: m::ObjectKind::Table,
+                dialect: d,
+                body: m::ObjectBody::Table(body),
+                provenance: m::Provenance::Database {
+                    profile: "p".into(),
+                },
+                fidelity: m::Fidelity::Exact,
+                references: vec![],
+            }
+        };
+        let (snap, _) = m::ModelSnapshot::empty().apply(
+            1,
+            vec![
+                table("public", "customers", None),
+                table("public", "orders", None),
+                table("public", "orders_2025", Some("orders")),
+                table("public", "orders_2026", Some("orders")),
+                table("public", "orders_2026_q1", Some("orders_2026")),
+            ],
+            &std::collections::BTreeSet::new(),
+            m::IncompleteRegions::default(),
+        );
+        let prefs = crate::preferences::DataModelPreferences {
+            schema_display: crate::preferences::SchemaDisplayMode::FlatPrefixed,
+            ..Default::default()
+        };
+        let hydrated = build_hydrated_db_children(
+            "srv:x:db:mydb",
+            1,
+            &snap,
+            &["public".to_string()],
+            prefs,
+            sqlly_lang::sqlmodel::DatabaseType::Postgres,
+        );
+        let tables = hydrated
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::TablesFolder))
+            .expect("tables folder");
+        assert_eq!(
+            titles(&tables.children),
+            vec!["public.customers", "public.orders"]
+        );
+        let orders = &tables.children[1];
+        // Hydrated tables are already loaded: columns/folders, then partitions.
+        assert!(matches!(
+            orders.children.last().map(|c| &c.kind),
+            Some(NodeKind::PartitionsFolder { .. })
+        ));
+        let folder = partitions_folder(orders);
+        assert_eq!(
+            titles(&folder.children),
+            vec!["public.orders_2025", "public.orders_2026"]
+        );
+        assert_eq!(
+            titles(&partitions_folder(&folder.children[1]).children),
+            vec!["public.orders_2026_q1"]
+        );
     }
 
     /// Indexes keep the server's order: some engines list them by creation
@@ -8355,6 +9171,10 @@ mod tests {
         };
         assert!(labels(DatabaseType::SqlServer).contains(&"Sequences".to_string()));
         assert!(labels(DatabaseType::SqlServer).contains(&"Synonyms".to_string()));
+        // External tables have their own folder on SQL Server and Azure SQL.
+        assert!(labels(DatabaseType::SqlServer).contains(&"External Tables".to_string()));
+        assert!(labels(DatabaseType::AzureSqlDatabase).contains(&"External Tables".to_string()));
+        assert!(!labels(DatabaseType::Postgres).contains(&"External Tables".to_string()));
         assert!(labels(DatabaseType::SqlServer).contains(&"Triggers".to_string()));
         let pg = labels(DatabaseType::Postgres);
         assert!(pg.contains(&"Materialized Views".to_string()));
@@ -8364,6 +9184,11 @@ mod tests {
         let mysql = labels(DatabaseType::MySql);
         assert!(mysql.iter().any(|label| label == "Events"));
         assert!(mysql.iter().any(|label| label == "Triggers"));
+        // Packages are MariaDB's; MySQL has no CREATE PACKAGE.
+        assert!(!mysql.iter().any(|label| label == "Packages"));
+        let mariadb = labels(DatabaseType::MariaDb);
+        assert!(mariadb.iter().any(|label| label == "Packages"));
+        assert!(mariadb.iter().any(|label| label == "Events"));
         assert_eq!(labels(DatabaseType::Sqlite), vec!["Triggers".to_string()]);
         let crdb = labels(DatabaseType::CockroachDb);
         assert!(!crdb.contains(&"Materialized Views".to_string()));
@@ -8712,6 +9537,53 @@ mod tests {
             if let MenuEntry::Action { label, enabled, .. } = entry {
                 assert!(!enabled, "{label}");
             }
+        }
+    }
+
+    /// PostgreSQL's tree columns say `USER-DEFINED` for enums and carry no
+    /// defaults or key, so Script As ▸ CREATE To asks the app for the
+    /// catalog-backed script there; other engines keep the column-list one.
+    #[test]
+    fn create_to_on_postgres_uses_the_catalog_script() {
+        use menus::action_to_event_for;
+        use sqlly_lang::sqlmodel::DatabaseType;
+
+        let table = ctx_for_kind(NodeKind::Table {
+            schema: "public".into(),
+            name: "orders".into(),
+        });
+        let view = ctx_for_kind(NodeKind::View {
+            schema: "public".into(),
+            name: "open_orders".into(),
+        });
+        for destination in [ScriptDestination::NewQuery, ScriptDestination::Clipboard] {
+            let action = ExplorerMenuAction::CreateTo { destination };
+            for ctx in [&table, &view] {
+                match action_to_event_for(DatabaseType::Postgres, &action, ctx) {
+                    SchemaTreeEvent::ExplorerActionRequested { action: got, .. } => {
+                        assert_eq!(got, action)
+                    }
+                    _ => panic!("PostgreSQL CREATE To should go to the app"),
+                }
+            }
+            assert!(matches!(
+                action_to_event_for(DatabaseType::SqlServer, &action, &table),
+                SchemaTreeEvent::OpenSqlInNewTab { .. }
+            ));
+        }
+        assert!(create_to_uses_catalog_script(
+            DatabaseType::CockroachDb,
+            &table.kind
+        ));
+        for other in [
+            DatabaseType::MySql,
+            DatabaseType::DuckDb,
+            DatabaseType::Snowflake,
+        ] {
+            assert!(
+                !create_to_uses_catalog_script(other, &table.kind),
+                "{other:?}"
+            );
         }
     }
 

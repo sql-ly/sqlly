@@ -444,6 +444,33 @@ mod tests {
         }
     }
 
+    // https://github.com/vrana/adminer/issues/1075
+    #[test]
+    fn proposed_sql_arrives_verbatim_never_comment_wrapped() {
+        let sql = "-- per day\nSELECT day, count(*) /* rows */\nFROM orders\nGROUP BY day";
+        let NotebookTool::ProposeCells { cells, .. } = parse(&call(
+            PROPOSE_CELLS,
+            json!({"cells": [{"kind": "sql", "source": sql}]}),
+        ))
+        .unwrap() else {
+            panic!("expected proposal");
+        };
+        assert_eq!(cells[0].source, sql);
+        let NotebookTool::ProposeEdit { source, .. } =
+            parse(&call(PROPOSE_EDIT, json!({"cell": "c1", "source": sql}))).unwrap()
+        else {
+            panic!("expected edit");
+        };
+        assert_eq!(source.as_deref(), Some(sql));
+        let NotebookTool::RunReadonlyQuery { sql: query, .. } =
+            parse(&call(RUN_READONLY_QUERY, json!({"sql": sql}))).unwrap()
+        else {
+            panic!("expected query");
+        };
+        assert!(!query.trim_start().starts_with("/*"), "{query}");
+        assert!(query.contains("SELECT day, count(*)"), "{query}");
+    }
+
     #[test]
     fn calls_parse_with_clamps_and_reject_unknown_tools() {
         assert_eq!(

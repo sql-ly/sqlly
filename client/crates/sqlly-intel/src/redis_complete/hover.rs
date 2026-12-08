@@ -4,7 +4,7 @@
 
 use super::context::{expectation, line_context, on_node_prefix_len};
 use super::spec::{Arg, CommandSpec};
-use super::vocabulary::{CommandBadge, CommandVocabulary, badges_for};
+use super::vocabulary::{CommandBadge, CommandVocabulary, badges_for_spec};
 use crate::intellisense::{HoverInfo, RoutineKind, SignatureHelp, WordDoc};
 
 /// What a command hover shows.
@@ -31,7 +31,7 @@ impl CommandDoc {
             since: spec.since.clone(),
             complexity: spec.complexity.clone(),
             deprecated_since: spec.deprecated_since.clone(),
-            badges: badges_for(line_args),
+            badges: badges_for_spec(spec, line_args),
         }
     }
 
@@ -120,9 +120,10 @@ pub fn hover_at(
 }
 
 /// Signature help for the command on the caret's line: its documented
-/// syntax with the caret's argument marked active. `None` before the
-/// command name is complete, or while a container's subcommand is being
-/// chosen.
+/// syntax with the caret's argument marked active, down to an argument
+/// nested in an option block (`LIMIT 0 <caret>` marks `count`). While a
+/// container's subcommand is being chosen the card lists the subcommands
+/// that match what is typed. `None` before the command name is complete.
 pub fn signature_help_at(
     text: &str,
     cursor: usize,
@@ -134,9 +135,12 @@ pub fn signature_help_at(
         return None;
     }
     let before = ctx.before_texts();
-    let (spec, consumed) = vocabulary.resolve(&before)?;
-    if spec.is_container() && before.len() == 1 {
-        return None;
+    let resolved = vocabulary
+        .resolve(&before)
+        .or_else(|| container_of_prefix(vocabulary, &before));
+    let (spec, consumed) = resolved?;
+    if spec.is_container() && before.len() <= consumed + 1 {
+        return Some(subcommand_help(spec, &ctx.current.text, ctx.line_start));
     }
     let typed = &before[consumed..];
     let slot = expectation(spec, typed);
@@ -144,18 +148,24 @@ pub fn signature_help_at(
     let mut parameters = Vec::with_capacity(spec.arguments.len());
     let mut parameter_ranges = Vec::with_capacity(spec.arguments.len());
     let mut parameter_docs = Vec::with_capacity(spec.arguments.len());
+    let mut nested: Vec<(&Arg, usize, usize)> = Vec::new();
     for arg in &spec.arguments {
-        let syntax = arg.syntax();
+        let (syntax, spans) = arg.syntax_spans();
         label.push(' ');
         let start = label.len();
         label.push_str(&syntax);
         parameter_ranges.push((start, label.len()));
         parameters.push(syntax);
         parameter_docs.push(arg_doc(arg));
+        nested.extend(
+            spans
+                .into_iter()
+                .map(|(arg, s, e)| (arg, start + s, start + e)),
+        );
     }
     let mut line_args = before.clone();
     line_args.push(ctx.current.text.clone());
-    let badges = badges_for(&line_args);
+    let badges = badges_for_spec(spec, &line_args);
     let mut summary = spec.summary.clone();
     if !badges.is_empty() {
         let badge_text = badges
@@ -174,19 +184,76 @@ pub fn signature_help_at(
         .and_then(|i| spec.arguments.get(i))
         .map(|arg| arg.tokens().into_iter().map(str::to_string).collect())
         .unwrap_or_default();
-    Some(SignatureHelp {
+    let mut active_parameter = slot.active_index;
+    // The caret is inside an option block: mark the nested argument itself
+    // instead of the whole block, as an extra parameter after the top-level
+    // ones (nothing lists parameters, so its position does not matter).
+    if let Some(arg) = slot.positional
+        && let Some(&(_, start, end)) = nested
+            .iter()
+            .find(|(nested, _, _)| std::ptr::eq(*nested, arg))
+    {
+        parameters.push(arg.syntax());
+        parameter_ranges.push((start, end));
+        parameter_docs.push(arg_doc(arg));
+        active_parameter = Some(parameters.len() - 1);
+    }
+    let mut help = SignatureHelp {
         label,
         parameters,
         parameter_ranges,
         parameter_docs,
-        active_parameter: slot.active_index,
+        active_parameter,
         kind: RoutineKind::Function,
         open_paren: ctx.line_start,
         summary: (!summary.is_empty()).then_some(summary),
         overload_index: 0,
         overload_count: 1,
         active_values,
-    })
+    };
+    // `KEYS[n]` / `ARGV[n]` after an EVAL-family numkeys.
+    super::scripting::annotate_signature(&mut help, spec, typed);
+    Some(help)
+}
+
+/// The container whose subcommand is half typed (`CONFIG GE`): `resolve`
+/// fails on the unknown subcommand, so the command is looked up alone.
+fn container_of_prefix<'a>(
+    vocabulary: &'a CommandVocabulary,
+    before: &[String],
+) -> Option<(&'a CommandSpec, usize)> {
+    if before.len() != 2 {
+        return None;
+    }
+    let spec = vocabulary.get(&before[0].to_ascii_uppercase())?;
+    spec.is_container().then_some((spec, 1))
+}
+
+/// A container's card while its subcommand is chosen: the subcommands that
+/// match the typed prefix as the accepted words.
+fn subcommand_help(spec: &CommandSpec, prefix: &str, line_start: usize) -> SignatureHelp {
+    let mut active_values: Vec<String> = spec
+        .subcommands
+        .keys()
+        .filter(|sub| super::complete::starts_with_ci(sub, prefix))
+        .cloned()
+        .collect();
+    if active_values.is_empty() {
+        active_values = spec.subcommands.keys().cloned().collect();
+    }
+    SignatureHelp {
+        label: spec.name.clone(),
+        parameters: Vec::new(),
+        parameter_ranges: Vec::new(),
+        parameter_docs: Vec::new(),
+        active_parameter: None,
+        kind: RoutineKind::Function,
+        open_paren: line_start,
+        summary: (!spec.summary.is_empty()).then(|| spec.summary.clone()),
+        overload_index: 0,
+        overload_count: 1,
+        active_values,
+    }
 }
 
 /// One line about an argument: its type, whether it may repeat or be
@@ -207,4 +274,64 @@ fn arg_doc(arg: &Arg) -> String {
         parts.push(format!("since {since}"));
     }
     parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::redis_complete::bundled;
+
+    fn active_text(help: &SignatureHelp) -> &str {
+        let (start, end) = help.parameter_ranges[help.active_parameter.unwrap()];
+        &help.label[start..end]
+    }
+
+    #[test]
+    fn nested_spans_match_the_documented_syntax() {
+        fn check(arg: &Arg) {
+            let (text, spans) = arg.syntax_spans();
+            assert_eq!(text, arg.syntax());
+            for (nested, start, end) in spans {
+                assert_eq!(&text[start..end], nested.syntax());
+                check(nested);
+            }
+        }
+        for spec in bundled().commands.values() {
+            for arg in &spec.arguments {
+                check(arg);
+            }
+        }
+    }
+
+    #[test]
+    fn signature_help_marks_the_nested_argument() {
+        let vocabulary = bundled();
+        let text = "ZRANGE k 0 -1 LIMIT 0 ";
+        let help = signature_help_at(text, text.len(), vocabulary).unwrap();
+        assert_eq!(active_text(&help), "count");
+        let help = signature_help_at("XADD s * f ", 11, vocabulary).unwrap();
+        assert_eq!(active_text(&help), "value");
+        // A top-level argument is still marked as a whole.
+        let help = signature_help_at("SET k ", 6, vocabulary).unwrap();
+        assert_eq!(active_text(&help), "value");
+    }
+
+    #[test]
+    fn a_container_shows_its_subcommands_while_one_is_chosen() {
+        let vocabulary = bundled();
+        let help = signature_help_at("CONFIG ", 8, vocabulary).unwrap();
+        assert_eq!(help.label, "CONFIG");
+        assert_eq!(help.active_parameter, None);
+        assert!(help.active_values.contains(&"SET".to_string()));
+        let help = signature_help_at("CONFIG GE", 10, vocabulary).unwrap();
+        assert_eq!(help.label, "CONFIG");
+        assert!(help.active_values.iter().all(|v| v.starts_with("GE")));
+        assert!(help.summary.is_some());
+        assert!(
+            signature_help_at("CONFIG ", 8, vocabulary)
+                .unwrap()
+                .summary
+                .is_some()
+        );
+    }
 }

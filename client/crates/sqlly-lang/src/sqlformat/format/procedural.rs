@@ -1105,6 +1105,15 @@ fn mark_tsql_word(c: &Code<'_>, p: usize, u: &UnitState, marks: &mut Marks) {
 fn layout_for(dialect: Dialect, c: &Code<'_>, start: usize, end: usize, head: &str) -> Layout {
     let has_query = || c.find_top(start + 1, end, &["select"]).is_some();
     match head {
+        // `FETCH … INTO @a, @b` wraps its variable list like a SELECT … INTO;
+        // a single target keeps the whole FETCH on one line.
+        "fetch"
+            if c.find_top(start + 1, end, &["into"]).is_some_and(|into| {
+                (into + 1..end).any(|p| c.kind(p) == Some(TokenKind::Comma))
+            }) =>
+        {
+            Layout::Auto
+        }
         "grant" | "revoke" | "deny" | "fetch" | "print" | "raiserror" | "throw" | "use"
         | "deallocate" | "close" | "break" | "continue" | "goto" | "waitfor" | "commit"
         | "rollback" | "save" | "dbcc" | "truncate" | "drop" | "begin" | "end" => Layout::Flat,

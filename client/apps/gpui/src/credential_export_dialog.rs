@@ -241,7 +241,7 @@ impl Render for CredentialExportDialog {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
+            .gap(px(Theme::scaled(10.0)))
             .child(
                 div()
                     .text_size(px(Theme::font_size_ratio(0.80)))
@@ -259,7 +259,6 @@ impl Render for CredentialExportDialog {
                     } else {
                         "connections.credentials.export_select_all"
                     }))
-                    .ghost()
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.set_all(!all_selected, cx);
                     })),

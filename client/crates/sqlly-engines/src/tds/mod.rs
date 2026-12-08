@@ -19,6 +19,7 @@ mod client;
 mod convert;
 pub mod error;
 mod execute;
+pub mod graph;
 pub mod result_set;
 pub mod transport;
 

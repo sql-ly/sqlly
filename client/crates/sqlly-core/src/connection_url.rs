@@ -1355,11 +1355,37 @@ mod tests {
     }
 
     #[test]
+    fn slash_in_url_password_survives_encoded_or_bare() {
+        // https://github.com/jorgerojas26/lazysql/issues/204
+        for input in ["mysql://root:pa%2Fss@h/db", "mysql://root:pa/ss@h/db"] {
+            let parsed = parse_connection_url(input).unwrap();
+            assert_eq!(parsed.password.as_deref(), Some("pa/ss"), "input: {input}");
+            assert_eq!(parsed.server, "h", "input: {input}");
+            assert_eq!(parsed.database.as_deref(), Some("db"), "input: {input}");
+        }
+    }
+
+    #[test]
     fn table_driven_parse_cases() {
         for case in cases() {
             let got = parse_connection_url(case.input);
             assert_eq!(got, case.expect, "input: {}", case.input);
         }
+    }
+
+    // https://github.com/achristmascarl/rainfrog/issues/364
+    #[test]
+    fn complex_passwords_are_never_reinterpreted() {
+        let parsed =
+            parse_connection_url("postgres://app:PaSs+~0123@db.example.com:5432/appdb").unwrap();
+        assert_eq!(parsed.password.as_deref(), Some("PaSs+~0123"));
+        assert_eq!(parsed.server, "db.example.com");
+        assert_eq!(parsed.port, Some(5432));
+        assert_eq!(
+            parse_connection_url("oracle://app:PaSs+~0123@db.example.com:1521/ORCL"),
+            Err(ParseUrlError::UnsupportedEngine("oracle".into())),
+            "Oracle connects from profile fields, never from a parsed URL password"
+        );
     }
 
     #[test]

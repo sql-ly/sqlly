@@ -78,9 +78,16 @@ pub fn is_plain_number(text: &str) -> bool {
 
 /// True when a text cell with this content must be guarded before it is
 /// written to a delimited file: it starts with a formula trigger and is not
-/// a plain number.
+/// a plain number (or a signed `Infinity`).
 pub fn needs_formula_guard(text: &str) -> bool {
-    starts_with_formula_trigger(text) && !is_plain_number(text)
+    starts_with_formula_trigger(text) && !is_plain_number(text) && !is_signed_infinity(text)
+}
+
+/// `-Infinity` / `+Infinity`, the text PostgreSQL (and the app's own float
+/// rendering) uses for an infinite number. Like a plain number it carries no
+/// operator, call or reference, so it is exempt from the guard.
+fn is_signed_infinity(text: &str) -> bool {
+    matches!(text, "-Infinity" | "+Infinity")
 }
 
 /// The text of a *text* cell as it should be written to a delimited file:
@@ -143,6 +150,17 @@ mod tests {
                 "{number:?} must not be guarded"
             );
             assert!(matches!(guard_text(number), Cow::Borrowed(_)));
+        }
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn signed_infinity_is_a_number_not_a_formula() {
+        for text in ["-Infinity", "+Infinity"] {
+            assert!(!needs_formula_guard(text), "{text:?} must not be guarded");
+        }
+        for text in ["-Infinity+1", "-InfinityX", "-infinity()", "=Infinity"] {
+            assert!(needs_formula_guard(text), "{text:?} must be guarded");
         }
     }
 

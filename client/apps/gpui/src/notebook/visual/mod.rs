@@ -553,7 +553,19 @@ impl VisualCellView {
         }
 
         bar = bar.child(div().flex_1());
-        bar = bar.children(self.render_kind_actions(cx));
+        let exports = self.render_kind_actions(cx);
+        if !exports.is_empty() {
+            bar = bar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(s(4.0)))
+                    .pr(px(s(8.0)))
+                    .border_r_1()
+                    .border_color(Theme::border())
+                    .children(exports),
+            );
+        }
         let editing = self.editing;
         bar = bar.child(
             small_button(
@@ -922,8 +934,7 @@ impl Render for VisualCellView {
 
 pub(crate) fn small_button(id: impl Into<SharedString>, label: String) -> Button {
     Button::new(gpui::ElementId::Name(id.into()))
-        .ghost()
-        .xsmall()
+        .small()
         .label(label.clone())
         .accessibility_label(label)
 }

@@ -209,8 +209,13 @@ pub fn cell_bool(value: &CellValue) -> bool {
     match value {
         CellValue::Bool(b) => *b,
         CellValue::I64(n) => *n != 0,
+        // PostgreSQL's text form of a boolean is `t` / `f` (the pg_roles flags arrive that way).
         CellValue::String(s) => {
-            s == "true" || s == "1" || s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes")
+            s == "true"
+                || s == "t"
+                || s == "1"
+                || s.eq_ignore_ascii_case("y")
+                || s.eq_ignore_ascii_case("yes")
         }
         _ => false,
     }

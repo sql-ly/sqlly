@@ -808,6 +808,8 @@ pub struct SecurityDialog {
     /// from the `USER_*` / `ALL_*` fallbacks and shows the session user's
     /// own privileges only.
     oracle_compat: bool,
+    /// "Script All Users" is reading the catalog; the button waits for it.
+    scripting_all: bool,
 
     my_users: Vec<my_model::MyUserEntry>,
     my_role_names: BTreeSet<String>,
@@ -1168,6 +1170,7 @@ impl SecurityDialog {
             pg_table_grants: BTreeMap::new(),
             pending_select_pg_role: None,
             oracle_compat: false,
+            scripting_all: false,
             my_users: Vec::new(),
             my_role_names: BTreeSet::new(),
             my_databases: Vec::new(),
@@ -2034,6 +2037,74 @@ impl SecurityDialog {
             "-- {name}: CREATE and GRANT statements from the ClickHouse catalog. Review before running.\n{script}\n"
         );
         cx.emit(SecurityDialogEvent::ScriptToEditor { sql });
+    }
+
+    // ── Script all users ────────────────────────────────────────────────
+
+    /// Engines whose every role/account, membership and grant can be
+    /// scripted in one go.
+    fn script_all_supported(&self) -> bool {
+        script_all_supported_for(self.dialect)
+    }
+
+    /// Read every user/role and its grants, build one script and open it in
+    /// a new query tab for review.
+    fn script_all_users(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(dialect) = self.dialect.filter(|_| self.script_all_supported()) else {
+            return;
+        };
+        if self.scripting_all {
+            return;
+        }
+        self.scripting_all = true;
+        self.set_status(
+            StatusKind::Busy,
+            crate::localization::text("explorer.security.script_all.running"),
+        );
+        cx.notify();
+
+        let services = self.services.clone();
+        let profile = self.profile.clone();
+        let generated_at = chrono::Utc::now()
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String, String>>(1);
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let result =
+                        build_all_users_script(&services, &profile, dialect, generated_at).await;
+                    let _ = tx.send(result).await;
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        cx.spawn(async move |_this, _cx| {
+            let result = rx.recv().await;
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |this, cx| {
+                    this.scripting_all = false;
+                    match result {
+                        Some(Ok(sql)) => cx.emit(SecurityDialogEvent::ScriptToEditor { sql }),
+                        Some(Err(error)) => {
+                            let message = localized_format(
+                                "explorer.security.script_all.failed",
+                                &[("error_message", &one_line(&error))],
+                            );
+                            this.set_status(StatusKind::Error, message);
+                        }
+                        None => {}
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
     }
 
     // ── Selection and form ──────────────────────────────────────────────
@@ -3194,7 +3265,22 @@ impl Render for SecurityDialog {
             ))
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
 
-        Dialog::new("security-dialog", |this: &mut Self| &mut this.frame)
+        let script_all_button = self.script_all_supported().then(|| {
+            Button::new("security-script-all")
+                .ghost()
+                .label(if self.scripting_all {
+                    crate::localization::text("explorer.security.script_all.button_in_progress")
+                } else {
+                    crate::localization::text("explorer.security.script_all.button")
+                })
+                .tooltip(crate::localization::text(
+                    "explorer.security.script_all.tooltip",
+                ))
+                .disabled(self.scripting_all)
+                .on_click(cx.listener(|this, _, _, cx| this.script_all_users(cx)))
+        });
+
+        let mut dialog = Dialog::new("security-dialog", |this: &mut Self| &mut this.frame)
             .title(localized_format(
                 "explorer.security.window.title",
                 &[("connection", &self.profile.name)],
@@ -3202,9 +3288,11 @@ impl Render for SecurityDialog {
             .bare_body()
             .on_close(|this, _window, cx| this.close(cx))
             .child(content)
-            .leading_button(reload_button)
-            .button(primary)
-            .build(self, window, cx)
+            .leading_button(reload_button);
+        if let Some(button) = script_all_button {
+            dialog = dialog.leading_button(button);
+        }
+        dialog.button(primary).build(self, window, cx)
     }
 }
 
@@ -3530,15 +3618,15 @@ impl SecurityDialog {
                     .py(px(Theme::scaled(3.0)))
                     .rounded(px(Theme::scaled(6.0)))
                     .when(is_selected, |d| {
-                        d.bg(Theme::bg())
+                        d.bg(Theme::selection_fill())
                             .border_1()
-                            .border_color(Theme::border())
+                            .border_color(Theme::accent())
                             .text_color(Theme::text())
                     })
                     .when(!is_selected, |d| {
                         d.border_1()
                             .border_color(gpui::transparent_black())
-                            .text_color(Theme::text_dim())
+                            .text_color(Theme::text())
                             .when(enabled, |d| {
                                 d.cursor_pointer().hover(|s| s.bg(Theme::row_hover()))
                             })
@@ -5438,6 +5526,261 @@ impl SecurityDialog {
     }
 }
 
+/// Engines that show Script All Users. `None` is the SQL Server default the
+/// dialog falls back to before the dialect is known, so it stays hidden.
+fn script_all_supported_for(dialect: Option<SecurityDialect>) -> bool {
+    matches!(
+        dialect,
+        Some(
+            SecurityDialect::SqlServer
+                | SecurityDialect::Postgres
+                | SecurityDialect::MySql
+                | SecurityDialect::MariaDb
+        )
+    )
+}
+
+/// `host:port` for the script header, or the connection name without a host.
+fn script_server_label(profile: &ConnectionProfile) -> String {
+    if profile.server.trim().is_empty() {
+        profile.name.clone()
+    } else if profile.port == 0 {
+        profile.server.clone()
+    } else {
+        format!("{}:{}", profile.server, profile.port)
+    }
+}
+
+/// Run the catalog reads for "Script All Users" and build the script. Only
+/// the account list is required; every later read that fails becomes a
+/// comment in the script instead of aborting it.
+async fn build_all_users_script(
+    services: &Services,
+    profile: &ConnectionProfile,
+    dialect: SecurityDialect,
+    generated_at: String,
+) -> Result<String, String> {
+    use sqlly_services::admin::security_sql::script_all as sa;
+    let mut source = sa::ScriptSource {
+        server: script_server_label(profile),
+        database: profile.database.clone(),
+        generated_at,
+    };
+    match dialect {
+        SecurityDialect::Postgres => {
+            let roles = execute_collect(services, profile, sa::pg_roles_query()).await;
+            if let Some(error) = roles.error {
+                return Err(error);
+            }
+            let mut input = sa::PgScriptInput {
+                roles: sa::parse_pg_roles(roles.set(0)),
+                ..sa::PgScriptInput::default()
+            };
+            // Superuser only: a refusal here is normal and means placeholders.
+            let hashes = execute_collect(services, profile, sa::pg_password_hashes_query()).await;
+            if hashes.error.is_none() {
+                input.password_hashes = Some(sa::parse_pg_password_hashes(hashes.set(0)));
+            }
+            let current =
+                execute_collect(services, profile, "SELECT pg_catalog.current_database()").await;
+            if let Some(name) = current
+                .set(0)
+                .first()
+                .and_then(|row| row.first())
+                .and_then(cell_opt_text)
+                .filter(|name| !name.is_empty())
+            {
+                source.database = Some(name);
+            }
+            let memberships = execute_collect(services, profile, sa::pg_memberships_query()).await;
+            match memberships.error {
+                None => input.memberships = sa::parse_pg_memberships(memberships.set(0)),
+                Some(error) => input.failures.push(("role memberships".into(), error)),
+            }
+            let database = source.database.clone().unwrap_or_default();
+            let db_privs =
+                execute_collect(services, profile, sa::pg_database_privileges_query()).await;
+            match db_privs.error {
+                None => input
+                    .privileges
+                    .extend(sa::parse_pg_database_privileges(&database, db_privs.set(0))),
+                Some(error) => input.failures.push(("database privileges".into(), error)),
+            }
+            let schema_privs =
+                execute_collect(services, profile, sa::pg_schema_privileges_query()).await;
+            match schema_privs.error {
+                None => input
+                    .privileges
+                    .extend(sa::parse_pg_schema_privileges(schema_privs.set(0))),
+                Some(error) => input.failures.push(("schema privileges".into(), error)),
+            }
+            let object_privs =
+                execute_collect(services, profile, sa::pg_object_privileges_query()).await;
+            match object_privs.error {
+                None => input
+                    .privileges
+                    .extend(sa::parse_pg_object_privileges(object_privs.set(0))),
+                Some(error) => input
+                    .failures
+                    .push(("table and sequence privileges".into(), error)),
+            }
+            let routine_privs =
+                execute_collect(services, profile, sa::pg_routine_privileges_query()).await;
+            match routine_privs.error {
+                None => {
+                    let (grants, revokes) = sa::parse_pg_routine_privileges(routine_privs.set(0));
+                    input.privileges.extend(grants);
+                    input.public_revokes = revokes;
+                }
+                Some(error) => input
+                    .failures
+                    .push(("function and procedure privileges".into(), error)),
+            }
+            let settings = execute_collect(services, profile, sa::pg_role_settings_query()).await;
+            match settings.error {
+                None => input.role_settings = sa::parse_pg_role_settings(settings.set(0)),
+                Some(error) => input.failures.push(("role settings".into(), error)),
+            }
+            Ok(sa::postgres_script(&source, &input))
+        }
+        SecurityDialect::SqlServer => {
+            let env = execute_collect(services, profile, sa::mssql_environment_query()).await;
+            if let Some(error) = env.error {
+                return Err(error);
+            }
+            let row = env.set(0).first();
+            let azure = row
+                .and_then(|row| row.first())
+                .and_then(cell_opt_text)
+                .and_then(|edition| edition.trim().parse::<i64>().ok())
+                == Some(sa::MSSQL_AZURE_SQL_DATABASE_EDITION);
+            if let Some(name) = row
+                .and_then(|row| row.get(1))
+                .and_then(cell_opt_text)
+                .filter(|name| !name.is_empty())
+            {
+                source.database = Some(name);
+            }
+            let mut input = sa::MsScriptInput {
+                azure_sql_database: azure,
+                ..sa::MsScriptInput::default()
+            };
+            if !azure {
+                // The login list is what the script is for: without it, fail.
+                let logins = execute_collect(services, profile, sa::mssql_logins_query()).await;
+                if let Some(error) = logins.error {
+                    return Err(error);
+                }
+                input.logins = sa::parse_ms_logins(logins.set(0));
+                let roles =
+                    execute_collect(services, profile, sa::mssql_server_roles_query()).await;
+                match roles.error {
+                    None => input.server_roles = sa::parse_ms_names(roles.set(0)),
+                    Some(error) => input.failures.push(("server roles".into(), error)),
+                }
+                let members =
+                    execute_collect(services, profile, sa::mssql_server_role_members_query()).await;
+                match members.error {
+                    None => input.server_role_members = sa::parse_ms_memberships(members.set(0)),
+                    Some(error) => input
+                        .failures
+                        .push(("server role memberships".into(), error)),
+                }
+                let server_permissions =
+                    execute_collect(services, profile, sa::mssql_server_permissions_query()).await;
+                match server_permissions.error {
+                    None => {
+                        input.server_permissions =
+                            sa::parse_ms_server_permissions(server_permissions.set(0))
+                    }
+                    Some(error) => input.failures.push(("server permissions".into(), error)),
+                }
+            }
+            let users = execute_collect(services, profile, sa::mssql_users_query(azure)).await;
+            match users.error {
+                None => input.users = sa::parse_ms_users(users.set(0)),
+                Some(error) => input.failures.push(("database users".into(), error)),
+            }
+            let roles = execute_collect(services, profile, sa::mssql_database_roles_query()).await;
+            match roles.error {
+                None => input.database_roles = sa::parse_ms_names(roles.set(0)),
+                Some(error) => input.failures.push(("database roles".into(), error)),
+            }
+            let members =
+                execute_collect(services, profile, sa::mssql_database_role_members_query()).await;
+            match members.error {
+                None => input.database_role_members = sa::parse_ms_memberships(members.set(0)),
+                Some(error) => input
+                    .failures
+                    .push(("database role memberships".into(), error)),
+            }
+            let permissions =
+                execute_collect(services, profile, sa::mssql_permissions_query()).await;
+            match permissions.error {
+                None => input.permissions = sa::parse_ms_permissions(permissions.set(0)),
+                Some(error) => input.failures.push(("permissions".into(), error)),
+            }
+            Ok(sa::mssql_script(&source, &input))
+        }
+        SecurityDialect::MySql | SecurityDialect::MariaDb => {
+            let mariadb = dialect == SecurityDialect::MariaDb;
+            source.database = None;
+            let list_sql = if mariadb {
+                sa::mariadb_accounts_query()
+            } else {
+                sa::mysql_accounts_query()
+            };
+            let accounts = execute_collect(services, profile, list_sql).await;
+            if let Some(error) = accounts.error {
+                return Err(error);
+            }
+            let mut entries = Vec::new();
+            for account in sa::parse_my_accounts(accounts.set(0)) {
+                if account.user.is_empty() || sa::is_mysql_system_account(&account.user) {
+                    entries.push(sa::MyAccountScript {
+                        account,
+                        create: Ok(None),
+                        grants: Ok(Vec::new()),
+                    });
+                    continue;
+                }
+                let create = if account.is_role {
+                    Ok(None)
+                } else {
+                    let outcome = execute_collect(
+                        services,
+                        profile,
+                        &sa::show_create_user_sql(&account.user, &account.host),
+                    )
+                    .await;
+                    match outcome.error {
+                        Some(error) => Err(error),
+                        None => Ok(outcome.set(0).first().and_then(|row| row.first()).cloned()),
+                    }
+                };
+                let grants_outcome = execute_collect(
+                    services,
+                    profile,
+                    &sa::show_grants_for_sql(&account.user, &account.host, account.is_role),
+                )
+                .await;
+                let grants = match grants_outcome.error {
+                    Some(error) => Err(error),
+                    None => Ok(sa::parse_show_grants(grants_outcome.set(0))),
+                };
+                entries.push(sa::MyAccountScript {
+                    account,
+                    create,
+                    grants,
+                });
+            }
+            let engine = if mariadb { "MariaDB" } else { "MySQL" };
+            Ok(sa::mysql_script(&source, engine, &entries))
+        }
+        _ => Err("Scripting all users is not available for this engine.".to_string()),
+    }
+}
+
 const CH_READ_ONLY_STATUS: &str = "explorer.security.clickhouse.read_only_status";
 const CH_READ_ONLY_DETAIL: &str = "explorer.security.clickhouse.read_only_detail";
 
@@ -5594,6 +5937,21 @@ mod tests {
 
     fn test_admin() -> DefaultAdminToolsService {
         DefaultAdminToolsService
+    }
+
+    #[test]
+    fn script_all_users_shows_for_sql_server_too() {
+        for dialect in [
+            SecurityDialect::SqlServer,
+            SecurityDialect::Postgres,
+            SecurityDialect::MySql,
+            SecurityDialect::MariaDb,
+        ] {
+            assert!(script_all_supported_for(Some(dialect)), "{dialect:?}");
+        }
+        assert!(!script_all_supported_for(Some(SecurityDialect::ClickHouse)));
+        assert!(!script_all_supported_for(Some(SecurityDialect::Oracle)));
+        assert!(!script_all_supported_for(None));
     }
 
     fn s(value: &str) -> CellValue {

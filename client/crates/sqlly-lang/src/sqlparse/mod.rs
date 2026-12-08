@@ -28,8 +28,9 @@ pub use slots::{
     LiteralShape, Slot, SlotKind, SlotMember, SlotValue, resolve_slots, resolve_slots_in_tree,
 };
 pub use tree::{
-    CreateRoutineNode, CreateTableNode, CreateViewNode, CteDef, ExecNode, GrabBagToken, InsertNode,
-    ParsedTree, QueryNode, StatementNode, SymbolUse, TableSource, UpdateNode, UseKind,
+    CreateRoutineNode, CreateTableNode, CreateViewNode, CteDef, DerivedSource, ExecNode,
+    GrabBagToken, InsertNode, ParsedTree, QueryNode, StatementNode, SymbolUse, TableSource,
+    UpdateNode, UseKind,
 };
 
 pub fn content_hash(text: &str) -> u64 {
@@ -46,6 +47,7 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
     let mut statements = Vec::new();
     let mut references = Vec::new();
     let mut cte_definitions = Vec::new();
+    let mut derived_sources = Vec::new();
     let mut recovery = Vec::new();
 
     // Single-lex pipeline: the splitter tokenizes the document once and hands
@@ -54,6 +56,7 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
     for tokens in split_statement_tokens(text, dialect) {
         let refs_before = references.len();
         let ctes_before = cte_definitions.len();
+        let derived_before = derived_sources.len();
         let mut cursor = TokenCursor::from_tokens(tokens);
         {
             let mut parser = StatementParser {
@@ -61,6 +64,7 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
                 dialect,
                 references: &mut references,
                 ctes: &mut cte_definitions,
+                derived: &mut derived_sources,
             };
             if let Some(stmt) = parser.parse_statement() {
                 statements.push(stmt);
@@ -75,6 +79,9 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
         for cte in &mut cte_definitions[ctes_before..] {
             cte.statement_index = statement_index;
         }
+        for source in &mut derived_sources[derived_before..] {
+            source.statement_index = statement_index;
+        }
         recovery.extend(cursor.recovery);
     }
 
@@ -82,6 +89,7 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
         statements,
         references,
         cte_definitions,
+        derived_sources,
         recovery,
         dialect,
         content_hash: content_hash(text),

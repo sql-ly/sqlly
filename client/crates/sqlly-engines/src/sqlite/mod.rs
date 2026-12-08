@@ -593,6 +593,26 @@ mod tests {
         out
     }
 
+    // https://github.com/mtxr/vscode-sqltools/issues/1353
+    #[test]
+    fn bundled_sqlite_runs_order_by_inside_an_aggregate_on_a_view() {
+        assert!(
+            rusqlite::version_number() >= 3_044_000,
+            "bundled SQLite {} predates aggregate ORDER BY",
+            rusqlite::version()
+        );
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE artists (name TEXT); INSERT INTO artists VALUES ('b'), ('c'), ('a');
+             CREATE VIEW artist_names AS SELECT group_concat(name, ',' ORDER BY name) AS names FROM artists;",
+        )
+        .unwrap();
+        let names: String = conn
+            .query_row("SELECT names FROM artist_names", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(names, "a,b,c");
+    }
+
     #[test]
     fn database_path_prefers_database_then_server() {
         let mut p = memory_profile();
@@ -842,6 +862,104 @@ mod tests {
         assert_eq!(row[4], CellValue::Bytes(vec![0xDE, 0xAD]));
     }
 
+    // Regression: https://github.com/TabularisDB/tabularis/issues/1433
+    #[tokio::test]
+    async fn infinite_reals_stay_numbers_not_null() {
+        let profile = memory_profile();
+        let client = open_client(&profile).await.unwrap();
+        let sets = query_rows_on_client(&client, "SELECT 9e999 AS pos, -9e999 AS neg", &[])
+            .await
+            .unwrap();
+        let row = &sets[0].rows[0];
+        assert_eq!(row[0], CellValue::F64(f64::INFINITY));
+        assert_eq!(row[1], CellValue::F64(f64::NEG_INFINITY));
+    }
+
+    #[tokio::test]
+    async fn real_stored_in_an_integer_column_reads_as_the_float_not_null() {
+        // https://github.com/outerbase/studio/issues/137
+        let profile = memory_profile();
+        let client = open_client(&profile).await.unwrap();
+        execute_params_on_client(&client, "CREATE TABLE m (n INTEGER)", &[])
+            .await
+            .unwrap();
+        execute_params_on_client(&client, "INSERT INTO m VALUES (2.5), (7)", &[])
+            .await
+            .unwrap();
+        let sets = query_rows_on_client(&client, "SELECT n FROM m ORDER BY rowid", &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            sets[0].rows,
+            vec![vec![CellValue::F64(2.5)], vec![CellValue::I64(7)]]
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_table_name_differing_in_case_from_create_text_still_browses() {
+        // https://github.com/sqlitebrowser/sqlitebrowser/issues/4110
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turso.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE poolType (id INTEGER PRIMARY KEY, label TEXT);
+                 INSERT INTO poolType VALUES (1, 'a');
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET name = 'pooltype', tbl_name = 'pooltype'
+                     WHERE name = 'poolType';
+                 PRAGMA writable_schema = OFF;",
+            )
+            .unwrap();
+        }
+        let mut profile = memory_profile();
+        profile.server = path.to_string_lossy().into_owned();
+        let client = open_client(&profile).await.unwrap();
+        let dialect = sqlly_intel::metadata::MetadataDialect::Sqlite;
+        let tables_sql = sqlly_intel::metadata::sql_for_dialect(
+            &sqlly_intel::metadata::MetadataQuery::Tables { schema: None },
+            dialect,
+        )
+        .unwrap();
+        let tables = query_rows_on_client(&client, &tables_sql, &[])
+            .await
+            .unwrap();
+        assert_eq!(tables[0].rows.len(), 1);
+        let CellValue::String(name) = tables[0].rows[0][1].clone() else {
+            panic!("table name: {:?}", tables[0].rows[0]);
+        };
+        assert_eq!(name, "pooltype");
+        let columns_sql = sqlly_intel::metadata::sql_for_dialect(
+            &sqlly_intel::metadata::MetadataQuery::Columns {
+                schema: "main".into(),
+                object: name.clone(),
+            },
+            dialect,
+        )
+        .unwrap();
+        let columns = query_rows_on_client(&client, &columns_sql, &[])
+            .await
+            .unwrap();
+        assert_eq!(columns[0].rows.len(), 2, "both columns listed");
+        let rows = query_rows_on_client(&client, &format!("SELECT * FROM \"{name}\""), &[])
+            .await
+            .unwrap();
+        assert_eq!(rows[0].rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tiny_doubles_compute_and_bind_exactly() {
+        // https://github.com/pawelsalawa/letos/issues/5450
+        let profile = memory_profile();
+        let client = open_client(&profile).await.unwrap();
+        let sets = query_rows_on_client(&client, "SELECT 5e-15 * 1e15, ?", &[SqlParam::F64(5e-15)])
+            .await
+            .unwrap();
+        let row = &sets[0].rows[0];
+        assert_eq!(row[0], CellValue::F64(5.0));
+        assert_eq!(row[1], CellValue::F64(5e-15));
+    }
+
     #[tokio::test]
     async fn invalid_utf8_text_is_preserved_as_bytes() {
         let profile = memory_profile();
@@ -928,5 +1046,80 @@ mod tests {
             err,
             Err(StudioError::Connection(msg)) if msg.starts_with("Startup SQL failed:")
         ));
+    }
+
+    fn file_profile(path: &std::path::Path) -> ConnectionProfile {
+        let mut p = memory_profile();
+        p.server = path.to_str().unwrap().to_string();
+        p
+    }
+
+    // https://github.com/pawelsalawa/sqlitestudio/issues/5319
+    #[tokio::test]
+    async fn count_all_counts_duplicates_and_is_not_rewritten_as_distinct() {
+        let client = open_client(&memory_profile()).await.unwrap();
+        execute_params_on_client(&client, "CREATE TABLE tab (value INTEGER)", &[])
+            .await
+            .unwrap();
+        execute_params_on_client(&client, "INSERT INTO tab VALUES (1), (1), (2)", &[])
+            .await
+            .unwrap();
+        let sets = query_rows_on_client(
+            &client,
+            "SELECT Count(ALL value), Count(DISTINCT value), Count(value) FROM tab",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sets[0].rows[0],
+            vec![CellValue::I64(3), CellValue::I64(2), CellValue::I64(3)]
+        );
+    }
+
+    // https://github.com/pawelsalawa/sqlitestudio/issues/5520
+    #[tokio::test]
+    async fn rerunning_a_query_sees_rows_another_program_wrote_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.db");
+        let client = open_client(&file_profile(&path)).await.unwrap();
+        execute_params_on_client(&client, "CREATE TABLE readings (v INTEGER)", &[])
+            .await
+            .unwrap();
+        execute_params_on_client(&client, "INSERT INTO readings VALUES (1)", &[])
+            .await
+            .unwrap();
+        let count = |sets: Vec<MaterializedResultSet>| sets[0].rows[0][0].clone();
+        let sql = "SELECT COUNT(*) FROM readings";
+        let first = query_rows_on_client(&client, sql, &[]).await.unwrap();
+        assert_eq!(count(first), CellValue::I64(1));
+
+        // An external script appends while SQLly stays connected.
+        {
+            let writer = rusqlite::Connection::open(&path).unwrap();
+            writer
+                .execute("INSERT INTO readings VALUES (2)", [])
+                .unwrap();
+        }
+
+        let second = query_rows_on_client(&client, sql, &[]).await.unwrap();
+        assert_eq!(count(second), CellValue::I64(2));
+    }
+
+    // https://github.com/jorgerojas26/lazysql/issues/253
+    #[tokio::test]
+    async fn opening_a_db_file_connects_to_it_instead_of_running_the_path_as_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.db");
+        {
+            let seed = rusqlite::Connection::open(&path).unwrap();
+            seed.execute_batch("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (7);")
+                .unwrap();
+        }
+        let client = open_client(&file_profile(&path)).await.unwrap();
+        let sets = query_rows_on_client(&client, "SELECT id FROM items", &[])
+            .await
+            .unwrap();
+        assert_eq!(sets[0].rows, vec![vec![CellValue::I64(7)]]);
     }
 }

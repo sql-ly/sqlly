@@ -25,6 +25,10 @@ use crate::where_actions::{
 
 mod redis_keys;
 pub(crate) use redis_keys::SelectedKeysAction;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use redis_keys::{
+    key_parent_pattern, listing_cluster, patch_ttl_rows, ttl_edit_target, unlink_script,
+};
 
 /// Action IDs used by the provider. Kept as constants so both `menu_items`
 /// and `on_action` reference the same strings.
@@ -80,6 +84,8 @@ pub(crate) mod action_id {
         action_id.strip_prefix(FK_LABEL_COLUMN_PREFIX)
     }
     pub const VIEW_AS_HEX: &str = "view_as_hex";
+    /// Line diff of the two selected cells (JSON/XML pretty-printed).
+    pub const COMPARE_CELLS: &str = "compare_cells";
     /// Show the Cell Details panel on the clicked cell.
     pub const CELL_DETAILS: &str = "cell_details";
     pub const VIEW_FULL_VALUE: &str = "view_full_value";
@@ -153,9 +159,12 @@ pub(crate) mod action_id {
     pub const BATCH_INSERT: &str = "batch_insert";
     pub const STAGE_DELETE_ROW: &str = "stage_delete_row";
     pub const UNSTAGE_ROW: &str = "unstage_row";
+    /// Reopen Choose Row Key Columns for a table without a primary key.
+    pub const CHANGE_ROW_KEY: &str = "change_row_key";
 
     pub const CHART_VIEW: &str = "chart_view";
     pub const SHOW_ON_MAP: &str = "show_on_map";
+    pub const SHOW_AS_GRAPH: &str = "show_as_graph";
     pub const SAVE_CHART_TO_LIBRARY: &str = "save_chart_to_library";
     pub const VIEW_ROW_FORM: &str = "view_row_form";
     pub const CONDITIONAL_FORMAT: &str = "conditional_format";
@@ -821,6 +830,24 @@ pub struct ResultGridMenuProvider {
     /// advertised the server-evaluated generators: they are hidden (an older
     /// bridge rejects them; see `cell_actions::server_expressions_blocked`).
     via_relay: bool,
+    /// The slot's Edit Cell ▸ Set Value choices, filled in the background by
+    /// the host and read each time the menu opens. `None` on grids whose
+    /// columns are not result columns (pivot, transposed).
+    enum_menu: Option<crate::cell_enum_menu::SharedEnumMenu>,
+    /// The slot's table without a primary key and the lookup of the key the
+    /// user picked for it: Row ▸ Change Row Key Columns… shows only when
+    /// both are there. `None` on pivot and transposed grids.
+    row_key: Option<RowKeyMenu>,
+}
+
+/// The remembered key columns for a table, if the user picked any.
+pub(crate) type PickedKeyLookup =
+    std::rc::Rc<dyn Fn(&sqlly_services::row_editing::TableTarget) -> Option<Vec<String>>>;
+
+#[derive(Clone)]
+struct RowKeyMenu {
+    table: crate::row_key_choices::SharedKeylessTable,
+    picked: PickedKeyLookup,
 }
 
 impl ResultGridMenuProvider {
@@ -842,6 +869,8 @@ impl ResultGridMenuProvider {
             computed_columns: Vec::new(),
             source_db: None,
             via_relay: false,
+            enum_menu: None,
+            row_key: None,
         }
     }
 
@@ -869,6 +898,32 @@ impl ResultGridMenuProvider {
     pub fn with_source_db(mut self, db: Option<sqlly_lang::sqlmodel::DatabaseType>) -> Self {
         self.source_db = db;
         self
+    }
+
+    /// Share the slot's enum choices (see [`crate::cell_enum_menu`]).
+    pub(crate) fn with_enum_menu(mut self, menu: crate::cell_enum_menu::SharedEnumMenu) -> Self {
+        self.enum_menu = Some(menu);
+        self
+    }
+
+    /// Share the slot's keyless table (filled with the enum choices) and how
+    /// to read the key the user picked for it.
+    pub(crate) fn with_row_key_menu(
+        mut self,
+        table: crate::row_key_choices::SharedKeylessTable,
+        picked: PickedKeyLookup,
+    ) -> Self {
+        self.row_key = Some(RowKeyMenu { table, picked });
+        self
+    }
+
+    /// The slot's table without a primary key and its current user-picked
+    /// key columns, when both exist right now.
+    fn picked_row_key(&self) -> Option<(crate::row_key_choices::KeylessTable, Vec<String>)> {
+        let menu = self.row_key.as_ref()?;
+        let table = menu.table.borrow().clone()?;
+        let picked = (menu.picked)(&table.target)?;
+        (!picked.is_empty()).then_some((table, picked))
     }
 
     /// Snapshot whether the results' connection routes through a relay.
@@ -912,7 +967,36 @@ impl ResultGridMenuProvider {
             computed_columns: Vec::new(),
             source_db: None,
             via_relay: false,
+            enum_menu: None,
+            row_key: None,
         }
+    }
+
+    /// Edit Cell ▸ Set Value for the clicked cell, from the shared choices
+    /// as they stand right now (never waits for them to load). Boolean
+    /// columns already have Set true / Set false.
+    fn enum_menu_items(&self, request: &ContextMenuRequest) -> Vec<ContextMenuItem> {
+        let (Some(menu), Some(clicked)) = (&self.enum_menu, request.clicked_cell()) else {
+            return Vec::new();
+        };
+        let is_bool = request.clicked_row().is_some_and(|row| {
+            row.columns
+                .get(clicked.column_index)
+                .is_some_and(|column| column.kind == sqlly_datatable::ColumnKind::Boolean)
+        });
+        if is_bool {
+            return Vec::new();
+        }
+        let current = match &clicked.value {
+            sqlly_datatable::CellValue::None => None,
+            other => Some(format_grid_cell_text(other)),
+        };
+        crate::cell_enum_menu::menu_items(
+            &menu.borrow(),
+            clicked.column_index.checked_sub(self.marker),
+            current.as_deref(),
+            &menu_value,
+        )
     }
 
     /// Whether the grid column's engine type is binary, from the snapshotted
@@ -1214,6 +1298,33 @@ impl ResultGridMenuProvider {
         );
     }
 
+    /// One side of Compare Cells: the raw value (unformatted, whole bytes
+    /// as a hex dump) unless the grid shows it masked, which stays masked.
+    fn compared_cell(
+        &self,
+        cell: &SelectedCellContext,
+        window_offset: Option<usize>,
+        cx: &App,
+    ) -> crate::cell_compare::ComparedCell {
+        let shown = format_grid_cell_text(&cell.value);
+        let text = if looks_masked(&shown) {
+            shown
+        } else {
+            let row =
+                crate::results::backing_row_for_grid_row(window_offset, cell.source_row_index);
+            match self.raw_cell(row, cell.column_index, window_offset.is_some(), cx) {
+                Some(CellValue::String(s)) => s,
+                Some(CellValue::Bytes(b)) => structured_data::hex_dump(&b),
+                _ => shown,
+            }
+        };
+        crate::cell_compare::ComparedCell {
+            column_name: cell.column_name.clone(),
+            row_number: cell.display_row_index + 1,
+            text,
+        }
+    }
+
     /// Build structured-data / image / geometry items from the clicked cell's
     /// displayed text. `menu_items` has no `&App`, so this cannot look up
     /// `raw_cell`; handlers re-classify from the raw core value (unmasked,
@@ -1300,6 +1411,7 @@ impl ResultGridMenuProvider {
         request: &ContextMenuRequest,
         via_relay: bool,
         bytes_column: Option<bool>,
+        enum_items: Vec<ContextMenuItem>,
     ) -> Vec<ContextMenuItem> {
         let mut items = Vec::new();
         let Some(clicked) = request.clicked_cell() else {
@@ -1339,6 +1451,7 @@ impl ResultGridMenuProvider {
                 crate::localization::text("results.grid_menu.edit_cell.set_false"),
             ));
         }
+        items.extend(enum_items);
         let text = clicked_text(&clicked.value);
         items.extend(cell_generator_items(
             request,
@@ -2563,6 +2676,21 @@ impl ResultGridMenuProvider {
 
 /// "Open Referenced Row" is offered on a non-NULL data cell. FK metadata is
 /// resolved asynchronously by the host, the same rule as Edit Row.
+/// Compare Cells needs exactly two selected cells, one of them the clicked
+/// one (a right-click outside the selection is about another cell).
+fn offers_compare_cells(request: &ContextMenuRequest) -> bool {
+    if request.selected_cell_count() != 2 {
+        return false;
+    }
+    let Some(clicked) = request.clicked_cell() else {
+        return false;
+    };
+    request.selected_cells().iter().any(|cell| {
+        cell.display_row_index == clicked.display_row_index
+            && cell.column_index == clicked.column_index
+    })
+}
+
 fn offers_open_referenced_row(request: &ContextMenuRequest) -> bool {
     matches!(request.target, ContextMenuTarget::Cell { .. })
         && request
@@ -2863,49 +2991,59 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 if matches!(request.target, ContextMenuTarget::RowHeader { .. })
                     && request.clicked_row().is_some()
                 {
+                    let mut row_items = vec![
+                        act(
+                            action_id::DUPLICATE_ROW,
+                            crate::localization::text("results.grid_menu.row.duplicate"),
+                        ),
+                        act(
+                            action_id::INSERT_ROW,
+                            crate::localization::text("results.grid_menu.row.insert"),
+                        ),
+                        act(
+                            action_id::BATCH_INSERT,
+                            crate::localization::text("results.grid_menu.row.batch_insert"),
+                        ),
+                        sep(),
+                        act(
+                            action_id::STAGE_EDIT_ROW,
+                            crate::localization::text("results.grid_menu.row.stage_edit"),
+                        ),
+                        act(
+                            action_id::STAGE_DUPLICATE_ROW,
+                            crate::localization::text("results.grid_menu.row.stage_duplicate"),
+                        ),
+                        act(
+                            action_id::STAGE_DUPLICATE_ROW_NO_KEY,
+                            crate::localization::text(
+                                "results.grid_menu.row.stage_duplicate_without_key",
+                            ),
+                        ),
+                        act(
+                            action_id::STAGE_INSERT_ROW,
+                            crate::localization::text("results.grid_menu.row.stage_insert"),
+                        ),
+                        act(
+                            action_id::STAGE_DELETE_ROW,
+                            crate::localization::text("results.grid_menu.row.stage_delete"),
+                        ),
+                        act(
+                            action_id::UNSTAGE_ROW,
+                            crate::localization::text("results.grid_menu.row.revert_staged"),
+                        ),
+                    ];
+                    // Only for a table without a primary key whose key
+                    // columns the user already picked.
+                    if self.picked_row_key().is_some() {
+                        row_items.push(sep());
+                        row_items.push(act(
+                            action_id::CHANGE_ROW_KEY,
+                            crate::localization::text("results.grid_menu.row.change_row_key"),
+                        ));
+                    }
                     items.push(sub(
                         crate::localization::text("results.grid_menu.row.submenu"),
-                        vec![
-                            act(
-                                action_id::DUPLICATE_ROW,
-                                crate::localization::text("results.grid_menu.row.duplicate"),
-                            ),
-                            act(
-                                action_id::INSERT_ROW,
-                                crate::localization::text("results.grid_menu.row.insert"),
-                            ),
-                            act(
-                                action_id::BATCH_INSERT,
-                                crate::localization::text("results.grid_menu.row.batch_insert"),
-                            ),
-                            sep(),
-                            act(
-                                action_id::STAGE_EDIT_ROW,
-                                crate::localization::text("results.grid_menu.row.stage_edit"),
-                            ),
-                            act(
-                                action_id::STAGE_DUPLICATE_ROW,
-                                crate::localization::text("results.grid_menu.row.stage_duplicate"),
-                            ),
-                            act(
-                                action_id::STAGE_DUPLICATE_ROW_NO_KEY,
-                                crate::localization::text(
-                                    "results.grid_menu.row.stage_duplicate_without_key",
-                                ),
-                            ),
-                            act(
-                                action_id::STAGE_INSERT_ROW,
-                                crate::localization::text("results.grid_menu.row.stage_insert"),
-                            ),
-                            act(
-                                action_id::STAGE_DELETE_ROW,
-                                crate::localization::text("results.grid_menu.row.stage_delete"),
-                            ),
-                            act(
-                                action_id::UNSTAGE_ROW,
-                                crate::localization::text("results.grid_menu.row.revert_staged"),
-                            ),
-                        ],
+                        row_items,
                     ));
                 }
 
@@ -3055,7 +3193,12 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 if matches!(request.target, ContextMenuTarget::Cell { .. }) {
                     items.push(sub(
                         crate::localization::text("results.grid_menu.edit_cell.submenu"),
-                        Self::cell_action_items(request, self.via_relay, clicked_bytes_column),
+                        Self::cell_action_items(
+                            request,
+                            self.via_relay,
+                            clicked_bytes_column,
+                            self.enum_menu_items(request),
+                        ),
                     ));
                 }
                 items.push(sub(
@@ -3082,7 +3225,16 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     action_id::EXPORT_DIALOG,
                     crate::localization::text("results.grid_menu.cell.export"),
                 ));
-                let mut cell_tools = vec![
+                let mut cell_tools = Vec::new();
+                // Compare Cells sits with the grid tools: the top level is
+                // at its 12-entry budget when the clicked cell is JSON.
+                if offers_compare_cells(request) {
+                    cell_tools.push(act(
+                        action_id::COMPARE_CELLS,
+                        crate::localization::text("results.grid_menu.view.compare_cells"),
+                    ));
+                }
+                cell_tools.extend([
                     sep(),
                     act(
                         action_id::CHART_VIEW,
@@ -3096,7 +3248,13 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         action_id::SHOW_ON_MAP,
                         crate::localization::text("map_view.grid_menu.show_on_map"),
                     ),
-                ];
+                ]);
+                if !self.pivot {
+                    cell_tools.push(act(
+                        action_id::SHOW_AS_GRAPH,
+                        crate::localization::text("graph.result_view.grid_menu.show_as_graph"),
+                    ));
+                }
                 // Redis key listings: act on the selected keys.
                 cell_tools.extend(redis_keys::menu_items(self.source_db, &self.columns));
                 items.push(tools(cell_tools));
@@ -3259,6 +3417,38 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     rv.request_follow_foreign_key(slot, row, column_index, cx)
                 });
             }
+            id if crate::cell_enum_menu::parse_set_enum_action_id(id).is_some() => {
+                let (Some(clicked), Some(value)) = (
+                    request.clicked_cell(),
+                    crate::cell_enum_menu::parse_set_enum_action_id(id),
+                ) else {
+                    return;
+                };
+                let action = crate::cell_actions::CellAction::SetEnum(value.to_string());
+                let slot = self.slot_index;
+                let row = backing_row(clicked.source_row_index);
+                let column = clicked.column_index;
+                self.defer_host(cx, move |rv, cx| {
+                    rv.request_cell_action(slot, row, column, action, cx);
+                });
+            }
+            crate::cell_enum_menu::ENUM_ROW_EDITOR => {
+                let Some(clicked) = request.clicked_cell() else {
+                    return;
+                };
+                let slot = self.slot_index;
+                let row = backing_row(clicked.source_row_index);
+                self.defer_host(cx, move |rv, cx| {
+                    rv.open_row_editor_with(
+                        slot,
+                        row,
+                        crate::row_editor::RowEditorIntent::Edit,
+                        cx,
+                    );
+                });
+            }
+            // The placeholder while the values load does nothing.
+            crate::cell_enum_menu::ENUM_LOADING => {}
             id if cell_generator_action(id).is_some() => {
                 let (Some(clicked), Some(action)) =
                     (request.clicked_cell(), cell_generator_action(id))
@@ -3485,6 +3675,15 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     );
                 });
             }
+            action_id::CHANGE_ROW_KEY => {
+                let Some((table, current)) = self.picked_row_key() else {
+                    return;
+                };
+                let choice = table.change_choice(current);
+                self.defer_host(cx, move |rv, cx| {
+                    rv.request_change_row_key(choice, cx);
+                });
+            }
             action_id::UNSTAGE_ROW => {
                 let Some(clicked) = request.clicked_row() else {
                     return;
@@ -3641,6 +3840,15 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     });
                 }
             }
+            action_id::SHOW_AS_GRAPH => {
+                let slot = self.slot_index;
+                let results = self.results.clone();
+                cx.defer(move |cx| {
+                    if let Some(rv) = results.upgrade() {
+                        rv.update(cx, |rv, cx| rv.open_graph_panel(slot, cx));
+                    }
+                });
+            }
             action_id::PROFILE_DATA => {
                 if let Some(column_index) = request
                     .target
@@ -3687,6 +3895,15 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 if let Some(clicked) = request.clicked_cell() {
                     self.open_clicked_preview(&clicked, window_offset, cx);
                 }
+            }
+            action_id::COMPARE_CELLS => {
+                let cells = request.selected_cells();
+                let [left, right] = cells.as_slice() else {
+                    return;
+                };
+                let left = self.compared_cell(left, window_offset, cx);
+                let right = self.compared_cell(right, window_offset, cx);
+                cx.defer(move |cx| crate::cell_compare::open_cell_compare(left, right, cx));
             }
             action_id::VIEW_FULL_VALUE => {
                 let Some(clicked) = request.clicked_cell() else {
@@ -4760,6 +4977,7 @@ mod tests {
             action_id::BATCH_INSERT,
             action_id::STAGE_DELETE_ROW,
             action_id::UNSTAGE_ROW,
+            action_id::CHANGE_ROW_KEY,
             action_id::FILTER_BUILDER,
             action_id::TRANSPOSE,
             action_id::FK_OPEN_REFERENCED,

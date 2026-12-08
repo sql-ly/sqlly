@@ -478,6 +478,58 @@ impl Render for FirewallRuleDialog {
 mod tests {
     use super::*;
 
+    // Regression: https://github.com/microsoft/vscode-mssql/issues/23023
+    #[gpui::test]
+    fn finishing_the_rule_lands_in_the_open_dialog_without_closing_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            FirewallRuleDialog::new(
+                "contoso.database.windows.net".into(),
+                None,
+                Some("203.0.113.7".into()),
+                "SQLLY-me".into(),
+                window,
+                cx,
+            )
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        view.update(cx, |_, cx| {
+            let entity = cx.entity();
+            let log = events.clone();
+            cx.subscribe(&entity, move |_, _, event: &FirewallRuleDialogEvent, _| {
+                log.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        view.update(cx, |dialog, cx| {
+            dialog.submit(cx);
+            dialog.begin_working(cx);
+            // A second Add while the rule is in flight is ignored.
+            dialog.submit(cx);
+            dialog.finish(true, "Rule added.", cx);
+            assert_eq!(
+                dialog.phase,
+                Phase::Done {
+                    ok: true,
+                    message: "Rule added.".into()
+                }
+            );
+        });
+        cx.run_until_parked();
+        let seen = events.borrow().clone();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(matches!(
+            seen[0],
+            FirewallRuleDialogEvent::AddRequested { .. }
+        ));
+    }
+
     #[test]
     fn prompt_body_names_server_ip_and_account() {
         let body = prompt_body(

@@ -8,10 +8,11 @@ use gpui::{
 use gpui_component::Disableable as _;
 use gpui_component::Icon;
 use gpui_component::Sizable as _;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 
-use super::{icon_button, quiet_text, text_button};
+use super::{action_button, icon_button, quiet_text, text_button};
 use crate::icon_catalog::AppIcon;
 use crate::notebook::cells::{self, CellRenderCx, NotebookCell};
 use crate::notebook::connection::{ConnectionChoice, environment_badge, environment_label_key};
@@ -473,32 +474,36 @@ impl NotebookView {
                                 .child(label),
                         )
                         .child(
-                            text_button(format!("nb-remap-{n}"), t("notebook.shell.remap.choose"))
-                                .icon(Icon::empty().path(AppIcon::ChevronDown.path()))
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for choice in choices() {
-                                        let this = this.clone();
-                                        let from = from.clone();
-                                        let label = crate::localization::format(
-                                            "notebook.shell.connection.menu_item",
-                                            &[
-                                                ("connection_name", choice.label.as_str()),
-                                                (
-                                                    "environment",
-                                                    &t(environment_label_key(choice.environment)),
-                                                ),
-                                            ],
-                                        );
-                                        menu = menu.item(PopupMenuItem::new(label).on_click(
-                                            move |_, _, app| {
-                                                this.update(app, |v, cx| {
-                                                    v.remap_connection(&from, choice.clone(), cx)
-                                                })
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                }),
+                            action_button(
+                                format!("nb-remap-{n}"),
+                                t("notebook.shell.remap.choose"),
+                            )
+                            .small()
+                            .icon(Icon::empty().path(AppIcon::ChevronDown.path()))
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for choice in choices() {
+                                    let this = this.clone();
+                                    let from = from.clone();
+                                    let label = crate::localization::format(
+                                        "notebook.shell.connection.menu_item",
+                                        &[
+                                            ("connection_name", choice.label.as_str()),
+                                            (
+                                                "environment",
+                                                &t(environment_label_key(choice.environment)),
+                                            ),
+                                        ],
+                                    );
+                                    menu = menu.item(PopupMenuItem::new(label).on_click(
+                                        move |_, _, app| {
+                                            this.update(app, |v, cx| {
+                                                v.remap_connection(&from, choice.clone(), cx)
+                                            })
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
                         ),
                 );
             }
@@ -521,8 +526,9 @@ impl NotebookView {
                     )
                     .child(rows)
                     .child(
-                        div().child(
-                            text_button("nb-remap-skip", t("notebook.shell.remap.skip"))
+                        div().flex().child(
+                            action_button("nb-remap-skip", t("notebook.shell.remap.skip"))
+                                .small()
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_remap(cx))),
                         ),
                     )
@@ -553,6 +559,15 @@ impl NotebookView {
             .map(|c| c.environment)
             .unwrap_or(sqlly_core::ConnectionEnvironment::Unset);
         let production = env == sqlly_core::ConnectionEnvironment::Production;
+        let confirm = action_button(
+            "nb-elevation-confirm",
+            t("notebook.shell.safety.allow_writes_confirm"),
+        );
+        let confirm = if production {
+            confirm.danger()
+        } else {
+            confirm.primary()
+        };
         Some(
             div()
                 .id("nb-elevation-scrim")
@@ -616,7 +631,7 @@ impl NotebookView {
                                 .justify_end()
                                 .gap(px(s(8.0)))
                                 .child(
-                                    text_button(
+                                    action_button(
                                         "nb-elevation-cancel",
                                         t("notebook.shell.safety.allow_writes_cancel"),
                                     )
@@ -624,15 +639,9 @@ impl NotebookView {
                                         cx.listener(|this, _, _, cx| this.cancel_allow_writes(cx)),
                                     ),
                                 )
-                                .child(
-                                    text_button(
-                                        "nb-elevation-confirm",
-                                        t("notebook.shell.safety.allow_writes_confirm"),
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.confirm_allow_writes(cx)),
-                                    ),
-                                ),
+                                .child(confirm.on_click(
+                                    cx.listener(|this, _, _, cx| this.confirm_allow_writes(cx)),
+                                )),
                         ),
                 )
                 .into_any_element(),

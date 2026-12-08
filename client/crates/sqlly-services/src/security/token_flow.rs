@@ -707,6 +707,20 @@ mod tests {
         ));
     }
 
+    // https://github.com/microsoft/azuredatastudio/issues/25986
+    #[test]
+    fn html_outage_page_is_an_invalid_response_not_an_oauth_error() {
+        let html = "<!DOCTYPE html><html><body><h2>Our services aren't available right now</h2><p>error</p></body></html>";
+        assert!(matches!(
+            map_oauth_error(html),
+            TokenFlowError::InvalidResponse(_)
+        ));
+        assert!(matches!(
+            parse_token_response(html, Utc::now()),
+            Err(TokenFlowError::InvalidResponse(_))
+        ));
+    }
+
     #[test]
     fn error_body_with_200_status_still_detected() {
         assert_eq!(

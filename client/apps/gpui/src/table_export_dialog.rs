@@ -899,6 +899,45 @@ mod tests {
         });
     }
 
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/1906
+    #[gpui::test]
+    fn export_folder_can_be_typed_and_a_missing_one_is_flagged_inline(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        ensure_components_initialized(cx);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            TableExportDialog::new(test_context(), "shop".into(), None, None, window, cx)
+        });
+        view.update(cx, |view, cx| {
+            let generation = view.load_generation;
+            view.apply_listing(generation, Ok(rows(&["orders"])), cx);
+            // No folder yet: an inline message, not a dead end.
+            view.start_export(cx);
+            assert_eq!(
+                view.error.as_deref(),
+                Some(crate::localization::text("results.table_export.folder_required").as_str())
+            );
+        });
+        cx.update(|window, cx| {
+            let input = view.read(cx).folder_input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("/tmp/exports");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(
+                view.folder_input.read(cx).value().to_string(),
+                "/tmp/exports"
+            );
+            let command = view
+                .cli_command_text(cx)
+                .expect("a command for the typed folder");
+            assert!(command.contains("/tmp/exports"), "{command}");
+        });
+    }
+
     #[gpui::test]
     fn preselect_set_while_the_listing_is_in_flight_still_applies(cx: &mut gpui::TestAppContext) {
         ensure_components_initialized(cx);

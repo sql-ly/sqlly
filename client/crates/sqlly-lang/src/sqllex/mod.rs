@@ -72,12 +72,26 @@ pub enum StringShape {
     Escape,       // E'x' (pg)
     OracleQ,      // q'{x}'
     DollarQuoted, // $tag$x$tag$ (pg)
+    /// Text the server never sees as SQL but that sits where a value goes,
+    /// kept byte for byte: a dbt / Jinja `{{ … }}` expression, a sqlcmd
+    /// `$(var)` (and the name it is spliced into), a Snowflake `@stage/path`.
+    /// Only the formatter's script reader produces it, never
+    /// [`StrictLexer::tokenize`].
+    Verbatim,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommentShape {
     Line,  // -- … or # … (mysql)
     Block, // /* … */
+    /// A dbt / Jinja `{% … %}` statement or `{# … #}` comment: laid out
+    /// like a block comment, its text kept byte for byte. Formatter-only,
+    /// like [`StringShape::Verbatim`].
+    Template,
+    /// A client-tool line kept as written on lines of its own: a sqlcmd
+    /// `:r` / `:setvar` / `!!` command, a psql `\` meta-command, or the data
+    /// rows of `COPY … FROM stdin` up to their `\.` line. Formatter-only.
+    ClientLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +203,36 @@ impl<'a> StrictLexer<'a> {
         out
     }
 
+    /// [`StrictLexer::tokenize`], letting `claim` read text first. It is
+    /// called at the start of every token with the offset and the tokens so
+    /// far; it either pushes tokens covering the text it recognises and
+    /// returns the offset just past them, or returns `None` and the lexer
+    /// reads the next token itself. A claim that does not move forward is
+    /// ignored.
+    pub fn tokenize_with<F>(src: &'a str, dialect: Dialect, mut claim: F) -> Vec<Token<'a>>
+    where
+        F: FnMut(usize, &mut Vec<Token<'a>>) -> Option<usize>,
+    {
+        let mut lexer = Self::new(src, dialect);
+        let mut out = Vec::new();
+        while lexer.pos < src.len() {
+            let mark = out.len();
+            if let Some(end) = claim(lexer.pos, &mut out)
+                && end > lexer.pos
+                && end <= src.len()
+            {
+                lexer.pos = end;
+                continue;
+            }
+            out.truncate(mark);
+            match lexer.next_token() {
+                Some(t) => out.push(t),
+                None => break,
+            }
+        }
+        out
+    }
+
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -209,13 +253,9 @@ impl<'a> StrictLexer<'a> {
         let start = self.pos;
         let c = self.peek()?;
 
-        // Whitespace
-        if c.is_ascii_whitespace() {
-            while self
-                .peek()
-                .map(|b| b.is_ascii_whitespace())
-                .unwrap_or(false)
-            {
+        // Whitespace, vertical tab and form feed included.
+        if is_space(c) {
+            while self.peek().is_some_and(is_space) {
                 self.pos += 1;
             }
             return Some(self.token(TokenKind::Whitespace, start));
@@ -236,6 +276,19 @@ impl<'a> StrictLexer<'a> {
         }
         if let Some(con) = crate::seclex::editor_construct_at(self.bytes, start, self.dialect) {
             return Some(self.token_from_construct(con, start, None));
+        }
+
+        // T-SQL money literals: `$100.50`, `$.5` (`-$5` is `-` then `$5`).
+        if self.dialect == Dialect::SqlServer
+            && c == b'$'
+            && (self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+                || (self.peek_at(1) == Some(b'.')
+                    && self.peek_at(2).is_some_and(|b| b.is_ascii_digit())))
+        {
+            self.pos += 1;
+            let number = self.lex_number(self.pos);
+            self.pos = number.span.end;
+            return Some(self.token(number.kind, start));
         }
 
         // T-SQL `#temp` / `##global` temp tables and `$action` /
@@ -304,9 +357,24 @@ impl<'a> StrictLexer<'a> {
             }
             return Some(self.token(TokenKind::ParamMarker(ParamStyle::ColonName), start));
         }
+        // `$1`: PostgreSQL's numbered parameter, and the numbered placeholder
+        // SQLly also accepts on MySQL. There `$1abc` is a name, so the digits
+        // must end the token.
         if c == b'$'
-            && self.dialect == Dialect::Postgres
             && self.peek_at(1).map(|b| b.is_ascii_digit()).unwrap_or(false)
+            && match self.dialect {
+                Dialect::Postgres => true,
+                Dialect::MySql => {
+                    let digits = self.bytes[start + 1..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    self.bytes
+                        .get(start + 1 + digits)
+                        .is_none_or(|&b| !is_ident_continue(b))
+                }
+                _ => false,
+            }
         {
             self.pos += 1;
             while self.peek().map(|b| b.is_ascii_digit()).unwrap_or(false) {
@@ -342,7 +410,24 @@ impl<'a> StrictLexer<'a> {
         if c.is_ascii_digit()
             || (c == b'.' && self.peek_at(1).map(|b| b.is_ascii_digit()).unwrap_or(false))
         {
-            return Some(self.lex_number(start));
+            let number = self.lex_number(start);
+            // MySQL names may start with a digit (`1st_place`, `0b1x`):
+            // digits run straight into name characters are one name, not a
+            // number and an alias.
+            if self.dialect == Dialect::MySql
+                && c.is_ascii_digit()
+                && matches!(
+                    number.kind,
+                    TokenKind::Number(NumberShape::Integer | NumberShape::Hex)
+                )
+                && self.peek().is_some_and(is_ident_continue)
+            {
+                while self.peek().is_some_and(is_ident_continue) {
+                    self.pos += 1;
+                }
+                return Some(self.token(TokenKind::Ident(IdentQuote::None), start));
+            }
+            return Some(number);
         }
 
         // Words
@@ -578,6 +663,27 @@ impl<'a> StrictLexer<'a> {
             }
             return self.token(TokenKind::Number(NumberShape::Hex), start);
         }
+        // MySQL / MariaDB bit-value literal `0b1010`: a bit string like
+        // `0x…`, so it takes the hex shape. Split, `0 b01` reads as `0`
+        // aliased `b01`.
+        if self.dialect == Dialect::MySql
+            && self.peek() == Some(b'0')
+            && self.peek_at(1) == Some(b'b')
+        {
+            let bits = self.bytes[start + 2..]
+                .iter()
+                .take_while(|&&b| b == b'0' || b == b'1')
+                .count();
+            if bits > 0
+                && self
+                    .bytes
+                    .get(start + 2 + bits)
+                    .is_none_or(|&b| !is_ident_continue(b))
+            {
+                self.pos = start + 2 + bits;
+                return self.token(TokenKind::Number(NumberShape::Hex), start);
+            }
+        }
         let mut shape = NumberShape::Integer;
         while self.peek().map(|b| b.is_ascii_digit()).unwrap_or(false) {
             self.pos += 1;
@@ -613,11 +719,17 @@ impl<'a> StrictLexer<'a> {
     }
 }
 
-fn is_ident_start(b: u8) -> bool {
+/// ASCII whitespace plus the vertical tab, which no SQL engine reads as
+/// anything else.
+fn is_space(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == 0x0b
+}
+
+pub(crate) fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
 }
 
-fn is_ident_continue(b: u8) -> bool {
+pub(crate) fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
 }
 
@@ -935,6 +1047,54 @@ mod tests {
         assert_eq!(lex("abc", Dialect::MySql), "abc");
     }
 
+    // https://github.com/sqlitebrowser/sqlitebrowser/issues/3893
+    #[test]
+    fn quoted_identifiers_keep_leading_and_repeated_spaces() {
+        let lex = |src: &str| {
+            StrictLexer::tokenize(src, Dialect::Sqlite)
+                .into_iter()
+                .find(|t| !t.is_trivia())
+                .expect("token")
+                .ident_text()
+                .into_owned()
+        };
+        assert_eq!(lex("\" sqlite_my_test1\""), " sqlite_my_test1");
+        assert_eq!(lex("\"              Field1\""), "              Field1");
+        assert_eq!(lex("\"a   b \""), "a   b ");
+        assert_eq!(lex("[  bracketed]"), "  bracketed");
+    }
+
+    #[test]
+    fn mysql_user_variables_and_tsql_temp_tables_are_single_tokens() {
+        let toks = |src: &str, d: Dialect| -> Vec<(TokenKind, String)> {
+            StrictLexer::tokenize(src, d)
+                .into_iter()
+                .filter(|t| !t.is_trivia())
+                .map(|t| (t.kind, t.text.to_string()))
+                .collect()
+        };
+        let at = TokenKind::ParamMarker(ParamStyle::AtName);
+        let plain = TokenKind::Ident(IdentQuote::None);
+        assert_eq!(
+            toks("@x, @@sql_mode", Dialect::MySql),
+            vec![
+                (at, "@x".into()),
+                (TokenKind::Comma, ",".into()),
+                (at, "@@sql_mode".into())
+            ]
+        );
+        assert_eq!(
+            toks("#tmp", Dialect::SqlServer),
+            vec![(plain, "#tmp".into())]
+        );
+        assert_eq!(toks("##g", Dialect::SqlServer), vec![(plain, "##g".into())]);
+        // `#` stays a comment opener in MySQL.
+        assert!(matches!(
+            StrictLexer::tokenize("#tmp", Dialect::MySql)[0].kind,
+            TokenKind::Comment(_)
+        ));
+    }
+
     #[test]
     fn dialect_specific_quoting() {
         assert!(matches!(
@@ -971,9 +1131,55 @@ mod tests {
             TokenKind::ParamMarker(ParamStyle::DollarNum)
         ));
         assert!(matches!(
+            kinds("$1", Dialect::MySql)[0],
+            TokenKind::ParamMarker(ParamStyle::DollarNum)
+        ));
+        assert!(!matches!(
+            kinds("$1abc", Dialect::MySql)[0],
+            TokenKind::ParamMarker(_)
+        ));
+        assert!(!matches!(
+            kinds("$1", Dialect::SqlServer)[0],
+            TokenKind::ParamMarker(_)
+        ));
+        assert!(matches!(
             kinds("?", Dialect::Sqlite)[0],
             TokenKind::ParamMarker(ParamStyle::Question)
         ));
+    }
+
+    // https://github.com/dbeaver/dbeaver/issues/42741
+    #[test]
+    fn dollar_params_and_dollar_quotes_borrow_the_source_text() {
+        let src = "SELECT $1, $$it's$$, $tag$x$tag$ FROM t WHERE a = $2";
+        let tokens: Vec<_> = StrictLexer::tokenize(src, Dialect::Postgres)
+            .into_iter()
+            .filter(|t| !t.is_trivia())
+            .collect();
+        let range = src.as_ptr() as usize..src.as_ptr() as usize + src.len() + 1;
+        for token in &tokens {
+            assert!(
+                range.contains(&(token.text.as_ptr() as usize)),
+                "{:?} does not borrow from the source",
+                token.text
+            );
+        }
+        let kind_of = |text: &str| tokens.iter().find(|t| t.text == text).map(|t| t.kind);
+        for param in ["$1", "$2"] {
+            assert_eq!(
+                kind_of(param),
+                Some(TokenKind::ParamMarker(ParamStyle::DollarNum)),
+                "{param}"
+            );
+        }
+        assert_eq!(
+            kind_of("$$it's$$"),
+            Some(TokenKind::StringLit(StringShape::DollarQuoted))
+        );
+        assert_eq!(
+            kind_of("$tag$x$tag$"),
+            Some(TokenKind::StringLit(StringShape::DollarQuoted))
+        );
     }
 
     #[test]
@@ -1314,5 +1520,113 @@ mod tests {
     fn mysql_hash_comment() {
         let ks = kinds("# note\nselect 1", Dialect::MySql);
         assert!(matches!(ks[0], TokenKind::Keyword));
+    }
+
+    // https://github.com/dbeaver/dbeaver/issues/42740
+    #[test]
+    fn escape_strings_lex_as_one_borrowed_token_with_or_without_escapes() {
+        for src in ["E'plain text'", "e'tab\\there'", "E'it\\'s'"] {
+            let tokens: Vec<_> = StrictLexer::tokenize(src, Dialect::Postgres)
+                .into_iter()
+                .filter(|t| !t.is_trivia())
+                .collect();
+            assert_eq!(tokens.len(), 1, "{src}: {tokens:?}");
+            let token = tokens[0];
+            assert_eq!(
+                token.kind,
+                TokenKind::StringLit(StringShape::Escape),
+                "{src}"
+            );
+            assert_eq!(token.text, src);
+            // Borrowed straight out of the source, no per-literal allocation.
+            assert!(std::ptr::eq(token.text.as_ptr(), src.as_ptr()), "{src}");
+        }
+    }
+
+    #[test]
+    fn tsql_money_literals_are_numbers() {
+        let toks = StrictLexer::tokenize("$100.50 -$5 $.5 $1e3 $action", Dialect::SqlServer);
+        let sig: Vec<_> = toks
+            .iter()
+            .filter(|t| !t.is_trivia())
+            .map(|t| (t.kind, t.text))
+            .collect();
+        assert_eq!(
+            sig,
+            [
+                (TokenKind::Number(NumberShape::Decimal), "$100.50"),
+                (TokenKind::Operator, "-"),
+                (TokenKind::Number(NumberShape::Integer), "$5"),
+                (TokenKind::Number(NumberShape::Decimal), "$.5"),
+                (TokenKind::Number(NumberShape::Scientific), "$1e3"),
+                (TokenKind::Ident(IdentQuote::None), "$action"),
+            ]
+        );
+        // Money is T-SQL's alone, and `$.` with no digit is nothing.
+        for (src, d) in [
+            ("$.5", Dialect::MySql),
+            ("$.5", Dialect::Oracle),
+            ("$.x", Dialect::SqlServer),
+            ("$", Dialect::SqlServer),
+        ] {
+            assert!(
+                matches!(
+                    kinds(src, d)[0],
+                    TokenKind::Error(LexErrorKind::IllegalCharacter)
+                ),
+                "{src} {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_tab_and_form_feed_are_whitespace() {
+        let toks = StrictLexer::tokenize("a\u{b}\u{c} \u{b}b", Dialect::Postgres);
+        assert_eq!(toks.len(), 3);
+        assert_eq!(toks[1].kind, TokenKind::Whitespace);
+        assert_eq!(toks[1].text, "\u{b}\u{c} \u{b}");
+        // Other control characters stay illegal.
+        for c in ['\0', '\u{1}', '\u{1f}', '\u{7f}'] {
+            let src = format!("a{c}b");
+            assert!(
+                matches!(
+                    kinds(&src, Dialect::SqlServer)[1],
+                    TokenKind::Error(LexErrorKind::IllegalCharacter)
+                ),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tokenize_with_lets_the_caller_claim_text() {
+        let src = "a {x} b";
+        let toks = StrictLexer::tokenize_with(src, Dialect::Postgres, |pos, out| {
+            if src.as_bytes()[pos] != b'{' {
+                return None;
+            }
+            let end = pos + src[pos..].find('}')? + 1;
+            out.push(Token {
+                kind: TokenKind::StringLit(StringShape::Verbatim),
+                span: Span::new(pos, end),
+                text: &src[pos..end],
+            });
+            Some(end)
+        });
+        let texts: Vec<_> = toks.iter().map(|t| t.text).collect();
+        assert_eq!(texts, ["a", " ", "{x}", " ", "b"]);
+        assert_eq!(toks[2].kind, TokenKind::StringLit(StringShape::Verbatim));
+        // A claim that does not move forward is ignored, along with what
+        // it pushed: the lexer reads the text itself.
+        let toks = StrictLexer::tokenize_with("ab", Dialect::Postgres, |pos, out| {
+            out.push(Token {
+                kind: TokenKind::Comma,
+                span: Span::new(pos, pos),
+                text: "",
+            });
+            Some(pos)
+        });
+        assert_eq!(toks.len(), 1);
+        assert_eq!(toks[0].text, "ab");
     }
 }

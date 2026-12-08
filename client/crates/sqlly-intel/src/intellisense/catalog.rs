@@ -452,6 +452,7 @@ mod tests {
                     .collect(),
                 checks: Vec::new(),
                 options: std::collections::BTreeMap::new(),
+                descriptions: Default::default(),
             }),
             provenance: sqlly_lang::sqlmodel::Provenance::Database {
                 profile: "test".to_string(),

@@ -141,7 +141,10 @@ fn restart_restores_saved_tabs_as_sql_editors_with_no_blank_extras(cx: &mut Test
                 (
                     t.name.clone(),
                     t.editor.read(cx).text().to_string(),
-                    t.is_notebook() || t.ddl_view.is_some() || t.connection_target.is_some(),
+                    t.is_notebook()
+                        || t.ddl_view.is_some()
+                        || t.security_simulator.is_some()
+                        || t.connection_target.is_some(),
                 )
             })
             .collect()
@@ -231,6 +234,107 @@ fn startup_restore_leaves_pinned_connections_idle(cx: &mut TestAppContext) {
     );
 }
 
+// https://github.com/HeidiSQL/HeidiSQL/issues/2282 — Ctrl+S on an already
+// saved, unmodified file reopened Save As. A file-backed tab saves in place.
+#[gpui::test]
+fn save_on_a_file_backed_tab_writes_in_place_without_a_save_as_prompt(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().expect("tempdir");
+    let saved_sql = files.path().join("report.sql");
+    std::fs::write(&saved_sql, "SELECT 'on disk';").unwrap();
+    let mut session = WorkspaceSession::new();
+    session.tabs = vec![TabState {
+        file_path: Some(saved_sql.display().to_string()),
+        ..tab("report.sql")
+    }];
+    session.selected_tab = 0;
+    let _guard = SessionFileGuard::with(&session);
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    // Changed behind the editor's back: an in-place save writes the buffer.
+    std::fs::write(&saved_sql, "-- replaced externally").unwrap();
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.handle_save_sql(&super::SaveSql, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(
+            !cx.did_prompt_for_new_path(),
+            "Save As opened for a saved file"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&saved_sql).unwrap(),
+        "SELECT 'on disk';"
+    );
+    cx.update(|_, cx| assert!(!app.read(cx).tabs[0].dirty));
+}
+
+// https://github.com/sequelpro/sequelpro/issues/3710 — closing one tab quit
+// the whole app. Closing a tab leaves the window and every other tab running.
+#[gpui::test]
+fn closing_one_tab_keeps_the_window_and_the_other_tabs(cx: &mut TestAppContext) {
+    let mut session = WorkspaceSession::new();
+    session.tabs = vec![
+        TabState {
+            content: Some("SELECT 1;".into()),
+            ..tab("First")
+        },
+        TabState {
+            content: Some("SELECT 2;".into()),
+            ..tab("Second")
+        },
+        TabState {
+            content: Some("SELECT 3;".into()),
+            ..tab("Third")
+        },
+    ];
+    session.selected_tab = 1;
+    let _guard = SessionFileGuard::with(&session);
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    cx.update(|_, cx| app.update(cx, |this, cx| this.close_tab(1, cx)));
+    cx.run_until_parked();
+    let left: Vec<(String, String)> = cx.update(|window, cx| {
+        assert!(window.bounds().size.width > gpui::px(0.0), "window is gone");
+        app.read(cx)
+            .tabs
+            .iter()
+            .map(|t| (t.name.clone(), t.editor.read(cx).text().to_string()))
+            .collect()
+    });
+    assert_eq!(
+        left,
+        vec![
+            ("First".to_string(), "SELECT 1;".to_string()),
+            ("Third".to_string(), "SELECT 3;".to_string()),
+        ]
+    );
+}
+
+// https://github.com/HeidiSQL/HeidiSQL/issues/2532 — imported sessions only
+// appeared after a restart. An import refreshes the server explorer at once.
+#[gpui::test]
+fn imported_connections_reach_the_sidebar_without_a_restart(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    let mut profile = silent_profile(1);
+    profile.name = "imported-2532".to_string();
+    let id = profile.id.0;
+    crate::connection::ConnectionStore::global().add_provisioned(vec![profile]);
+    cx.update(|_, cx| app.update(cx, |this, cx| this.connections_imported(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let sidebar = app.read(cx).sidebar.read(cx);
+        assert!(
+            sidebar.connections().iter().any(|p| p.id.0 == id),
+            "the imported connection is listed"
+        );
+    });
+}
+
 // https://github.com/pgadmin-org/pgadmin4/issues/10767
 #[gpui::test]
 fn running_against_a_stuck_server_keeps_the_window_responsive(cx: &mut TestAppContext) {
@@ -301,6 +405,232 @@ fn running_against_a_stuck_server_keeps_the_window_responsive(cx: &mut TestAppCo
             this.cancel_tab_query(running_tab, cx);
         })
     });
+}
+
+// https://github.com/jakob/Postico/issues/869
+#[gpui::test]
+fn new_tabs_inherit_the_connection_without_dialing_the_server(cx: &mut TestAppContext) {
+    let (port, dialed) = silent_server(Duration::from_secs(30));
+    let mut profile = silent_profile(port);
+    profile.database = Some("sales".into());
+    let profile_id = profile.id.0;
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+
+    let before = cx.update(|_, cx| app.read(cx).tabs.len());
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(profile);
+            for _ in 0..3 {
+                this.new_tab(cx, None);
+            }
+        })
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let this = app.read(cx);
+        assert_eq!(this.tabs.len(), before + 3);
+        for tab in &this.tabs[before..] {
+            let target = tab.connection_target.as_ref().expect("the tab is pinned");
+            assert_eq!(target.profile_id, profile_id);
+            assert_eq!(target.database.as_deref(), Some("sales"));
+        }
+    });
+    assert_eq!(
+        dialed.load(Ordering::SeqCst),
+        0,
+        "opening a tab reconnected to the server"
+    );
+}
+
+/// Script As from the explorer on an object in another database opens the
+/// script in a new tab on that database; the tab you were in keeps its own.
+#[gpui::test]
+fn explorer_script_in_a_new_tab_leaves_the_current_tabs_database_alone(cx: &mut TestAppContext) {
+    let (port, _dialed) = silent_server(Duration::from_secs(30));
+    let mut profile = silent_profile(port);
+    profile.database = Some("sales".into());
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+
+    // Switching database refreshes the tree and completions on tokio.
+    let _runtime = crate::tokio_handle().enter();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(profile.clone());
+            this.new_tab(cx, None);
+            let working = this.active_tab;
+            let db_of = |this: &AppView, index: usize| {
+                this.tabs[index]
+                    .connection_target
+                    .as_ref()
+                    .and_then(|t| t.database.clone())
+            };
+
+            let mut hr = profile.clone();
+            hr.database = Some("hr".into());
+            this.with_explorer_target_active(Some(hr), cx, |app, cx| {
+                app.new_tab(cx, Some("CREATE TABLE t (id int);".into()));
+            });
+            assert_ne!(this.active_tab, working, "the script opens in a new tab");
+            assert_eq!(db_of(this, this.active_tab).as_deref(), Some("hr"));
+            assert_eq!(
+                db_of(this, working).as_deref(),
+                Some("sales"),
+                "the tab the user was in must keep its database"
+            );
+
+            // A retarget that stays on the focused tab still moves it.
+            let scripted = this.active_tab;
+            let mut ops = profile.clone();
+            ops.database = Some("ops".into());
+            this.with_explorer_target_active(Some(ops), cx, |_, _| {});
+            assert_eq!(db_of(this, scripted).as_deref(), Some("ops"));
+            assert_eq!(db_of(this, working).as_deref(), Some("sales"));
+        })
+    });
+    // Let the refreshes start while the runtime is entered.
+    cx.run_until_parked();
+}
+
+// https://github.com/jorgerojas26/lazysql/issues/333
+#[gpui::test]
+fn many_tabs_in_a_narrow_window_keep_every_title_visible(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(640.0), gpui::px(480.0)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            while this.tabs.len() < 9 {
+                this.new_tab(cx, None);
+            }
+        })
+    });
+    cx.run_until_parked();
+
+    let count = cx.update(|_, cx| app.read(cx).tabs.len());
+    // `debug_bounds` wants a `'static` selector.
+    let selector = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+    for i in 0..count {
+        let title = cx
+            .debug_bounds(selector(format!("query-tab-title-{i}")))
+            .unwrap_or_else(|| panic!("tab {i}'s title is not painted"));
+        assert!(
+            title.size.width > gpui::px(8.0) && title.size.height > gpui::px(0.0),
+            "tab {i}'s title was squeezed away: {title:?}"
+        );
+    }
+}
+
+/// The inactive-tab `server · database` cue used to take width from the
+/// title ("PG tes", "Query :"); the cue now elides first and the title keeps
+/// its full width, the same as when no cue is shown.
+#[gpui::test]
+fn inactive_tab_connection_cue_never_cuts_the_title(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(800.0)));
+    cx.run_until_parked();
+    let mut profile = silent_profile(1);
+    profile.name = "Analytics Postgres production replica".into();
+    profile.database = Some("docs_lab_with_a_long_name".into());
+    let count = cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(profile);
+            this.new_tab(cx, None);
+            this.new_tab(cx, None);
+            let last = this.tabs.len() - 1;
+            this.tabs[last - 1].name = "PG test".into();
+            this.tabs[last].name = "PG test".into();
+            cx.notify();
+            this.tabs.len()
+        })
+    });
+    cx.run_until_parked();
+
+    let selector = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+    let inactive = cx
+        .debug_bounds(selector(format!("query-tab-title-{}", count - 2)))
+        .expect("inactive title painted");
+    let active = cx
+        .debug_bounds(selector(format!("query-tab-title-{}", count - 1)))
+        .expect("active title painted");
+    assert_eq!(
+        inactive.size.width, active.size.width,
+        "the cue squeezed the inactive tab's title"
+    );
+}
+
+/// Query tabs keep a fixed width and position when switching active tabs, even
+/// when their titles differ in length and inactive tabs show a connection cue.
+#[gpui::test]
+fn query_tabs_keep_fixed_width_when_switched(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(800.0)));
+    cx.run_until_parked();
+    let mut profile = silent_profile(1);
+    profile.name = "prod-sql".into();
+    profile.database = Some("sales".into());
+    let count = cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(profile);
+            this.new_tab(cx, None);
+            this.new_tab(cx, None);
+            this.tabs[0].name = "Q1".into();
+            this.tabs[1].name = "Users report".into();
+            this.tabs[2].name = "A much longer query tab name for testing".into();
+            this.select_tab(0, cx);
+            this.tabs.len()
+        })
+    });
+    cx.run_until_parked();
+
+    let selector = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+    let capture = |cx: &mut gpui::VisualTestContext| -> Vec<gpui::Bounds<gpui::Pixels>> {
+        (0..count)
+            .map(|i| {
+                cx.debug_bounds(selector(format!("query-tab-{i}")))
+                    .unwrap_or_else(|| panic!("query-tab-{i} not painted"))
+            })
+            .collect()
+    };
+
+    let baseline = capture(cx);
+    let expected_width = baseline[0].size.width;
+    for (i, b) in baseline.iter().enumerate() {
+        assert_eq!(
+            b.size.width, expected_width,
+            "tab {i} width differed from tab 0: {b:?} vs {:?}",
+            baseline[0]
+        );
+    }
+
+    for target in 1..count {
+        cx.update(|_, cx| {
+            app.update(cx, |this, cx| {
+                this.select_tab(target, cx);
+            })
+        });
+        cx.run_until_parked();
+        let after = capture(cx);
+        for i in 0..count {
+            assert_eq!(
+                after[i].size.width, baseline[i].size.width,
+                "tab {i} resized when switching to tab {target}"
+            );
+            assert_eq!(
+                after[i].origin.x, baseline[i].origin.x,
+                "tab {i} shifted horizontally when switching to tab {target}"
+            );
+        }
+    }
 }
 
 /// Points notebook autosave at a temp dir for this test thread.
@@ -650,6 +980,9 @@ fn canceling_a_notebook_tab_cancels_its_cell_queries_and_closes_its_review(
                 notebook_cell: Some("cell_1".into()),
                 notebook_target: None,
                 multi_targets: None,
+                redis_wholesale: false,
+                skip_flush: false,
+                profile_id: None,
             });
         })
     });

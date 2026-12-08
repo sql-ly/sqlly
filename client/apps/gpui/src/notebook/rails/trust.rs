@@ -7,11 +7,13 @@ use gpui::{
 };
 use gpui_component::Disableable as _;
 use gpui_component::Icon;
+use gpui_component::Sizable as _;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::radio::Radio;
 use sqlly_services::notebook_security::TrustLevel;
 
-use super::text_button;
+use super::action_button;
 use crate::icon_catalog::AppIcon;
 use crate::notebook::connection::environment_badge;
 use crate::notebook::view::NotebookView;
@@ -111,7 +113,8 @@ impl NotebookView {
                         }),
                 )
                 .child(
-                    text_button("nb-trust", button)
+                    action_button("nb-trust", button)
+                        .small()
                         .on_click(cx.listener(|this, _, _, cx| this.trust_notebook(cx))),
                 )
                 .into_any_element(),
@@ -173,12 +176,12 @@ impl NotebookView {
                         .children(self.scan_warnings.iter().map(|w| small_text(w.clone()))),
                 )
                 .child(
-                    text_button("nb-scan-dismiss", t("notebook.shell.scan.dismiss")).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    action_button("nb-scan-dismiss", t("notebook.shell.scan.dismiss"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.scan_warnings.clear();
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 )
                 .into_any_element(),
         )
@@ -326,17 +329,18 @@ impl NotebookView {
                                 .justify_end()
                                 .gap(px(s(8.0)))
                                 .child(
-                                    text_button(
+                                    action_button(
                                         "nb-grant-cancel",
                                         t("notebook.shell.trust.cancel_button"),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_grant(cx))),
                                 )
                                 .child(
-                                    text_button(
+                                    action_button(
                                         "nb-grant-confirm",
                                         t("notebook.shell.trust.confirm_button"),
                                     )
+                                    .primary()
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm_grant(cx))),
                                 ),
                         ),

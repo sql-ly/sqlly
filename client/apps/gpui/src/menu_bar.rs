@@ -735,6 +735,30 @@ mod tests {
         }
     }
 
+    // Regression: https://github.com/beekeeper-studio/beekeeper-studio/issues/3907
+    #[test]
+    fn rebuilding_menus_across_connects_never_duplicates_items() {
+        let shape = |menus: &[Menu]| -> Vec<(String, Vec<String>)> {
+            menus
+                .iter()
+                .map(|m| (m.name.to_string(), action_names(m)))
+                .collect()
+        };
+        for build in [build_macos_menus, build_windows_menus] {
+            let first = shape(&build(true));
+            for connected in [false, true, false, true] {
+                let menus = build(connected);
+                for (name, actions) in shape(&menus) {
+                    let mut seen = std::collections::HashSet::new();
+                    for action in &actions {
+                        assert!(seen.insert(action), "{name}: duplicate {action}");
+                    }
+                }
+            }
+            assert_eq!(shape(&build(true)), first);
+        }
+    }
+
     #[test]
     fn connection_preview_stays_removed() {
         // The no-op Connection Preview item was removed in v0.42.0; make sure

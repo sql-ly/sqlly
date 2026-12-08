@@ -1427,12 +1427,13 @@ fn test_catalog_state() -> DefaultCatalogService {
 
 /// Every env var [`build_catalog_providers_from_env`] consults — cleared
 /// before each case so the host environment can never leak in.
-const PROVIDER_ENV_KEYS: [&str; 9] = [
+const PROVIDER_ENV_KEYS: [&str; 10] = [
     LLM_PROVIDER_ENV,
     LLM_MODEL_ENV,
     EMBEDDING_PROVIDER_ENV,
     EMBEDDING_MODEL_ENV,
     sqlly_ai::ollama::BASE_URL_ENV,
+    sqlly_ai::ollama::OLLAMA_HOST_ENV,
     sqlly_ai::ollama::TIMEOUT_SECS_ENV,
     sqlly_ai::ollama::PROBE_TIMEOUT_SECS_ENV,
     sqlly_ai::mlx::CHAT_MODEL_ENV,

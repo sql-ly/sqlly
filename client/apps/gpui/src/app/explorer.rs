@@ -1,5 +1,16 @@
 use super::*;
 
+/// What an explorer definition fetch is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DefinitionUse {
+    /// Edit Definition: the source as text in a new tab.
+    Text,
+    /// Script as ALTER: the source rewritten as an in-place alter.
+    Alter,
+    /// Design View: the view's source read into the view designer.
+    Design,
+}
+
 impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_snapshot_browser_event(
@@ -47,6 +58,81 @@ impl AppView {
         self.open_relationship_graph_focused(None, window, cx);
     }
 
+    /// Status hint shown when the query builder is asked for with no connection.
+    fn report_query_builder_needs_connection(&mut self, cx: &mut Context<Self>) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text("shell.explorer.connect_query_builder"),
+        );
+        cx.notify();
+    }
+
+    /// Open the Graph Database Studio for the active connection's database.
+    pub(super) fn handle_open_graph_studio(
+        &mut self,
+        _action: &OpenGraphStudio,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_graph_studio(None, cx);
+    }
+
+    /// Open the Studio in its own window; `seed` samples a table once the
+    /// schema is loaded.
+    pub(super) fn open_graph_studio(
+        &mut self,
+        seed: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.active_profile.clone() else {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("graph.studio.shell.connect_first"),
+            );
+            cx.notify();
+            return;
+        };
+        if let Some(reason) = crate::graph::studio::availability(profile.database_type).reason() {
+            self.set_status(StatusLevel::Info, reason);
+            cx.notify();
+            return;
+        }
+        let database = profile.database.clone().unwrap_or_default();
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        // Same as the relationship graph's pop-out: the host opens the
+        // window so it can subscribe to the new view's events.
+        if let Some(view) = crate::graph::studio::open_studio_window(context, database, seed, cx) {
+            cx.subscribe(&view, Self::handle_graph_studio_event)
+                .detach();
+        }
+    }
+
+    pub(super) fn handle_graph_studio_event(
+        &mut self,
+        _view: Entity<crate::graph::studio::StudioView>,
+        event: &crate::graph::studio::view::StudioEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            crate::graph::studio::view::StudioEvent::OpenSql { sql, profile } => {
+                // Bound to the Studio's own connection and database, never
+                // run by the host.
+                let sql = sql.clone();
+                self.with_explorer_target_active(
+                    Some(profile.as_ref().clone()),
+                    cx,
+                    move |app, cx| {
+                        app.new_tab(cx, Some(sql));
+                        cx.notify();
+                    },
+                );
+            }
+        }
+    }
+
     /// Open the visual query builder for the active connection.
     pub(super) fn handle_query_builder(
         &mut self,
@@ -58,11 +144,7 @@ impl AppView {
             return;
         }
         let Some(profile) = self.active_profile.clone() else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.explorer.connect_query_builder"),
-            );
-            cx.notify();
+            self.report_query_builder_needs_connection(cx);
             return;
         };
         let context = crate::tool_dialog::ToolDialogContext::new(
@@ -82,8 +164,81 @@ impl AppView {
         });
         cx.subscribe(&view, Self::handle_query_builder_event)
             .detach();
+        let snapshot = self.completion_snapshot.clone();
+        // What the run path will apply: the profile's own rollback wrap
+        // plus any inherited from its folder or environment.
+        let mut effective = profile;
+        crate::mutation_review::apply_inherited_execution_policy(
+            &mut effective,
+            crate::connection::ConnectionStore::global(),
+            self.production_unlock.as_ref(),
+            sqlly_intel::query::safety::Instant::now(),
+        );
+        let wrapped = effective.auto_wrap_rollback;
+        view.update(cx, |v, cx| {
+            v.set_schema_snapshot(snapshot, cx);
+            v.set_rollback_wrapped(wrapped, cx);
+        });
         self.overlays.query_builder = Some(view);
         cx.notify();
+    }
+
+    /// Open the view designer for a request queued by Design View / New
+    /// View once the explorer target was active. Replaces any open builder,
+    /// so the designer always starts from the view that was asked for.
+    pub(super) fn open_view_designer(
+        &mut self,
+        request: super::overlays::PendingViewDesign,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.query_builder = None;
+        self.handle_query_builder(&QueryBuilder, window, cx);
+        let Some(view) = self.overlays.query_builder.clone() else {
+            return;
+        };
+        view.update(cx, |v, cx| match request {
+            super::overlays::PendingViewDesign::New { schema } => {
+                v.start_new_view(schema, window, cx)
+            }
+            super::overlays::PendingViewDesign::Existing {
+                schema,
+                name,
+                definition,
+            } => v.open_view_definition(schema, name, definition, window, cx),
+        });
+    }
+
+    /// Views folder → New View…: an empty designer on the folder's
+    /// server and database, with the folder's schema prefilled.
+    pub(super) fn handle_new_view(
+        &mut self,
+        context: &ExplorerActionContext,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.resolve_explorer_target(
+            context.server_id.as_ref(),
+            context.database.as_deref(),
+            cx,
+        );
+        let Some(db_type) = target
+            .as_ref()
+            .or(self.active_profile.as_ref())
+            .map(|p| p.database_type)
+        else {
+            self.report_query_builder_needs_connection(cx);
+            return;
+        };
+        let schema = context
+            .schema
+            .clone()
+            .or_else(|| db_type.default_schema().map(str::to_string))
+            .unwrap_or_default();
+        self.with_explorer_target_active(target, cx, move |app, cx| {
+            app.overlays.pending_view_design =
+                Some(super::overlays::PendingViewDesign::New { schema });
+            cx.notify();
+        });
     }
 
     pub(super) fn open_query_builder_with_table(
@@ -112,10 +267,11 @@ impl AppView {
         match event {
             crate::query_builder::QueryBuilderEvent::InsertIntoEditor { sql } => {
                 let sql = sql.clone();
-                let fallback = self
-                    .tabs
-                    .get(self.active_tab)
-                    .is_none_or(|tab| tab.ddl_view.is_some() || tab.notebook.is_some());
+                let fallback = self.tabs.get(self.active_tab).is_none_or(|tab| {
+                    tab.ddl_view.is_some()
+                        || tab.security_simulator.is_some()
+                        || tab.notebook.is_some()
+                });
                 if fallback {
                     self.new_tab(cx, Some(sql));
                 } else if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -125,6 +281,15 @@ impl AppView {
                 self.set_status(
                     StatusLevel::Info,
                     crate::localization::text("shell.explorer.generated_query_inserted"),
+                );
+                cx.notify();
+            }
+            crate::query_builder::QueryBuilderEvent::OpenDefinitionAsText { sql } => {
+                self.new_tab(cx, Some(sql.clone()));
+                self.overlays.query_builder = None;
+                self.set_status(
+                    StatusLevel::Info,
+                    crate::localization::text("shell.explorer.view_definition_opened_as_text"),
                 );
                 cx.notify();
             }
@@ -676,29 +841,32 @@ impl AppView {
                 SchemaTreeEvent::ExportDatabaseSql {
                     server_id,
                     database,
+                    schema,
                 } => {
                     let target =
                         self.resolve_explorer_target(server_id.as_ref(), database.as_deref(), cx);
                     let database = database.clone();
+                    let schema = schema.clone();
                     match target {
                         Some(profile) => {
                             match retarget_decision(self.active_profile.as_ref(), &profile) {
                                 RetargetDecision::Connect => {
                                     self.connect_profile_then(profile, cx, move |app, cx| {
-                                        app.overlays.pending_database_dump = Some(database);
+                                        app.overlays.pending_database_dump =
+                                            Some((database, schema));
                                         cx.notify();
                                     });
                                 }
                                 RetargetDecision::SwitchDatabase(db) => {
                                     self.switch_database(db, cx);
-                                    self.open_database_dump_dialog(database, window, cx);
+                                    self.open_database_dump_dialog(database, schema, window, cx);
                                 }
                                 RetargetDecision::AlreadyActive => {
-                                    self.open_database_dump_dialog(database, window, cx);
+                                    self.open_database_dump_dialog(database, schema, window, cx);
                                 }
                             }
                         }
-                        None => self.open_database_dump_dialog(database, window, cx),
+                        None => self.open_database_dump_dialog(database, schema, window, cx),
                     }
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -1142,6 +1310,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match &action {
+            ExplorerMenuAction::Graph(graph_action) => {
+                self.handle_graph_action(*graph_action, &context, window, cx);
+            }
             ExplorerMenuAction::Tool(tool) => {
                 // The node decides the target, not whatever connection happens
                 // to be active: that is the whole point of these living on the
@@ -1297,6 +1468,20 @@ impl AppView {
                 self.overlays.connection_management = Some(view);
                 cx.notify();
             }
+            ExplorerMenuAction::CreateTo { destination }
+                if crate::schema_tree::create_to_uses_catalog_script(
+                    self.resolve_explorer_target(
+                        context.server_id.as_ref(),
+                        context.database.as_deref(),
+                        cx,
+                    )
+                    .map(|p| p.database_type)
+                    .unwrap_or_else(|| self.active_db_type()),
+                    &context.kind,
+                ) =>
+            {
+                self.handle_create_to_from_catalog(&context, destination.clone(), cx);
+            }
             ExplorerMenuAction::CreateTo {
                 destination: ScriptDestination::Clipboard,
             } => {
@@ -1320,10 +1505,7 @@ impl AppView {
                     .unwrap_or_else(|| self.active_db_type());
                 let ddl = create_table_ddl_for(db_type, &qt, &context.columns);
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(ddl));
-                self.set_status(
-                    StatusLevel::Success,
-                    crate::localization::text("shell.explorer.create_copied"),
-                );
+                self.set_status(StatusLevel::Success, create_copied_status());
                 cx.notify();
             }
             ExplorerMenuAction::CreateTo {
@@ -1351,10 +1533,7 @@ impl AppView {
                     ddl
                 };
                 self.new_tab(cx, Some(sql));
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("shell.explorer.create_opened"),
-                );
+                self.set_status(StatusLevel::Info, create_opened_status());
                 cx.notify();
             }
             ExplorerMenuAction::CopyName => {
@@ -1373,7 +1552,8 @@ impl AppView {
                 cx.notify();
             }
             ExplorerMenuAction::CopyQualifiedName => {
-                // Precomputed, bracket-quoted `[schema].[table].[name]`; fall back
+                // Precomputed `schema.table.name`, quoted in the connection's
+                // engine style (`[x]`, `"x"`, `` `x` ``); fall back
                 // to the raw name, then the display title.
                 let qualified = context
                     .copy_qualified
@@ -1589,6 +1769,18 @@ impl AppView {
                     self.open_relationship_graph_focused(Some((schema, table)), window, cx);
                 }
             }
+            ExplorerMenuAction::ExploreInGraphStudio => {
+                let schema = context.schema.clone().unwrap_or_default();
+                let table = context.name.clone().unwrap_or_default();
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.open_graph_studio((!table.is_empty()).then_some((schema, table)), cx);
+                });
+            }
             ExplorerMenuAction::AskSchema
             | ExplorerMenuAction::GenerateSql
             | ExplorerMenuAction::FindJoinPath
@@ -1646,12 +1838,18 @@ impl AppView {
                 self.generate_models_for_scope(&context, *language, cx);
             }
             ExplorerMenuAction::EditDefinition => {
-                self.handle_edit_definition(&context, false, cx);
+                self.handle_edit_definition(&context, DefinitionUse::Text, cx);
             }
             ExplorerMenuAction::ScriptAlter => {
                 // Tables are handled synchronously in the tree (scaffold);
                 // definition-carrying objects fetch their source first.
-                self.handle_edit_definition(&context, true, cx);
+                self.handle_edit_definition(&context, DefinitionUse::Alter, cx);
+            }
+            ExplorerMenuAction::DesignView => {
+                self.handle_edit_definition(&context, DefinitionUse::Design, cx);
+            }
+            ExplorerMenuAction::NewView => {
+                self.handle_new_view(&context, cx);
             }
             ExplorerMenuAction::ViewDependencies | ExplorerMenuAction::FindUsages => {
                 self.open_object_dependencies(&context, cx);
@@ -1796,6 +1994,13 @@ impl AppView {
             | ExplorerMenuAction::RedisIndexExplain
             | ExplorerMenuAction::RedisIndexProfile
             | ExplorerMenuAction::RedisIndexDrop => {}
+            // FalkorDB graph actions likewise become open/run events in the
+            // tree (menus.rs).
+            ExplorerMenuAction::RedisGraphOpen
+            | ExplorerMenuAction::RedisGraphExplain
+            | ExplorerMenuAction::RedisGraphProfile
+            | ExplorerMenuAction::RedisGraphStats
+            | ExplorerMenuAction::RedisGraphDelete => {}
             // Load more / Scan more are handled inside the tree, which owns
             // the retained listing; they never reach this dispatcher.
             ExplorerMenuAction::RedisLoadMore | ExplorerMenuAction::RedisScanMore => {}
@@ -1808,8 +2013,15 @@ impl AppView {
                     context.database.as_deref(),
                     cx,
                 );
-                self.with_explorer_target_active(target, cx, |app, cx| {
-                    app.open_redis_memory_analyzer(cx);
+                // A key folder scopes the analysis to the keys under it.
+                let scope = match &context.kind {
+                    NodeKind::RedisKeyFolder { prefix } => {
+                        Some(crate::schema_tree::redis::prefix_pattern(prefix))
+                    }
+                    _ => None,
+                };
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.open_redis_memory_analyzer_scoped(scope, cx);
                 });
             }
             // The topology pane opens on the right-clicked server's
@@ -1846,6 +2058,35 @@ impl AppView {
                     crate::localization::text("shell.explorer.command_copied"),
                 );
                 cx.notify();
+            }
+            ExplorerMenuAction::RedisKeyTable => {
+                // The table lists what the database node lists: its filter
+                // pattern when one is set, every key otherwise. DETAIL costs
+                // three commands per key, so the table is bounded well
+                // below the browser's own walk.
+                // A key folder lists just the keys under its prefix.
+                let pattern = match &context.kind {
+                    NodeKind::RedisKeyFolder { prefix } => {
+                        crate::schema_tree::redis::prefix_pattern(prefix)
+                    }
+                    _ => self
+                        .sidebar
+                        .read(cx)
+                        .redis_key_filter(&context.node_id, cx)
+                        .unwrap_or_else(|| "*".to_string()),
+                };
+                let sql = crate::schema_tree::redis::key_table_command(&pattern);
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.new_tab(cx, Some(sql));
+                    let tab_idx = app.active_tab;
+                    app.execute_query(tab_idx, cx);
+                    cx.notify();
+                });
             }
             ExplorerMenuAction::RedisFilterKeys => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1957,6 +2198,27 @@ impl AppView {
                     window,
                     cx,
                 );
+            }
+            ExplorerMenuAction::RenameDatabase => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let Some(name) = context.database.clone() else {
+                        return;
+                    };
+                    let is_active = self
+                        .active_profile
+                        .as_ref()
+                        .and_then(|p| p.database.as_deref())
+                        == Some(name.as_str())
+                        && self.active_profile.as_ref().map(|p| p.id.0) == context.server_id;
+                    self.open_database_dialog(
+                        crate::database_dialog::DatabaseDialogMode::Rename { name, is_active },
+                        context.server_id,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             }
             ExplorerMenuAction::DropDatabase => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2101,19 +2363,28 @@ impl AppView {
     /// the node's own profile route, then open it in a NEW editable query tab
     /// retargeted to that connection. `as_alter` rewrites the fetched CREATE
     /// into the engine's alter form. Script-first: nothing executes.
+    /// Fetch a view's, procedure's or function's stored definition and
+    /// open it as text (Edit Definition), as an ALTER script (Script as
+    /// ALTER), or in the view designer (Design View).
     pub(super) fn handle_edit_definition(
         &mut self,
         context: &ExplorerActionContext,
-        as_alter: bool,
+        usage: DefinitionUse,
         cx: &mut Context<Self>,
     ) {
         use sqlly_intel::intellisense::{ClickedRole, NavigationTarget, RoutineKind};
 
-        let Some(name) = context.name.clone() else {
+        let as_alter = usage == DefinitionUse::Alter;
+        if usage == DefinitionUse::Design && !matches!(context.kind, NodeKind::View { .. }) {
             self.set_status(
                 StatusLevel::Info,
-                crate::localization::text("shell.explorer.select_object"),
+                crate::localization::text("shell.explorer.edit_definition_supported"),
             );
+            cx.notify();
+            return;
+        }
+        let Some(name) = context.name.clone() else {
+            self.set_status(StatusLevel::Info, select_object_status());
             cx.notify();
             return;
         };
@@ -2209,9 +2480,19 @@ impl AppView {
         } else {
             crate::preferences::DdlNavigationPreferences::load().ddl_options()
         };
-        let (tx, rx) = tokio::sync::oneshot::channel::<
+        // MySQL / MariaDB definitions come from information_schema without
+        // their DEFINER / SQL SECURITY (and, on MariaDB, ALGORITHM); the
+        // designer reads them separately so
+        // Alter View keeps them. Best effort: a failed read designs the view
+        // without them, as before.
+        let view_options_needed = usage == DefinitionUse::Design
+            && db_type.connection_kind() == sqlly_core::ConnectionKind::MySqlWire;
+        let options_schema = schema.clone();
+        let options_name = name.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<(
             sqlly_core::StudioResult<sqlly_services::DdlDocument>,
-        >();
+            Option<String>,
+        )>();
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
@@ -2223,7 +2504,21 @@ impl AppView {
                         ddl_options,
                     )
                     .await;
-                    let _ = tx.send(result);
+                    let view_options = if view_options_needed && result.is_ok() {
+                        sqlly_services::fetch_mysql_view_create_options(
+                            services.queries.as_ref(),
+                            &fetch_profile,
+                            &database,
+                            &options_schema,
+                            &options_name,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    };
+                    let _ = tx.send((result, view_options));
                 })
                 .await
                 .ok();
@@ -2233,20 +2528,16 @@ impl AppView {
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
         cx.spawn(async move |_this, _cx| {
-            let Ok(result) = rx.await else { return };
+            let Ok((result, view_options)) = rx.await else {
+                return;
+            };
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |this, cx| {
                     let document = match result {
                         Ok(document) => document,
                         Err(e) => {
-                            this.set_status(
-                                StatusLevel::Error,
-                                crate::localization::format(
-                                    "shell.explorer.definition_fetch_failed",
-                                    &[("error", crate::localization::message(e.message()))],
-                                ),
-                            );
+                            this.set_status(StatusLevel::Error, definition_fetch_failed_status(&e));
                             cx.notify();
                             return;
                         }
@@ -2265,12 +2556,33 @@ impl AppView {
                     if body.trim().is_empty() {
                         this.set_status(
                             StatusLevel::Warning,
-                            crate::localization::format(
-                                "shell.explorer.definition_unavailable",
-                                &[("schema", &schema), ("name", &name)],
-                            ),
+                            definition_unavailable_status(&schema, &name),
                         );
                         cx.notify();
+                        return;
+                    }
+                    if usage == DefinitionUse::Design {
+                        let definition = match view_options.as_deref() {
+                            Some(options) => {
+                                crate::view_designer_model::with_create_options(&body, options)
+                            }
+                            None => body,
+                        };
+                        let request = super::overlays::PendingViewDesign::Existing {
+                            schema: schema.clone(),
+                            name: name.clone(),
+                            definition,
+                        };
+                        this.with_explorer_target_active(target_profile, cx, move |app, cx| {
+                            app.overlays.pending_view_design = Some(request);
+                            // The fetch is done: replace its busy line, or the
+                            // spinner outlives the designer.
+                            app.set_status(
+                                StatusLevel::Success,
+                                view_designer_opened_status(&schema, &name),
+                            );
+                            cx.notify();
+                        });
                         return;
                     }
                     let sql = if as_alter {
@@ -2304,6 +2616,131 @@ impl AppView {
         .detach();
     }
 
+    /// Script As ▸ CREATE To for engines whose column list alone cannot
+    /// restate the table (PostgreSQL reports enums and other user-defined
+    /// types as `USER-DEFINED`, and the list has no defaults or key): render
+    /// the same catalog-backed CREATE script the DDL viewer and SQL dump use,
+    /// then copy it or open it in a new tab on the node's own database.
+    fn handle_create_to_from_catalog(
+        &mut self,
+        context: &ExplorerActionContext,
+        destination: ScriptDestination,
+        cx: &mut Context<Self>,
+    ) {
+        use sqlly_intel::intellisense::{ClickedRole, NavigationTarget};
+
+        let Some(name) = context.name.clone().filter(|n| !n.is_empty()) else {
+            self.set_status(StatusLevel::Info, select_object_status());
+            cx.notify();
+            return;
+        };
+        let target_profile = self.resolve_explorer_target(
+            context.server_id.as_ref(),
+            context.database.as_deref(),
+            cx,
+        );
+        let Some(profile) = target_profile
+            .clone()
+            .or_else(|| self.active_profile.clone())
+        else {
+            self.set_status(StatusLevel::Info, connect_script_objects_status());
+            cx.notify();
+            return;
+        };
+        let schema = context
+            .schema
+            .clone()
+            .or_else(|| profile.database_type.default_schema().map(str::to_string))
+            .unwrap_or_default();
+        let database = context
+            .database
+            .clone()
+            .or_else(|| profile.database.clone())
+            .unwrap_or_default();
+        let nav_target = NavigationTarget::Table {
+            catalog: None,
+            schema: schema.clone(),
+            name: name.clone(),
+            clicked: if matches!(context.kind, NodeKind::View { .. }) {
+                ClickedRole::View
+            } else {
+                ClickedRole::Table
+            },
+        };
+        self.set_status(StatusLevel::Busy, fetching_create_script_status(&name));
+        cx.notify();
+
+        let services = self.services_for_profile(&profile);
+        let (tx, rx) = tokio::sync::oneshot::channel::<
+            sqlly_core::StudioResult<sqlly_services::DdlDocument>,
+        >();
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let result = sqlly_services::fetch_ddl_document_with(
+                        services.queries.as_ref(),
+                        &profile,
+                        &database,
+                        &nav_target,
+                        sqlly_services::DdlOptions::default(),
+                    )
+                    .await;
+                    let _ = tx.send(result);
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        cx.spawn(async move |_this, _cx| {
+            let Ok(result) = rx.await else {
+                return;
+            };
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |this, cx| {
+                    let sql = match result {
+                        Ok(document) => match create_script_body(&document) {
+                            Ok(sql) => sql,
+                            Err(message) => {
+                                this.set_status(
+                                    StatusLevel::Warning,
+                                    message.unwrap_or_else(|| {
+                                        definition_unavailable_status(&schema, &name)
+                                    }),
+                                );
+                                cx.notify();
+                                return;
+                            }
+                        },
+                        Err(e) => {
+                            this.set_status(StatusLevel::Error, definition_fetch_failed_status(&e));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    match destination {
+                        ScriptDestination::Clipboard => {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
+                            this.set_status(StatusLevel::Success, create_copied_status());
+                            cx.notify();
+                        }
+                        ScriptDestination::NewQuery => {
+                            this.with_explorer_target_active(target_profile, cx, move |app, cx| {
+                                app.new_tab(cx, Some(sql));
+                                app.set_status(StatusLevel::Info, create_opened_status());
+                                cx.notify();
+                            });
+                        }
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     fn handle_script_create(&mut self, context: &ExplorerActionContext, cx: &mut Context<Self>) {
         use sqlly_core::CellValue;
         use sqlly_intel::metadata::MetadataQuery;
@@ -2322,10 +2759,7 @@ impl AppView {
             .resolve_explorer_target(context.server_id.as_ref(), context.database.as_deref(), cx)
             .or_else(|| self.active_profile.clone())
         else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.explorer.connect_script_objects"),
-            );
+            self.set_status(StatusLevel::Info, connect_script_objects_status());
             cx.notify();
             return;
         };
@@ -2340,13 +2774,7 @@ impl AppView {
         let target_profile = profile.clone();
         let kind = context.kind.clone();
 
-        self.set_status(
-            StatusLevel::Busy,
-            crate::localization::format(
-                "shell.explorer.fetching_create_script",
-                &[("name", &name)],
-            ),
-        );
+        self.set_status(StatusLevel::Busy, fetching_create_script_status(&name));
         cx.notify();
 
         let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
@@ -2411,6 +2839,39 @@ impl AppView {
                                 &MetadataQuery::ObjectDefinition {
                                     schema: schema.clone(),
                                     object: name.clone(),
+                                },
+                            )
+                            .await
+                            .ok()
+                            .flatten(),
+                        NodeKind::ExternalTable { schema, name } => {
+                            let target = sqlly_intel::intellisense::NavigationTarget::Table {
+                                catalog: None,
+                                schema: schema.clone(),
+                                name: name.clone(),
+                                clicked: sqlly_intel::intellisense::ClickedRole::Table,
+                            };
+                            sqlly_services::fetch_ddl_document(
+                                services.queries.as_ref(),
+                                &profile,
+                                &database,
+                                &target,
+                            )
+                            .await
+                            .ok()
+                            .filter(|document| document.error.is_none())
+                            .and_then(|document| {
+                                document.primary_source().map(|source| source.body.clone())
+                            })
+                        }
+                        NodeKind::Package { schema, name } => services
+                            .metadata
+                            .object_definition_text(
+                                &profile,
+                                &database,
+                                &MetadataQuery::PackageDefinition {
+                                    schema: schema.clone(),
+                                    name: name.clone(),
                                 },
                             )
                             .await
@@ -3021,7 +3482,7 @@ impl AppView {
                     profile: None,
                     position: gpui::point(px(0.0), px(0.0)),
                 };
-                self.handle_edit_definition(&ctx, false, cx);
+                self.handle_edit_definition(&ctx, DefinitionUse::Text, cx);
             }
         }
     }
@@ -3035,12 +3496,33 @@ impl AppView {
     /// - other server → async connect (Entra token, relay session); `then`
     ///   waits for [`Self::mark_connected`] and is dropped if the connect
     ///   fails, so no SQL ever lands on the wrong connection.
+    ///
+    /// Retargeting re-pins the focused tab (the database picker's rule). When
+    /// `then` leaves that tab for another one (the usual "open in a new tab"
+    /// gesture), the tab it left gets its own pin back: scripting an object
+    /// in database X must not move the query you were working on to X.
     pub(super) fn with_explorer_target_active(
         &mut self,
         target: Option<ConnectionProfile>,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        let left = target
+            .as_ref()
+            .and_then(|_| self.tabs.get(self.active_tab))
+            .map(|tab| {
+                (
+                    tab.id.clone(),
+                    tab.connection_target.clone(),
+                    tab.restored_connection_inert,
+                )
+            });
+        let then = move |app: &mut Self, cx: &mut Context<Self>| {
+            then(app, cx);
+            if let Some((id, pin, inert)) = left {
+                app.restore_left_tab_pin(&id, pin, inert);
+            }
+        };
         match target {
             Some(profile) => match retarget_decision(self.active_profile.as_ref(), &profile) {
                 RetargetDecision::Connect => self.connect_profile_then(profile, cx, then),
@@ -3056,6 +3538,26 @@ impl AppView {
             },
             None => then(self, cx),
         }
+    }
+
+    /// Put back the pin of the tab an explorer retarget started on, if focus
+    /// has since moved to another tab. A tab that is still focused keeps the
+    /// new target: it is the connection the user is now working on.
+    fn restore_left_tab_pin(
+        &mut self,
+        id: &str,
+        pin: Option<crate::tabs::TabConnectionTarget>,
+        inert: bool,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if index == self.active_tab {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        tab.connection_target = pin;
+        tab.restored_connection_inert = inert;
     }
 
     /// Open a Tools-submenu dialog on the node that was right-clicked.
@@ -3111,6 +3613,9 @@ impl AppView {
             }
             ExplorerTool::SqlAgent => self.handle_sql_agent(&SqlAgent, window, cx),
             ExplorerTool::Security => self.handle_security(&Security, window, cx),
+            ExplorerTool::SecuritySimulator => {
+                self.handle_security_simulator(&SecuritySimulator, window, cx)
+            }
             ExplorerTool::ConnectionHealth => {
                 self.handle_connection_health(&ConnectionHealth, window, cx)
             }
@@ -3132,6 +3637,9 @@ impl AppView {
             }
             ExplorerTool::RelationshipGraph => {
                 self.handle_relationship_graph(&RelationshipGraph, window, cx)
+            }
+            ExplorerTool::GraphStudio => {
+                self.handle_open_graph_studio(&OpenGraphStudio, window, cx)
             }
             ExplorerTool::QueryBuilder => self.handle_query_builder(&QueryBuilder, window, cx),
             ExplorerTool::DocumentSchema => {
@@ -3205,15 +3713,29 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            crate::object_editor::ObjectEditorEvent::OpenQuery(sql) => {
+            crate::object_editor::ObjectEditorEvent::OpenQuery { sql, profile } => {
+                // Open the tab first, then retarget: the database switch (or
+                // connect) stamps only the focused tab's pin, so the new
+                // query lands on the object's own database while every other
+                // tab keeps the one it was on.
                 self.new_tab(cx, Some(sql.clone()));
-                // The editor stays open: scripting is a side trip, not the
-                // end of the editing session.
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("shell.explorer.script_opened_new_query"),
+                let target = self.resolve_explorer_target(
+                    Some(&profile.id.0),
+                    profile.database.as_deref(),
+                    cx,
                 );
-                cx.notify();
+                self.with_explorer_target_active(target, cx, |app, cx| {
+                    // The editor stays open: scripting is a side trip, not
+                    // the end of the editing session.
+                    app.set_status(
+                        StatusLevel::Info,
+                        crate::localization::text("shell.explorer.script_opened_new_query"),
+                    );
+                    cx.notify();
+                });
+            }
+            crate::object_editor::ObjectEditorEvent::SchemaChanged { server_id } => {
+                self.refresh_schema_after_change(*server_id, cx);
             }
             crate::object_editor::ObjectEditorEvent::Closed => {
                 self.restore_editor_focus(cx);
@@ -3238,6 +3760,8 @@ impl AppView {
         if let Some(profile) = self.active_profile.clone() {
             self.refresh_completion_catalog(profile, cx);
         }
+        // Property graphs live outside the data model: reload them too.
+        self.invalidate_graph_contexts(server_id, cx);
     }
 
     pub(super) fn handle_refresh_object_explorer(
@@ -3291,6 +3815,15 @@ pub(super) fn dragged_identifier_text(
     }
 }
 
+/// The status line once Design View's definition fetch has landed and the
+/// designer is opening; it replaces the busy "Fetching definition…" line.
+fn view_designer_opened_status(schema: &str, name: &str) -> String {
+    crate::localization::format(
+        "shell.explorer.view_designer_opened",
+        &[("schema", schema), ("name", name)],
+    )
+}
+
 /// Why preparing an Open in Terminal launch failed, carried back unworded
 /// from the background executor so the UI thread can word it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3301,11 +3834,78 @@ enum TerminalPrepareFailure {
     Refused(sqlly_core::DisplayMessage),
 }
 
+/// Shared explorer status lines: each key has one callsite, reused by the
+/// column-list and catalog-backed scripting paths.
+fn connect_script_objects_status() -> String {
+    crate::localization::text("shell.explorer.connect_script_objects")
+}
+
+fn create_copied_status() -> String {
+    crate::localization::text("shell.explorer.create_copied")
+}
+
+fn create_opened_status() -> String {
+    crate::localization::text("shell.explorer.create_opened")
+}
+
+fn select_object_status() -> String {
+    crate::localization::text("shell.explorer.select_object")
+}
+
+fn definition_fetch_failed_status(error: &sqlly_core::StudioError) -> String {
+    crate::localization::format(
+        "shell.explorer.definition_fetch_failed",
+        &[("error", crate::localization::message(error.message()))],
+    )
+}
+
+fn definition_unavailable_status(schema: &str, name: &str) -> String {
+    crate::localization::format(
+        "shell.explorer.definition_unavailable",
+        &[("schema", schema), ("name", name)],
+    )
+}
+
+fn fetching_create_script_status(name: &str) -> String {
+    crate::localization::format("shell.explorer.fetching_create_script", &[("name", name)])
+}
+
+/// The CREATE script a fetched DDL document carries: its sources joined, or
+/// `Err` with the document's own error (or `None` when it came back empty).
+fn create_script_body(document: &sqlly_services::DdlDocument) -> Result<String, Option<String>> {
+    if let Some(error) = &document.error {
+        return Err(Some(error.clone()));
+    }
+    let body = document
+        .sources
+        .iter()
+        .map(|s| s.body.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if body.trim().is_empty() {
+        Err(None)
+    } else {
+        Ok(body)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::dragged_identifier_text;
+    use super::{dragged_identifier_text, view_designer_opened_status};
     use crate::schema_tree::DraggedIdentifier;
     use sqlly_lang::sqlmodel::DatabaseType;
+
+    /// Design View's busy "Fetching definition…" line is replaced once the
+    /// designer opens, so the spinner doesn't outlive it.
+    #[test]
+    fn view_designer_opened_status_names_the_view() {
+        let status = view_designer_opened_status("docs_demo", "customer_orders");
+        assert_eq!(
+            status,
+            "Opened docs_demo.customer_orders in the view designer"
+        );
+        assert!(!status.contains("Fetching"));
+    }
 
     #[test]
     fn dragged_identifier_text_is_dialect_quoted() {

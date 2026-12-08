@@ -190,3 +190,60 @@ async fn interrupt_stops_a_running_statement() {
     );
     assert!(!outcome.completed);
 }
+
+// https://github.com/achristmascarl/rainfrog/issues/318
+#[tokio::test]
+async fn sixteen_byte_text_stays_text_and_only_blobs_are_bytes() {
+    let profile = memory_profile();
+    let client = open_client(&profile).await.expect("open");
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move {
+            execute_on_client(
+                client,
+                profile,
+                "SELECT 'abcdefghijklmnop' AS t, x'000102030405060708090a0b0c0d0e0f' AS b;",
+                &bus,
+                None,
+            )
+            .await
+        }
+    })
+    .await;
+    result.expect("select runs");
+    let row = &outcome.result_sets[0].1[0];
+    assert_eq!(row[0], CellValue::String("abcdefghijklmnop".into()));
+    assert_eq!(row[1], CellValue::Bytes((0u8..16).collect()));
+}
+
+// https://github.com/mtxr/vscode-sqltools/issues/1246
+#[tokio::test]
+async fn temporary_table_created_in_a_batch_is_readable_later_in_that_batch() {
+    let profile = memory_profile();
+    let client = open_client(&profile).await.expect("open");
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move {
+            execute_on_client(
+                client,
+                profile,
+                "CREATE TEMP TABLE tmp_batch (id INTEGER); \
+                 INSERT INTO tmp_batch VALUES (1), (2), (3); \
+                 SELECT id FROM tmp_batch ORDER BY id;",
+                &bus,
+                None,
+            )
+            .await
+        }
+    })
+    .await;
+    result.expect("batch runs");
+    let (_, rows) = outcome
+        .result_sets
+        .iter()
+        .find(|(columns, _)| columns.iter().any(|c| c.name == "id"))
+        .expect("the SELECT's result set reaches the stream");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+}

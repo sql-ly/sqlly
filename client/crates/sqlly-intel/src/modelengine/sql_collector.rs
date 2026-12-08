@@ -11,9 +11,7 @@
 //! and returns string rows; everything dialect-specific lives in the shared
 //! SQL layer, and everything model-specific lives here.
 
-use crate::metadata::{
-    MetadataDialect, MetadataQuery, sql_for_dialect, tables_partition_of_column,
-};
+use crate::metadata::{MetadataDialect, MetadataQuery, sql_for_dialect};
 use crate::modelengine::collect::{CatalogCollector, CollectUnit};
 use crate::modelengine::pool::{ConnectionPool, PoolError};
 use async_trait::async_trait;
@@ -126,6 +124,15 @@ impl CatalogCollector for SqlCatalogCollector {
 
         if unit.label.ends_with("tables") {
             let tables = run(pool, md, &MetadataQuery::Tables { schema: None }).await?;
+            // SQL Server lists external tables apart from tables; they still
+            // complete like tables, marked for the explorer.
+            let external = if md == crate::metadata::MetadataDialect::SqlServer {
+                run(pool, md, &MetadataQuery::ExternalTables { schema: None }).await?
+            } else {
+                Vec::new()
+            };
+            let external_count = external.len();
+            let tables: Vec<_> = external.into_iter().chain(tables).collect();
             let columns = run(pool, md, &MetadataQuery::AllColumns).await?;
             let pks = run(pool, md, &MetadataQuery::AllPrimaryKeys).await?;
             let fks = run(pool, md, &MetadataQuery::AllForeignKeys).await?;
@@ -197,42 +204,49 @@ impl CatalogCollector for SqlCatalogCollector {
                 }
             }
 
-            let partition_column = tables_partition_of_column(md);
+            let pg_partitions = md == MetadataDialect::Postgres;
             let mut fragments = Vec::new();
-            for row in &tables {
+            for (index, row) in tables.iter().enumerate() {
                 let (Some(schema), Some(name)) = (cell(row, 0), cell(row, 1)) else {
                     continue;
                 };
+                let mut options = std::collections::BTreeMap::new();
+                if index < external_count {
+                    options.insert(
+                        crate::metadata::EXTERNAL_TABLE_OPTION.to_string(),
+                        "1".to_string(),
+                    );
+                }
                 let table_key = key(schema, name);
                 let columns = columns_by_object.remove(&table_key).unwrap_or_default();
                 let primary_key = pk_by_table.remove(&table_key).unwrap_or_default();
                 let foreign_keys = fk_by_table.remove(&table_key).unwrap_or_default();
                 let references = foreign_keys.iter().map(|fk| fk.target.clone()).collect();
-                let mut options = std::collections::BTreeMap::new();
-                if let Some(parent) = partition_column.and_then(|i| cell(row, i)) {
-                    options.insert(
-                        TableBody::PARTITION_OF_OPTION.to_string(),
-                        parent.to_string(),
-                    );
+                let mut body = TableBody {
+                    columns: column_defs(&columns, dialect),
+                    primary_key: (!primary_key.is_empty()).then(|| KeyDef {
+                        name: None,
+                        columns: primary_key
+                            .iter()
+                            .map(|c| SqlName::new(c, dialect, false))
+                            .collect(),
+                    }),
+                    unique_keys: Vec::new(),
+                    foreign_keys,
+                    checks: Vec::new(),
+                    options,
+                    descriptions: Default::default(),
+                };
+                // PostgreSQL rows name a partition's parent after the dates;
+                // the partition stays a table here (it can be queried directly).
+                if let Some(parent) = cell(row, 5).filter(|_| pg_partitions) {
+                    body.set_partition_of(cell(row, 4).unwrap_or_default(), parent);
                 }
                 fragments.push(ObjectFragment {
                     reference: object_ref(schema, name, dialect),
                     kind: ObjectKind::Table,
                     dialect,
-                    body: ObjectBody::Table(TableBody {
-                        columns: column_defs(&columns, dialect),
-                        primary_key: (!primary_key.is_empty()).then(|| KeyDef {
-                            name: None,
-                            columns: primary_key
-                                .iter()
-                                .map(|c| SqlName::new(c, dialect, false))
-                                .collect(),
-                        }),
-                        unique_keys: Vec::new(),
-                        foreign_keys,
-                        checks: Vec::new(),
-                        options,
-                    }),
+                    body: ObjectBody::Table(body),
                     provenance: provenance(),
                     fidelity: Fidelity::Exact,
                     references,

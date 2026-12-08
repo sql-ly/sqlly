@@ -110,6 +110,31 @@ where
     }
 }
 
+/// The error a native driver's `execute_on_client` returns when the client's
+/// connection was already gone before the server answered anything for this
+/// run: a reset or closed socket, an end-of-file on the first read, a TLS
+/// failure on a stale socket, or a connection the server had already
+/// terminated. No statement of the run started, so a pooled caller may
+/// rerun it on a fresh connection.
+///
+/// Every other failure (a server error such as permission denied, a syntax
+/// error or a constraint violation, a policy refusal, a failure once the
+/// server has started answering) is reported another way, because the
+/// server may have run part of the batch and a rerun could repeat its side
+/// effects or run it under a different session's privileges.
+pub fn connection_lost(detail: impl std::fmt::Display) -> sqlly_core::StudioError {
+    sqlly_core::StudioError::Connection(format!(
+        "the connection was lost before the server answered: {detail}"
+    ))
+}
+
+/// Whether an `execute_on_client` error is [`connection_lost`]. The
+/// execute paths raise [`sqlly_core::StudioError::Connection`] for nothing
+/// else (connect-time errors come from `open_client`, never from a run).
+pub fn is_connection_lost(error: &sqlly_core::StudioError) -> bool {
+    matches!(error, sqlly_core::StudioError::Connection(_))
+}
+
 /// The streaming state machine a driver feeds while it walks its native
 /// result stream. Owns session id, result-set indexing, per-set row counts,
 /// and the batching/flush policy; guarantees the TDS event sequence.
@@ -263,6 +288,21 @@ impl<'a> QueryStreamer<'a> {
             session_id: self.session_id.clone(),
             text: text.into(),
         })?;
+        Ok(())
+    }
+
+    /// Flush remaining rows and close the open result set with its
+    /// `RowCount`, without publishing `QueryCompleted`: for a run that ends
+    /// in an error after its last result set (a Redis "Keep running" script
+    /// with a failed line), so that set still arrives whole.
+    pub async fn close_result_set(&mut self) -> StudioResult<()> {
+        self.flush_pending().await;
+        if self.current_result_set.take().is_some() {
+            self.events.publish(EventPayload::RowCount {
+                session_id: self.session_id.clone(),
+                rows_affected: self.current_row_count,
+            })?;
+        }
         Ok(())
     }
 
@@ -465,6 +505,43 @@ mod tests {
         assert_eq!(batch1.rows.len(), 2);
         let batch2 = rx.recv().await.unwrap();
         assert_eq!(batch2.result_set_index, 1);
+        assert!(rx.recv().await.is_none());
+    }
+
+    /// A run that ends in an error after its last result set (Redis "Keep
+    /// running" with a failed line) still delivers that set's batched rows
+    /// and its row count, without claiming the query completed.
+    #[tokio::test]
+    async fn close_result_set_delivers_the_last_set_before_an_error() {
+        let events = EventBus::new(64);
+        let mut sub = events.subscribe();
+        let (tx, mut rx) = row_channel(16);
+
+        let mut s = QueryStreamer::begin(&events, Some(&tx)).unwrap();
+        s.begin_result_set(vec![col("result")]).await.unwrap();
+        s.push_row(vec![CellValue::String("7932".into())])
+            .await
+            .unwrap();
+        s.close_result_set().await.unwrap();
+        drop(s);
+        drop(tx);
+
+        let seen = payloads(&mut sub);
+        assert!(matches!(
+            seen.last(),
+            Some(EventPayload::RowCount {
+                rows_affected: 1,
+                ..
+            })
+        ));
+        assert!(
+            !seen
+                .iter()
+                .any(|p| matches!(p, EventPayload::QueryCompleted { .. }))
+        );
+        let batch = rx.recv().await.unwrap();
+        assert_eq!(batch.result_set_index, 0);
+        assert_eq!(batch.rows.len(), 1);
         assert!(rx.recv().await.is_none());
     }
 

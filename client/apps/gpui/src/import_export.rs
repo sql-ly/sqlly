@@ -3244,6 +3244,29 @@ mod tests {
         assert_eq!(rows[1], vec!["1", "he said \"hi\"", "3"]);
     }
 
+    // https://github.com/jakob/Postico/issues/789
+    #[test]
+    fn exported_json_with_quotes_semicolons_and_newlines_imports_as_one_value() {
+        let doc = "{\"note\": \"a; b\", \"q\": \"it's\",\n \"x\": 1}";
+        let csv = format!("id,doc\n1,\"{}\"\n", doc.replace('"', "\"\""));
+        let rows = parse_csv(&csv, ',');
+        assert_eq!(rows, vec![vec!["id", "doc"], vec!["1", doc]]);
+
+        let sql = insert_script_for(
+            DatabaseType::Postgres,
+            "public",
+            "events",
+            &rows[0],
+            &rows[1..],
+            "NULL",
+        );
+        assert_eq!(sql.matches("INSERT INTO").count(), 1, "{sql}");
+        assert!(
+            sql.contains("'{\"note\": \"a; b\", \"q\": \"it''s\",\n \"x\": 1}'"),
+            "{sql}"
+        );
+    }
+
     #[test]
     fn clipboard_tab_text_parses_to_expected_shape() {
         let text = crate::import_clipboard::normalise("id\tname\n1\ta\n");
@@ -3617,5 +3640,68 @@ mod tests {
         ]];
         let sql = typed_insert_script("dbo", "Imported", &columns, &rows);
         assert!(sql.contains("VALUES (7, 1, N'O''Brien', 0xDEAD)"), "{sql}");
+    }
+
+    // https://github.com/microsoft/azuredatastudio/issues/25864
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn csv_import_scripts_into_a_visible_tab_naming_its_target(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{SecretProvider, SecretRef};
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let mut profile = sqlly_core::ConnectionProfile::sql_login(
+            "dev",
+            "127.0.0.1",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "k".to_string(),
+            },
+        );
+        profile.database = Some("Sales".into());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ImportExportDialog::new_for_database(
+                DatabaseType::SqlServer,
+                Some(&profile),
+                window,
+                cx,
+            )
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let sink = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &ToolDialogEvent, _| {
+                sink.borrow_mut().push(match event {
+                    ToolDialogEvent::ScriptToEditor { sql } => format!("script:{sql}"),
+                    ToolDialogEvent::Close => "close".to_string(),
+                    ToolDialogEvent::ScriptToEditorAndRun { .. }
+                    | ToolDialogEvent::ScriptToEditorForProfileAndRun { .. } => "run".to_string(),
+                    _ => "other".to_string(),
+                });
+            })
+            .detach();
+        });
+        view.update(cx, |dialog, cx| {
+            // The import is pinned to the connection it was opened from.
+            assert_eq!(dialog.current_scope().database, "Sales");
+            dialog.raw_rows = string_rows(&[&["id", "name"], &["1", "Ada"]]);
+            dialog.has_header = true;
+            dialog.schema = "dbo".into();
+            dialog.table = "People".into();
+            dialog.script_to_editor(cx);
+        });
+        cx.run_until_parked();
+        let events = events.borrow();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(events[0].starts_with("script:"), "{events:?}");
+        assert!(events[0].contains("[dbo].[People]"), "{events:?}");
+        assert_eq!(events[1], "close");
+        assert!(
+            !events.iter().any(|e| e == "run"),
+            "imports never run unseen"
+        );
     }
 }

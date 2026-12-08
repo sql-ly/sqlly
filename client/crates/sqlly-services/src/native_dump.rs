@@ -154,6 +154,14 @@ pub fn pg_dump_args(req: &NativeDumpRequest, ep: &Endpoint) -> Vec<String> {
         args.push("--clean".into());
         args.push("--if-exists".into());
     }
+    // CREATE DATABASE + `\connect`; with --clean above, pg_dump also writes
+    // the matching DROP DATABASE IF EXISTS.
+    if req.options.create_database
+        && req.options.content != DumpContent::DataOnly
+        && req.pg_format == PgFormat::Plain
+    {
+        args.push("--create".into());
+    }
     if let Some(schemas) = &req.options.schemas {
         for schema in schemas {
             // `-n` takes a pattern; quoting makes the name literal (no `*`/`?`
@@ -230,6 +238,18 @@ pub fn mysqldump_args(
     }
     if req.options.drop_if_exists {
         args.push("--add-drop-table".into());
+    }
+    // `--databases` makes mysqldump write CREATE DATABASE IF NOT EXISTS and
+    // USE; every name after it is a database, so it needs a whole-database
+    // dump (no table list).
+    let create_database = req.options.create_database
+        && req.options.content != DumpContent::DataOnly
+        && req.tables.is_none();
+    if create_database {
+        args.push("--databases".into());
+        if req.options.drop_if_exists {
+            args.push("--add-drop-database".into());
+        }
     }
     args.extend(req.mysql_extra_args.iter().cloned());
     // End option parsing: the database and table names that follow are
@@ -1303,6 +1323,65 @@ mod tests {
         let args = mysqldump_args(&req, &sample_ep(), Path::new("/tmp/my.cnf"));
         assert!(args.contains(&"--no-data".to_string()));
         assert!(args.contains(&"--add-drop-table".to_string()));
+    }
+
+    #[test]
+    fn pg_dump_create_database_only_in_plain_structure_dumps() {
+        let mut req = base_req();
+        req.options.create_database = true;
+        // Custom/tar archives leave CREATE DATABASE to pg_restore.
+        assert!(!pg_dump_args(&req, &sample_ep()).contains(&"--create".to_string()));
+        req.pg_format = PgFormat::Plain;
+        let args = pg_dump_args(&req, &sample_ep());
+        assert!(args.contains(&"--create".to_string()), "{args:?}");
+        assert!(!args.contains(&"--clean".to_string()), "{args:?}");
+        // With DROP on, --clean makes pg_dump drop the database first.
+        req.options.drop_if_exists = true;
+        let args = pg_dump_args(&req, &sample_ep());
+        for flag in ["--create", "--clean", "--if-exists"] {
+            assert!(args.contains(&flag.to_string()), "{flag}: {args:?}");
+        }
+        assert_eq!(args.last().unwrap(), "--dbname=mydb");
+        req.options.content = DumpContent::DataOnly;
+        assert!(!pg_dump_args(&req, &sample_ep()).contains(&"--create".to_string()));
+        // Off by default.
+        let mut plain = base_req();
+        plain.pg_format = PgFormat::Plain;
+        assert!(!pg_dump_args(&plain, &sample_ep()).contains(&"--create".to_string()));
+    }
+
+    #[test]
+    fn mysqldump_create_database_uses_databases_and_drop_database() {
+        let cnf = Path::new("/tmp/my.cnf");
+        let mut req = base_req();
+        assert!(!mysqldump_args(&req, &sample_ep(), cnf).contains(&"--databases".to_string()));
+        req.options.create_database = true;
+        let args = mysqldump_args(&req, &sample_ep(), cnf);
+        let databases = args.iter().position(|a| a == "--databases").unwrap();
+        let end = args.iter().position(|a| a == "--").unwrap();
+        assert!(databases < end, "{args:?}");
+        assert_eq!(args[end + 1..], ["mydb".to_string()]);
+        assert!(!args.contains(&"--add-drop-database".to_string()));
+        req.options.drop_if_exists = true;
+        let args = mysqldump_args(&req, &sample_ep(), cnf);
+        assert!(
+            args.contains(&"--add-drop-database".to_string()),
+            "{args:?}"
+        );
+        assert!(args.contains(&"--add-drop-table".to_string()), "{args:?}");
+        // Data-only dumps and table lists never switch to --databases (it
+        // would read the table names as database names).
+        let mut data = req.clone();
+        data.options.content = DumpContent::DataOnly;
+        assert!(!mysqldump_args(&data, &sample_ep(), cnf).contains(&"--databases".to_string()));
+        let mut tables = req.clone();
+        tables.tables = Some(vec![("mydb".into(), "orders".into())]);
+        let args = mysqldump_args(&tables, &sample_ep(), cnf);
+        assert!(!args.contains(&"--databases".to_string()), "{args:?}");
+        assert!(
+            !args.contains(&"--add-drop-database".to_string()),
+            "{args:?}"
+        );
     }
 
     #[test]

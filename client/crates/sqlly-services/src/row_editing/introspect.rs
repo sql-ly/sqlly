@@ -231,6 +231,11 @@ pub fn group_incoming_foreign_keys(rows: &[IncomingFkColumnRow]) -> Vec<Incoming
 pub(crate) struct LoadedTable {
     pub(crate) columns: Vec<RowEditColumn>,
     pub(crate) key_columns: Vec<String>,
+    /// Columns of the first unique index or constraint other than the
+    /// primary key (empty when none, or when the engine does not report
+    /// it). Only used to pre-tick the key picker for tables without a
+    /// primary key.
+    pub(crate) unique_key_columns: Vec<String>,
     pub(crate) foreign_keys: Vec<ForeignKeySpec>,
     pub(crate) check_constraints: Vec<CheckConstraintSpec>,
     pub(crate) incoming_foreign_keys: Vec<IncomingForeignKey>,
@@ -255,10 +260,12 @@ pub fn parse_mysql_enum_list(column_type: &str) -> Vec<String> {
     parse_sql_string_csv(&inner[..close]).unwrap_or_default()
 }
 
-/// Allowed values from a single-column CHECK that is an `IN` list, SQL Server
-/// `=`/`OR` chain, or PostgreSQL `= ANY (ARRAY[...])`. `None` when the
-/// constraint names a different column, names more than one column, or is not
-/// one of those shapes.
+/// Allowed values from a single-column CHECK that is an `IN` list, an
+/// `=`/`OR` chain (how SQL Server stores an `IN` list), or PostgreSQL
+/// `= ANY (ARRAY[...])`. Only string literals qualify (`N'…'` and MySQL
+/// `_charset'…'` spellings included). `None` when the constraint names a
+/// different column, names more than one column, or is not one of those
+/// shapes.
 pub fn enum_values_from_check(column: &str, definition: &str) -> Option<Vec<String>> {
     let body = strip_check_wrapper(definition);
     try_in_form(column, body)
@@ -266,19 +273,81 @@ pub fn enum_values_from_check(column: &str, definition: &str) -> Option<Vec<Stri
         .or_else(|| try_any_array_form(column, body))
 }
 
+/// [`enum_values_from_check`] for a `sys.check_constraints.definition`.
+/// SQL Server rewrites `IN ('a','b','c')` into `([c]='c' OR [c]='b' OR …)`,
+/// list reversed, so an `=`/`OR` chain is read back in declaration order.
+pub fn enum_values_from_tsql_check(column: &str, definition: &str) -> Option<Vec<String>> {
+    let body = strip_check_wrapper(definition);
+    try_in_form(column, body)
+        .or_else(|| {
+            try_or_equals_form(column, body).map(|mut values| {
+                values.reverse();
+                values
+            })
+        })
+        .or_else(|| try_any_array_form(column, body))
+}
+
 /// Fill empty `enum_values` from CHECK constraints that enumerate a single column.
 pub fn fill_enum_values_from_checks(columns: &mut [RowEditColumn], checks: &[CheckConstraintSpec]) {
+    fill_enum_values_with(columns, checks, enum_values_from_check);
+}
+
+/// [`fill_enum_values_from_checks`] for SQL Server definitions (see
+/// [`enum_values_from_tsql_check`]).
+pub fn fill_enum_values_from_tsql_checks(
+    columns: &mut [RowEditColumn],
+    checks: &[CheckConstraintSpec],
+) {
+    fill_enum_values_with(columns, checks, enum_values_from_tsql_check);
+}
+
+fn fill_enum_values_with(
+    columns: &mut [RowEditColumn],
+    checks: &[CheckConstraintSpec],
+    parse: fn(&str, &str) -> Option<Vec<String>>,
+) {
     for column in columns.iter_mut() {
         if !column.enum_values.is_empty() {
             continue;
         }
         for check in checks {
-            if let Some(values) = enum_values_from_check(&column.name, &check.definition) {
+            if let Some(values) = parse(&column.name, &check.definition) {
                 column.enum_values = values;
                 break;
             }
         }
     }
+}
+
+/// MySQL's `information_schema.CHECK_CONSTRAINTS.CHECK_CLAUSE` escapes every
+/// quote of a string literal (`_utf8mb4\'open\'`). Undo that one level when
+/// every quote in the clause is escaped; MariaDB's plain SQL text (a bare
+/// quote somewhere) comes back unchanged.
+pub fn unescape_mysql_check_clause(clause: &str) -> String {
+    let bytes = clause.as_bytes();
+    let all_escaped = bytes.contains(&b'\'')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b != b'\'' || (i > 0 && bytes[i - 1] == b'\\'));
+    if !all_escaped {
+        return clause.to_string();
+    }
+    let mut out = String::with_capacity(clause.len());
+    let mut chars = clause.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && let Some(&next) = chars.peek()
+            && (next == '\'' || next == '\\')
+        {
+            out.push(next);
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn strip_check_wrapper(s: &str) -> &str {
@@ -395,8 +464,27 @@ fn parse_column_ref(s: &str) -> Option<(String, &str)> {
     Some((ident, skip_pg_cast(rest)))
 }
 
+/// Drops a literal's `N` (SQL Server Unicode) or `_charset` (MySQL
+/// introducer) prefix, leaving the text at its opening quote.
+fn skip_literal_prefix(s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix(['N', 'n'])
+        && rest.starts_with('\'')
+    {
+        return rest;
+    }
+    if let Some(rest) = s.strip_prefix('_') {
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        if end > 0 && rest[end..].starts_with('\'') {
+            return &rest[end..];
+        }
+    }
+    s
+}
+
 fn parse_sql_string(s: &str) -> Option<(String, &str)> {
-    let s = skip_ws(s);
+    let s = skip_literal_prefix(skip_ws(s));
     let rest = s.strip_prefix('\'')?;
     let mut out = String::new();
     let mut chars = rest.char_indices().peekable();
@@ -512,7 +600,8 @@ fn try_or_equals_form(column: &str, body: &str) -> Option<Vec<String>> {
             break;
         }
     }
-    (values.len() >= 2).then_some(values)
+    // A lone term is SQL Server's spelling of a one-value `IN` list.
+    (!values.is_empty()).then_some(values)
 }
 
 fn try_any_array_form(column: &str, body: &str) -> Option<Vec<String>> {
@@ -858,6 +947,88 @@ mod tests {
             enum_values_from_check("Status", "([Status]='a' OR [Status]='b')"),
             Some(vec!["a".into(), "b".into()])
         );
+    }
+
+    /// Definitions exactly as SQL Server 2022 stores them in
+    /// `sys.check_constraints` for `IN ('x','y','z')`, `IN (N'p', N'q''r')`,
+    /// `IN (1,2)` and `IN ('one')`.
+    #[test]
+    fn tsql_stored_in_lists_read_back_in_declaration_order() {
+        assert_eq!(
+            enum_values_from_tsql_check("a", "([a]='z' OR [a]='y' OR [a]='x')"),
+            Some(vec!["x".into(), "y".into(), "z".into()])
+        );
+        assert_eq!(
+            enum_values_from_tsql_check("b", "([b]=N'q''r' OR [b]=N'p')"),
+            Some(vec!["p".into(), "q'r".into()])
+        );
+        assert_eq!(
+            enum_values_from_tsql_check("c", "([c]=(2) OR [c]=(1))"),
+            None
+        );
+        assert_eq!(
+            enum_values_from_tsql_check("d", "([d]='one')"),
+            Some(vec!["one".into()])
+        );
+        // A literal IN list (never stored by SQL Server, but harmless) keeps
+        // its order.
+        assert_eq!(
+            enum_values_from_tsql_check("a", "([a] IN ('x','y'))"),
+            Some(vec!["x".into(), "y".into()])
+        );
+        assert_eq!(
+            enum_values_from_tsql_check("a", "([a]='x' OR [b]='y')"),
+            None
+        );
+    }
+
+    #[test]
+    fn fill_from_tsql_checks_uses_declaration_order() {
+        let mut columns = vec![RowEditColumn {
+            name: "status".into(),
+            data_type: "nvarchar".into(),
+            char_max_length: Some(10),
+            precision: None,
+            scale: None,
+            nullable: false,
+            is_primary_key: false,
+            is_identity: false,
+            is_computed: false,
+            is_rowversion: false,
+            default_definition: None,
+            result_ordinal: Some(0),
+            enum_values: Vec::new(),
+        }];
+        fill_enum_values_from_tsql_checks(
+            &mut columns,
+            &[CheckConstraintSpec {
+                name: "CK_status".into(),
+                definition: "([status]=N'closed' OR [status]=N'open')".into(),
+            }],
+        );
+        assert_eq!(columns[0].enum_values, vec!["open", "closed"]);
+    }
+
+    /// The raw bytes MySQL 8.4 returns in `CHECK_CLAUSE` for
+    /// `CHECK (s IN ('a','b''c'))`: every quote backslash-escaped, each
+    /// literal behind a charset introducer.
+    #[test]
+    fn mysql_escaped_check_clause_with_introducers() {
+        let raw = r"(`s` in (_latin1\'a\',_latin1\'b\\\'c\'))";
+        let clause = unescape_mysql_check_clause(raw);
+        assert_eq!(clause, r"(`s` in (_latin1'a',_latin1'b\'c'))");
+        assert_eq!(
+            enum_values_from_check("s", &clause),
+            Some(vec!["a".into(), "b'c".into()])
+        );
+        assert_eq!(
+            enum_values_from_check("s", "(`s` in (_utf8mb4'open',_utf8mb4'closed'))"),
+            Some(vec!["open".into(), "closed".into()])
+        );
+        // MariaDB reports plain SQL: left alone.
+        let mariadb = r"`s` in ('a','b\'c')";
+        assert_eq!(unescape_mysql_check_clause(mariadb), mariadb);
+        assert_eq!(unescape_mysql_check_clause("(`n` > 0)"), "(`n` > 0)");
     }
 
     #[test]

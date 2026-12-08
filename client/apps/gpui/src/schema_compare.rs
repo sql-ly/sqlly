@@ -16,7 +16,8 @@ use sqlly_datatable::{CellValue as GridCell, Column, ColumnKind, GridData, Sqlly
 use sqlly_lang::sqlmodel::ConnectionKind;
 use sqlly_services::{
     ComparedDifference, DeployOptions, DifferenceStatus, RenameCandidate, SchemaObject,
-    apply_renames, compare_objects, deploy_script, detect_renames, plan_deploy, rollback_script,
+    align_single_database_names, apply_renames, compare_objects, deploy_script, detect_renames,
+    plan_deploy, rollback_script,
 };
 
 use crate::app::StatusLevel;
@@ -33,7 +34,7 @@ use crate::tool_dialog::{
 const MAX_COMPARE_PROFILES: usize = 200;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::history_panel::{DiffKind, diff_lines_capped};
+use crate::line_diff::{DiffKind, diff_lines_capped};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CompareSide {
@@ -651,7 +652,7 @@ impl SchemaComparePane {
             source_database_generation: 0,
             target_database_generation: 0,
             focus_handle: cx.focus_handle(),
-            frame: DialogFrame::new(Theme::scaled(940.0), Theme::scaled(600.0)),
+            frame: DialogFrame::new(Theme::scaled(1460.0), Theme::scaled(600.0)),
             _subscriptions: subscriptions,
         };
         this.load_databases(CompareSide::Source, cx);
@@ -840,8 +841,9 @@ impl SchemaComparePane {
             .iter()
             .map(|&index| self.risks[index])
             .collect::<Vec<_>>();
-        self.grid = crate::tool_dialog::build_result_grid(
+        self.grid = crate::tool_dialog::build_result_grid_with_column_limit(
             &diff_grid_set(&ordered_differences, &ordered_risks),
+            72,
             cx,
         );
     }
@@ -853,6 +855,12 @@ impl SchemaComparePane {
         target_objects: Vec<SchemaObject>,
         cx: &mut gpui::Context<Self>,
     ) {
+        align_single_database_names(
+            &mut self.source_objects,
+            &target_objects,
+            source_type,
+            target_type,
+        );
         self.raw_differences = compare_objects(
             &self.source_objects,
             &target_objects,
@@ -1795,7 +1803,6 @@ impl Render for SchemaComparePane {
         let dialog = dialog
             .leading_button(
                 Button::new("sc-script")
-                    .primary()
                     .label(crate::localization::text(
                         "explorer.schema_compare.deploy_script_button",
                     ))
@@ -1804,7 +1811,7 @@ impl Render for SchemaComparePane {
             )
             .button(
                 Button::new("sc-compare")
-                    .primary()
+                    .when(self.differences.is_empty(), |button| button.primary())
                     .label(crate::localization::text(
                         "explorer.schema_compare.compare_button",
                     ))
@@ -2204,6 +2211,29 @@ mod tests {
         let objects = objects_from_outcome(&outcome);
         assert_eq!(objects.len(), 2);
         assert_eq!(objects[1].kind, "TABLE");
+    }
+
+    // https://github.com/microsoft/vscode-mssql/issues/22858
+    #[test]
+    fn non_text_metadata_cells_are_read_as_text_not_cast() {
+        let outcome = ToolQueryOutcome {
+            sets: vec![ToolQuerySet {
+                columns: Vec::new(),
+                rows: vec![vec![
+                    CellValue::String("dbo".into()),
+                    CellValue::Bool(true),
+                    CellValue::I64(11),
+                    CellValue::Null,
+                ]],
+            }],
+            error: None,
+        };
+        let objects = objects_from_outcome(&outcome);
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].schema, "dbo");
+        assert!(objects[0].name.contains("true"), "{:?}", objects[0]);
+        assert!(objects[0].kind.contains("11"), "{:?}", objects[0]);
+        assert_eq!(objects[0].definition, "");
     }
 
     #[test]

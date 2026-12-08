@@ -506,6 +506,25 @@ mod tests {
         )
     }
 
+    // Regression (DBeaver #42523, https://github.com/dbeaver/dbeaver/issues/42523):
+    // a UNION … ORDER BY reaches PostgreSQL exactly as typed, so the server
+    // (not SQLly) judges it, and the `ORDER BY 1` form runs unchanged.
+    #[test]
+    fn policy_passes_union_order_by_through_unchanged() {
+        let mut p = profile();
+        p.database_type = DatabaseType::Postgres;
+        for sql in [
+            "SELECT mg.name FROM mg UNION ALL SELECT o.name FROM other o ORDER BY mg.name",
+            "SELECT mg.name FROM mg UNION ALL SELECT o.name FROM other o ORDER BY 1",
+        ] {
+            assert_eq!(apply_connection_policy_for(&p, sql).unwrap(), sql);
+        }
+        // Even the SELECT-only gate accepts it without rewriting.
+        p.block_all_but_select = true;
+        let sql = "SELECT a FROM t UNION SELECT b FROM u ORDER BY 1";
+        assert_eq!(apply_connection_policy_for(&p, sql).unwrap(), sql);
+    }
+
     #[test]
     fn rollback_wrap_uses_engine_syntax() {
         let wrapped = wrap_in_rollback_transaction_for(DatabaseType::SqlServer, "DELETE FROM t");
@@ -610,6 +629,25 @@ mod tests {
         assert!(sql.starts_with("SET XACT_ABORT ON;\nBEGIN TRANSACTION;"));
         assert!(sql.contains("UPDATE dbo.t SET a = 1"));
         assert!(sql.ends_with("ROLLBACK TRANSACTION;"));
+    }
+
+    // Regression: https://github.com/mtxr/vscode-sqltools/issues/1497 (queries
+    // over ~4040 characters broke the SQL Server connection).
+    #[test]
+    fn long_batches_pass_through_the_policy_intact() {
+        let columns: Vec<String> = (0..600).map(|i| format!("c{i:04}")).collect();
+        let sql = format!(
+            "SELECT {} FROM dbo.wide WHERE note = N'{}'",
+            columns.join(", "),
+            "é".repeat(5000)
+        );
+        assert!(sql.chars().count() > 8000);
+        let plain = profile();
+        assert_eq!(apply_connection_policy(&plain, &sql).unwrap(), sql);
+        let mut wrapped = profile();
+        wrapped.auto_wrap_rollback = true;
+        let out = apply_connection_policy(&wrapped, &sql).unwrap();
+        assert!(out.contains(&sql));
     }
 
     #[test]

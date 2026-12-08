@@ -730,6 +730,28 @@ mod tests {
         assert_eq!(history.counts().1, 0);
     }
 
+    // Regression: https://github.com/jorgerojas26/lazysql/issues/294
+    #[test]
+    fn removing_two_staged_new_rows_never_indexes_out_of_range() {
+        let mut history = PendingHistory::default();
+        let session = sample_session();
+        let row = |v: &str| {
+            vec![(
+                "name".to_string(),
+                CellEdit::Value(CellValue::String(v.into())),
+            )]
+        };
+        history.stage_inserts(session.clone(), vec![row("a"), row("b")]);
+        history.unstage_insert(1);
+        history.unstage_insert(1);
+        history.unstage_insert(0);
+        history.unstage_insert(0);
+        assert_eq!(history.counts().1, 0);
+        assert!(history.current().session.is_none());
+        // A grid row past the source rows (a pending new row) has no key.
+        assert_eq!(row_key_from_result_row(&session, &[], &[]), None);
+    }
+
     #[test]
     fn stage_deletes_is_one_undo_step() {
         let mut history = PendingHistory::default();
@@ -824,6 +846,27 @@ mod tests {
             }
             _ => panic!("expected update"),
         }
+    }
+
+    // https://github.com/jorgerojas26/lazysql/issues/179
+    #[test]
+    fn to_batch_names_columns_from_the_edit_session_not_the_grid_header() {
+        let mut history = PendingHistory::default();
+        let session = sample_session();
+        history.stage_update(
+            session.clone(),
+            key(),
+            session.original_row.clone(),
+            name_change(CellValue::String("new".to_string())),
+        );
+        let batch = history.to_batch(DatabaseType::Postgres);
+        let StagedOp::Update(request) = &batch.ops[0] else {
+            panic!("expected update");
+        };
+        let changed: Vec<&str> = request.changes.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(changed, ["name"]);
+        let keyed: Vec<&str> = request.key.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(keyed, ["id"]);
     }
 
     #[test]
@@ -928,6 +971,27 @@ mod tests {
             }
             _ => panic!("expected update"),
         }
+    }
+
+    // Regression: https://github.com/HeidiSQL/HeidiSQL/issues/2475 (tabbing out
+    // of the first cell of a new row fired its INSERT before the other NOT NULL
+    // columns were filled).
+    #[test]
+    fn a_partially_filled_new_row_stays_staged_and_can_be_dropped() {
+        let mut history = PendingHistory::default();
+        history.stage_insert(
+            sample_session(),
+            vec![(
+                "name".to_string(),
+                CellEdit::Value(CellValue::String("half".into())),
+            )],
+        );
+        assert_eq!(history.counts(), (0, 1, 0));
+        assert_eq!(history.current().new_rows.len(), 1);
+        // Nothing has been sent: undo takes the half-filled row away entirely.
+        assert!(history.undo());
+        assert!(history.is_empty());
+        assert!(history.to_batch(DatabaseType::MariaDb).ops.is_empty());
     }
 
     #[test]

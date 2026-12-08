@@ -570,6 +570,7 @@ mod editing {
                 result_set_index: 0,
                 columns: set.columns,
                 row: set.rows[row].clone(),
+                chosen_keys: Vec::new(),
             }
         }
 
@@ -1085,6 +1086,7 @@ mod editing {
                 .await
                 .columns,
             row: vec![CellValue::I64(1), CellValue::String("x".into())],
+            chosen_keys: Vec::new(),
         };
         let reason = not_editable_reason(service.open_session(&lab.profile, script).await.unwrap());
         assert!(reason.contains("several statements"), "{reason}");

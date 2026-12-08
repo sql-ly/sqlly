@@ -147,6 +147,21 @@ pub struct CteDef {
     pub statement_index: usize,
 }
 
+/// An aliased source whose columns no catalog object describes: a derived
+/// table, a table-valued function call, a `PIVOT` / `UNPIVOT`, or the result
+/// of T-SQL `VECTOR_SEARCH`. Recorded at every depth (CTE and derived-table
+/// bodies included) so consumers know the alias is a defined qualifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedSource {
+    pub alias: String,
+    /// Output columns the parser knows for certain (`VECTOR_SEARCH` →
+    /// `distance`); empty when they cannot be read from the source text.
+    pub columns: Vec<String>,
+    /// Statement (in [`ParsedTree::statements`]) the source belongs to.
+    #[serde(default)]
+    pub statement_index: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedTree {
     pub statements: Vec<StatementNode>,
@@ -154,6 +169,9 @@ pub struct ParsedTree {
     /// CTE definitions per statement, in source order.
     #[serde(default)]
     pub cte_definitions: Vec<CteDef>,
+    /// Aliased non-catalog sources per statement, in source order.
+    #[serde(default)]
+    pub derived_sources: Vec<DerivedSource>,
     pub recovery: Vec<RecoveryAction>,
     pub dialect: Dialect,
     pub content_hash: u64,

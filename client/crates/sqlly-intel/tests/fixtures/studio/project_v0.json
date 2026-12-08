@@ -1,0 +1,26 @@
+{
+  "name": "Fraud review",
+  "connection": {
+    "id": "profile-7",
+    "name": "Sales (prod)",
+    "database": "Sales",
+    "connection_string": "Server=db;User Id=sa;Password=hunter2",
+    "password": "hunter2"
+  },
+  "perspective": {
+    "name": "Customers",
+    "node_types": ["dbo.Customer", "dbo.Order"],
+    "edge_types": [],
+    "node_styles": {"dbo.Customer": {"color": "#aa3355", "shape": "Circle", "icon": null, "caption": "Name", "size_by": null}},
+    "edge_styles": {},
+    "hidden_properties": {"dbo.Customer": ["Email"]}
+  },
+  "scene": {
+    "nodes": [
+      {"type": "dbo.Customer", "key": [{"t": "Int", "v": 1}], "pinned": true, "pos": [10.5, -20]},
+      {"type": "dbo.Order", "key": [{"t": "Int", "v": 10}], "pinned": false, "pos": null}
+    ],
+    "pan": [120, -40],
+    "zoom": 1.5
+  }
+}

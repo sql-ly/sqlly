@@ -1,0 +1,588 @@
+# Redis 8.0 / Valkey 8.1 COMMAND INFO: name<TAB>categories<TAB>arity,first,last,step<TAB>key-spec flags (';' between specs).
+# Regenerate from both servers' COMMAND INFO when a new major version adds commands.
+_ft.config	admin search	-1,0,0,0	
+_ft.debug	admin search	-2,0,0,0	
+_ft.debug|_ft.aggregate		-2,0,0,0	
+_ft.debug|_ft.search		-2,0,0,0	
+_ft.debug|bg_scan_controller		-2,0,0,0	
+_ft.debug|clear_pending_topology		-2,0,0,0	
+_ft.debug|delete_local_cursors		-2,0,0,0	
+_ft.debug|docidtoid		-2,0,0,0	
+_ft.debug|docinfo		-2,0,0,0	
+_ft.debug|dump_geomidx		-2,0,0,0	
+_ft.debug|dump_hnsw		-2,0,0,0	
+_ft.debug|dump_invidx		-2,0,0,0	
+_ft.debug|dump_numidx		-2,0,0,0	
+_ft.debug|dump_numidxtree		-2,0,0,0	
+_ft.debug|dump_phonetic_hash		-2,0,0,0	
+_ft.debug|dump_prefix_trie		-2,0,0,0	
+_ft.debug|dump_suffix_trie		-2,0,0,0	
+_ft.debug|dump_tagidx		-2,0,0,0	
+_ft.debug|dump_terms		-2,0,0,0	
+_ft.debug|ft.aggregate		-2,0,0,0	
+_ft.debug|ft.search		-2,0,0,0	
+_ft.debug|gc_clean_numeric		-2,0,0,0	
+_ft.debug|gc_continue_schedule		-2,0,0,0	
+_ft.debug|gc_forcebginvoke		-2,0,0,0	
+_ft.debug|gc_forceinvoke		-2,0,0,0	
+_ft.debug|gc_stop_schedule		-2,0,0,0	
+_ft.debug|gc_wait_for_jobs		-2,0,0,0	
+_ft.debug|get_hide_user_data_from_logs		-2,0,0,0	
+_ft.debug|git_sha		-2,0,0,0	
+_ft.debug|help		-2,0,0,0	
+_ft.debug|idtodocid		-2,0,0,0	
+_ft.debug|indexes		-2,0,0,0	
+_ft.debug|info		-2,0,0,0	
+_ft.debug|info_tagidx		-2,0,0,0	
+_ft.debug|invidx_summary		-2,0,0,0	
+_ft.debug|numidx_summary		-2,0,0,0	
+_ft.debug|pause_topology_updater		-2,0,0,0	
+_ft.debug|resume_topology_updater		-2,0,0,0	
+_ft.debug|set_monitor_expiration		-2,0,0,0	
+_ft.debug|shard_connection_states		-2,0,0,0	
+_ft.debug|spec_invidxes_info		-2,0,0,0	
+_ft.debug|ttl		-2,0,0,0	
+_ft.debug|ttl_expire		-2,0,0,0	
+_ft.debug|ttl_pause		-2,0,0,0	
+_ft.debug|vecsim_info		-2,0,0,0	
+_ft.debug|workers		-2,0,0,0	
+_ft.safeadd	write search	-1,2,2,1	RW ACCESS UPDATE
+acl	slow	-2,0,0,0	
+acl|cat	slow	-2,0,0,0	
+acl|deluser	admin slow dangerous	-3,0,0,0	
+acl|dryrun	admin slow dangerous	-4,0,0,0	
+acl|genpass	slow	-2,0,0,0	
+acl|getuser	admin slow dangerous	3,0,0,0	
+acl|help	slow	2,0,0,0	
+acl|list	admin slow dangerous	2,0,0,0	
+acl|load	admin slow dangerous	2,0,0,0	
+acl|log	admin slow dangerous	-2,0,0,0	
+acl|save	admin slow dangerous	2,0,0,0	
+acl|setuser	admin slow dangerous	-3,0,0,0	
+acl|users	admin slow dangerous	2,0,0,0	
+acl|whoami	slow	2,0,0,0	
+append	write string fast	3,1,1,1	RW INSERT
+asking	fast connection	1,0,0,0	
+auth	fast connection	-2,0,0,0	
+bf.add	write bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.card	read fast bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.debug	read bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.exists	read bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.info	read fast bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.insert	write bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.loadchunk	write bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.madd	write bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.mexists	read bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.reserve	write fast bloom	-1,1,1,1	RW ACCESS UPDATE
+bf.scandump	read bloom	-1,1,1,1	RW ACCESS UPDATE
+bgrewriteaof	admin slow dangerous	1,0,0,0	
+bgsave	admin slow dangerous	-1,0,0,0	
+bitcount	read bitmap slow	-2,1,1,1	RO ACCESS
+bitfield	write bitmap slow	-2,1,1,1	RW ACCESS UPDATE VARIABLE_FLAGS
+bitfield_ro	read bitmap fast	-2,1,1,1	RO ACCESS
+bitop	write bitmap slow	-4,2,-1,1	OW UPDATE;RO ACCESS
+bitpos	read bitmap slow	-3,1,1,1	RO ACCESS
+blmove	write list slow blocking	6,1,2,1	RW ACCESS DELETE;RW INSERT
+blmpop	write list slow blocking	-5,0,0,0	RW ACCESS DELETE
+blpop	write list slow blocking	-3,1,-2,1	RW ACCESS DELETE
+brpop	write list slow blocking	-3,1,-2,1	RW ACCESS DELETE
+brpoplpush	write list slow blocking	4,1,2,1	RW ACCESS DELETE;RW INSERT
+bzmpop	write sortedset slow blocking	-5,0,0,0	RW ACCESS DELETE
+bzpopmax	write sortedset fast blocking	-3,1,-2,1	RW ACCESS DELETE
+bzpopmin	write sortedset fast blocking	-3,1,-2,1	RW ACCESS DELETE
+cf.add	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.addnx	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.compact	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.count	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.debug	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.del	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.exists	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.info	read fast cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.insert	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.insertnx	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.loadchunk	write cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.mexists	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.reserve	write fast cuckoo	-1,1,1,1	RW ACCESS UPDATE
+cf.scandump	read cuckoo	-1,1,1,1	RW ACCESS UPDATE
+client	slow	-2,0,0,0	
+client|caching	slow connection	3,0,0,0	
+client|capa	slow connection	-3,0,0,0	
+client|getname	slow connection	2,0,0,0	
+client|getredir	slow connection	2,0,0,0	
+client|help	slow connection	2,0,0,0	
+client|id	slow connection	2,0,0,0	
+client|import-source	slow connection	3,0,0,0	
+client|info	slow connection	2,0,0,0	
+client|kill	admin slow dangerous connection	-3,0,0,0	
+client|list	admin slow dangerous connection	-2,0,0,0	
+client|no-evict	admin slow dangerous connection	3,0,0,0	
+client|no-touch	slow connection	3,0,0,0	
+client|pause	admin slow dangerous connection	-3,0,0,0	
+client|reply	slow connection	3,0,0,0	
+client|setinfo	slow connection	4,0,0,0	
+client|setname	slow connection	3,0,0,0	
+client|tracking	slow connection	-3,0,0,0	
+client|trackinginfo	slow connection	2,0,0,0	
+client|unblock	admin slow dangerous connection	-3,0,0,0	
+client|unpause	admin slow dangerous connection	2,0,0,0	
+cluster	slow	-2,0,0,0	
+cluster|addslots	admin slow dangerous	-3,0,0,0	
+cluster|addslotsrange	admin slow dangerous	-4,0,0,0	
+cluster|bumpepoch	admin slow dangerous	2,0,0,0	
+cluster|count-failure-reports	admin slow dangerous	3,0,0,0	
+cluster|countkeysinslot	slow	3,0,0,0	
+cluster|delslots	admin slow dangerous	-3,0,0,0	
+cluster|delslotsrange	admin slow dangerous	-4,0,0,0	
+cluster|failover	admin slow dangerous	-2,0,0,0	
+cluster|flushslots	admin slow dangerous	2,0,0,0	
+cluster|forget	admin slow dangerous	3,0,0,0	
+cluster|getkeysinslot	slow	4,0,0,0	
+cluster|help	slow	2,0,0,0	
+cluster|info	slow	2,0,0,0	
+cluster|keyslot	slow	3,0,0,0	
+cluster|links	slow	2,0,0,0	
+cluster|meet	admin slow dangerous	-4,0,0,0	
+cluster|myid	slow	2,0,0,0	
+cluster|myshardid	slow	2,0,0,0	
+cluster|nodes	slow	2,0,0,0	
+cluster|replicas	admin slow dangerous	3,0,0,0	
+cluster|replicate	admin slow dangerous	3,0,0,0	
+cluster|reset	admin slow dangerous	-2,0,0,0	
+cluster|saveconfig	admin slow dangerous	2,0,0,0	
+cluster|set-config-epoch	admin slow dangerous	3,0,0,0	
+cluster|setslot	admin slow dangerous	-4,0,0,0	
+cluster|shards	slow	2,0,0,0	
+cluster|slaves	admin slow dangerous	3,0,0,0	
+cluster|slot-stats	slow	-4,0,0,0	
+cluster|slots	slow	2,0,0,0	
+cms.incrby	write cms	-1,1,1,1	RW ACCESS UPDATE
+cms.info	read fast cms	-1,1,1,1	RW ACCESS UPDATE
+cms.initbydim	write fast cms	-1,1,1,1	RW ACCESS UPDATE
+cms.initbyprob	write fast cms	-1,1,1,1	RW ACCESS UPDATE
+cms.merge	write cms	-1,1,1,1	RW ACCESS UPDATE
+cms.query	read cms	-1,1,1,1	RW ACCESS UPDATE
+command	slow connection	-1,0,0,0	
+commandlog	slow	-2,0,0,0	
+commandlog|get	admin slow dangerous	4,0,0,0	
+commandlog|help	slow	2,0,0,0	
+commandlog|len	admin slow dangerous	3,0,0,0	
+commandlog|reset	admin slow dangerous	3,0,0,0	
+command|count	slow connection	2,0,0,0	
+command|docs	slow connection	-2,0,0,0	
+command|getkeys	slow connection	-3,0,0,0	
+command|getkeysandflags	slow connection	-3,0,0,0	
+command|help	slow connection	2,0,0,0	
+command|info	slow connection	-2,0,0,0	
+command|list	slow connection	-2,0,0,0	
+config	slow	-2,0,0,0	
+config|get	admin slow dangerous	-3,0,0,0	
+config|help	slow	2,0,0,0	
+config|resetstat	admin slow dangerous	2,0,0,0	
+config|rewrite	admin slow dangerous	2,0,0,0	
+config|set	admin slow dangerous	-4,0,0,0	
+copy	keyspace write slow	-3,1,2,1	RO ACCESS;OW UPDATE
+dbsize	keyspace read fast	1,0,0,0	
+debug	admin slow dangerous	-2,0,0,0	
+decr	write string fast	2,1,1,1	RW ACCESS UPDATE
+decrby	write string fast	3,1,1,1	RW ACCESS UPDATE
+del	keyspace write slow	-2,1,-1,1	RM DELETE
+discard	fast transaction	1,0,0,0	
+dump	keyspace read slow	2,1,1,1	RO ACCESS
+echo	fast connection	2,0,0,0	
+eval	slow scripting	-3,0,0,0	RW ACCESS UPDATE
+eval_ro	slow scripting	-3,0,0,0	RO ACCESS
+evalsha	slow scripting	-3,0,0,0	RW ACCESS UPDATE
+evalsha_ro	slow scripting	-3,0,0,0	RO ACCESS
+exec	slow transaction	1,0,0,0	
+exists	keyspace read fast	-2,1,-1,1	RO
+expire	keyspace write fast	-3,1,1,1	RW UPDATE
+expireat	keyspace write fast	-3,1,1,1	RW UPDATE
+expiretime	keyspace read fast	2,1,1,1	RO ACCESS
+failover	admin slow dangerous	-1,0,0,0	
+fcall	slow scripting	-3,0,0,0	RW ACCESS UPDATE
+fcall_ro	slow scripting	-3,0,0,0	RO ACCESS
+flushall	keyspace write slow dangerous	-1,0,0,0	
+flushdb	keyspace write slow dangerous	-1,0,0,0	
+ft._aliasaddifnx	search	-1,0,0,0	
+ft._aliasdelifx	search	-1,0,0,0	
+ft._alterifnx	search	-1,0,0,0	
+ft._createifnx	search	-1,0,0,0	
+ft._dropifx	write search	-1,0,0,0	
+ft._dropindexifx	write slow dangerous search	-1,0,0,0	
+ft._list	admin slow search	-1,0,0,0	
+ft.add	write search	-1,0,0,0	
+ft.aggregate	read search	-1,0,0,0	
+ft.aliasadd	search	-1,0,0,0	
+ft.aliasdel	search	-1,0,0,0	
+ft.aliasupdate	search	-1,0,0,0	
+ft.alter	search	-1,0,0,0	
+ft.config	admin search	-1,0,0,0	
+ft.create	search	-1,0,0,0	
+ft.cursor	read search	-1,0,0,0	
+ft.del	write search	-1,0,0,0	
+ft.dictadd	search	-1,0,0,0	
+ft.dictdel	search	-1,0,0,0	
+ft.dictdump	search	-1,0,0,0	
+ft.drop	write slow dangerous search	-1,0,0,0	
+ft.dropindex	write slow dangerous search	-1,0,0,0	
+ft.explain	search	-1,0,0,0	
+ft.explaincli	search	-1,0,0,0	
+ft.get	read search	-1,0,0,0	
+ft.info	search	-1,0,0,0	
+ft.mget	read search	-1,0,0,0	
+ft.profile	read search	-1,0,0,0	
+ft.search	read search	-1,0,0,0	
+ft.spellcheck	search	-1,0,0,0	
+ft.sugadd	write search	-1,1,1,1	RW ACCESS UPDATE
+ft.sugdel	write search	-1,1,1,1	RW ACCESS UPDATE
+ft.sugget	read search	-1,1,1,1	RW ACCESS UPDATE
+ft.suglen	read search	-1,1,1,1	RW ACCESS UPDATE
+ft.synadd	search	-1,0,0,0	
+ft.syndump	search	-1,0,0,0	
+ft.synupdate	search	-1,0,0,0	
+ft.tagvals	read slow dangerous search	-1,0,0,0	
+function	slow	-2,0,0,0	
+function|delete	write slow scripting	3,0,0,0	
+function|dump	slow scripting	2,0,0,0	
+function|flush	write slow scripting	-2,0,0,0	
+function|help	slow scripting	2,0,0,0	
+function|kill	slow scripting	2,0,0,0	
+function|list	slow scripting	-2,0,0,0	
+function|load	write slow scripting	-3,0,0,0	
+function|restore	write slow scripting	-3,0,0,0	
+function|stats	slow scripting	2,0,0,0	
+geoadd	write geo slow	-5,1,1,1	RW UPDATE
+geodist	read geo slow	-4,1,1,1	RO ACCESS
+geohash	read geo slow	-2,1,1,1	RO ACCESS
+geopos	read geo slow	-2,1,1,1	RO ACCESS
+georadius	write geo slow	-6,1,1,1	RO ACCESS;OW UPDATE;OW UPDATE
+georadius_ro	read geo slow	-6,1,1,1	RO ACCESS
+georadiusbymember	write geo slow	-5,1,1,1	RO ACCESS;OW UPDATE;OW UPDATE
+georadiusbymember_ro	read geo slow	-5,1,1,1	RO ACCESS
+geosearch	read geo slow	-7,1,1,1	RO ACCESS
+geosearchstore	write geo slow	-8,1,2,1	OW UPDATE;RO ACCESS
+get	read string fast	2,1,1,1	RO ACCESS
+getbit	read bitmap fast	3,1,1,1	RO ACCESS
+getdel	write string fast	2,1,1,1	RW ACCESS DELETE
+getex	write string fast	-2,1,1,1	RW ACCESS UPDATE
+getrange	read string slow	4,1,1,1	RO ACCESS
+getset	write string fast	3,1,1,1	RW ACCESS UPDATE
+hdel	write hash fast	-3,1,1,1	RW DELETE
+hello	fast connection	-1,0,0,0	
+hexists	read hash fast	3,1,1,1	RO
+hexpire	write hash fast	-6,1,1,1	RW UPDATE
+hexpireat	write hash fast	-6,1,1,1	RW UPDATE
+hexpiretime	read hash fast	-5,1,1,1	RO ACCESS
+hget	read hash fast	3,1,1,1	RO ACCESS
+hgetall	read hash slow	2,1,1,1	RO ACCESS
+hgetdel	write hash fast	-5,1,1,1	RW ACCESS DELETE
+hgetex	write hash fast	-5,1,1,1	RW ACCESS UPDATE
+hincrby	write hash fast	4,1,1,1	RW ACCESS UPDATE
+hincrbyfloat	write hash fast	4,1,1,1	RW ACCESS UPDATE
+hkeys	read hash slow	2,1,1,1	RO ACCESS
+hlen	read hash fast	2,1,1,1	RO
+hmget	read hash fast	-3,1,1,1	RO ACCESS
+hmset	write hash fast	-4,1,1,1	RW UPDATE
+hpersist	write hash fast	-5,1,1,1	RW UPDATE
+hpexpire	write hash fast	-6,1,1,1	RW UPDATE
+hpexpireat	write hash fast	-6,1,1,1	RW UPDATE
+hpexpiretime	read hash fast	-5,1,1,1	RO ACCESS
+hpttl	read hash fast	-5,1,1,1	RO ACCESS
+hrandfield	read hash slow	-2,1,1,1	RO ACCESS
+hscan	read hash slow	-3,1,1,1	RO ACCESS
+hset	write hash fast	-4,1,1,1	RW UPDATE
+hsetex	write hash fast	-6,1,1,1	RW UPDATE
+hsetnx	write hash fast	4,1,1,1	RW INSERT
+hstrlen	read hash fast	3,1,1,1	RO
+httl	read hash fast	-5,1,1,1	RO ACCESS
+hvals	read hash slow	2,1,1,1	RO ACCESS
+incr	write string fast	2,1,1,1	RW ACCESS UPDATE
+incrby	write string fast	3,1,1,1	RW ACCESS UPDATE
+incrbyfloat	write string fast	3,1,1,1	RW ACCESS UPDATE
+info	slow dangerous	-1,0,0,0	
+json.arrappend	write json	-1,1,1,1	RW ACCESS UPDATE
+json.arrindex	read json	-1,1,1,1	RW ACCESS UPDATE
+json.arrinsert	write json	-1,1,1,1	RW ACCESS UPDATE
+json.arrlen	read json	-1,1,1,1	RW ACCESS UPDATE
+json.arrpop	write json	-1,1,1,1	RW ACCESS UPDATE
+json.arrtrim	write json	-1,1,1,1	RW ACCESS UPDATE
+json.clear	write json	-1,1,1,1	RW ACCESS UPDATE
+json.debug	read json	-1,2,2,1	RW ACCESS UPDATE
+json.del	write json	-1,1,1,1	RW ACCESS UPDATE
+json.forget	write json	-1,1,1,1	RW ACCESS UPDATE
+json.get	read json	-1,1,1,1	RW ACCESS UPDATE
+json.merge	write json	-1,1,1,1	RW ACCESS UPDATE
+json.mget	read json	-1,1,1,1	RW ACCESS UPDATE
+json.mset	write json	-1,1,-1,3	RW ACCESS UPDATE
+json.numincrby	write json	-1,1,1,1	RW ACCESS UPDATE
+json.nummultby	write json	-1,1,1,1	RW ACCESS UPDATE
+json.numpowby	write json	-1,1,1,1	RW ACCESS UPDATE
+json.objkeys	read json	-1,1,1,1	RW ACCESS UPDATE
+json.objlen	read json	-1,1,1,1	RW ACCESS UPDATE
+json.resp	read json	-1,1,1,1	RW ACCESS UPDATE
+json.set	write json	-1,1,1,1	RW ACCESS UPDATE
+json.strappend	write json	-1,1,1,1	RW ACCESS UPDATE
+json.strlen	read json	-1,1,1,1	RW ACCESS UPDATE
+json.toggle	write json	-1,1,1,1	RW ACCESS UPDATE
+json.type	read json	-1,1,1,1	RW ACCESS UPDATE
+keys	keyspace read slow dangerous	2,0,0,0	
+lastsave	admin fast dangerous	1,0,0,0	
+latency	slow	-2,0,0,0	
+latency|doctor	admin slow dangerous	2,0,0,0	
+latency|graph	admin slow dangerous	3,0,0,0	
+latency|help	slow	2,0,0,0	
+latency|histogram	admin slow dangerous	-2,0,0,0	
+latency|history	admin slow dangerous	3,0,0,0	
+latency|latest	admin slow dangerous	2,0,0,0	
+latency|reset	admin slow dangerous	-2,0,0,0	
+lcs	read string slow	-3,1,2,1	RO ACCESS
+lindex	read list slow	3,1,1,1	RO ACCESS
+linsert	write list slow	5,1,1,1	RW INSERT
+llen	read list fast	2,1,1,1	RO
+lmove	write list slow	5,1,2,1	RW ACCESS DELETE;RW INSERT
+lmpop	write list slow	-4,0,0,0	RW ACCESS DELETE
+lolwut	read fast	-1,0,0,0	
+lpop	write list fast	-2,1,1,1	RW ACCESS DELETE
+lpos	read list slow	-3,1,1,1	RO ACCESS
+lpush	write list fast	-3,1,1,1	RW INSERT
+lpushx	write list fast	-3,1,1,1	RW INSERT
+lrange	read list slow	4,1,1,1	RO ACCESS
+lrem	write list slow	4,1,1,1	RW DELETE
+lset	write list slow	4,1,1,1	RW UPDATE
+ltrim	write list slow	4,1,1,1	RW DELETE
+memory	slow	-2,0,0,0	
+memory|doctor	slow	2,0,0,0	
+memory|help	slow	2,0,0,0	
+memory|malloc-stats	slow	2,0,0,0	
+memory|purge	slow	2,0,0,0	
+memory|stats	slow	2,0,0,0	
+memory|usage	read slow	-3,2,2,1	RO
+mget	read string fast	-2,1,-1,1	RO ACCESS
+migrate	keyspace write slow dangerous	-6,3,3,1	RW ACCESS DELETE;RW ACCESS DELETE INCOMPLETE
+module	slow	-2,0,0,0	
+module|help	slow	2,0,0,0	
+module|list	admin slow dangerous	2,0,0,0	
+module|load	admin slow dangerous	-3,0,0,0	
+module|loadex	admin slow dangerous	-3,0,0,0	
+module|unload	admin slow dangerous	3,0,0,0	
+monitor	admin slow dangerous	1,0,0,0	
+move	keyspace write fast	3,1,1,1	RW ACCESS UPDATE
+mset	write string slow	-3,1,-1,2	OW UPDATE
+msetnx	write string slow	-3,1,-1,2	OW INSERT
+multi	fast transaction	1,0,0,0	
+object	slow	-2,0,0,0	
+object|encoding	keyspace read slow	3,2,2,1	RO
+object|freq	keyspace read slow	3,2,2,1	RO
+object|help	keyspace slow	2,0,0,0	
+object|idletime	keyspace read slow	3,2,2,1	RO
+object|refcount	keyspace read slow	3,2,2,1	RO
+persist	keyspace write fast	2,1,1,1	RW UPDATE
+pexpire	keyspace write fast	-3,1,1,1	RW UPDATE
+pexpireat	keyspace write fast	-3,1,1,1	RW UPDATE
+pexpiretime	keyspace read fast	2,1,1,1	RO ACCESS
+pfadd	write hyperloglog fast	-2,1,1,1	RW INSERT
+pfcount	read hyperloglog slow	-2,1,-1,1	RW ACCESS
+pfdebug	write hyperloglog admin slow dangerous	3,2,2,1	RW ACCESS
+pfmerge	write hyperloglog slow	-2,1,-1,1	RW ACCESS INSERT;RO ACCESS
+pfselftest	hyperloglog admin slow dangerous	1,0,0,0	
+ping	fast connection	-1,0,0,0	
+psetex	write string slow	4,1,1,1	OW UPDATE
+psubscribe	pubsub slow	-2,0,0,0	
+psync	admin slow dangerous	-3,0,0,0	
+pttl	keyspace read fast	2,1,1,1	RO ACCESS
+publish	pubsub fast	3,0,0,0	
+pubsub	slow	-2,0,0,0	
+pubsub|channels	pubsub slow	-2,0,0,0	
+pubsub|help	slow	2,0,0,0	
+pubsub|numpat	pubsub slow	2,0,0,0	
+pubsub|numsub	pubsub slow	-2,0,0,0	
+pubsub|shardchannels	pubsub slow	-2,0,0,0	
+pubsub|shardnumsub	pubsub slow	-2,0,0,0	
+punsubscribe	pubsub slow	-1,0,0,0	
+quit	fast connection	-1,0,0,0	
+randomkey	keyspace read slow	1,0,0,0	
+readonly	fast connection	1,0,0,0	
+readwrite	fast connection	1,0,0,0	
+rename	keyspace write slow	3,1,2,1	RW ACCESS DELETE;OW UPDATE
+renamenx	keyspace write fast	3,1,2,1	RW ACCESS DELETE;OW INSERT
+replconf	admin slow dangerous	-1,0,0,0	
+replicaof	admin slow dangerous	3,0,0,0	
+reset	fast connection	1,0,0,0	
+restore	keyspace write slow dangerous	-4,1,1,1	OW UPDATE
+restore-asking	keyspace write slow dangerous	-4,1,1,1	OW UPDATE
+role	admin fast dangerous	1,0,0,0	
+rpop	write list fast	-2,1,1,1	RW ACCESS DELETE
+rpoplpush	write list slow	3,1,2,1	RW ACCESS DELETE;RW INSERT
+rpush	write list fast	-3,1,1,1	RW INSERT
+rpushx	write list fast	-3,1,1,1	RW INSERT
+sadd	write set fast	-3,1,1,1	RW INSERT
+save	admin slow dangerous	1,0,0,0	
+scan	keyspace read slow	-2,0,0,0	
+scard	read set fast	2,1,1,1	RO
+script	slow	-2,0,0,0	
+script|debug	slow scripting	3,0,0,0	
+script|exists	slow scripting	-3,0,0,0	
+script|flush	slow scripting	-2,0,0,0	
+script|help	slow scripting	2,0,0,0	
+script|kill	slow scripting	2,0,0,0	
+script|load	slow scripting	3,0,0,0	
+script|show	slow scripting	3,0,0,0	
+sdiff	read set slow	-2,1,-1,1	RO ACCESS
+sdiffstore	write set slow	-3,1,-1,1	OW UPDATE;RO ACCESS
+search.clusterinfo	search	-1,0,0,0	
+search.clusterrefresh	search	-1,0,0,0	
+search.clusterset	search	-1,0,0,0	
+select	fast connection	2,0,0,0	
+set	write string slow	-3,1,1,1	RW ACCESS UPDATE VARIABLE_FLAGS
+setbit	write bitmap slow	4,1,1,1	RW ACCESS UPDATE
+setex	write string slow	4,1,1,1	OW UPDATE
+setnx	write string fast	3,1,1,1	OW INSERT
+setrange	write string slow	4,1,1,1	RW UPDATE
+shutdown	admin slow dangerous	-1,0,0,0	
+sinter	read set slow	-2,1,-1,1	RO ACCESS
+sintercard	read set slow	-3,0,0,0	RO ACCESS
+sinterstore	write set slow	-3,1,-1,1	OW UPDATE;RO ACCESS
+sismember	read set fast	3,1,1,1	RO
+slaveof	admin slow dangerous	3,0,0,0	
+slowlog	slow	-2,0,0,0	
+slowlog|get	admin slow dangerous	-2,0,0,0	
+slowlog|help	slow	2,0,0,0	
+slowlog|len	admin slow dangerous	2,0,0,0	
+slowlog|reset	admin slow dangerous	2,0,0,0	
+smembers	read set slow	2,1,1,1	RO ACCESS
+smismember	read set fast	-3,1,1,1	RO ACCESS
+smove	write set fast	4,1,2,1	RW ACCESS DELETE;RW INSERT
+sort	write set sortedset list slow dangerous	-2,1,1,1	RO ACCESS;RO ACCESS;OW UPDATE
+sort_ro	read set sortedset list slow dangerous	-2,1,1,1	RO ACCESS;RO ACCESS
+spop	write set fast	-2,1,1,1	RW ACCESS DELETE
+spublish	pubsub fast	3,1,1,1	NOT_KEY
+srandmember	read set slow	-2,1,1,1	RO ACCESS
+srem	write set fast	-3,1,1,1	RW DELETE
+sscan	read set slow	-3,1,1,1	RO ACCESS
+ssubscribe	pubsub slow	-2,1,-1,1	NOT_KEY
+strlen	read string fast	2,1,1,1	RO
+subscribe	pubsub slow	-2,0,0,0	
+substr	read string slow	4,1,1,1	RO ACCESS
+sunion	read set slow	-2,1,-1,1	RO ACCESS
+sunionstore	write set slow	-3,1,-1,1	OW UPDATE;RO ACCESS
+sunsubscribe	pubsub slow	-1,1,-1,1	NOT_KEY
+swapdb	keyspace write fast dangerous	3,0,0,0	
+sync	admin slow dangerous	1,0,0,0	
+tdigest.add	write tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.byrank	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.byrevrank	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.cdf	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.create	write fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.info	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.max	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.merge	write tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.min	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.quantile	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.rank	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.reset	write fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.revrank	read fast tdigest	-1,1,1,1	RW ACCESS UPDATE
+tdigest.trimmed_mean	read tdigest	-1,1,1,1	RW ACCESS UPDATE
+time	fast	1,0,0,0	
+timeseries.refreshcluster		-1,0,0,0	
+topk.add	write topk	-1,1,1,1	RW ACCESS UPDATE
+topk.count	read topk	-1,1,1,1	RW ACCESS UPDATE
+topk.incrby	write topk	-1,1,1,1	RW ACCESS UPDATE
+topk.info	read fast topk	-1,1,1,1	RW ACCESS UPDATE
+topk.list	read topk	-1,1,1,1	RW ACCESS UPDATE
+topk.query	read topk	-1,1,1,1	RW ACCESS UPDATE
+topk.reserve	write fast topk	-1,1,1,1	RW ACCESS UPDATE
+touch	keyspace read fast	-2,1,-1,1	RO
+ts.add	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.alter	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.create	write fast timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.createrule	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.decrby	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.del	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.deleterule	write fast timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.get	read fast timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.incrby	write timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.info	read fast timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.madd	write timeseries	-1,1,-1,3	RW ACCESS UPDATE
+ts.mget	read timeseries	-1,0,0,0	
+ts.mrange	read timeseries	-1,0,0,0	
+ts.mrevrange	read timeseries	-1,0,0,0	
+ts.queryindex	read timeseries	-1,0,0,0	
+ts.range	read timeseries	-1,1,1,1	RW ACCESS UPDATE
+ts.revrange	read timeseries	-1,1,1,1	RW ACCESS UPDATE
+ttl	keyspace read fast	2,1,1,1	RO ACCESS
+type	keyspace read fast	2,1,1,1	RO
+unlink	keyspace write fast	-2,1,-1,1	RM DELETE
+unsubscribe	pubsub slow	-1,0,0,0	
+unwatch	fast transaction	1,0,0,0	
+vadd		-1,1,1,1	RW ACCESS UPDATE
+vcard		-1,1,1,1	RW ACCESS UPDATE
+vdim		-1,1,1,1	RW ACCESS UPDATE
+vemb		-1,1,1,1	RW ACCESS UPDATE
+vgetattr		-1,1,1,1	RW ACCESS UPDATE
+vinfo		-1,1,1,1	RW ACCESS UPDATE
+vismember		-1,1,1,1	RW ACCESS UPDATE
+vlinks		-1,1,1,1	RW ACCESS UPDATE
+vrandmember		-1,1,1,1	RW ACCESS UPDATE
+vrem		-1,1,1,1	RW ACCESS UPDATE
+vsetattr		-1,1,1,1	RW ACCESS UPDATE
+vsim		-1,1,1,1	RW ACCESS UPDATE
+wait	slow blocking connection	3,0,0,0	
+waitaof	slow blocking connection	4,0,0,0	
+watch	fast transaction	-2,1,-1,1	RO
+xack	write stream fast	-4,1,1,1	RW UPDATE
+xadd	write stream fast	-5,1,1,1	RW UPDATE
+xautoclaim	write stream fast	-6,1,1,1	RW DELETE
+xclaim	write stream fast	-6,1,1,1	RW UPDATE
+xdel	write stream fast	-3,1,1,1	RW DELETE
+xgroup	slow	-2,0,0,0	
+xgroup|create	write stream slow	-5,2,2,1	RW INSERT
+xgroup|createconsumer	write stream slow	5,2,2,1	RW INSERT
+xgroup|delconsumer	write stream slow	5,2,2,1	RW DELETE
+xgroup|destroy	write stream slow	4,2,2,1	RW DELETE
+xgroup|help	stream slow	2,0,0,0	
+xgroup|setid	write stream slow	-5,2,2,1	RW UPDATE
+xinfo	slow	-2,0,0,0	
+xinfo|consumers	read stream slow	4,2,2,1	RO ACCESS
+xinfo|groups	read stream slow	3,2,2,1	RO ACCESS
+xinfo|help	stream slow	2,0,0,0	
+xinfo|stream	read stream slow	-3,2,2,1	RO ACCESS
+xlen	read stream fast	2,1,1,1	RO
+xpending	read stream slow	-3,1,1,1	RO ACCESS
+xrange	read stream slow	-4,1,1,1	RO ACCESS
+xread	read stream slow blocking	-4,0,0,0	RO ACCESS
+xreadgroup	write stream slow blocking	-7,0,0,0	RO ACCESS
+xrevrange	read stream slow	-4,1,1,1	RO ACCESS
+xsetid	write stream fast	-3,1,1,1	RW UPDATE
+xtrim	write stream slow	-4,1,1,1	RW DELETE
+zadd	write sortedset fast	-4,1,1,1	RW UPDATE
+zcard	read sortedset fast	2,1,1,1	RO
+zcount	read sortedset fast	4,1,1,1	RO ACCESS
+zdiff	read sortedset slow	-3,0,0,0	RO ACCESS
+zdiffstore	write sortedset slow	-4,1,1,1	OW UPDATE;RO ACCESS
+zincrby	write sortedset fast	4,1,1,1	RW ACCESS UPDATE
+zinter	read sortedset slow	-3,0,0,0	RO ACCESS
+zintercard	read sortedset slow	-3,0,0,0	RO ACCESS
+zinterstore	write sortedset slow	-4,1,1,1	OW UPDATE;RO ACCESS
+zlexcount	read sortedset fast	4,1,1,1	RO ACCESS
+zmpop	write sortedset slow	-4,0,0,0	RW ACCESS DELETE
+zmscore	read sortedset fast	-3,1,1,1	RO ACCESS
+zpopmax	write sortedset fast	-2,1,1,1	RW ACCESS DELETE
+zpopmin	write sortedset fast	-2,1,1,1	RW ACCESS DELETE
+zrandmember	read sortedset slow	-2,1,1,1	RO ACCESS
+zrange	read sortedset slow	-4,1,1,1	RO ACCESS
+zrangebylex	read sortedset slow	-4,1,1,1	RO ACCESS
+zrangebyscore	read sortedset slow	-4,1,1,1	RO ACCESS
+zrangestore	write sortedset slow	-5,1,2,1	OW UPDATE;RO ACCESS
+zrank	read sortedset fast	-3,1,1,1	RO ACCESS
+zrem	write sortedset fast	-3,1,1,1	RW DELETE
+zremrangebylex	write sortedset slow	4,1,1,1	RW DELETE
+zremrangebyrank	write sortedset slow	4,1,1,1	RW DELETE
+zremrangebyscore	write sortedset slow	4,1,1,1	RW DELETE
+zrevrange	read sortedset slow	-4,1,1,1	RO ACCESS
+zrevrangebylex	read sortedset slow	-4,1,1,1	RO ACCESS
+zrevrangebyscore	read sortedset slow	-4,1,1,1	RO ACCESS
+zrevrank	read sortedset fast	-3,1,1,1	RO ACCESS
+zscan	read sortedset slow	-3,1,1,1	RO ACCESS
+zscore	read sortedset fast	3,1,1,1	RO ACCESS
+zunion	read sortedset slow	-3,0,0,0	RO ACCESS
+zunionstore	write sortedset slow	-4,1,1,1	OW UPDATE;RO ACCESS

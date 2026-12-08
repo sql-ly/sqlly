@@ -19,19 +19,46 @@
 //! must agree; `vocabulary::tests` holds the one assertion that keeps them
 //! in step.
 
+mod acl;
 mod complete;
+pub mod contents;
 mod context;
+mod diagnostics;
+mod helper;
 mod hover;
 mod keys;
+pub mod scripting;
 pub mod spec;
+mod syntax;
+mod templates;
+pub mod values;
 mod vocabulary;
 
-pub use complete::{CompletionOptions, MAX_KEY_ITEMS, RedisCompletion, complete};
+pub use acl::{ACL_DENIED_DETAIL, AclRules};
+pub use complete::{
+    CompletionOptions, DENIED_COMMAND_PENALTY, MAX_KEY_ITEMS, RedisCompletion, complete,
+};
+pub use contents::{
+    ContentKind, DetailRequest, FunctionNames, KeyDetail, KeyPeek, WrittenKeys, key_hover_target,
+    written_keys,
+};
 pub use context::{LineContext, SlotExpectation, Word, expectation, line_context, split_words};
+pub use diagnostics::{DiagnosticsOptions, RedisDiagnostic, RedisDiagnosticSeverity, diagnostics};
+pub use helper::{
+    CommandEntry, MAX_HELP_ROWS, command_entries, insertion_text, is_denied, rank_entries,
+};
 pub use hover::{CommandDoc, hover_at, signature_help_at};
 pub use keys::{KEY_INDEX_CAP, KnownKey, RedisKeyIndex};
 pub use spec::{Arg, ArgType, CommandInfo, CommandSpec};
-pub use vocabulary::{CommandBadge, CommandVocabulary, VocabularySource, badges_for, bundled};
+pub use syntax::{RedisToken, RedisTokenKind, classify_line};
+pub use templates::{is_redis_snippet, matching_templates};
+pub use values::{
+    MAX_PENDING, MAX_QUEUED, MIN_KEY_PREFIX, RETRY_FAILED_AFTER, ValueCatalog, ValueRequest,
+    ValueSet, generation, insert_text,
+};
+pub use vocabulary::{
+    CommandBadge, CommandVocabulary, VocabularySource, badges_for, badges_for_spec, bundled,
+};
 
 #[cfg(test)]
 mod tests {
@@ -83,12 +110,27 @@ mod tests {
     #[test]
     fn command_names_complete_at_line_start() {
         let out = complete_at("HSE|", CompletionOptions::default());
-        assert_eq!(labels(&out.items), vec!["HSET", "HSETNX"]);
+        assert_eq!(labels(&out.items), vec!["HSET", "HSETEX", "HSETNX"]);
         assert_eq!(out.replace_start, 0);
         assert_eq!(out.items[0].kind, CompletionKind::Function);
         assert!(!out.items[0].detail.is_empty());
         let out = complete_at("PING\n  js|\nGET k", CompletionOptions::default());
-        assert!(labels(&out.items).iter().all(|l| l.starts_with("JSON.")));
+        let commands: Vec<_> = out
+            .items
+            .iter()
+            .filter(|item| item.kind != CompletionKind::Snippet)
+            .map(|item| item.label.as_str())
+            .collect();
+        assert!(commands.iter().all(|l| l.starts_with("JSON.")));
+        // The templates follow the command names, never ahead of one.
+        let templates: Vec<_> = out
+            .items
+            .iter()
+            .filter(|item| item.kind == CompletionKind::Snippet)
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(templates, ["json-get-path", "json-set-root"]);
+        assert!(out.items.last().unwrap().kind == CompletionKind::Snippet);
         assert_eq!(out.replace_start, 7);
         // No prefix: everything, data structures before administration.
         let out = complete_at("|", CompletionOptions::default());
@@ -104,6 +146,68 @@ mod tests {
     }
 
     #[test]
+    fn module_internal_commands_complete_only_once_an_underscore_is_typed() {
+        let out = complete_at("|", CompletionOptions::default());
+        assert!(!out.items.is_empty());
+        assert!(
+            labels(&out.items).iter().all(|l| !l.starts_with('_')),
+            "{:?}",
+            labels(&out.items)
+        );
+        let out = complete_at("_RG|", CompletionOptions::default());
+        assert!(
+            labels(&out.items)
+                .iter()
+                .any(|l| l.starts_with("_RG_INTERNALS.")),
+            "{:?}",
+            labels(&out.items)
+        );
+    }
+
+    #[test]
+    fn falkordb_lines_complete_cypher_from_the_sampled_graphs() {
+        let mut g = sqlly_lang::graph::PropertyGraph::new("social");
+        g.vertex_tables.push(sqlly_lang::graph::VertexTable {
+            alias: "Person".into(),
+            table: sqlly_lang::graph::TableRef::new(None, "Person"),
+            key: vec!["id".into()],
+            labels: vec![sqlly_lang::graph::LabelDef::new("Person", &["name"])],
+        });
+        let graphs = [g];
+        let options = CompletionOptions {
+            graphs: &graphs,
+            ..CompletionOptions::default()
+        };
+        let out = complete_at(r#"GRAPH.QUERY social "MATCH (p:Pe|"#, options);
+        assert_eq!(labels(&out.items), vec!["Person"]);
+        let out = complete_at(
+            r#"GRAPH.QUERY social "MATCH (p:Person) RETURN p.|"#,
+            options,
+        );
+        assert_eq!(labels(&out.items), vec!["name"]);
+        // The command name itself still completes from the vocabulary.
+        let out = complete_at("GRAPH.RO_|", options);
+        assert_eq!(labels(&out.items), vec!["GRAPH.RO_QUERY"]);
+        // Without sampled graphs the key slot offers keys as before.
+        let mut keys = RedisKeyIndex::default();
+        keys.replace(
+            "0",
+            [KnownKey {
+                name: "social".into(),
+                kind: "graphdata".into(),
+            }],
+        );
+        let out = complete_at(
+            "GRAPH.QUERY so|",
+            CompletionOptions {
+                keys: &keys,
+                ..CompletionOptions::default()
+            },
+        );
+        assert_eq!(labels(&out.items), vec!["social"]);
+    }
+
+    #[test]
     fn recently_accepted_commands_rank_first() {
         let mut history = AcceptHistory::default();
         history.record("HSETNX");
@@ -114,7 +218,7 @@ mod tests {
                 ..CompletionOptions::default()
             },
         );
-        assert_eq!(labels(&out.items), vec!["HSETNX", "HSET"]);
+        assert_eq!(labels(&out.items), vec!["HSETNX", "HSET", "HSETEX"]);
     }
 
     #[test]
@@ -138,12 +242,27 @@ mod tests {
         assert!(out.items.is_empty(), "{:?}", labels(&out.items));
     }
 
+    /// `HELP` subcommands and the `*.DEBUG` diagnostics stay at the bottom
+    /// of the list, under the commands people run.
+    #[test]
+    fn help_and_debug_commands_sort_last() {
+        let out = complete_at("CONFIG |", CompletionOptions::default());
+        assert_eq!(labels(&out.items).last().copied(), Some("HELP"));
+        let out = complete_at("FT.D|", CompletionOptions::default());
+        let found = labels(&out.items);
+        let position = |name: &str| found.iter().position(|l| *l == name).unwrap();
+        assert!(position("FT.DEBUG") > position("FT.DROPINDEX"), "{found:?}");
+        assert!(position("FT.DEBUG") > position("FT.DICTADD"), "{found:?}");
+        let out = complete_at("CONFIG H|", CompletionOptions::default());
+        assert_eq!(labels(&out.items), vec!["HELP"]);
+    }
+
     #[test]
     fn subcommands_complete_after_a_container() {
         let out = complete_at("XINFO |", CompletionOptions::default());
         assert_eq!(
             labels(&out.items),
-            vec!["CONSUMERS", "GROUPS", "HELP", "STREAM"]
+            vec!["CONSUMERS", "GROUPS", "STREAM", "HELP"]
         );
         let out = complete_at("config g|", CompletionOptions::default());
         assert_eq!(labels(&out.items), vec!["GET"]);
@@ -152,13 +271,196 @@ mod tests {
         assert_eq!(labels(&out.items), vec!["ID", "TYPE"]);
     }
 
+    fn values_complete_at(text: &str, values: &ValueCatalog) -> RedisCompletion {
+        let keys = RedisKeyIndex::default();
+        complete_at(
+            text,
+            CompletionOptions {
+                database: "0",
+                keys: &keys,
+                history: None,
+                values,
+                snippets: &[],
+                graphs: &[],
+            },
+        )
+    }
+
+    #[test]
+    fn server_lists_fill_the_argument_slots_that_take_them() {
+        let values = ValueCatalog::default();
+        values.replace(
+            ValueSet::ConfigParameter,
+            vec!["maxmemory".into(), "maxmemory-policy".into()],
+        );
+        values.replace(ValueSet::AclUser, vec!["default".into(), "app".into()]);
+        values.replace(ValueSet::SearchIndex, vec!["idx:products".into()]);
+        values.replace(ValueSet::Database, vec!["0".into(), "1".into(), "2".into()]);
+        assert_eq!(
+            labels(&values_complete_at("CONFIG SET max|", &values).items),
+            ["maxmemory", "maxmemory-policy"]
+        );
+        assert_eq!(
+            labels(&values_complete_at("CONFIG GET |", &values).items).len(),
+            2
+        );
+        assert_eq!(
+            labels(&values_complete_at("ACL DELUSER |", &values).items),
+            ["app", "default"]
+        );
+        assert_eq!(
+            labels(&values_complete_at("ACL GETUSER d|", &values).items),
+            ["default"]
+        );
+        assert_eq!(
+            labels(&values_complete_at("FT.SEARCH idx|", &values).items),
+            ["idx:products"]
+        );
+        assert_eq!(
+            labels(&values_complete_at("SELECT |", &values).items),
+            ["0", "1", "2"]
+        );
+        // A slot with no server list behind it offers nothing.
+        assert!(
+            values_complete_at("FT.SEARCH idx:products |", &values)
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            values_complete_at("CONFIG SET |", &values).reason,
+            "parameter slot of CONFIG SET: string"
+        );
+    }
+
+    #[test]
+    fn stream_groups_and_consumers_come_from_the_typed_key() {
+        let values = ValueCatalog::default();
+        values.set_scoped("0", "events", None, vec!["g1".into(), "g2".into()]);
+        values.set_scoped("0", "events", Some("g1"), vec!["worker-1".into()]);
+        assert_eq!(
+            labels(&values_complete_at("XGROUP DESTROY events |", &values).items),
+            ["g1", "g2"]
+        );
+        assert_eq!(
+            labels(&values_complete_at("XGROUP DELCONSUMER events g1 |", &values).items),
+            ["worker-1"]
+        );
+        // Another stream's groups are not offered, and nothing is invented.
+        assert!(
+            values_complete_at("XGROUP DESTROY other |", &values)
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_typed_prefix_offers_the_keys_a_live_scan_found() {
+        let values = ValueCatalog::default();
+        values.set_keys(
+            "0",
+            "us",
+            vec![
+                KnownKey {
+                    name: "user:1".into(),
+                    kind: "hash".into(),
+                },
+                KnownKey {
+                    name: "user:9".into(),
+                    kind: "string".into(),
+                },
+            ],
+        );
+        let out = values_complete_at("GET us|", &values);
+        assert_eq!(labels(&out.items), ["user:1", "user:9"]);
+        assert_eq!(out.items[1].detail, "string key");
+        // A one-character prefix does not consult the scan.
+        assert!(values_complete_at("GET u|", &values).items.is_empty());
+    }
+
+    #[test]
+    fn a_command_the_acl_user_lacks_sinks_to_the_end_and_says_why() {
+        let values = ValueCatalog::new();
+        let list = |values: &ValueCatalog| {
+            complete(
+                "S",
+                1,
+                bundled(),
+                CompletionOptions {
+                    values,
+                    ..Default::default()
+                },
+            )
+            .items
+        };
+        let unrestricted = list(&values);
+        let set_rank = |items: &[crate::intellisense::CompletionItem]| {
+            items
+                .iter()
+                .position(|item| item.label == "SET")
+                .expect("SET offered")
+        };
+        assert!(set_rank(&unrestricted) < 5);
+
+        values.set_acl_rules(AclRules::new(vec!["+@read".into(), "+scan".into()]));
+        let restricted = list(&values);
+        let set = &restricted[set_rank(&restricted)];
+        assert_eq!(set.detail, ACL_DENIED_DETAIL);
+        assert_eq!(
+            set.score + DENIED_COMMAND_PENALTY,
+            unrestricted[set_rank(&unrestricted)].score
+        );
+        // Every command the rules allow ranks above every refused one.
+        let first_refused = restricted
+            .iter()
+            .position(|item| item.detail == ACL_DENIED_DETAIL)
+            .expect("SET is refused");
+        assert!(
+            restricted[..first_refused]
+                .iter()
+                .all(|item| item.detail != ACL_DENIED_DETAIL)
+        );
+        assert!(first_refused <= set_rank(&restricted));
+    }
+
+    #[test]
+    fn a_typed_prefix_scan_merges_with_the_explorer_scan_without_duplicates() {
+        let keys = seeded_keys();
+        let values = ValueCatalog::default();
+        values.set_keys(
+            "0",
+            "us",
+            vec![KnownKey {
+                name: "user:7".into(),
+                kind: "list".into(),
+            }],
+        );
+        let out = complete_at(
+            "GET us|",
+            CompletionOptions {
+                database: "0",
+                keys: &keys,
+                history: None,
+                values: &values,
+                snippets: &[],
+                graphs: &[],
+            },
+        );
+        let mut names = labels(&out.items);
+        names.sort();
+        assert_eq!(names, ["user:1", "user:2", "user:7", "users:all"]);
+    }
+
     #[test]
     fn key_names_come_from_the_seeded_scan_for_the_tabs_database() {
         let keys = seeded_keys();
+        let values = ValueCatalog::default();
         let options = CompletionOptions {
             database: "0",
             keys: &keys,
             history: None,
+            values: &values,
+            snippets: &[],
+            graphs: &[],
         };
         let out = complete_at("GET us|", options);
         assert_eq!(labels(&out.items), vec!["user:1", "user:2", "users:all"]);
@@ -233,7 +535,8 @@ mod tests {
         let (HoverInfo::Command(doc), _) = hover_at(&text, offset, bundled()).unwrap() else {
             panic!()
         };
-        assert!(doc.badges.is_empty());
+        assert_eq!(doc.badges, vec![CommandBadge::ReadOnly]);
+        assert_eq!(doc.badge_text(), "Read only");
         // Blocking looks at the arguments: BLPOP with timeout 0 never answers.
         let (text, offset) = at("BL|POP q 0");
         let (HoverInfo::Command(doc), _) = hover_at(&text, offset, bundled()).unwrap() else {
@@ -294,7 +597,10 @@ mod tests {
         let (text, cursor) = at("ZRAN|");
         assert!(signature_help_at(&text, cursor, bundled()).is_none());
         let (text, cursor) = at("CONFIG |");
-        assert!(signature_help_at(&text, cursor, bundled()).is_none());
+        // A container lists its subcommands instead of a syntax line.
+        let help = signature_help_at(&text, cursor, bundled()).expect("container help");
+        assert_eq!(help.label, "CONFIG");
+        assert!(help.active_values.contains(&"GET".to_string()));
     }
 
     /// `SQLLY.ON <target> <command …>`: the target slot offers the keyword
@@ -327,6 +633,9 @@ mod tests {
                 database: "0",
                 keys: &keys,
                 history: None,
+                values: &ValueCatalog::default(),
+                snippets: &[],
+                graphs: &[],
             },
         );
         assert!(labels(&out.items).contains(&"user:1"));
@@ -373,10 +682,14 @@ mod tests {
     fn completion_on_a_five_thousand_line_script_stays_under_five_milliseconds() {
         let vocab = bundled();
         let keys = seeded_keys();
+        let values = ValueCatalog::default();
         let options = CompletionOptions {
             database: "0",
             keys: &keys,
             history: None,
+            values: &values,
+            snippets: &[],
+            graphs: &[],
         };
         let mut script = String::new();
         for i in 0..5_000 {

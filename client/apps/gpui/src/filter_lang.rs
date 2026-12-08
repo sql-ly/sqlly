@@ -1027,6 +1027,25 @@ mod tests {
         }
     }
 
+    // Regression (HeidiSQL #2461, https://github.com/HeidiSQL/HeidiSQL/issues/2461):
+    // a condition followed by SQL comment lines is rejected outright rather
+    // than shown as active while the query runs unfiltered.
+    #[test]
+    fn trailing_sql_comment_lines_reject_the_filter() {
+        assert!(parse("qty = 1").is_ok());
+        for input in [
+            "qty = 1\n-- status = closed",
+            "qty = 1\n-- note\n-- another note",
+            "qty = 1 /* status = closed */",
+        ] {
+            assert!(
+                parse(input).is_err(),
+                "{input:?} parsed: {:?}",
+                parse(input)
+            );
+        }
+    }
+
     #[test]
     fn equality_and_bare_value() {
         let model = parse("status = active").unwrap();

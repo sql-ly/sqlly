@@ -55,6 +55,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use crate::driver::{ConnectionService, SqlTransport};
 
+pub mod graph;
 pub mod local_store;
 
 /// Items streamed from the connection thread while a statement batch runs.
@@ -389,6 +390,7 @@ pub async fn execute_on_client(
 ) -> StudioResult<()> {
     refuse_extension_statements(sql)?;
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
+    let graph_script = graph::prepare_script(client, &sql).await?;
     let (items_tx, mut items_rx) = mpsc::channel::<Item>(256);
     client
         .requests
@@ -413,7 +415,7 @@ pub async fn execute_on_client(
             }
             Item::Affected(n) => streamer.statement_completed(n)?,
             Item::Error(message) => {
-                failure = Some(StudioError::QueryExecution(message));
+                failure = Some(graph_script.explain(message));
                 break;
             }
         }
@@ -1757,6 +1759,44 @@ mod tests {
         ));
     }
 
+    /// DuckDB's block checksum (`duckdb/common/checksum.cpp`) over whole
+    /// 8-byte words, enough for the 4 KiB main header.
+    fn duckdb_checksum(bytes: &[u8]) -> u64 {
+        bytes.as_chunks::<8>().0.iter().fold(5381u64, |acc, word| {
+            acc ^ u64::from_le_bytes(*word).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        })
+    }
+
+    // https://github.com/tconbeer/harlequin/issues/255
+    #[test]
+    fn a_newer_storage_version_reports_duckdbs_own_explanation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.duckdb");
+        let path = path.to_str().unwrap().to_string();
+        {
+            let conn = ::duckdb::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE t (a INTEGER); CHECKPOINT;")
+                .unwrap();
+        }
+        // Main header: checksum (8 bytes), "DUCK" (4), storage version (8).
+        // Stamp a version from the future and re-seal the checksum, as a
+        // file written by a newer DuckDB would look.
+        let mut bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[8..12], b"DUCK");
+        bytes[12..20].copy_from_slice(&12_345u64.to_le_bytes());
+        let sum = duckdb_checksum(&bytes[8..4096]);
+        bytes[..8].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let message = match open_file(&path, false) {
+            Ok(_) => panic!("a future storage version must not open"),
+            Err(err) => err.to_string(),
+        };
+        assert!(message.contains("12345"), "{message}");
+        assert!(message.contains("version"), "{message}");
+        assert!(!is_file_lock_conflict(&message), "{message}");
+    }
+
     #[test]
     fn reopening_a_file_right_after_its_last_client_closes_succeeds() {
         let dir = tempfile::tempdir().unwrap();
@@ -1927,6 +1967,62 @@ mod tests {
         assert!(seen.iter().any(
             |p| matches!(p, EventPayload::Rows { rows, .. } if rows[0][0] == CellValue::I64(14))
         ));
+    }
+
+    // https://github.com/sosedoff/pgweb/issues/553
+    #[tokio::test]
+    async fn delete_returning_streams_the_deleted_rows() {
+        let (_dir, profile) = fresh_profile();
+        let client = open_client(&profile).await.unwrap();
+        let events = EventBus::new(64);
+        let mut sub = events.subscribe();
+        execute_on_client(
+            &client,
+            &profile,
+            "CREATE TABLE d (id INTEGER); INSERT INTO d VALUES (3), (4); \
+             DELETE FROM d WHERE id = 4 RETURNING id;",
+            &events,
+            None,
+        )
+        .await
+        .unwrap();
+        let seen = payloads(&mut sub);
+        assert!(
+            seen.iter().any(|p| matches!(p, EventPayload::ResultSetStarted { columns, .. } if columns[0].name == "id")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(
+                |p| matches!(p, EventPayload::Rows { rows, .. } if rows[0][0] == CellValue::I64(4))
+            ),
+            "{seen:?}"
+        );
+    }
+
+    // https://github.com/dbgate/dbgate/issues/1385
+    #[tokio::test]
+    async fn result_columns_keep_the_order_the_query_asked_for() {
+        let client = open_client(&memory_profile()).await.unwrap();
+        for (sql, names) in [
+            (
+                "SELECT name, value FROM duckdb_settings() WHERE name = 'threads'",
+                ["name", "value"],
+            ),
+            (
+                "SELECT value, name FROM duckdb_settings() WHERE name = 'threads'",
+                ["value", "name"],
+            ),
+        ] {
+            let sets = query_rows_on_client(&client, sql, &[]).await.unwrap();
+            let got: Vec<&str> = sets[0].columns.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(got, names, "{sql}");
+            let name_at = names.iter().position(|n| *n == "name").unwrap();
+            assert_eq!(
+                sets[0].rows[0][name_at],
+                CellValue::String("threads".into()),
+                "{sql}"
+            );
+        }
     }
 
     #[test]

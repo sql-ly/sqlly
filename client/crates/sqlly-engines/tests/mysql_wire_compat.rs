@@ -60,12 +60,16 @@ struct ServerConfig {
     /// Refuse every query that names `information_schema`, the way a TiDB
     /// access layer hides `information_schema.tables` from a user.
     hide_information_schema: bool,
+    /// The version string the handshake advertises.
+    server_version: &'static str,
 }
 
 #[derive(Default, Debug)]
 struct Recorded {
     /// Capability flags from each connection's handshake response.
     client_capabilities: Vec<u32>,
+    /// The collation id each handshake response asked for.
+    client_collations: Vec<u8>,
     /// Each connection asked for the server's RSA public key (`0x02`).
     public_key_requests: usize,
     /// Each connection's password, recovered by decrypting the RSA blob.
@@ -230,7 +234,8 @@ async fn serve(
 
     // Protocol v10 handshake advertising caching_sha2_password.
     let mut hello = vec![10u8];
-    hello.extend_from_slice(b"8.0.22\0");
+    hello.extend_from_slice(config.server_version.as_bytes());
+    hello.push(0);
     hello.extend_from_slice(&connection_id.to_le_bytes());
     hello.extend_from_slice(&scramble[..8]);
     hello.push(0);
@@ -247,11 +252,12 @@ async fn serve(
 
     let response = wire.read().await?;
     let client_caps = u32::from_le_bytes(response[..4].try_into().unwrap());
-    recorded
-        .lock()
-        .unwrap()
-        .client_capabilities
-        .push(client_caps);
+    {
+        let mut recorded = recorded.lock().unwrap();
+        recorded.client_capabilities.push(client_caps);
+        // HandshakeResponse41: capabilities (4), max packet (4), collation (1).
+        recorded.client_collations.push(response[8]);
+    }
 
     // No cached credentials: demand full authentication.
     wire.write(&[0x01, 0x04]).await?;
@@ -359,6 +365,15 @@ async fn answer_query(wire: &mut Wire, sql: &str, config: ServerConfig) -> std::
             .collect::<Vec<_>>();
         return wire.result_set(&["Database"], &rows).await;
     }
+    if sql == MULTI_STATEMENT_SCRIPT {
+        // OK for the SET with "more results exist" (0x0008) plus autocommit,
+        // then the SELECT's result set, which reads the session variable.
+        wire.write(&[0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00])
+            .await?;
+        return wire
+            .result_set(&["v"], &[vec![Some("%maria%".to_string())]])
+            .await;
+    }
     if lower == "select 42 as answer" {
         return wire
             .result_set(&["answer"], &[vec![Some("42".to_string())]])
@@ -367,6 +382,9 @@ async fn answer_query(wire: &mut Wire, sql: &str, config: ServerConfig) -> std::
     wire.error(1064, "42000", "You have an error in your SQL syntax")
         .await
 }
+
+/// A script whose second statement reads a session variable the first sets.
+const MULTI_STATEMENT_SCRIPT: &str = "SET @v = '%maria%'; SELECT @v AS v";
 
 fn names(databases: &[sqlly_core::DatabaseSummary]) -> Vec<&str> {
     databases.iter().map(|d| d.name.as_str()).collect()
@@ -378,6 +396,7 @@ async fn caching_sha2_full_auth_over_plain_tcp_fetches_the_server_public_key() {
     let server = FakeServer::start(ServerConfig {
         capabilities: SERVER_8_0_22_CAPS,
         hide_information_schema: false,
+        server_version: "8.0.22",
     })
     .await;
     let profile = server.profile();
@@ -406,12 +425,43 @@ async fn caching_sha2_full_auth_over_plain_tcp_fetches_the_server_public_key() {
     assert_eq!(recorded.decrypted_passwords, vec![PASSWORD.to_string()]);
 }
 
+// https://github.com/Sequel-Ace/Sequel-Ace/issues/2231
+#[tokio::test]
+async fn handshake_never_asks_for_the_mysql_8_only_0900_collation() {
+    const UTF8MB4_0900_AI_CI: u8 = 255;
+    let server = FakeServer::start(ServerConfig {
+        capabilities: SERVER_8_0_22_CAPS,
+        hide_information_schema: false,
+        server_version: "8.0.22",
+    })
+    .await;
+    let client = open_client(&server.profile()).await.expect("sign in");
+    drop(client);
+
+    let recorded = server.recorded();
+    assert_eq!(recorded.client_collations.len(), 1, "{recorded:?}");
+    assert_ne!(
+        recorded.client_collations[0], UTF8MB4_0900_AI_CI,
+        "a proxy or older backend refuses utf8mb4_0900_ai_ci"
+    );
+    for sql in &recorded.queries {
+        let lower = sql.to_ascii_lowercase();
+        assert!(
+            !lower.contains("0900")
+                && !lower.contains("set names")
+                && !lower.contains("collation_connection"),
+            "the client must not force a collation: {sql}"
+        );
+    }
+}
+
 // https://github.com/Sequel-Ace/Sequel-Ace/issues/2417
 #[tokio::test]
 async fn show_databases_on_mysql_8_0_22_sends_a_plain_com_query() {
     let server = FakeServer::start(ServerConfig {
         capabilities: SERVER_8_0_22_CAPS,
         hide_information_schema: false,
+        server_version: "8.0.22",
     })
     .await;
     let profile = server.profile();
@@ -439,12 +489,41 @@ async fn show_databases_on_mysql_8_0_22_sends_a_plain_com_query() {
     }
 }
 
+// Regression (Sequel Pro #3787, https://github.com/sequelpro/sequelpro/issues/3787):
+// a MySQL 8.0.23 server (query attributes offered, caching_sha2_password
+// auth) still yields every database SHOW DATABASES returns, unfiltered.
+#[tokio::test]
+async fn mysql_8_0_23_lists_every_database_after_caching_sha2_auth() {
+    let server = FakeServer::start(ServerConfig {
+        capabilities: SERVER_8_0_22_CAPS | CLIENT_QUERY_ATTRIBUTES,
+        hide_information_schema: false,
+        server_version: "8.0.22",
+    })
+    .await;
+    let profile = server.profile();
+
+    let databases = MySqlTransport
+        .list_databases(&profile)
+        .await
+        .expect("SHOW DATABASES must work against MySQL 8.0.23");
+    assert_eq!(names(&databases), ["information_schema", "appdb", "sales"]);
+    assert!(databases.iter().all(|d| d.state == "ONLINE"));
+
+    let recorded = server.recorded();
+    assert_eq!(recorded.malformed_queries, 0, "{recorded:?}");
+    assert_eq!(
+        recorded.decrypted_passwords.first().map(String::as_str),
+        Some(PASSWORD)
+    );
+}
+
 // https://github.com/beekeeper-studio/beekeeper-studio/issues/4994
 #[tokio::test]
 async fn hidden_information_schema_does_not_break_connect_or_queries() {
     let server = FakeServer::start(ServerConfig {
         capabilities: SERVER_8_0_22_CAPS,
         hide_information_schema: true,
+        server_version: "8.0.22",
     })
     .await;
     let profile = server.profile();
@@ -484,5 +563,73 @@ async fn hidden_information_schema_does_not_break_connect_or_queries() {
             .all(|q| !q.to_ascii_lowercase().contains("information_schema")),
         "connect path touched information_schema: {:?}",
         recorded.queries
+    );
+}
+
+// https://github.com/Sequel-Ace/Sequel-Ace/issues/2022
+#[tokio::test]
+async fn handshake_asks_for_a_charset_a_mysql_5_7_server_supports() {
+    let server = FakeServer::start(ServerConfig {
+        capabilities: SERVER_8_0_22_CAPS,
+        hide_information_schema: false,
+        server_version: "5.7.24",
+    })
+    .await;
+    let profile = server.profile();
+
+    let client = open_client(&profile)
+        .await
+        .expect("a MySQL 5.7 server must accept the client's charset");
+    drop(client);
+
+    let recorded = server.recorded();
+    assert_eq!(recorded.client_collations.len(), 1, "{recorded:?}");
+    // utf8_general_ci (33), utf8mb4_general_ci (45), utf8mb4_bin (46) and
+    // utf8_bin (83) exist on every server since 5.5.3. MySQL 8-only ids such
+    // as utf8mb4_0900_ai_ci (255) are what a 5.7 server rejects.
+    assert!(
+        [33u8, 45, 46, 83].contains(&recorded.client_collations[0]),
+        "client asked for charset id {}",
+        recorded.client_collations[0]
+    );
+}
+
+// https://github.com/mtxr/vscode-sqltools/issues/1413
+#[tokio::test]
+async fn multi_statement_script_runs_in_one_session_so_set_variables_carry_over() {
+    let server = FakeServer::start(ServerConfig {
+        capabilities: SERVER_8_0_22_CAPS,
+        hide_information_schema: false,
+        server_version: "8.0.22",
+    })
+    .await;
+    let profile = server.profile();
+
+    let client = open_client(&profile).await.expect("open");
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move { execute_on_client(client, profile, MULTI_STATEMENT_SCRIPT, &bus, None).await }
+    })
+    .await;
+    result.expect("script runs");
+    assert!(outcome.completed);
+    let last = outcome.result_sets.last().expect("the SELECT's result set");
+    assert_eq!(last.1, vec![vec![CellValue::String("%maria%".into())]]);
+
+    let recorded = server.recorded();
+    assert_eq!(
+        recorded.client_capabilities.len(),
+        1,
+        "the whole script must use one connection: {recorded:?}"
+    );
+    assert_eq!(
+        recorded
+            .queries
+            .iter()
+            .filter(|q| !q.starts_with("SELECT @@"))
+            .collect::<Vec<_>>(),
+        vec![MULTI_STATEMENT_SCRIPT],
+        "the script must reach the server whole, not split per statement"
     );
 }

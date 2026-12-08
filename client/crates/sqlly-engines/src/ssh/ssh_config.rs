@@ -277,6 +277,23 @@ Host real
     }
 
     #[test]
+    fn match_block_identity_file_never_lands_on_a_host() {
+        // https://github.com/beekeeper-studio/beekeeper-studio/issues/4643
+        let text = r#"
+Host db
+    HostName db.example.com
+    IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+Match Host db.example.com
+    IdentityFile ~/.ssh/db.pub
+    IdentitiesOnly yes
+"#;
+        let hosts = parse_ssh_config(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].alias, "db");
+        assert_eq!(hosts[0].identity_file, None);
+    }
+
+    #[test]
     fn first_value_wins_within_block() {
         let text = r#"
 Host h
@@ -361,6 +378,20 @@ Host h
         );
         let hosts = load_ssh_config_file(&ssh.join("config"), Some(home.path()));
         assert_eq!(hosts.iter().filter(|h| h.alias == "h").count(), 1);
+    }
+
+    // Regression: https://github.com/Sequel-Ace/Sequel-Ace/issues/1927 (an
+    // unreadable ~/.ssh config made every SSH tunnel fail to open).
+    #[test]
+    fn an_unreadable_ssh_config_yields_no_hosts_instead_of_failing() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        // A path that cannot be read as a file (a directory), and one that
+        // does not exist: both degrade to an empty host list.
+        std::fs::create_dir_all(ssh.join("config")).unwrap();
+        assert!(load_ssh_config_file(&ssh.join("config"), Some(home.path())).is_empty());
+        assert!(load_ssh_config_file(&ssh.join("absent"), Some(home.path())).is_empty());
+        assert!(load_ssh_config_file(&ssh, Some(home.path())).is_empty());
     }
 
     #[test]

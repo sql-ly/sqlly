@@ -557,6 +557,35 @@ mod tests {
         assert_eq!(text, "n\n0\n1\n(truncated at --limit)\n\nm\n0\n");
     }
 
+    // https://github.com/clidey/whodb/issues/1408 — WhoDB turned "page size 0"
+    // (meaning all) into LIMIT 0 and exported only the header row. A zero
+    // --limit writes every row.
+    #[tokio::test]
+    async fn stream_events_zero_limit_writes_every_row() {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(QueryEvent::ResultSet {
+            index: 0,
+            columns: vec![column("n")],
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::Rows {
+            index: 0,
+            rows: rows(5),
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::Completed { elapsed_ms: 1 })
+            .await
+            .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        let writer = crate::agent::format::StreamWriter::new(OutputFormat::Csv, &mut out).unwrap();
+        stream_events(rx, writer, 0).await.unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text, "n\n0\n1\n2\n3\n4\n");
+    }
+
     #[tokio::test]
     async fn stream_events_surfaces_sql_errors() {
         let (tx, rx) = tokio::sync::mpsc::channel(4);

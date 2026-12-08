@@ -438,6 +438,7 @@ pub fn hover(
             data_type: ty.clone(),
             nullable: None,
             is_primary_key: false,
+            description: None,
         })
         .collect();
     Some((

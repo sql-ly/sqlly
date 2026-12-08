@@ -1,0 +1,99 @@
+{
+  "format": "sqlly-graph",
+  "version": 1,
+  "scope": "selected",
+  "source": {
+    "connection": "profile-7",
+    "database": "Sales"
+  },
+  "completeness": {
+    "partial": true,
+    "scene_nodes": 5,
+    "scene_edges": 3,
+    "exported_nodes": 2,
+    "exported_edges": 1,
+    "node_cap": 5000,
+    "edge_cap": 15000,
+    "incomplete_expansions": [
+      {
+        "id": 2,
+        "description": "Expand Customer #1",
+        "status": "partial",
+        "truncated": true,
+        "dropped_nodes": 0,
+        "dropped_edges": 0
+      }
+    ],
+    "omitted_neighbours": []
+  },
+  "excluded_fields": [
+    {
+      "type_id": "dbo.Customer",
+      "property": "Notes",
+      "reason": "wide"
+    },
+    {
+      "type_id": "dbo.Customer",
+      "property": "PasswordHash",
+      "reason": "sensitive"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "n/profile-7/Sales/dbo.Customer/i:1",
+      "type": "dbo.Customer",
+      "key": [
+        {
+          "t": "Int",
+          "v": 1
+        }
+      ],
+      "caption": "Ada \"The\" Lovelace, Ltd.",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "pinned": true,
+      "hidden": false,
+      "missing": false,
+      "properties": {
+        "CustomerId": 1,
+        "Name": "Ada \"The\" Lovelace, Ltd.",
+        "Email": "ada@example.com"
+      }
+    },
+    {
+      "id": "n/profile-7/Sales/dbo.Order/i:10",
+      "type": "dbo.Order",
+      "key": [
+        {
+          "t": "Int",
+          "v": 10
+        }
+      ],
+      "caption": "Order 10",
+      "position": [
+        -80.0,
+        90.0
+      ],
+      "pinned": false,
+      "hidden": false,
+      "missing": false,
+      "properties": {
+        "OrderId": 10,
+        "CustomerId": 1,
+        "Total": 125.5,
+        "Status": "shipped"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e/v/fk%3Adbo.Order.FK_Order_Customer/#n%2Fprofile-7%2FSales%2Fdbo.Order%2Fi%3A10>n%2Fprofile-7%2FSales%2Fdbo.Customer%2Fi%3A1",
+      "type": "fk:dbo.Order.FK_Order_Customer",
+      "source": "n/profile-7/Sales/dbo.Order/i:10",
+      "target": "n/profile-7/Sales/dbo.Customer/i:1",
+      "properties": {}
+    }
+  ]
+}

@@ -309,6 +309,12 @@ impl AppView {
                         .update(cx, |v, cx| v.sort_active_column(true, cx));
                 }
             }
+            id if crate::graph::result_view::is_palette_command(id) => {
+                if let Some(tab) = self.tabs.get(self.active_tab) {
+                    tab.results
+                        .update(cx, |v, cx| v.run_graph_palette_command(id, cx));
+                }
+            }
             "results.transpose" => {
                 if let Some(tab) = self.tabs.get(self.active_tab) {
                     tab.results
@@ -375,6 +381,7 @@ impl AppView {
             "tools.relationshipGraph" => {
                 self.handle_relationship_graph(&RelationshipGraph, window, cx)
             }
+            "graph.openStudio" => self.handle_open_graph_studio(&OpenGraphStudio, window, cx),
             "tools.queryBuilder" => self.handle_query_builder(&QueryBuilder, window, cx),
             "query.execute" => self.execute_query(self.active_tab, cx),
             "query.executeKeepResults" => self.execute_query_keep_results(self.active_tab, cx),
@@ -426,7 +433,11 @@ impl AppView {
             "results.autoRefresh10s" => self.set_active_auto_refresh(Some(10), cx),
             "results.autoRefresh30s" => self.set_active_auto_refresh(Some(30), cx),
             "results.autoRefresh60s" => self.set_active_auto_refresh(Some(60), cx),
+            "results.autoRefresh5m" => self.set_active_auto_refresh(Some(300), cx),
+            "results.autoRefresh15m" => self.set_active_auto_refresh(Some(900), cx),
             "query.validate" => self.validate_sql(self.active_tab, cx),
+            "dbt.openCompiled" => self.open_dbt_compiled_model(false, cx),
+            "dbt.runCompiled" => self.open_dbt_compiled_model(true, cx),
             "query.formatSql" => {
                 if let Some(tab) = self.tabs.get(self.active_tab) {
                     let editor = tab.editor.clone();
@@ -626,6 +637,7 @@ impl AppView {
             "file.saveSql" => self.handle_save_sql(&SaveSql, window, cx),
             "file.saveToLibrary" => self.handle_save_to_library(&SaveToLibrary, window, cx),
             "file.saveResults" => self.handle_save_results(&SaveResultsCsv, window, cx),
+            "file.exportAllResultTabs" => self.export_all_result_tabs(window, cx),
             "connection.connect" => self.handle_connect(&Connect, window, cx),
             "view.toggleResultsPane" => {
                 self.handle_toggle_results_pane(&ToggleResultsPane, window, cx)
@@ -725,6 +737,7 @@ impl AppView {
             "tools.redisPubSub" => {
                 self.open_redis_live_tab(crate::activity_monitor::ActivityTab::PubSub, window, cx)
             }
+            "tools.redisCommands" => self.open_redis_command_helper(window, cx),
             "tools.serverDashboard" => self.handle_server_dashboard(&ServerDashboard, window, cx),
             "tools.sqlAgent" => self.handle_sql_agent(&SqlAgent, window, cx),
             "tools.security" => self.handle_security(&Security, window, cx),
@@ -744,6 +757,8 @@ impl AppView {
             "tools.dataTransfer" => self.handle_data_transfer(&DataTransfer, window, cx),
             "tools.queryStore" => self.handle_query_store(&QueryStore, window, cx),
             "tools.diskUsage" => self.handle_disk_usage(&DiskUsageTool, window, cx),
+            "graph.stats" => self.open_graph_stats(None, cx),
+            "graph.indexAdvisor" => self.open_graph_index_advisor(None, cx),
             "tools.redisMemoryAnalyzer" => {
                 self.handle_redis_memory_analyzer(&RedisMemoryAnalyzerTool, window, cx)
             }
@@ -760,6 +775,12 @@ impl AppView {
                 self.handle_export_schema_docs(&ExportSchemaDocs, window, cx)
             }
             "tools.tenantScoping" => self.handle_tenant_scoping(&TenantScoping, window, cx),
+            "tools.securitySimulator" => {
+                self.handle_security_simulator(&SecuritySimulator, window, cx)
+            }
+            "query.explainAccess" => {
+                self.handle_explain_query_access(&ExplainQueryAccess, window, cx)
+            }
             "tools.extendedEvents" => self.handle_extended_events(&ExtendedEvents, window, cx),
             "tools.azureSqlConnection" => {
                 self.handle_azure_sql_connection(&AzureSqlConnection, window, cx)
@@ -784,6 +805,9 @@ impl AppView {
             "help.checkForUpdates" => self.handle_check_for_updates(&CheckForUpdates, window, cx),
             "help.unlockSqlly" => self.handle_unlock_sqlly(&UnlockSqlly, window, cx),
             "help.appStoreEdition" => self.handle_app_store_edition(&AppStoreEdition, window, cx),
+            id if crate::graph::convert_actions::is_command(id) => {
+                self.run_graph_convert_command(id, cx)
+            }
             id if id.starts_with("connection.quickSwitch") => {
                 if let Some(n) = id
                     .strip_prefix("connection.quickSwitch")
@@ -808,6 +832,53 @@ impl AppView {
                 }
             }
         }
+    }
+
+    /// Graph conversions (features 15, 16): the pure work lives in
+    /// `crate::graph::convert_actions`; this applies its edit and status.
+    fn run_graph_convert_command(&mut self, id: &str, cx: &mut Context<Self>) {
+        use crate::graph::convert_actions::{ConvertEdit, EditorText, OutcomeLevel, run_command};
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let editor = tab.editor.clone();
+        let outcome = {
+            let ed = editor.read(cx);
+            run_command(
+                id,
+                EditorText {
+                    text: ed.text(),
+                    cursor: ed.cursor(),
+                    selection: ed.selection_range(),
+                    database: ed.database_type(),
+                },
+                &ed.graph_context().graphs,
+            )
+        };
+        match outcome.edit {
+            Some(ConvertEdit::ReplaceDocument(text)) => {
+                let proc_dialect = self.active_proc_dialect();
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.proc_mode.refresh_from_script_for(&text, proc_dialect);
+                    tab.dirty = true;
+                }
+                editor.update(cx, |ed, cx| ed.replace_document(text, cx));
+                self.schedule_session_autosave(cx);
+            }
+            Some(ConvertEdit::NewTab(sql)) => self.new_tab(cx, Some(sql)),
+            Some(ConvertEdit::RunInNewTab(sql)) => {
+                self.new_tab(cx, Some(sql));
+                self.execute_query(self.active_tab, cx);
+            }
+            None => {}
+        }
+        let level = match outcome.level {
+            OutcomeLevel::Success => StatusLevel::Success,
+            OutcomeLevel::Warning => StatusLevel::Warning,
+            OutcomeLevel::Error => StatusLevel::Error,
+        };
+        self.set_status(level, outcome.message);
+        cx.notify();
     }
 
     fn run_quick_action(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
@@ -883,6 +954,10 @@ impl AppView {
         "results.filterRows",
         "results.sortAscending",
         "results.sortDescending",
+        "results.showGraph",
+        "results.showGrid",
+        "results.graphExpandNode",
+        "results.graphFit",
         "results.transpose",
         "results.stage_undo",
         "results.stage_redo",
@@ -898,6 +973,7 @@ impl AppView {
         "results.refresh",
         "tools.connectionHealth",
         "tools.relationshipGraph",
+        "graph.openStudio",
         "tools.queryBuilder",
         "query.execute",
         "query.executeKeepResults",
@@ -987,9 +1063,18 @@ impl AppView {
         "results.autoRefresh10s",
         "results.autoRefresh30s",
         "results.autoRefresh60s",
+        "results.autoRefresh5m",
+        "results.autoRefresh15m",
         "query.validate",
+        "dbt.openCompiled",
+        "dbt.runCompiled",
         "query.formatSql",
         "editor.formatDocument",
+        "graph.convertCypher",
+        "graph.convertCypherNewTab",
+        "graph.rewriteCteAsPattern",
+        "graph.rewritePatternAsCte",
+        "graph.runPatternAsCte",
         "editor.refreshDates",
         "editor.minify",
         "edit.find",
@@ -1032,6 +1117,7 @@ impl AppView {
         "file.saveSql",
         "file.saveToLibrary",
         "file.saveResults",
+        "file.exportAllResultTabs",
         "connection.connect",
         "connection.quickSwitch1",
         "connection.quickSwitch2",
@@ -1082,9 +1168,12 @@ impl AppView {
         "tools.activityMonitor",
         "tools.redisProfiler",
         "tools.redisPubSub",
+        "tools.redisCommands",
         "tools.serverDashboard",
         "tools.sqlAgent",
         "tools.security",
+        "tools.securitySimulator",
+        "query.explainAccess",
         "tools.designers",
         "tools.structure_editor",
         "tools.importExport",
@@ -1096,6 +1185,8 @@ impl AppView {
         "tools.dataTransfer",
         "tools.queryStore",
         "tools.diskUsage",
+        "graph.stats",
+        "graph.indexAdvisor",
         "tools.redisMemoryAnalyzer",
         "tools.redisKeyView",
         "tools.redisClusterTopology",
@@ -2145,7 +2236,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.is_notebook() || tab.ddl_view.is_some() {
+        if tab.is_notebook() || tab.ddl_view.is_some() || tab.security_simulator.is_some() {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.commands.detach_query_tabs_only"),
@@ -2665,6 +2756,9 @@ mod menu_gating_tests {
             "tools.addFirewallRule", // Azure flow with its own gating
             "tools.entraAccounts", // account management dialog
             "tools.scheduleTask", // schedule editor reports a missing connection itself
+            // Every engine gets a verdict (Not applicable or Unknown where it has no
+            // rules), and without a connection the tab still offers demo data.
+            "tools.securitySimulator",
         ];
         // Admin tools with no gpui action and no menu item — there is
         // nothing in-window to gray. They are still capability-gated: the
@@ -2682,6 +2776,8 @@ mod menu_gating_tests {
             // Redis-only cluster pane; opened from the palette, the Server
             // Dashboard or a database's menu, never the application menu.
             "tools.redisClusterTopology",
+            // Redis-only searchable command reference; palette only.
+            "tools.redisCommands",
         ];
         let registry = crate::command_palette::CommandRegistry::default_registry();
         let pairings = AppView::engine_gated_action_commands();

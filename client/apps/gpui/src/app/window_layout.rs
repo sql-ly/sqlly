@@ -442,7 +442,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.ddl_view.is_some() {
+        if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.editor.ddl_split_unavailable"),
@@ -482,7 +482,7 @@ impl AppView {
             self.close_split(cx);
             return;
         };
-        if tab.ddl_view.is_some() {
+        if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
             self.close_split(cx);
             return;
         }

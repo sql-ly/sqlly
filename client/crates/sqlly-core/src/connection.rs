@@ -507,6 +507,12 @@ fn default_allow_unbounded() -> bool {
     true
 }
 
+/// Serde default for [`ConnectionProfile::confirm_redis_flush_commands`]:
+/// profiles saved before the field existed ask like every new profile.
+fn default_confirm_redis_flush() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SshAuth {
     /// Sign with the running ssh-agent (SSH_AUTH_SOCK on unix).
@@ -1150,6 +1156,17 @@ pub struct ConnectionProfile {
     /// statements confirm even when `confirm_data_changes` is off.
     #[serde(default = "default_allow_unbounded")]
     pub allow_unbounded_mutations: bool,
+    /// Ask before a Redis command that discards every key of a database
+    /// (FLUSHDB, FLUSHALL, SWAPDB) runs on this connection. On by default,
+    /// independently of the settings above; the confirmation dialog's
+    /// "don't ask again on this connection" box turns it off.
+    #[serde(default = "default_confirm_redis_flush")]
+    pub confirm_redis_flush_commands: bool,
+    /// Run a Redis command script past a command the server rejects. Off by
+    /// default: the script stops at the first error. On, each failed line is
+    /// reported and the remaining commands still run.
+    #[serde(default)]
+    pub redis_continue_on_error: bool,
     /// Per-connection production override. `None` inherits the environment
     /// entity's `is_production`; `Some(true)` marks this one connection
     /// production regardless of environment; `Some(false)` opts this one
@@ -1408,6 +1425,8 @@ impl ConnectionProfile {
             block_all_but_select: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             production_override: None,
             rollback_policy_defaulted: false,
             entra_account: None,
@@ -1521,6 +1540,8 @@ impl ConnectionProfile {
             block_all_but_select: true,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             production_override: None,
             rollback_policy_defaulted: false,
             entra_account: None,
@@ -1646,6 +1667,8 @@ impl ConnectionProfile {
             block_all_but_select: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             production_override: None,
             rollback_policy_defaulted: false,
             entra_account: None,
@@ -2201,6 +2224,8 @@ mod tests {
             block_all_but_select: true,
             confirm_data_changes: true,
             allow_unbounded_mutations: false,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             enforce_read_only: true,
             production_override: Some(true),
             rollback_policy_defaulted: true,
@@ -2619,6 +2644,35 @@ mod tests {
         assert_eq!(environment, ConnectionEnvironment::Staging);
     }
 
+    // https://github.com/jorgerojas26/lazysql/issues/107
+    #[test]
+    fn a_profile_naming_an_unknown_engine_fails_to_load_instead_of_reaching_a_driver() {
+        let profile = ConnectionProfile::sql_login(
+            "typo",
+            "app.db",
+            "",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        let mut value = serde_json::to_value(&profile).unwrap();
+        value["database_type"] = serde_json::json!("Sqlite");
+        let parsed: ConnectionProfile = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(parsed.database_type, DatabaseType::Sqlite);
+
+        for typo in ["sqlite", "sqlite3", "SQLite3", ""] {
+            value["database_type"] = serde_json::json!(typo);
+            let error = serde_json::from_value::<ConnectionProfile>(value.clone())
+                .expect_err("an unknown engine name must not load");
+            assert!(error.to_string().contains("unknown variant"), "{error}");
+        }
+        // Every engine the picker offers dispatches to a wire kind.
+        for db in DatabaseType::ALL {
+            let _ = db.connection_kind();
+        }
+    }
+
     #[test]
     fn legacy_connection_profile_json_gets_safe_defaults() {
         let json = r#"{
@@ -2850,6 +2904,37 @@ mod tests {
         assert_ne!(a.pool_identity(), b.pool_identity());
         assert!(a.pool_identity().contains("home-a:tenant-a|tenant-a"));
         assert!(b.pool_identity().contains("home-b:tenant-b|tenant-b"));
+    }
+
+    // Regression (Azure Data Studio #26169, https://github.com/microsoft/azuredatastudio/issues/26169):
+    // switching databases changes the pool key, so the next query checks out
+    // a client for the new database instead of mutating the old session.
+    #[test]
+    fn pool_identity_is_keyed_by_database() {
+        let mut profile = ConnectionProfile::sql_login(
+            "local",
+            "localhost",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "x".to_string(),
+            },
+        );
+        profile.database = Some("sales".to_string());
+        let sales = profile.pool_identity();
+        profile.database = Some("hr".to_string());
+        let hr = profile.pool_identity();
+        assert_ne!(sales, hr);
+        assert_ne!(
+            sales,
+            ConnectionProfile {
+                database: None,
+                ..profile.clone()
+            }
+            .pool_identity()
+        );
+        profile.database = Some("sales".to_string());
+        assert_eq!(profile.pool_identity(), sales);
     }
 
     #[test]

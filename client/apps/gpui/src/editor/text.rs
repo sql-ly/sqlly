@@ -522,12 +522,14 @@ pub(super) fn completion_match_ranges(filter: &str, label: &str) -> Vec<(usize, 
 
 /// Whether `text` opens with a statement keyword — the guard that keeps
 /// automatic formatting (on paste, as you go) off expression fragments it
-/// would mangle out of context.
+/// would mangle out of context. Leading comments are skipped, so a script
+/// that opens with a header comment still counts.
 pub(super) fn looks_like_statement(text: &str) -> bool {
-    let head = text.trim_start().to_ascii_lowercase();
+    let head = skip_leading_comments(text).to_ascii_lowercase();
     [
         "select", "insert", "update", "delete", "with", "create", "alter", "drop", "merge",
-        "truncate", "grant", "revoke", "begin", "declare", "exec",
+        "truncate", "grant", "revoke", "begin", "declare", "exec", "set", "use", "if", "while",
+        "print", "throw", "commit", "rollback", "call", "explain",
     ]
     .iter()
     .any(|kw| {
@@ -538,6 +540,45 @@ pub(super) fn looks_like_statement(text: &str) -> bool {
                 .map(|c| !c.is_ascii_alphanumeric() && c != '_')
                 .unwrap_or(true)
     })
+}
+
+/// `text` past leading whitespace and `--` / `/* */` comments (block
+/// comments may nest, as in T-SQL and PostgreSQL).
+fn skip_leading_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else if rest.starts_with("/*") {
+            let mut depth = 0usize;
+            let mut end = rest.len();
+            let bytes = rest.as_bytes();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                match (bytes[i], bytes[i + 1]) {
+                    (b'/', b'*') => {
+                        depth += 1;
+                        i += 2;
+                    }
+                    (b'*', b'/') => {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            rest = rest[end..].trim_start();
+        } else {
+            return rest;
+        }
+    }
 }
 
 /// The edit "format as you go" makes before Enter: the statement `span`
@@ -567,7 +608,8 @@ pub(super) fn format_as_you_go_edit(
     {
         return None;
     }
-    let formatted = crate::sql_formatter::format_sql(target, prefs, Some(indent));
+    let formatted =
+        crate::sql_formatter::format_sql_report_catching(target, prefs, Some(indent)).output;
     let formatted = formatted.trim_end();
     if formatted == target || formatted.is_empty() {
         return None;
@@ -742,7 +784,8 @@ pub(super) fn format_insert_in_context(
     if !looks_like_statement(&source) {
         return None;
     }
-    let formatted = crate::sql_formatter::format_sql(&source, prefs, Some(indent));
+    let formatted =
+        crate::sql_formatter::format_sql_report_catching(&source, prefs, Some(indent)).output;
     if significant(&formatted) != significant(&source) {
         return None;
     }

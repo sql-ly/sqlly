@@ -202,6 +202,66 @@ pub struct StatusBarState {
     /// Number of recovered IntelliSense errors this session. Drives the
     /// status-bar error indicator (hidden when zero).
     pub intellisense_error_count: usize,
+    /// On a Redis connection: where command help comes from. `None` until
+    /// the server answered (or refused) and on every other engine.
+    pub redis_commands: Option<RedisCommandsChip>,
+}
+
+/// Where Redis command help comes from, for the status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedisCommandsChip {
+    /// The server listed this many commands.
+    Server {
+        command_count: usize,
+        version: Option<String>,
+    },
+    /// The server did not list its commands; the bundled list is in use.
+    Bundled { version: Option<String> },
+}
+
+impl RedisCommandsChip {
+    fn label(&self) -> String {
+        match self {
+            Self::Server {
+                command_count,
+                version: Some(server),
+            } => crate::localization::format(
+                "status_bar.redis_commands.from_server_version",
+                &[
+                    ("server", server.as_str()),
+                    ("count", command_count.to_string().as_str()),
+                ],
+            ),
+            Self::Server {
+                command_count,
+                version: None,
+            } => crate::localization::format(
+                "status_bar.redis_commands.from_server",
+                &[("count", command_count.to_string().as_str())],
+            ),
+            Self::Bundled {
+                version: Some(server),
+            } => crate::localization::format(
+                "status_bar.redis_commands.bundled_version",
+                &[("server", server.as_str())],
+            ),
+            Self::Bundled { version: None } => {
+                crate::localization::text("status_bar.redis_commands.bundled").to_string()
+            }
+        }
+    }
+
+    fn tooltip(&self) -> String {
+        match self {
+            Self::Server { .. } => {
+                crate::localization::text("status_bar.redis_commands.from_server_tooltip")
+                    .to_string()
+            }
+            Self::Bundled { .. } => {
+                crate::localization::text("status_bar.redis_commands.bundled_tooltip").to_string()
+            }
+        }
+    }
 }
 
 impl StatusBarState {
@@ -221,6 +281,11 @@ impl StatusBarState {
 
     pub fn with_read_only(mut self, chip: Option<ReadOnlyChip>) -> Self {
         self.read_only = chip;
+        self
+    }
+
+    pub fn with_redis_commands(mut self, chip: Option<RedisCommandsChip>) -> Self {
+        self.redis_commands = chip;
         self
     }
 }
@@ -316,6 +381,7 @@ pub fn resolve_with_identities(
         read_only: None,
         route: resolve_route(Some(p), None),
         intellisense_error_count: 0,
+        redis_commands: None,
     }
 }
 
@@ -1240,6 +1306,17 @@ pub fn render_left(
                 status_item(crate::icon_catalog::AppIcon::Database).child(database.to_string()),
             );
         }
+        if let Some(chip) = state.redis_commands.as_ref() {
+            let tooltip = chip.tooltip();
+            left = left.child(
+                div()
+                    .id("status-redis-commands")
+                    .text_size(px(bar_font_size()))
+                    .text_color(Theme::text_dim())
+                    .app_tooltip(move |_window, cx| crate::app::tooltip_view(tooltip.clone(), cx))
+                    .child(chip.label()),
+            );
+        }
     }
 
     if intellisense_error_indicator::is_visible(state.intellisense_error_count) {
@@ -1773,6 +1850,7 @@ mod tests {
             read_only: None,
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
+            redis_commands: None,
         };
         assert_eq!(
             connection_trail_text(&state, true),
@@ -1797,6 +1875,7 @@ mod tests {
             read_only: None,
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
+            redis_commands: None,
         };
         assert_eq!(connection_trail_text(&state, true), "Dev|MyServer");
     }
@@ -1818,6 +1897,7 @@ mod tests {
             read_only: None,
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
+            redis_commands: None,
         };
         assert_eq!(connection_trail_text(&state, true), "srv");
     }

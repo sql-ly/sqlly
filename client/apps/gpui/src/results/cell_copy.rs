@@ -121,6 +121,12 @@ impl ResultsView {
         if !on_cell {
             return;
         }
+        // A Redis key table's TTL and expiry cells open the Set TTL dialog
+        // for that key instead of copying.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.open_redis_ttl_edit(slot, cx) {
+            return;
+        }
         if let CellCopyOutcome::Copied(_) = self.copy_focused_cell_value(slot, cx) {
             window.push_notification(
                 gpui_component::notification::Notification::success(crate::localization::text(
@@ -406,5 +412,63 @@ mod tests {
         let outcome = view.update(cx, |v, cx| v.copy_focused_cell_value(0, cx));
         assert_eq!(outcome, CellCopyOutcome::Nothing);
         assert_eq!(clipboard(cx), "NULL");
+    }
+
+    // Regression: https://github.com/vrana/adminer/issues/1186 (copy put only
+    // the visible, truncated text on the clipboard instead of the full value).
+    #[gpui::test]
+    fn copying_a_truncated_cell_fetches_the_full_value_instead_of_the_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        ensure_components_initialized(cx);
+        let preview = "x".repeat(8192);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            let mut v = ResultsView::new(cx);
+            v.handle_event(
+                QueryEvent::ResultSet {
+                    index: 0,
+                    columns: vec![col("body", "text")],
+                },
+                cx,
+            );
+            v.handle_event(
+                QueryEvent::Rows {
+                    index: 0,
+                    rows: vec![vec![CellValue::String(preview.clone())]],
+                },
+                cx,
+            );
+            v.handle_event(
+                QueryEvent::TruncatedCells {
+                    index: 0,
+                    cells: vec![sqlly_services::TruncatedCell {
+                        row: 0,
+                        column: 0,
+                        total_len: 3 * 1024 * 1024,
+                        kind: sqlly_services::TruncatedKind::Text,
+                    }],
+                },
+                cx,
+            );
+            v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+            v
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let state = v.grid_state_for_slot(0, cx).expect("grid");
+            state.update(cx, |s, _| s.selection = Selection::Cell(0, 0));
+        });
+        let outcome = view.update(cx, |v, cx| v.copy_focused_cell_value(0, cx));
+        assert_eq!(outcome, CellCopyOutcome::FetchingFullValue);
+        let clip = cx
+            .read_from_clipboard()
+            .as_ref()
+            .and_then(|c| c.text())
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !clip.starts_with("xxxx"),
+            "the truncated preview must never reach the clipboard"
+        );
     }
 }

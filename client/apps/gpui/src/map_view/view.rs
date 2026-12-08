@@ -1035,13 +1035,14 @@ impl MapView {
                         |this, _| this.fit(),
                     )),
             )
-            .child(self.segment(
-                "map-options",
-                tr("map_view.toolbar.options"),
-                self.show_panel,
-                cx,
-                |this, _| this.show_panel = !this.show_panel,
-            ));
+            .child(
+                gpui_component::button::Button::new("map-options")
+                    .label(tr("map_view.toolbar.options"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_panel = !this.show_panel;
+                        cx.notify();
+                    })),
+            );
         div()
             .flex()
             .flex_row()
@@ -1099,13 +1100,13 @@ impl MapView {
                             .flex_row()
                             .gap(px(s(8.0)))
                             .justify_end()
-                            .child(self.segment(
-                                "map-consent-decline",
-                                tr("map_view.consent.decline"),
-                                false,
-                                cx,
-                                |this, cx| this.set_choice(MapTileChoice::Declined, cx),
-                            ))
+                            .child(
+                                gpui_component::button::Button::new("map-consent-decline")
+                                    .label(tr("map_view.consent.decline"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_choice(MapTileChoice::Declined, cx);
+                                    })),
+                            )
                             .child(
                                 crate::theme::accent_pill_button(
                                     "map-consent-allow",

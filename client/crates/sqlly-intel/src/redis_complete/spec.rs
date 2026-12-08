@@ -167,10 +167,130 @@ impl Arg {
             _ => self.syntax_core(),
         }
     }
+
+    /// The documented rendering, with the byte range each nested argument
+    /// occupies inside it (its first occurrence, for an argument that
+    /// repeats). Signature help marks the nested argument under the caret
+    /// with these.
+    pub fn syntax_spans(&self) -> (String, Vec<(&Arg, usize, usize)>) {
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        write_syntax(self, &mut text, &mut spans);
+        (text, spans)
+    }
 }
 
-/// How `COMMAND INFO` classifies a command, kept for the hover badges and
-/// for the agreement test against the safety lists.
+/// Append `arg`'s documented syntax to `text`, recording where each nested
+/// argument's own syntax landed (its first occurrence, for a repeating one).
+fn write_syntax<'a>(arg: &'a Arg, text: &mut String, spans: &mut Vec<(&'a Arg, usize, usize)>) {
+    let mut core = String::new();
+    let mut core_spans = Vec::new();
+    write_core(arg, false, &mut core, &mut core_spans);
+    let mut text_out = if arg.multiple {
+        if arg.multiple_token {
+            format!("{core} [{core} ...]")
+        } else {
+            let repeat =
+                if matches!(arg.arg_type, ArgType::Block | ArgType::OneOf) && arg.token.is_some() {
+                    let mut repeat = String::new();
+                    write_core(arg, true, &mut repeat, &mut Vec::new());
+                    repeat
+                } else {
+                    core.clone()
+                };
+            format!("{core} [{repeat} ...]")
+        }
+    } else {
+        core
+    };
+    if arg.optional {
+        text_out = format!("[{text_out}]");
+        shift(&mut core_spans, 1);
+    }
+    let offset = text.len();
+    text.push_str(&text_out);
+    spans.extend(
+        core_spans
+            .into_iter()
+            .map(|(arg, start, end)| (arg, start + offset, end + offset)),
+    );
+}
+
+/// The argument without its repeat or "optional" wrapping.
+fn write_core<'a>(
+    arg: &'a Arg,
+    strip_token: bool,
+    text: &mut String,
+    spans: &mut Vec<(&'a Arg, usize, usize)>,
+) {
+    let token = if strip_token {
+        None
+    } else {
+        arg.token.as_deref()
+    };
+    let mut core = String::new();
+    let mut core_spans = Vec::new();
+    match arg.arg_type {
+        ArgType::PureToken => core.push_str(token.unwrap_or(&arg.display)),
+        ArgType::OneOf => {
+            for (index, child) in arg.arguments.iter().enumerate() {
+                if index > 0 {
+                    core.push_str(" | ");
+                }
+                let start = core.len();
+                write_syntax(child, &mut core, &mut core_spans);
+                core_spans.push((child, start, core.len()));
+            }
+            let prefix = match token {
+                Some(token) => format!("{token} <"),
+                None if arg.optional => String::new(),
+                None => "<".into(),
+            };
+            let offset = prefix.len();
+            shift(&mut core_spans, offset);
+            core.insert_str(0, &prefix);
+            if token.is_some() || !arg.optional {
+                core.push('>');
+            }
+        }
+        ArgType::Block => {
+            for (index, child) in arg.arguments.iter().enumerate() {
+                if index > 0 {
+                    core.push(' ');
+                }
+                let start = core.len();
+                write_syntax(child, &mut core, &mut core_spans);
+                core_spans.push((child, start, core.len()));
+            }
+            let prefix = token.map(|token| format!("{token} ")).unwrap_or_default();
+            let offset = prefix.len();
+            shift(&mut core_spans, offset);
+            core.insert_str(0, &prefix);
+        }
+        _ => {
+            if let Some(token) = token {
+                core.push_str(token);
+                core.push(' ');
+            }
+            core.push_str(&arg.display);
+        }
+    }
+    let offset = text.len();
+    text.push_str(&core);
+    spans.extend(
+        core_spans
+            .into_iter()
+            .map(|(arg, start, end)| (arg, start + offset, end + offset)),
+    );
+}
+
+fn shift(spans: &mut [(&Arg, usize, usize)], offset: usize) {
+    for (_, start, end) in spans.iter_mut() {
+        *start += offset;
+        *end += offset;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CommandInfo {
     /// Positive: exact argument count including the name; negative: at least
@@ -182,11 +302,181 @@ pub struct CommandInfo {
     pub acl_categories: Vec<String>,
     /// How many key specs the command declares (0 for keyless commands).
     pub key_spec_count: usize,
+    /// Where the command's key names sit, as `COMMAND INFO` describes them.
+    pub key_specs: Vec<KeySpec>,
 }
 
 impl CommandInfo {
     pub fn has_flag(&self, flag: &str) -> bool {
         self.flags.iter().any(|f| f.eq_ignore_ascii_case(flag))
+    }
+
+    /// The key names `args` (the whole line, command name first) passes,
+    /// found the way the server finds them from the key specs. `None` when
+    /// the command declares no key specs (a server older than Redis 7.0).
+    pub fn keys_in<'a>(&self, args: &'a [Vec<u8>]) -> Option<Vec<&'a [u8]>> {
+        if self.key_specs.is_empty() {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for spec in &self.key_specs {
+            spec.collect(args, &mut keys);
+        }
+        Some(keys)
+    }
+}
+
+/// Where a key spec starts looking for keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeginSearch {
+    /// At a fixed argument index (the command name is index 0).
+    Index(usize),
+    /// After a keyword, searched from `startfrom` (counted from the end
+    /// when negative).
+    Keyword { keyword: String, startfrom: i64 },
+    /// The server works it out with its own code.
+    Unknown,
+}
+
+/// How a key spec finds its keys once it knows where to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindKeys {
+    /// `lastkey` relative to the start (`-1` the last argument), every
+    /// `keystep`th argument; `limit` splits the rest (`2` = half).
+    Range {
+        lastkey: i64,
+        keystep: usize,
+        limit: usize,
+    },
+    /// A count at `keynumidx`, keys from `firstkey`, both relative to the
+    /// start.
+    Keynum {
+        keynumidx: usize,
+        firstkey: usize,
+        keystep: usize,
+    },
+    Unknown,
+}
+
+/// One `COMMAND INFO` key spec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeySpec {
+    pub begin: BeginSearch,
+    pub find: FindKeys,
+}
+
+impl KeySpec {
+    fn parse(value: &Value) -> Option<Self> {
+        let map = value.as_object()?;
+        let part = |name: &str| -> Option<(String, &serde_json::Map<String, Value>)> {
+            let part = map.get(name)?.as_object()?;
+            Some((
+                part.get("type")?.as_str()?.to_ascii_lowercase(),
+                part.get("spec")?.as_object()?,
+            ))
+        };
+        let int = |spec: &serde_json::Map<String, Value>, name: &str| -> Option<i64> {
+            spec.get(name)?.as_i64()
+        };
+        let begin = match part("begin_search") {
+            Some((kind, spec)) if kind == "index" => {
+                BeginSearch::Index(usize::try_from(int(spec, "index")?).ok()?)
+            }
+            Some((kind, spec)) if kind == "keyword" => BeginSearch::Keyword {
+                keyword: spec.get("keyword")?.as_str()?.to_string(),
+                startfrom: int(spec, "startfrom")?,
+            },
+            _ => BeginSearch::Unknown,
+        };
+        let positive = |spec: &serde_json::Map<String, Value>, name: &str| {
+            int(spec, name).and_then(|v| usize::try_from(v).ok())
+        };
+        let find = match part("find_keys") {
+            Some((kind, spec)) if kind == "range" => FindKeys::Range {
+                lastkey: int(spec, "lastkey")?,
+                keystep: positive(spec, "keystep")?.max(1),
+                limit: positive(spec, "limit").unwrap_or(0),
+            },
+            Some((kind, spec)) if kind == "keynum" => FindKeys::Keynum {
+                keynumidx: positive(spec, "keynumidx")?,
+                firstkey: positive(spec, "firstkey")?,
+                keystep: positive(spec, "keystep")?.max(1),
+            },
+            _ => FindKeys::Unknown,
+        };
+        Some(Self { begin, find })
+    }
+
+    /// Push the keys this spec finds in `args` (the server's
+    /// `getKeysUsingKeySpecs`, without its error paths: a line too short
+    /// for the spec just yields fewer keys).
+    fn collect<'a>(&self, args: &'a [Vec<u8>], keys: &mut Vec<&'a [u8]>) {
+        let argc = args.len() as i64;
+        let first = match &self.begin {
+            BeginSearch::Index(index) => *index as i64,
+            BeginSearch::Keyword { keyword, startfrom } => {
+                let start = if *startfrom > 0 {
+                    *startfrom
+                } else {
+                    argc + startfrom
+                };
+                let found = if *startfrom > 0 {
+                    (start.max(1)..argc)
+                        .find(|i| args[*i as usize].eq_ignore_ascii_case(keyword.as_bytes()))
+                } else {
+                    (1..=start.min(argc - 1))
+                        .rev()
+                        .find(|i| args[*i as usize].eq_ignore_ascii_case(keyword.as_bytes()))
+                };
+                match found {
+                    Some(at) => at + 1,
+                    None => return,
+                }
+            }
+            BeginSearch::Unknown => return,
+        };
+        if first < 1 || first >= argc {
+            return;
+        }
+        let (first, last, step) = match &self.find {
+            FindKeys::Range {
+                lastkey,
+                keystep,
+                limit,
+            } => {
+                let last = if *lastkey >= 0 {
+                    first + lastkey
+                } else if *limit == 0 {
+                    argc + lastkey
+                } else {
+                    first + (argc - first) / *limit as i64 + lastkey
+                };
+                (first, last, *keystep)
+            }
+            FindKeys::Keynum {
+                keynumidx,
+                firstkey,
+                keystep,
+            } => {
+                let at = first + *keynumidx as i64;
+                let Some(count) = args
+                    .get(at as usize)
+                    .and_then(|a| std::str::from_utf8(a).ok())
+                    .and_then(|t| t.trim().parse::<i64>().ok())
+                    .filter(|n| *n >= 0)
+                else {
+                    return;
+                };
+                let start = first + *firstkey as i64;
+                (start, start + (count - 1) * *keystep as i64, *keystep)
+            }
+            FindKeys::Unknown => return,
+        };
+        let mut i = first;
+        while i <= last && i < argc {
+            keys.push(args[i as usize].as_slice());
+            i += step as i64;
+        }
     }
 }
 
@@ -200,6 +490,9 @@ pub struct CommandSpec {
     pub group: String,
     pub complexity: Option<String>,
     pub deprecated_since: Option<String>,
+    /// What the documentation says to use instead (`BLMOVE with …`), for a
+    /// deprecated command.
+    pub replaced_by: Option<String>,
     pub arguments: Vec<Arg>,
     /// `CONFIG`'s `GET`, `SET`, …; empty for ordinary commands.
     pub subcommands: BTreeMap<String, CommandSpec>,
@@ -209,6 +502,14 @@ pub struct CommandSpec {
 impl CommandSpec {
     pub fn is_container(&self) -> bool {
         !self.subcommands.is_empty()
+    }
+
+    /// A module's internal command (`_RG_INTERNALS.…`, `_FT.…`): modules
+    /// register these with a leading underscore for their own plumbing, so
+    /// the helper and completion leave them out. They stay in the
+    /// vocabulary, so a line that runs one is not flagged as unknown.
+    pub fn is_internal(&self) -> bool {
+        self.name.starts_with('_')
     }
 
     /// The documented one-line syntax: `ZRANGE key start stop [BYSCORE | BYLEX] …`.
@@ -398,6 +699,11 @@ fn parse_info_row(row: &Value) -> CommandInfo {
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0),
+        key_specs: items
+            .get(8)
+            .and_then(Value::as_array)
+            .map(|specs| specs.iter().filter_map(KeySpec::parse).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -465,6 +771,7 @@ pub fn parse_spec(name: &str, body: &Value, info_row: Option<&Value>) -> Command
         group: string_field(map, "group").unwrap_or_else(|| "other".to_string()),
         complexity: string_field(map, "complexity"),
         deprecated_since,
+        replaced_by: string_field(map, "replaced_by").map(|text| text.replace('`', "")),
         arguments,
         subcommands,
         info: info_row.map(parse_info_row).unwrap_or_default(),

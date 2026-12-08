@@ -144,6 +144,46 @@ mod tests {
         assert_eq!(targets[1].path, PathBuf::from("/out/t_2.csv"));
     }
 
+    // Regression: https://github.com/jakob/Postico/issues/838 (exporting several
+    // tables at once gave deduplicated file names the wrong tables' data).
+    #[test]
+    fn colliding_file_names_stay_paired_with_their_own_table() {
+        let plan = sample_plan(
+            vec![
+                ("a".into(), "bar".into()),
+                ("b".into(), "baz".into()),
+                ("c".into(), "qux".into()),
+            ],
+            "export.{format}",
+            false,
+        );
+        let targets = plan_targets(DatabaseType::Postgres, &plan, "20260830");
+        let pairs: Vec<(PathBuf, &str)> = targets
+            .iter()
+            .map(|t| (t.path.clone(), t.sql.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (
+                    PathBuf::from("/out/export.csv"),
+                    r#"SELECT * FROM "a"."bar""#
+                ),
+                (
+                    PathBuf::from("/out/export_2.csv"),
+                    r#"SELECT * FROM "b"."baz""#
+                ),
+                (
+                    PathBuf::from("/out/export_3.csv"),
+                    r#"SELECT * FROM "c"."qux""#
+                ),
+            ]
+        );
+        for t in &targets {
+            assert!(t.sql.contains(&format!("\"{}\"", t.table)));
+        }
+    }
+
     #[test]
     fn gzip_suffix_on_path() {
         let plan = sample_plan(vec![("dbo".into(), "t".into())], DEFAULT_PATTERN, true);
@@ -162,6 +202,24 @@ mod tests {
         assert_eq!(targets[0].path, PathBuf::from("/out/a_20260830.csv"));
         assert_eq!(targets[1].path, PathBuf::from("/out/b_20260830.csv"));
         assert_ne!(targets[0].path, targets[1].path);
+    }
+
+    // https://github.com/antares-sql/antares/issues/638 — Antares exported only
+    // the rows shown in the grid page; a table export must query every row.
+    #[test]
+    fn table_export_queries_every_row_not_the_grid_page() {
+        let plan = sample_plan(vec![("s".into(), "t".into())], DEFAULT_PATTERN, false);
+        for db in DatabaseType::ALL {
+            let sql = plan_targets(db, &plan, "20260830")[0]
+                .sql
+                .to_ascii_uppercase();
+            assert!(sql.starts_with("SELECT * FROM "), "{db:?}: {sql}");
+            for cap in [
+                " LIMIT ", " TOP ", " FETCH ", " OFFSET ", "ROWNUM", " WHERE ",
+            ] {
+                assert!(!sql.contains(cap), "{db:?} export is paged: {sql}");
+            }
+        }
     }
 
     use crate::export_options::DEFAULT_PATTERN;

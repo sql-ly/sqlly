@@ -200,10 +200,51 @@ impl CommandRegistry {
             keywords: vec!["tenant", "scoping", "safety", "multi-tenant"],
         });
         reg.register(ShellCommand {
+            id: "tools.securitySimulator".to_string(),
+            title: "Security Simulator…".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "security",
+                "simulator",
+                "permissions",
+                "rbac",
+                "rls",
+                "grants",
+                "what-if",
+                "audit",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "query.explainAccess".to_string(),
+            title: "Explain Query Access…".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec![
+                "explain",
+                "access",
+                "privileges",
+                "permissions",
+                "security",
+                "query",
+            ],
+        });
+        reg.register(ShellCommand {
             id: "tools.relationshipGraph".to_string(),
             title: "Relationship Graph".to_string(),
             category: CommandCategory::Tools,
             keywords: vec!["er", "diagram", "relationships", "foreign", "keys", "graph"],
+        });
+        reg.register(ShellCommand {
+            id: "graph.openStudio".to_string(),
+            title: "Graph: Open Graph Database Studio".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "graph",
+                "studio",
+                "explore",
+                "nodes",
+                "relationships",
+                "bloom",
+            ],
         });
         reg.register(ShellCommand {
             id: "tools.queryBuilder".to_string(),
@@ -252,6 +293,30 @@ impl CommandRegistry {
             title: "Results: Sort Active Column Descending".to_string(),
             category: CommandCategory::Tools,
             keywords: vec!["sort", "descending", "column", "grid", "keyboard"],
+        });
+        reg.register(ShellCommand {
+            id: "results.showGraph".to_string(),
+            title: "Results: Show Graph".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["graph", "network", "nodes", "edges", "visualize"],
+        });
+        reg.register(ShellCommand {
+            id: "results.showGrid".to_string(),
+            title: "Results: Show Grid".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["graph", "grid", "close", "hide"],
+        });
+        reg.register(ShellCommand {
+            id: "results.graphExpandNode".to_string(),
+            title: "Graph: Expand Selected Node".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["graph", "expand", "neighbors", "hop"],
+        });
+        reg.register(ShellCommand {
+            id: "results.graphFit".to_string(),
+            title: "Graph: Fit to View".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["graph", "fit", "zoom"],
         });
         reg.register(ShellCommand {
             id: "results.transpose".to_string(),
@@ -724,16 +789,84 @@ impl CommandRegistry {
             keywords: vec!["refresh", "auto", "interval", "timer", "poll"],
         });
         reg.register(ShellCommand {
+            id: "results.autoRefresh5m".to_string(),
+            title: "Results: Auto-refresh Every 5m".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["refresh", "auto", "interval", "timer", "poll", "minutes"],
+        });
+        reg.register(ShellCommand {
+            id: "results.autoRefresh15m".to_string(),
+            title: "Results: Auto-refresh Every 15m".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["refresh", "auto", "interval", "timer", "poll", "minutes"],
+        });
+        reg.register(ShellCommand {
             id: "query.validate".to_string(),
             title: "Validate SQL".to_string(),
             category: CommandCategory::Query,
             keywords: vec!["validate", "check", "lint"],
         });
         reg.register(ShellCommand {
+            id: "dbt.runCompiled".to_string(),
+            title: "dbt: Run Compiled Model".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["dbt", "compile", "jinja", "model", "run", "ref"],
+        });
+        reg.register(ShellCommand {
+            id: "dbt.openCompiled".to_string(),
+            title: "dbt: Open Compiled Model".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["dbt", "compile", "compiled", "jinja", "model", "sql"],
+        });
+        reg.register(ShellCommand {
             id: "query.formatSql".to_string(),
             title: "Format SQL".to_string(),
             category: CommandCategory::Query,
             keywords: vec!["format", "pretty", "beautify", "indent", "reformat"],
+        });
+        reg.register(ShellCommand {
+            id: "graph.convertCypher".to_string(),
+            title: "Convert Cypher to SQL/PGQ".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["cypher", "graph", "pgq", "age", "neo4j", "convert", "match"],
+        });
+        reg.register(ShellCommand {
+            id: "graph.convertCypherNewTab".to_string(),
+            title: "Convert Cypher to SQL/PGQ in New Tab".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["cypher", "graph", "pgq", "age", "neo4j", "convert", "tab"],
+        });
+        reg.register(ShellCommand {
+            id: "graph.rewriteCteAsPattern".to_string(),
+            title: "Rewrite Recursive CTE as Graph Pattern".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec![
+                "recursive",
+                "cte",
+                "graph",
+                "pattern",
+                "hierarchy",
+                "rewrite",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "graph.rewritePatternAsCte".to_string(),
+            title: "Rewrite Graph Pattern as Recursive CTE".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec![
+                "recursive",
+                "cte",
+                "graph",
+                "pattern",
+                "fallback",
+                "rewrite",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "graph.runPatternAsCte".to_string(),
+            title: "Run Graph Pattern as Recursive CTE".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["recursive", "cte", "graph", "pattern", "fallback", "run"],
         });
         reg.register(ShellCommand {
             id: "editor.formatDocument".to_string(),
@@ -1038,6 +1171,14 @@ impl CommandRegistry {
                 &["save", "results", "export", "csv"],
             ),
             (
+                "file.exportAllResultTabs",
+                "Export All Result Tabs to Files…",
+                CommandCategory::File,
+                &[
+                    "export", "all", "results", "tabs", "files", "folder", "save",
+                ],
+            ),
+            (
                 "connection.connect",
                 "Connect…",
                 CommandCategory::File,
@@ -1332,6 +1473,19 @@ impl CommandRegistry {
                 ],
             ),
             (
+                "tools.redisCommands",
+                "Redis Command Helper…",
+                CommandCategory::Tools,
+                &[
+                    "redis",
+                    "command",
+                    "helper",
+                    "syntax",
+                    "reference",
+                    "valkey",
+                ],
+            ),
+            (
                 "tools.sqlAgent",
                 "SQL Agent…",
                 CommandCategory::Tools,
@@ -1419,6 +1573,36 @@ impl CommandRegistry {
                 CommandCategory::Tools,
                 &[
                     "disk", "usage", "size", "space", "storage", "files", "growth",
+                ],
+            ),
+            (
+                "graph.stats",
+                "Graph Statistics…",
+                CommandCategory::Tools,
+                &[
+                    "graph",
+                    "property graph",
+                    "statistics",
+                    "stats",
+                    "degree",
+                    "hubs",
+                    "orphans",
+                    "vertices",
+                    "edges",
+                ],
+            ),
+            (
+                "graph.indexAdvisor",
+                "Graph Index Advisor…",
+                CommandCategory::Tools,
+                &[
+                    "graph",
+                    "property graph",
+                    "index",
+                    "advisor",
+                    "edge",
+                    "traversal",
+                    "performance",
                 ],
             ),
             (

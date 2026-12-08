@@ -178,7 +178,11 @@ impl<'o, 'p> Writer<'o, 'p> {
         }
     }
 
-    pub(super) fn finish(mut self) -> String {
+    /// The output text, or `Err` with its length when that is more than
+    /// `max_bytes`. Lines keep their indent as a count until here, so a
+    /// deeply nested script whose indentation would run to gigabytes is
+    /// caught before any of it is built.
+    pub(super) fn finish(mut self, max_bytes: usize) -> Result<String, usize> {
         if !self.cur.text.is_empty() {
             for _ in 0..self.pending_blank_lines {
                 self.lines.push(OutLine::default());
@@ -189,10 +193,27 @@ impl<'o, 'p> Writer<'o, 'p> {
         }
         apply_alignment(&mut self.lines, self.o.indent_unit_width());
         let unit = self.o.indent_unit();
-        let mut out = String::new();
+        let line_break = if self.o.crlf { "\r\n" } else { "\n" };
+        let len = self
+            .lines
+            .iter()
+            .map(|l| {
+                let body = if l.text.is_empty() {
+                    0
+                } else {
+                    (l.indent * unit.len()).saturating_add(l.extra + l.text.len())
+                };
+                body.saturating_add(line_break.len())
+            })
+            .fold(0usize, usize::saturating_add)
+            .saturating_sub(line_break.len());
+        if len > max_bytes {
+            return Err(len);
+        }
+        let mut out = String::with_capacity(len);
         for (i, line) in self.lines.iter().enumerate() {
             if i > 0 {
-                out.push('\n');
+                out.push_str(line_break);
             }
             if !line.text.is_empty() {
                 for _ in 0..line.indent {
@@ -204,7 +225,7 @@ impl<'o, 'p> Writer<'o, 'p> {
                 out.push_str(&line.text);
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -289,16 +310,56 @@ fn char_to_byte(s: &str, char_pos: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-pub(super) fn push_multiline(w: &mut Writer, text: &str) {
-    let mut first = true;
-    for line in text.split('\n') {
-        if !first {
-            let indent = w.cur.indent;
-            let extra = w.cur.extra;
-            w.newline(indent, extra);
+/// Write a block comment that may span lines. Its first line goes where the
+/// writer is; the rest must come out with their own text untouched, or the
+/// safety check sees a changed comment and refuses the whole script.
+///
+/// `source_prefix` is the whitespace the comment sat behind on its own source
+/// line (`None` when code came before it). Continuation lines that share that
+/// prefix move with the comment to the current indent; any other line is
+/// written from column zero exactly as it was.
+pub(super) fn push_multiline(w: &mut Writer, text: &str, source_prefix: Option<&str>) {
+    let indent = w.cur.indent;
+    let extra = w.cur.extra;
+    let mut lines = text.split('\n');
+    if let Some(first) = lines.next() {
+        w.push(first.trim_end());
+    }
+    for line in lines {
+        let line = line.trim_end();
+        if w.cur.text.is_empty() {
+            // The line before this one was blank: `newline` would only move
+            // the indent and the blank line would be lost.
+            w.lines.push(OutLine::default());
+        }
+        match source_prefix.and_then(|prefix| line.strip_prefix(prefix)) {
+            Some(rest) => {
+                w.newline(indent, extra);
+                w.push(rest);
+            }
+            None => {
+                w.newline(0, 0);
+                w.push(line);
+            }
+        }
+    }
+}
+
+/// Write `text` exactly as it is, line breaks aside: a template tag or a
+/// client-tool line. Lines after the first start at column zero, and
+/// nothing is trimmed (a `COPY` data row's trailing tab is a value).
+pub(super) fn push_verbatim(w: &mut Writer, text: &str) {
+    for (i, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if i > 0 {
+            if w.cur.text.is_empty() {
+                // `newline` would only move the indent and lose the blank
+                // line.
+                w.lines.push(OutLine::default());
+            }
+            w.newline(0, 0);
         }
         w.push(line);
-        first = false;
     }
 }
 

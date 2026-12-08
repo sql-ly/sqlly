@@ -25,18 +25,22 @@ use sqlly_services::fetch_ddl_document_with;
 use crate::app::StatusLevel;
 use crate::dialog::{Dialog, DialogFrame};
 use crate::object_browser_model::{
-    BatchAction, InventoryRow, batch_script, copy_names_text, filter_rows, grid_set,
-    rows_from_outcome,
+    BatchAction, CommentMatches, InventoryRow, batch_script, copy_names_text,
+    filter_rows_with_comments, grid_set_with_comments, rows_from_outcome,
 };
 use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 use crate::tool_dialog::{
     TOOL_QUERY_ROW_CAP, ToolDialogContext, ToolDialogEvent, ToolQueryOutcome, ToolQuerySet,
-    build_result_grid, execute_collect, run_query,
+    build_result_grid, execute_collect, run_query, run_query_with_cap,
 };
 
 const KIND_OPTIONS: [&str; 5] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER"];
 const SCRIPT_CREATE_TABLE_CAP: usize = 50;
+/// Rows read from one comment search (descriptions, not objects).
+const COMMENT_SEARCH_ROW_CAP: usize = 5_000;
+/// Typing pause before a comment search goes to the server.
+const COMMENT_SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub fn truncation_note(rows_len: usize) -> Option<String> {
     (rows_len >= TOOL_QUERY_ROW_CAP)
@@ -61,6 +65,13 @@ pub struct ObjectBrowserPane {
     filter_input: Entity<InputState>,
     filter: String,
     kind_filter: Vec<String>,
+    /// "Search comments": the filter also matches table and column
+    /// descriptions, found by one catalog query per (debounced) filter text.
+    search_comments: bool,
+    /// The latest comment search's hits, for the current filter text.
+    comment_matches: Option<CommentMatches>,
+    comment_search_generation: u64,
+    comment_search_error: Option<String>,
     grid: Option<Entity<SqllyDataTable>>,
     selected: Vec<usize>,
     detail: DetailState,
@@ -99,6 +110,7 @@ impl ObjectBrowserPane {
             |this: &mut Self, state, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
                     this.filter = state.read(cx).value().to_string();
+                    this.schedule_comment_search(cx);
                     this.rebuild_grid(cx);
                 }
             },
@@ -112,6 +124,10 @@ impl ObjectBrowserPane {
             filter_input,
             filter: String::new(),
             kind_filter: KIND_OPTIONS.iter().map(|k| (*k).to_string()).collect(),
+            search_comments: false,
+            comment_matches: None,
+            comment_search_generation: 0,
+            comment_search_error: None,
             grid: None,
             selected: Vec::new(),
             detail: DetailState::default(),
@@ -185,14 +201,78 @@ impl ObjectBrowserPane {
     }
 
     fn rebuild_grid(&mut self, cx: &mut gpui::Context<Self>) {
-        let filtered = filter_rows(&self.rows, &self.filter, &self.kind_filter);
+        let no_matches = CommentMatches::default();
+        let comments = self
+            .search_comments
+            .then(|| self.comment_matches.as_ref().unwrap_or(&no_matches));
+        let filtered =
+            filter_rows_with_comments(&self.rows, &self.filter, &self.kind_filter, comments);
         self.filtered = filtered.into_iter().cloned().collect();
         let refs: Vec<&InventoryRow> = self.filtered.iter().collect();
-        let set = grid_set(&refs);
+        let set = grid_set_with_comments(&refs, comments);
         self.grid = build_result_grid(&set, cx);
         self.selected.clear();
         self.observe_grid(cx);
         cx.notify();
+    }
+
+    fn toggle_search_comments(&mut self, checked: bool, cx: &mut gpui::Context<Self>) {
+        self.search_comments = checked;
+        self.schedule_comment_search(cx);
+        self.rebuild_grid(cx);
+    }
+
+    /// Drop the previous comment search's hits and, under Search comments
+    /// with filter text, run one catalog query for the new text once typing
+    /// pauses. Stale answers are discarded by generation.
+    fn schedule_comment_search(&mut self, cx: &mut gpui::Context<Self>) {
+        self.comment_search_generation += 1;
+        self.comment_matches = None;
+        self.comment_search_error = None;
+        let needle = self.filter.trim().to_string();
+        if !self.search_comments || needle.is_empty() {
+            return;
+        }
+        let query = MetadataQuery::ObjectComments {
+            schema: self.schema.clone(),
+            table: None,
+            search: Some(needle),
+        };
+        let Ok(sql) = sql_for_engine(&query, self.context.profile.database_type) else {
+            return;
+        };
+        let generation = self.comment_search_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(COMMENT_SEARCH_DEBOUNCE)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.comment_search_generation != generation {
+                    return;
+                }
+                run_query_with_cap(
+                    &this.context,
+                    sql,
+                    COMMENT_SEARCH_ROW_CAP,
+                    cx,
+                    move |this, outcome, cx| {
+                        if this.comment_search_generation != generation {
+                            return;
+                        }
+                        if let Some(err) = outcome.error {
+                            this.comment_search_error = Some(err);
+                        } else {
+                            let rows = outcome.sets.into_iter().flat_map(|set| set.rows).collect();
+                            this.comment_matches = Some(CommentMatches::from_rows(
+                                sqlly_services::object_comment_rows(rows),
+                            ));
+                        }
+                        this.rebuild_grid(cx);
+                    },
+                );
+            });
+        })
+        .detach();
     }
 
     fn observe_grid(&mut self, cx: &mut gpui::Context<Self>) {
@@ -682,7 +762,26 @@ impl Render for ObjectBrowserPane {
             .border_b_1()
             .border_color(Theme::border())
             .child(div().w(px(s(220.0))).child(Input::new(&self.filter_input)))
+            .child(
+                Checkbox::new("ob-search-comments")
+                    .label(crate::localization::text(
+                        "explorer.object_browser.search_comments_checkbox",
+                    ))
+                    .checked(self.search_comments)
+                    .on_click(cx.listener(|this, value: &bool, _window, cx| {
+                        this.toggle_search_comments(*value, cx);
+                    })),
+            )
             .child(kind_checks)
+            .children(self.comment_search_error.as_ref().map(|error| {
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.80)))
+                    .text_color(Theme::text_dim())
+                    .child(crate::localization::format(
+                        "explorer.object_browser.comment_search_failed",
+                        &[("error", error)],
+                    ))
+            }))
             .children(truncated.map(|note| {
                 div()
                     .flex_1()

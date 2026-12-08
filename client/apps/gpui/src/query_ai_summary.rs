@@ -452,6 +452,21 @@ impl QueryAISummaryMetadataStore {
 /// The local AI runtime (Ollama) endpoint used when no override is given.
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 
+/// The local AI runtime every on-device feature talks to (summaries, AI
+/// review, autocomplete, the Settings endpoint and its Check): the engine's
+/// resolver, so `SQLLY_OLLAMA_BASE_URL` or Ollama's own `OLLAMA_HOST` move
+/// all of them together. The browser build has no local runtime.
+pub fn local_runtime_base_url() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        sqlly_ai::ollama::base_url_from_env()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        DEFAULT_OLLAMA_BASE_URL.to_string()
+    }
+}
+
 /// Resolve a base URL: empty or whitespace-only falls back to the default
 /// local runtime endpoint. Pure, so the Preferences pane can display exactly
 /// the endpoint the summary requests will hit.
@@ -719,6 +734,21 @@ mod tests {
     fn effective_base_url_empty_uses_default() {
         assert_eq!(effective_base_url(""), DEFAULT_OLLAMA_BASE_URL);
         assert_eq!(effective_base_url("   "), DEFAULT_OLLAMA_BASE_URL);
+    }
+
+    /// Summaries, AI review, autocomplete and the Settings endpoint used to
+    /// read `OLLAMA_HOST` raw (or ignore it) while Ask read
+    /// `SQLLY_OLLAMA_BASE_URL`, so a runtime off loopback was half-found.
+    #[test]
+    fn local_runtime_base_url_follows_the_engine_resolver() {
+        let mut env = sqlly_testkit::EnvGuard::acquire();
+        env.remove(sqlly_ai::ollama::BASE_URL_ENV);
+        env.remove(sqlly_ai::ollama::OLLAMA_HOST_ENV);
+        assert_eq!(local_runtime_base_url(), DEFAULT_OLLAMA_BASE_URL);
+        env.set(sqlly_ai::ollama::OLLAMA_HOST_ENV, "gpu-box");
+        assert_eq!(local_runtime_base_url(), "http://gpu-box:11434");
+        env.set(sqlly_ai::ollama::BASE_URL_ENV, "http://10.0.0.5:11434");
+        assert_eq!(local_runtime_base_url(), "http://10.0.0.5:11434");
     }
 
     #[test]

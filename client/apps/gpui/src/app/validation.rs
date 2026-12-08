@@ -43,6 +43,31 @@ fn map_validation_result(
         .collect()
 }
 
+/// What a validation pass lists in the results' Messages tab. An explicit
+/// Validate SQL lists every finding there, the GROUP BY lint included (the
+/// editor underlines that one live, as a Lint entry it keeps across
+/// validations), so the command shows everything. The silent pass that
+/// follows typing lists nothing and leaves the tab alone (`None`): its
+/// findings are the editor's squiggles, and Messages belongs to runs and to
+/// the explicit command. Without this, a half-typed GROUP BY query filled
+/// Messages with live "not in GROUP BY" errors.
+fn messages_findings(
+    silent: bool,
+    diagnostics: Vec<crate::editor::ValidationDiagnostic>,
+    group_by_lint: Option<(&str, sqlly_lang::sqlmodel::Dialect)>,
+) -> Option<Vec<crate::editor::ValidationDiagnostic>> {
+    if silent {
+        return None;
+    }
+    let mut findings = diagnostics;
+    if let Some((sql, dialect)) = group_by_lint {
+        findings.extend(crate::editor::group_by_lint::group_by_lint_diagnostics(
+            sql, dialect,
+        ));
+    }
+    Some(findings)
+}
+
 fn find_line_for_identifier(sql: &str, identifier: &str) -> Option<usize> {
     let id_lower = identifier.to_lowercase();
     for (line_idx, line) in sql.lines().enumerate() {
@@ -418,7 +443,9 @@ impl AppView {
             (tab.editor.clone(), tab.results.clone())
         };
 
-        let sql = editor_entity.read(cx).content().to_string();
+        // A dbt model is validated as its same-length plain-SQL view, so its
+        // Jinja never reads as a syntax error and findings land in place.
+        let sql = editor_entity.read(cx).analysis_text().to_string();
         if sql.trim().is_empty() {
             if !silent {
                 self.set_status(
@@ -428,17 +455,41 @@ impl AppView {
                 cx.notify();
             }
             editor_entity.update(cx, |e, cx| e.clear_diagnostics(cx));
-            results_entity.update(cx, |r, cx| r.set_diagnostics(Vec::new(), cx));
+            if !silent {
+                results_entity.update(cx, |r, cx| r.set_diagnostics(Vec::new(), cx));
+            }
             return;
         }
         // Redis: no SQL parser applies. Check the command lines instead —
         // unterminated quotes, bad JSON lines, and commands that would block
         // the connection forever — and show those as diagnostics.
         if let Some(reason) = crate::capabilities::sql_editing(profile.database_type).reason() {
-            let diagnostics = crate::mutation_review::redis_command_diagnostics(&sql);
+            // The debounced pass after typing only adds what the editor's
+            // live checks do not cover, and spares the caret's line, so a
+            // half-typed command is not flagged while it is being typed.
+            let diagnostics = if silent {
+                let caret_line = {
+                    let editor = editor_entity.read(cx);
+                    let text = editor.content().as_bytes();
+                    text[..editor.cursor().min(text.len())]
+                        .iter()
+                        .filter(|b| **b == b'\n')
+                        .count()
+                        + 1
+                };
+                crate::mutation_review::redis_background_diagnostics(&sql, caret_line)
+            } else {
+                crate::mutation_review::redis_command_diagnostics(
+                    &sql,
+                    &self.redis_completion_context().vocabulary,
+                    self.redis_diagnostics_options(),
+                )
+            };
             let count = diagnostics.len();
             editor_entity.update(cx, |e, cx| e.set_diagnostics(diagnostics.clone(), cx));
-            results_entity.update(cx, |r, cx| r.set_diagnostics(diagnostics, cx));
+            if let Some(findings) = messages_findings(silent, diagnostics, None) {
+                results_entity.update(cx, |r, cx| r.set_diagnostics(findings, cx));
+            }
             if !silent {
                 self.set_status(
                     StatusLevel::Info,
@@ -476,6 +527,7 @@ impl AppView {
         // the LSP diagnostics path already follows.
         let dialect = profile.database_type.family();
         let sql_for_map = sql.clone();
+        let graph_database_type = profile.database_type;
         if !silent {
             self.set_status(
                 StatusLevel::Busy,
@@ -509,6 +561,13 @@ impl AppView {
                         match result {
                             Ok(validation) => {
                                 let mut diagnostics = map_validation_result(&validation, &sql);
+                                // Graph text (Cypher, path patterns) is not
+                                // the SQL parser's to judge.
+                                crate::graph::editor_intel::retain_outside_graph_sites(
+                                    &sql,
+                                    graph_database_type,
+                                    &mut diagnostics,
+                                );
                                 // Client-side directive lint rides along with
                                 // every validation pass: a typo'd `-- sqlly`
                                 // comment squiggles instead of silently doing
@@ -534,19 +593,13 @@ impl AppView {
                                 editor_entity.update(cx, |e, cx| {
                                     e.set_diagnostics(diagnostics.clone(), cx);
                                 });
-                                // The editor already underlines GROUP BY
-                                // findings live (a Lint entry it keeps across
-                                // validations); list them in the findings
-                                // panel too so Validate SQL shows everything.
-                                let mut findings = diagnostics;
-                                findings.extend(
-                                    crate::editor::group_by_lint::group_by_lint_diagnostics(
-                                        &sql, dialect,
-                                    ),
-                                );
-                                results_entity.update(cx, |r, cx| {
-                                    r.set_diagnostics(findings, cx);
-                                });
+                                if let Some(findings) =
+                                    messages_findings(silent, diagnostics, Some((&sql, dialect)))
+                                {
+                                    results_entity.update(cx, |r, cx| {
+                                        r.set_diagnostics(findings, cx);
+                                    });
+                                }
                                 if !silent {
                                     let summary =
                                         crate::sql_validation_formatting::summary(&validation);
@@ -1009,11 +1062,14 @@ mod value_pair_tests {
 
 #[cfg(test)]
 mod mapping_tests {
-    use super::{extract_table_reference, find_line_for_identifier, map_validation_result};
+    use super::{
+        extract_table_reference, find_line_for_identifier, map_validation_result, messages_findings,
+    };
     use crate::editor::DiagnosticSeverity;
     use sqlly_ai::catalog::{
         SqlIntent, SqlIssueCode, SqlIssueSeverity, SqlValidationIssue, SqlValidationResult,
     };
+    use sqlly_lang::sqlmodel::Dialect;
     use sqlly_lang::sqlmodel::Span;
 
     #[test]
@@ -1072,6 +1128,23 @@ mod mapping_tests {
         let sql = "SELECT *\nFROM dbo.Customers";
         assert_eq!(find_line_for_identifier(sql, "customers"), Some(1));
         assert_eq!(find_line_for_identifier(sql, "missing"), None);
+    }
+
+    // Graph demo reel: while a GROUP BY query was half-typed, the silent
+    // background validation listed its "not in GROUP BY" findings in the
+    // Messages tab. They stay squiggles; only Validate SQL lists them there.
+    #[test]
+    fn background_validation_leaves_the_messages_tab_alone() {
+        let sql = "SELECT playlist_id, playlist, count(*) AS tracks\nFROM t\nGROUP BY ";
+        assert!(
+            !crate::editor::group_by_lint::group_by_lint_diagnostics(sql, Dialect::SqlServer)
+                .is_empty(),
+            "the fixture must trip the GROUP BY lint"
+        );
+        assert!(messages_findings(true, Vec::new(), Some((sql, Dialect::SqlServer))).is_none());
+        let explicit = messages_findings(false, Vec::new(), Some((sql, Dialect::SqlServer)))
+            .expect("Validate SQL lists its findings");
+        assert!(!explicit.is_empty());
     }
 
     #[test]

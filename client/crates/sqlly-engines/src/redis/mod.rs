@@ -13,7 +13,8 @@
 //! [`shape`]: scalars as a one-row `result` column, arrays one row per
 //! element, hashes and scored sets as pairs, `INFO` / `CLIENT LIST` /
 //! `SLOWLOG GET` as tables. A server error ends the script with Redis's own
-//! text, prefixed by the line. `SELECT n` switches the connection's logical
+//! text, prefixed by the line, unless the connection's "keep running"
+//! setting makes the script report each failed line and carry on. `SELECT n` switches the connection's logical
 //! database for the rest of the script (and reports the change on the
 //! event bus). Commands that would block the connection forever
 //! (`SUBSCRIBE`, `MONITOR`, `BLPOP … 0`, …) are refused before they are
@@ -25,9 +26,10 @@
 //! to roll back.
 //!
 //! A small family of `SQLLY.*` virtual commands answers the tools that need
-//! composed information — `SQLLY.KEYS pattern [limit [cursor]]` (the key
+//! composed information — `SQLLY.KEYS pattern [limit [cursor]] [DETAIL]` (the key
 //! browser's bounded `SCAN` walk with types and TTLs, reporting the cursor
-//! a further walk continues from), `SQLLY.DATABASES` (logical databases with key
+//! a further walk continues from; `DETAIL` adds each key's encoding, element
+//! count, memory use and expiry time for the key table), `SQLLY.DATABASES` (logical databases with key
 //! counts and a bounded memory sample), `SQLLY.MEMBYTYPE` / `SQLLY.TOPKEYS` /
 //! `SQLLY.TTLBUCKETS` / `SQLLY.MEMBYPREFIX` / `SQLLY.MEMSUMMARY` (the
 //! memory analyzer's reports,
@@ -36,7 +38,7 @@
 //! their key type, prefixes and document counts), `SQLLY.COMMANDS` (the server's `COMMAND DOCS` and
 //! `COMMAND INFO` as rows, which feed command IntelliSense), `SQLLY.KEYINFO <key>` (the key view's header: type,
 //! TTL, encoding, memory, length) and the key view's paged readers
-//! `SQLLY.HPAGE` / `LPAGE` / `SPAGE` / `ZPAGE` / `XPAGE` / `STRPAGE` (one
+//! `SQLLY.HPAGE` / `LPAGE` / `SPAGE` / `ZPAGE` / `XPAGE` / `VPAGE` / `STRPAGE` (one
 //! page plus `next` and `total` columns; see [`page`]), the stream
 //! tabs' `SQLLY.XGROUPS <key>` / `SQLLY.XPENDING <key> <group>` (see
 //! [`streams`]), and `SQLLY.DUMPSCRIPT pattern [limit]` (a folder exported
@@ -58,6 +60,7 @@ pub mod cluster;
 pub mod diagnose;
 pub mod dumpscript;
 pub mod entra;
+pub mod graph;
 pub mod hello;
 pub mod info;
 pub mod keyinfo;
@@ -69,6 +72,7 @@ pub mod setname;
 pub mod shape;
 pub mod streams;
 pub mod timeout;
+mod transaction;
 pub mod trust;
 
 use std::sync::Arc;
@@ -83,7 +87,7 @@ use sqlly_core::{
     TlsMode,
 };
 use sqlly_intel::query::safety::redis::{
-    RedisCommand, apply_redis_policy, blocking_reason, parse_script,
+    RedisCommand, apply_redis_policy, blocking_reason, failed_command_message, parse_script,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -238,6 +242,23 @@ impl RedisClient {
         Ok(())
     }
 
+    /// Put the session back on `db` after an internal walk moved it, even
+    /// when the run was cancelled meanwhile (bounded by a short deadline).
+    pub(crate) async fn restore_database(&self, db: i64) -> StudioResult<()> {
+        let mut conn = self.conn.lock().clone();
+        let mut cmd = redis::cmd("SELECT");
+        cmd.arg(db);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cmd.query_async::<Value>(&mut conn),
+        )
+        .await
+        .map_err(|_| timeout::timeout_error(std::time::Duration::from_secs(5), "SELECT"))?
+        .map_err(redis_error)?;
+        *self.current_database.lock() = db;
+        Ok(())
+    }
+
     /// Entra sign-in: re-authenticate the live connection with `token` when
     /// it is newer than the one the connection is on (`AUTH <oid> <token>`
     /// is allowed mid-session). Returns whether it re-authenticated; a
@@ -298,6 +319,57 @@ impl RedisClient {
             cmd.arg(arg.as_slice());
         }
         self.run(&cmd).await
+    }
+
+    /// Like [`Self::run_args`], but an error inside an array reply stays in
+    /// the reply as a [`Value::ServerError`]; only a top-level error fails.
+    /// `EXEC` needs this: one queued command failing must not hide the
+    /// replies of the others, which did run.
+    pub(crate) async fn run_args_keeping_nested_errors(
+        &self,
+        args: &[Vec<u8>],
+    ) -> StudioResult<Value> {
+        use redis::aio::ConnectionLike;
+        let Some((name, rest)) = args.split_first() else {
+            return self.run_args(args).await;
+        };
+        let mut cmd = redis::cmd(&String::from_utf8_lossy(name));
+        for arg in rest {
+            cmd.arg(arg.as_slice());
+        }
+        let mut conn = self.conn.lock().clone();
+        let budget = timeout::budget(self.response_timeout, args);
+        let reply = async {
+            let sent = conn.req_packed_command(&cmd);
+            let value = match budget {
+                Some(limit) => tokio::time::timeout(limit, sent)
+                    .await
+                    .map_err(|_| timeout::timeout_error(limit, &timeout::command_label(args)))?,
+                None => sent.await,
+            }
+            .map_err(redis_error)?;
+            match value {
+                Value::ServerError(error) => Err(redis_error(error.into())),
+                value => Ok(value),
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(StudioError::QueryCancelled),
+            reply = reply => reply,
+        }
+    }
+
+    /// Send one command whatever the cancel token says, within a short
+    /// deadline, ignoring the reply: the clean-up a cancelled or failed
+    /// script still owes the connection (closing an open `MULTI`).
+    pub(crate) async fn run_cleanup(&self, name: &str) {
+        let mut conn = self.conn.lock().clone();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            redis::cmd(name).query_async::<Value>(&mut conn),
+        )
+        .await;
     }
 }
 
@@ -421,29 +493,66 @@ pub fn cancel_handle(client: &RedisClient) -> RedisCancelHandle {
 /// Map the crate's error onto the studio's: AUTH failures, connection
 /// trouble, and the server's own `-ERR` text otherwise.
 pub(crate) fn redis_error(error: redis::RedisError) -> StudioError {
-    let text = match (error.code(), error.detail()) {
-        (Some(code), Some(detail)) => format!("{code} {detail}"),
-        (Some(code), None) => code.to_string(),
-        _ => error.to_string(),
-    };
-    if error.kind() == redis::ErrorKind::AuthenticationFailed
-        || matches!(error.code(), Some("NOAUTH" | "WRONGPASS"))
-    {
-        return StudioError::Authentication(text);
-    }
-    if error.is_connection_refusal()
+    let is_auth = error.kind() == redis::ErrorKind::AuthenticationFailed
+        || matches!(error.code(), Some("NOAUTH" | "WRONGPASS"));
+    let is_connection = error.is_connection_refusal()
         || error.is_connection_dropped()
         || error.is_io_error()
-        || error.is_timeout()
-    {
+        || error.is_timeout();
+    // A pipeline failure wraps one server error per failed command; the
+    // crate's own `code()`/`detail()` only see the first, without its text.
+    let display = error.to_string();
+    let items: Vec<(usize, String, Option<String>)> = error
+        .into_server_errors()
+        .map(|items| {
+            items
+                .iter()
+                .map(|(index, err)| {
+                    (
+                        *index,
+                        err.code().to_string(),
+                        err.details().map(str::to_string),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let text = match items.as_slice() {
+        // A plain command's reply keeps its `CODE detail` shape.
+        [(index, code, detail)] if *index == 0 => server_text(code, detail.as_deref()),
+        // A pipeline's failures each name the command that failed.
+        [] => display,
+        many => many
+            .iter()
+            .map(|(index, code, detail)| {
+                format!(
+                    "command {}: {}",
+                    index + 1,
+                    server_text(code, detail.as_deref())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
+    if is_auth {
+        return StudioError::Authentication(text);
+    }
+    if is_connection {
         return StudioError::Connection(text);
     }
-    if error.code() == Some("NOPERM") {
+    if items.iter().any(|(_, code, _)| code == "NOPERM") {
         return StudioError::PermissionDenied(text);
     }
     StudioError::QueryExecution(text)
 }
 
+/// `CODE detail` as the server sent it.
+fn server_text(code: &str, detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) => format!("{code} {detail}"),
+        None => code.to_string(),
+    }
+}
 /// The ACL user (blank means the `default` user, sent as no user at all)
 /// and password (blank means none) the driver authenticates with.
 fn credentials(profile: &ConnectionProfile) -> StudioResult<(Option<String>, Option<String>)> {
@@ -885,6 +994,11 @@ async fn apply_startup_script(
 
 /// Run one parsed command (refusing blockers) and shape its reply. Tracks
 /// `SELECT` so the client knows its current database.
+///
+/// This does NOT apply the connection policy (read-only / SELECT-only /
+/// rollback wrap): user text reaches it only through [`execute_on_client`],
+/// which runs [`apply_redis_policy`] first. Internal callers pass their own
+/// probes (the startup script is the profile owner's own text).
 async fn run_command(client: &RedisClient, command: &RedisCommand) -> StudioResult<Shaped> {
     if let Some(reason) = blocking_reason(command) {
         return Err(StudioError::QueryExecution(format!(
@@ -917,6 +1031,12 @@ async fn run_command(client: &RedisClient, command: &RedisCommand) -> StudioResu
     // A real command may change the keyspace: later analyzer reports in the
     // same script must resample rather than reuse a stale sample.
     client.analysis_cache.clear();
+    // FalkorDB: typed `--compact` replies decoded into graph elements.
+    if graph::handles(&name) {
+        return graph::run(client, command)
+            .await
+            .map_err(|e| prefix_line(command.line, e));
+    }
     let value = client
         .run_args(&command.args)
         .await
@@ -942,6 +1062,11 @@ fn prefix_line(line: usize, error: StudioError) -> StudioError {
 }
 
 /// Materialized run of one command line (tools, probes, the key browser).
+///
+/// Like [`run_command`] it does NOT apply the connection policy, so it is
+/// for SQLly's own probe scripts (`SQLLY.*` and fixed read commands) and
+/// tests only. Text a user typed must go through [`execute_on_client`],
+/// which refuses writes on a read-only connection before anything is sent.
 pub async fn query_rows_on_client(
     client: &RedisClient,
     text: &str,
@@ -986,17 +1111,52 @@ pub async fn execute_on_client(
     // profile runs each command on `client` exactly as before.
     let mut route = sentinel::route_script(client, &commands).await;
     let redirects_before = client.redirect_count();
+    let mut failed = Vec::new();
+    let mut transaction = transaction::Transaction::default();
     for command in &commands {
         if client.cancel.is_cancelled() {
+            transaction.discard_if_open(client).await;
             return Err(StudioError::QueryCancelled);
         }
-        let shaped = sentinel::run_in_script(client, &mut route, command).await?;
+        let outcome = if transaction.handles(command) {
+            transaction.run_exec(client, command).await
+        } else {
+            sentinel::run_in_script(client, &mut route, command).await
+        };
+        let shaped = match outcome {
+            Ok(shaped) => shaped,
+            Err(error) if profile.redis_continue_on_error => {
+                // Only the server rejecting this one command is skipped; a
+                // lost connection, a timeout or cancel still ends the script.
+                let Some(text) = rejected_command_text(&error) else {
+                    transaction.discard_if_open(client).await;
+                    return Err(error);
+                };
+                streamer.message(failed_command_message(command.line, &text))?;
+                if let Some(note) = transaction.failed(command, &text) {
+                    streamer.message(note)?;
+                }
+                failed.push(command.line);
+                continue;
+            }
+            Err(error) => {
+                transaction.discard_if_open(client).await;
+                return Err(error);
+            }
+        };
+        let (shaped, note) = transaction.ran(command, shaped);
+        if let Some(note) = note {
+            streamer.message(note)?;
+        }
         streamer.begin_result_set(shaped.columns).await?;
         for row in shaped.rows {
             if !streamer.push_row(row).await? {
                 return streamer.finish().await;
             }
         }
+    }
+    if let Some(note) = transaction.finish(client).await {
+        streamer.message(note)?;
     }
     if let Some(text) = cluster::redirect_message(client.redirect_count() - redirects_before) {
         streamer.message(text)?;
@@ -1008,7 +1168,49 @@ pub async fn execute_on_client(
             name: now_on.to_string(),
         })?;
     }
+    if !failed.is_empty() {
+        // The last result set's rows are still batched; send them before
+        // the error ends the run, or its tab comes up empty.
+        streamer.close_result_set().await?;
+        return Err(StudioError::QueryExecution(failed_summary(&failed)));
+    }
     streamer.finish().await
+}
+
+/// The server's reason when it rejected one command of a script: the two
+/// errors that belong to that line alone. Every other error (lost
+/// connection, timeout, cancel) belongs to the whole script.
+fn rejected_command_text(error: &StudioError) -> Option<String> {
+    match error {
+        StudioError::QueryExecution(text) | StudioError::PermissionDenied(text) => {
+            Some(text.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The error that ends a script that kept going past failed commands: how
+/// many failed and on which lines. Each failure's text is already in
+/// Messages, so it is not repeated here.
+fn failed_summary(failed: &[usize]) -> String {
+    const SHOWN: usize = 10;
+    let mut lines = failed
+        .iter()
+        .take(SHOWN)
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if failed.len() > SHOWN {
+        lines.push_str(", …");
+    }
+    if failed.len() == 1 {
+        format!("1 command failed (line {lines}); the rest of the script ran")
+    } else {
+        format!(
+            "{} commands failed (lines {lines}); the rest of the script ran",
+            failed.len()
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,34 +1239,69 @@ async fn virtual_command(
             // cursor it reported, so a listing extends without rescanning.
             // (A cluster cursor names its master: `host:port@cursor`.)
             let start_cursor = command.arg_text(3);
+            // `DETAIL` adds what the key table shows: how each key is
+            // encoded, how many elements it holds, its memory and the moment
+            // it expires. It costs three more commands per key, so the key
+            // browser leaves it off.
+            let detail = command
+                .args
+                .iter()
+                .skip(1)
+                .any(|arg| arg.eq_ignore_ascii_case(b"DETAIL"));
             let listing = browse::scan_keys_from(client, &pattern, limit, &start_cursor).await?;
             let complete = listing.complete;
             let cursor = listing.cursor;
+            let details = if detail {
+                browse::probe_detail(client, &listing.keys).await?
+            } else {
+                Vec::new()
+            };
+            let now = chrono::Utc::now();
             let rows = listing
                 .keys
-                .into_iter()
-                .map(|k| {
-                    vec![
+                .iter()
+                .enumerate()
+                .map(|(index, k)| {
+                    let mut row = vec![
                         shape::bulk_cell(k.key.clone()),
-                        CellValue::String(k.kind),
+                        CellValue::String(k.kind.clone()),
                         k.ttl_seconds.map(CellValue::I64).unwrap_or(CellValue::Null),
                         CellValue::Bool(complete),
                         CellValue::String(cursor.clone()),
-                    ]
+                    ];
+                    if let Some(d) = details.get(index) {
+                        row.extend([
+                            d.encoding.clone().map(CellValue::String).unwrap_or(CellValue::Null),
+                            d.length.map(CellValue::I64).unwrap_or(CellValue::Null),
+                            d.memory_bytes.map(CellValue::I64).unwrap_or(CellValue::Null),
+                            k.ttl_seconds
+                                .map(|ttl| expires_at_cell(now, ttl))
+                                .unwrap_or(CellValue::Null),
+                        ]);
+                    }
+                    row
                 })
                 .collect();
+            let mut columns: Vec<(&str, &str)> = vec![
+                ("key", "string"),
+                ("type", "string"),
+                ("ttl_seconds", "integer"),
+                ("complete", "boolean"),
+                ("cursor", "string"),
+            ];
+            if detail {
+                columns.extend([
+                    ("encoding", "string"),
+                    ("length", "integer"),
+                    ("memory_bytes", "integer"),
+                    // A `datetime` like every other Redis timestamp, so
+                    // the grid shows it in the Date display time zone.
+                    ("expires_at", "datetime"),
+                ]);
+            }
             Ok(cluster::with_master_count(
                 client,
-                Shaped::new(
-                    &[
-                        ("key", "string"),
-                        ("type", "string"),
-                        ("ttl_seconds", "integer"),
-                        ("complete", "boolean"),
-                        ("cursor", "string"),
-                    ],
-                    rows,
-                ),
+                Shaped::new(&columns, rows),
             ))
         }
         "DATABASES" => {
@@ -1127,7 +1364,12 @@ async fn virtual_command(
                 .trim()
                 .parse::<usize>()
                 .unwrap_or(analyze::DEFAULT_ANALYSIS_SAMPLE);
-            let analysis = analyze::analysis_for_run(client, sample).await?;
+            let analysis = analyze::analysis_for_run_matching(
+                client,
+                sample,
+                analyze::match_option(&command.args).as_deref(),
+            )
+            .await?;
             let rows = analyze::by_type(&analysis)
                 .into_iter()
                 .map(|t| {
@@ -1169,7 +1411,12 @@ async fn virtual_command(
             // No MEMORY USAGE (unknown command, NOPERM): an empty ranking,
             // not an error — the other reports still run, and
             // SQLLY.MEMSUMMARY carries the reason.
-            let analysis = analyze::analysis_for_run(client, sample).await?;
+            let analysis = analyze::analysis_for_run_matching(
+                client,
+                sample,
+                analyze::match_option(&command.args).as_deref(),
+            )
+            .await?;
             let rows = analyze::top_keys(&analysis, count)
                 .into_iter()
                 .enumerate()
@@ -1204,7 +1451,12 @@ async fn virtual_command(
                 .unwrap_or(analyze::DEFAULT_ANALYSIS_SAMPLE);
             let depth = command.arg_text(2).trim().parse::<usize>().unwrap_or(1);
             let delimiters = command.arg_text(3);
-            let analysis = analyze::analysis_for_run(client, sample).await?;
+            let analysis = analyze::analysis_for_run_matching(
+                client,
+                sample,
+                analyze::match_option(&command.args).as_deref(),
+            )
+            .await?;
             let rows = analyze::by_prefix(&analysis, depth, &delimiters)
                 .into_iter()
                 .map(|p| {
@@ -1237,7 +1489,12 @@ async fn virtual_command(
                 .trim()
                 .parse::<usize>()
                 .unwrap_or(analyze::DEFAULT_ANALYSIS_SAMPLE);
-            let analysis = analyze::analysis_for_run(client, sample).await?;
+            let analysis = analyze::analysis_for_run_matching(
+                client,
+                sample,
+                analyze::match_option(&command.args).as_deref(),
+            )
+            .await?;
             let rows = analyze::ttl_buckets(&analysis)
                 .into_iter()
                 .map(|b| {
@@ -1265,7 +1522,12 @@ async fn virtual_command(
                 .trim()
                 .parse::<usize>()
                 .unwrap_or(analyze::DEFAULT_ANALYSIS_SAMPLE);
-            let analysis = analyze::analysis_for_run(client, sample).await?;
+            let analysis = analyze::analysis_for_run_matching(
+                client,
+                sample,
+                analyze::match_option(&command.args).as_deref(),
+            )
+            .await?;
             Ok(Shaped::new(
                 &[
                     ("database", "integer"),
@@ -1275,6 +1537,7 @@ async fn virtual_command(
                     ("vanished_keys", "integer"),
                     ("memory_measured", "boolean"),
                     ("memory_note", "string"),
+                    ("scope", "string"),
                 ],
                 vec![vec![
                     CellValue::I64(client.current_database()),
@@ -1287,6 +1550,9 @@ async fn virtual_command(
                         .memory_unavailable
                         .clone()
                         .map(|message| CellValue::String(message.into_fallback()))
+                        .unwrap_or(CellValue::Null),
+                    analyze::match_option(&command.args)
+                        .map(CellValue::String)
                         .unwrap_or(CellValue::Null),
                 ]],
             ))
@@ -1326,6 +1592,13 @@ async fn virtual_command(
             let from = command.arg_text(2);
             let count = page::page_size(command.arg_text(3).trim().parse().ok());
             page::stream_page(client, &key, from.trim(), count).await
+        }
+        "VPAGE" => {
+            let key = key_argument(command, "SQLLY.VPAGE")?;
+            // Argument 2 is the start, kept for the readers' shared shape;
+            // a vector set has no order to start from, so it is ignored.
+            let count = page::page_size(command.arg_text(3).trim().parse().ok());
+            page::vectorset_page(client, &key, count).await
         }
         "STRPAGE" => {
             let key = key_argument(command, "SQLLY.STRPAGE")?;
@@ -1478,6 +1751,16 @@ fn index_details(info: &Value) -> (CellValue, CellValue, CellValue) {
     (on, prefixes, docs)
 }
 
+/// When a key with `ttl` seconds left expires, as a UTC `datetime` cell in
+/// the form the other Redis timestamps use (the grid shifts it into the
+/// Date display time zone, the one the explorer's key rows use too).
+fn expires_at_cell(now: chrono::DateTime<chrono::Utc>, ttl: i64) -> CellValue {
+    chrono::Duration::try_seconds(ttl.max(0))
+        .and_then(|ttl| now.checked_add_signed(ttl))
+        .map(|at| CellValue::String(at.format("%Y-%m-%d %H:%M:%S").to_string()))
+        .unwrap_or(CellValue::Null)
+}
+
 async fn databases_rows(
     client: &RedisClient,
     with_memory: bool,
@@ -1503,8 +1786,42 @@ async fn databases_rows(
         ]);
     }
     let started_on = client.current_database();
+    // Memory sampling SELECTs each database in turn; the session goes back
+    // to where it started however the walk ends (a sampling error, cancel).
+    let walk = database_rows_walk(client, &databases, counts_known, with_memory, sample);
+    let rows = finally_restore(walk, async {
+        if with_memory && client.current_database() != started_on {
+            client.restore_database(started_on).await
+        } else {
+            Ok(())
+        }
+    })
+    .await?;
+    Ok(Shaped::new(&columns, rows))
+}
+
+/// Await `work`, then always await `restore`. The work's error wins; a
+/// restore error is reported only when the work succeeded.
+async fn finally_restore<T>(
+    work: impl std::future::Future<Output = StudioResult<T>>,
+    restore: impl std::future::Future<Output = StudioResult<()>>,
+) -> StudioResult<T> {
+    let result = work.await;
+    let restored = restore.await;
+    let value = result?;
+    restored?;
+    Ok(value)
+}
+
+async fn database_rows_walk(
+    client: &RedisClient,
+    databases: &[info::KeyspaceLine],
+    counts_known: bool,
+    with_memory: bool,
+    sample: usize,
+) -> StudioResult<Vec<Vec<CellValue>>> {
     let mut rows = Vec::with_capacity(databases.len());
-    for db in &databases {
+    for db in databases {
         // Without INFO the counts are unknown: empty cells, not zeros.
         let count = |n: i64| {
             if counts_known {
@@ -1558,10 +1875,7 @@ async fn databases_rows(
         }
         rows.push(row);
     }
-    if with_memory && client.current_database() != started_on {
-        browse::select_database(client, started_on).await?;
-    }
-    Ok(Shaped::new(&columns, rows))
+    Ok(rows)
 }
 
 fn round2(n: f64) -> f64 {
@@ -2050,6 +2364,32 @@ mod tests {
                 .is_err(),
             "the certificate does not name ::1"
         );
+    }
+
+    // Regression: https://github.com/qishibo/AnotherRedisDesktopManager/issues/1330
+    #[test]
+    fn azure_access_key_over_tls_keeps_both_password_and_tls() {
+        let mut p = profile();
+        p.server = "contoso.redis.cache.windows.net".into();
+        p.port = 6380;
+        p.authentication = AuthenticationType::SqlLogin {
+            username: String::new(),
+            secret_ref: SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "access-key".into(),
+            },
+        };
+        p.encrypt = true;
+        p.trust_server_certificate = true;
+        let host = p.server.clone();
+        let client = build_client(&p, &host, p.port).unwrap();
+        let info = client.get_connection_info();
+        assert!(matches!(
+            info.addr(),
+            ConnectionAddr::TcpTls { host, port: 6380, .. } if host == "contoso.redis.cache.windows.net"
+        ));
+        assert_eq!(info.redis_settings().username(), None);
+        assert_eq!(info.redis_settings().password(), Some("access-key"));
     }
 
     #[test]
@@ -2675,6 +3015,58 @@ mod tests {
         client.run(&redis::cmd("FLUSHDB")).await.unwrap();
     }
 
+    /// Live: `MATCH <pattern>` scopes every analyzer report to the keys
+    /// under one prefix, and the summary names the scope. Opt-in through
+    /// `SQLLY_REDIS_URL`; uses database 9 and its own key prefix.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_analyzer_scopes_to_a_key_pattern() {
+        let Some(url) = std::env::var("SQLLY_REDIS_URL").ok() else {
+            eprintln!("skipping: SQLLY_REDIS_URL not set");
+            return;
+        };
+        let mut profile = profile_from_url("redis-analyzer-scope", &url).expect("profile");
+        profile.database = Some("9".to_string());
+        let client = open_client(&profile).await.expect("client");
+        let base = format!("sqllytest:scope{}", std::process::id());
+        let mut seed = redis::pipe();
+        for i in 0..5 {
+            seed.cmd("SET").arg(format!("{base}:in:{i}")).arg("x");
+        }
+        for i in 0..3 {
+            seed.cmd("SET").arg(format!("{base}:out:{i}")).arg("y");
+        }
+        client.run_pipeline(&seed).await.expect("seed");
+        let script = format!(
+            "SQLLY.MEMSUMMARY 1000 MATCH {base}:in:*\nSQLLY.TOPKEYS 1000 25 MATCH {base}:in:*"
+        );
+        let commands = parse_script(&script).expect("parse");
+        client.analysis_cache.clear();
+        let summary = run_command(&client, &commands[0]).await.expect("summary");
+        let top = run_command(&client, &commands[1]).await.expect("top keys");
+        let at = |name: &str| {
+            summary
+                .columns
+                .iter()
+                .position(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no column {name}"))
+        };
+        assert_eq!(summary.rows[0][at("sampled_keys")], CellValue::I64(5));
+        assert_eq!(summary.rows[0][at("total_keys")], CellValue::I64(5));
+        assert_eq!(
+            summary.rows[0][at("scope")],
+            CellValue::String(format!("{base}:in:*"))
+        );
+        assert!(top.rows.len() <= 5);
+        let mut cleanup = redis::cmd("DEL");
+        for i in 0..5 {
+            cleanup.arg(format!("{base}:in:{i}"));
+        }
+        for i in 0..3 {
+            cleanup.arg(format!("{base}:out:{i}"));
+        }
+        client.run(&cleanup).await.expect("cleanup");
+    }
+
     /// Live: the analyzer's reports in one run share ONE sample (their key
     /// counts agree), and a user whose ACL denies MEMORY still gets counts
     /// and TTLs — an empty top-keys list and a stated reason, not an error
@@ -2872,5 +3264,272 @@ mod tests {
         assert!(rows.rows.len() >= 8, "every database is listed");
         assert_eq!(rows.rows[7][0], CellValue::String("7".into()));
         assert_eq!(rows.rows[7][1], CellValue::Null, "unknown, not zero");
+    }
+
+    /// Everything one run published: result sets (with their rows) and
+    /// Messages lines, plus how the run ended.
+    async fn run_events(
+        client: &RedisClient,
+        profile: &ConnectionProfile,
+        text: &str,
+    ) -> (
+        Vec<(Vec<String>, Vec<Vec<CellValue>>)>,
+        Vec<String>,
+        StudioResult<()>,
+    ) {
+        let events = EventBus::new(1024);
+        let mut sub = events.subscribe();
+        let result = execute_on_client(client, profile, text, &events, None).await;
+        let mut sets: Vec<(Vec<String>, Vec<Vec<CellValue>>)> = Vec::new();
+        let mut messages = Vec::new();
+        for payload in drain(&mut sub) {
+            match payload {
+                EventPayload::ResultSetStarted { columns, .. } => {
+                    sets.push((columns.into_iter().map(|c| c.name).collect(), Vec::new()));
+                }
+                EventPayload::Rows { rows, .. } => {
+                    sets.last_mut().expect("rows follow a set").1.extend(rows);
+                }
+                EventPayload::Message { text, .. } => messages.push(text),
+                _ => {}
+            }
+        }
+        (sets, messages, result)
+    }
+
+    /// Live: "Keep running" skips a rejected line without a result set,
+    /// reports it once inline and counts it in the final error; MULTI/EXEC
+    /// read as one transaction; an unclosed MULTI is discarded with a
+    /// warning. Opt-in through `SQLLY_REDIS_URL`; uses database 9 and only
+    /// `sqllytest:` keys it removes afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_keep_running_and_transactions() {
+        let Some(mut profile) = live_profile_from_env("redis-tx") else {
+            eprintln!("skipping: SQLLY_REDIS_URL not set");
+            return;
+        };
+        profile.auto_wrap_rollback = false;
+        profile.database = Some("9".into());
+        profile.redis_continue_on_error = true;
+        let client = open_client(&profile).await.expect("client");
+        let id = std::process::id();
+        let a = format!("sqllytest:tx:{id}:a");
+        let c = format!("sqllytest:tx:{id}:c");
+
+        let (sets, messages, result) = run_events(
+            &client,
+            &profile,
+            &format!("SET {a} 1\nGET {a}\nBADCMD\nGET {c}"),
+        )
+        .await;
+        assert_eq!(sets.len(), 3, "the failed line has no result set");
+        let error = result
+            .expect_err("the run reports its failures")
+            .to_string();
+        assert!(
+            error.contains("1 command failed (line 3)") && !error.contains("BADCMD"),
+            "{error}"
+        );
+        let failed: Vec<&String> = messages.iter().filter(|m| m.contains("BADCMD")).collect();
+        assert_eq!(failed.len(), 1, "reported once: {messages:?}");
+        assert!(failed[0].starts_with("line 3 failed: "), "{}", failed[0]);
+        assert!(!failed[0].contains("line 3: line 3"), "{}", failed[0]);
+        assert_eq!(
+            sqlly_intel::query::safety::redis::failed_command_line(failed[0]),
+            Some(3)
+        );
+
+        // MULTI … EXEC: QUEUED replies, then one row per queued command.
+        let (sets, messages, result) = run_events(
+            &client,
+            &profile,
+            &format!("MULTI\nSET {a} x\nINCR {a}\nGET {a}\nEXEC"),
+        )
+        .await;
+        result.expect("runs");
+        assert_eq!(sets.len(), 5);
+        let (columns, rows) = &sets[4];
+        assert_eq!(columns, &["line", "command", "reply"]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][0], CellValue::I64(2));
+        assert!(
+            matches!(&rows[1][2], CellValue::String(t) if t.starts_with("(error) ")),
+            "{:?}",
+            rows[1][2]
+        );
+        assert_eq!(rows[2][2], CellValue::String("x".into()));
+        assert!(
+            messages.iter().any(|m| m.contains("does not roll back")),
+            "{messages:?}"
+        );
+
+        // A command that fails to queue aborts EXEC.
+        let (_, messages, result) = run_events(
+            &client,
+            &profile,
+            &format!("MULTI\nSET {a} y\nBADCMD\nEXEC"),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("line 3 failed while it was being queued")),
+            "{messages:?}"
+        );
+
+        // An unclosed MULTI is discarded: the connection answers normally.
+        let (_, messages, result) =
+            run_events(&client, &profile, &format!("MULTI\nSET {a} z")).await;
+        result.expect("runs");
+        assert!(
+            messages.iter().any(|m| m.contains("MULTI has no EXEC")),
+            "{messages:?}"
+        );
+        let (sets, _, result) = run_events(&client, &profile, &format!("GET {a}")).await;
+        result.expect("runs");
+        assert_eq!(sets[0].1, vec![vec![CellValue::String("x".into())]]);
+
+        // User text goes through the connection policy: a read-only
+        // profile refuses a write before it is sent.
+        let mut read_only = profile.clone();
+        read_only.enforce_read_only = true;
+        let (_, _, result) = run_events(&client, &read_only, &format!("SET {a} 2")).await;
+        assert!(
+            matches!(result, Err(StudioError::PermissionDenied(_))),
+            "{result:?}"
+        );
+        let (sets, _, _) = run_events(&client, &profile, &format!("GET {a}")).await;
+        assert_eq!(sets[0].1, vec![vec![CellValue::String("x".into())]]);
+
+        // Memory sampling walks other databases and comes back.
+        let (_, _, result) = run_events(&client, &profile, "SQLLY.DATABASES MEMORY 5").await;
+        result.expect("runs");
+        assert_eq!(client.current_database(), 9);
+
+        client
+            .run_args(&[b"DEL".to_vec(), a.into_bytes(), c.into_bytes()])
+            .await
+            .expect("cleanup");
+    }
+}
+
+#[cfg(test)]
+mod continue_on_error_tests {
+    use super::*;
+
+    #[test]
+    fn expires_at_is_a_utc_datetime_the_grid_can_shift() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T23:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            expires_at_cell(now, 3_600),
+            CellValue::String("2026-12-05 00:30:00".into())
+        );
+        assert_eq!(expires_at_cell(now, i64::MAX), CellValue::Null);
+    }
+
+    #[tokio::test]
+    async fn the_starting_database_is_restored_even_when_the_walk_fails() {
+        let restored = std::sync::atomic::AtomicBool::new(false);
+        let result: StudioResult<()> = finally_restore(
+            async { Err(StudioError::QueryExecution("ERR sampling failed".into())) },
+            async {
+                restored.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(restored.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(result.unwrap_err().to_string().contains("sampling failed"));
+        // A failed restore after a good walk is still an error.
+        let result = finally_restore(async { Ok(1) }, async {
+            Err(StudioError::QueryExecution("ERR select".into()))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            finally_restore(async { Ok(2) }, async { Ok(()) })
+                .await
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn only_a_rejected_command_can_be_skipped() {
+        assert_eq!(
+            rejected_command_text(&StudioError::QueryExecution("ERR wrong".into())).as_deref(),
+            Some("ERR wrong")
+        );
+        assert_eq!(
+            rejected_command_text(&StudioError::PermissionDenied("NOPERM".into())).as_deref(),
+            Some("NOPERM")
+        );
+        assert_eq!(rejected_command_text(&StudioError::QueryCancelled), None);
+        assert_eq!(
+            rejected_command_text(&StudioError::Connection("closed".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_failed_lines_without_repeating_their_text() {
+        assert_eq!(
+            failed_summary(&[1, 3]),
+            "2 commands failed (lines 1, 3); the rest of the script ran"
+        );
+        assert_eq!(
+            failed_summary(&[2]),
+            "1 command failed (line 2); the rest of the script ran"
+        );
+        let many: Vec<usize> = (1..=12).collect();
+        assert!(failed_summary(&many).starts_with("12 commands failed (lines 1, 2, 3"));
+        assert!(failed_summary(&many).contains("10, …)"));
+    }
+
+    #[test]
+    fn a_skipped_line_is_reported_once_with_its_line_number() {
+        // The driver's errors already carry `line N:`.
+        let error = prefix_line(
+            2,
+            StudioError::QueryExecution("ERR unknown command 'BADCMD'".into()),
+        );
+        let text = rejected_command_text(&error).unwrap();
+        assert_eq!(
+            failed_command_message(2, &text),
+            "line 2 failed: ERR unknown command 'BADCMD'"
+        );
+    }
+}
+
+#[cfg(test)]
+mod redis_error_tests {
+    use super::*;
+
+    fn server_reply(line: &str) -> StudioError {
+        let value = redis::parse_redis_value(line.as_bytes()).expect("parses");
+        match value {
+            redis::Value::ServerError(error) => redis_error(error.into()),
+            other => panic!("not a server error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_server_error_keeps_its_code_and_detail() {
+        let error = server_reply("-ERR unknown command 'MEMORY', with args beginning with: \r\n");
+        let text = error.to_string();
+        assert!(text.contains("unknown command 'MEMORY'"), "{text}");
+        assert!(analyze::memory_unavailable_reason(&error).is_some());
+    }
+
+    #[test]
+    fn a_denied_command_is_a_permission_error_with_its_reason() {
+        let error = server_reply("-NOPERM no permissions to run the 'TYPE' command\r\n");
+        assert!(matches!(error, StudioError::PermissionDenied(_)));
+        let text = error.to_string();
+        assert!(text.contains("TYPE"), "{text}");
+        assert!(analyze::memory_unavailable_reason(&error).is_some());
     }
 }

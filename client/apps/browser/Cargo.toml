@@ -43,7 +43,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Navigator", "EventTarget", "Location", "Response"] }
 # Fetching the regional interface font when the language needs one (fonts.rs).
 wasm-bindgen-futures = "0.4"
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.22.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.27.0" }
 # The web platform itself, built directly so browser canvas fallback covers
 # CJK as well as emoji (gpui_platform's constructors keep emoji only).
 gpui_web = { package = "gpui-pre-web", version = "=0.3.14", default-features = false }

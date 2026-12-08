@@ -30,6 +30,15 @@ pub(super) struct Item<'a> {
     /// reads them (Snowflake `src:path`, MySQL `user@host`, Oracle
     /// `t@dblink`) or just read oddly (`arr[1]`, `int[]`).
     pub(super) attach: bool,
+    /// Directly followed by `.`: the qualifier of a dotted name
+    /// (`dbo.t`, `o.id`), so a name whatever it is spelled.
+    pub(super) is_qualifier: bool,
+    /// A `formatter:off` … `formatter:on` region folded into one item (see
+    /// `collapse_control_regions`): printed byte for byte as written. Its
+    /// token kind is a comment so every emitter places it like one.
+    pub(super) verbatim: bool,
+    /// The source line ends right after this token (or the input does).
+    pub(super) ends_line: bool,
 }
 
 /// Collect the significant tokens of `src` (lexed as `dialect`) into items.
@@ -145,9 +154,26 @@ pub(super) fn collect_items<'a>(
         i += 1;
     }
     mark_context_keywords(&mut items);
+    mark_fetch_and_into_keywords(&mut items);
     mark_keyword_names(&mut items, dialect);
     mark_cast_types(&mut items);
+    mark_qualifiers(&mut items);
+    for k in 0..items.len() {
+        items[k].ends_line = items.get(k + 1).is_none_or(|n| n.newlines_before > 0);
+    }
     items
+}
+
+/// Mark words directly followed by a `.` (the qualifier of a dotted name).
+fn mark_qualifiers(items: &mut [Item<'_>]) {
+    let code: Vec<usize> = (0..items.len())
+        .filter(|&k| !matches!(items[k].tok.kind, TokenKind::Comment(_)))
+        .collect();
+    for pair in code.windows(2) {
+        if items[pair[1]].tok.kind == TokenKind::Dot && items[pair[0]].tok.is_word() {
+            items[pair[0]].is_qualifier = true;
+        }
+    }
 }
 
 /// Mark the word after `AS` whose innermost open paren is a
@@ -423,6 +449,9 @@ fn item(tok: Token<'_>, newlines_before: u32, attach: bool) -> Item<'_> {
         is_keyword_name: false,
         is_cast_type: false,
         attach,
+        is_qualifier: false,
+        verbatim: false,
+        ends_line: false,
     }
 }
 
@@ -563,6 +592,58 @@ fn matching_bracket(tokens: &[Token<'_>], open: usize) -> Option<usize> {
     None
 }
 
+/// Cursor-orientation words of a statement-leading `FETCH`.
+const FETCH_ORIENTATION: &[&str] = &[
+    "fetch", "next", "prior", "first", "last", "absolute", "relative", "forward", "backward",
+];
+
+/// Mark the `FETCH [NEXT|PRIOR|…]` head of a FETCH statement and the
+/// `BULK COLLECT` / `STRICT` words around `INTO` as keywords: not every
+/// dialect's keyword table lists them, and they should case like `INTO`.
+fn mark_fetch_and_into_keywords(items: &mut [Item<'_>]) {
+    let is_code = |it: &Item<'_>| !matches!(it.tok.kind, TokenKind::Comment(_));
+    let mut prev: Option<usize> = None;
+    let mut fetch_head = false;
+    for i in 0..items.len() {
+        if !is_code(&items[i]) {
+            continue;
+        }
+        let tok = items[i].tok;
+        let next = items[i + 1..]
+            .iter()
+            .find(|it| is_code(it))
+            .map(|it| it.tok);
+        let prev_tok = prev.map(|p| items[p].tok);
+        let statement_start = prev_tok.is_none_or(|p| p.kind == TokenKind::Semicolon);
+        if is_word(&tok, "fetch") && statement_start {
+            fetch_head = true;
+        }
+        if fetch_head {
+            if word_text(&tok).is_some_and(|w| super::casing::word_in(FETCH_ORIENTATION, w)) {
+                items[i].is_context_keyword = true;
+            } else if !matches!(tok.kind, TokenKind::Number(_) | TokenKind::ParamMarker(_))
+                && !(tok.kind == TokenKind::Operator && tok.text == "-")
+            {
+                fetch_head = false;
+            }
+        }
+        let marks = (is_word(&tok, "bulk") && next.is_some_and(|n| is_word(&n, "collect")))
+            || (is_word(&tok, "collect") && prev_tok.is_some_and(|p| is_word(&p, "bulk")))
+            || (is_word(&tok, "strict")
+                && prev_tok.is_some_and(|p| is_word(&p, "into"))
+                && next.is_some_and(|n| {
+                    matches!(
+                        n.kind,
+                        TokenKind::Keyword | TokenKind::Ident(_) | TokenKind::ParamMarker(_)
+                    )
+                }));
+        if marks {
+            items[i].is_context_keyword = true;
+        }
+        prev = Some(i);
+    }
+}
+
 /// What a parenthesized group is, decided from surrounding tokens. Drives
 /// which layout option applies inside.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -622,7 +703,10 @@ impl<'a> Node<'a> {
 
     pub(super) fn contains_line_comment(&self) -> bool {
         match self {
-            Node::Tok(i) => matches!(i.tok.kind, TokenKind::Comment(CommentShape::Line)),
+            Node::Tok(i) => matches!(
+                i.tok.kind,
+                TokenKind::Comment(CommentShape::Line | CommentShape::ClientLine)
+            ),
             Node::Paren { children, .. } => children.iter().any(|c| c.contains_line_comment()),
         }
     }
@@ -646,10 +730,21 @@ pub(super) fn word_text<'a>(t: &Token<'a>) -> Option<&'a str> {
 }
 
 /// Build the paren tree for one statement's items.
+///
+/// A `)` with no `(` to close (unbalanced or half-typed input) becomes a
+/// plain token where it stands, so no token is ever left out of the tree.
 pub(super) fn build_tree<'a>(items: &[Item<'a>]) -> Vec<Node<'a>> {
     let mut history: Vec<Token<'a>> = Vec::new();
     let mut pos = 0usize;
-    build_tree_inner(items, &mut pos, &mut history)
+    let mut out = build_tree_inner(items, &mut pos, &mut history);
+    while pos < items.len() {
+        // `build_tree_inner` only stops early at an unmatched `)`.
+        history.push(items[pos].tok);
+        out.push(Node::Tok(items[pos]));
+        pos += 1;
+        out.extend(build_tree_inner(items, &mut pos, &mut history));
+    }
+    out
 }
 
 fn build_tree_inner<'a>(

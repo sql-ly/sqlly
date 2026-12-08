@@ -53,7 +53,9 @@ impl AppView {
             editor
         });
         let redis_completion = self.redis_completion_context();
+        let graph_context = self.active_graph_context();
         editor.update(cx, |e, cx| {
+            e.set_graph_context(graph_context, cx);
             e.set_completion_catalog(self.completion_catalog.clone(), cx);
             e.set_schema_snapshot(self.completion_snapshot.clone(), cx);
             e.set_completion_procedures(self.completion_procedures.clone(), cx);
@@ -298,6 +300,14 @@ impl AppView {
             && let Some(nb) = &tab.notebook
         {
             crate::notebook::autosave::remove_recovery(nb.read(cx).doc().id());
+        }
+        // Stop simulator discovery or probes still talking to the database.
+        if let Some(sim) = self
+            .tabs
+            .get(index)
+            .and_then(|t| t.security_simulator.clone())
+        {
+            sim.update(cx, |view, _| view.cancel_background_work());
         }
         self.tabs.remove(index);
         // Closing a tab left of the active one shifts the active tab down a
@@ -656,6 +666,7 @@ impl AppView {
             });
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
             && tab.ddl_view.is_none()
+            && tab.security_simulator.is_none()
         {
             tab.connection_target = target;
             tab.restored_connection_inert = false;
@@ -669,7 +680,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.ddl_view.is_some() {
+        if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
             return;
         }
         if tab.restored_connection_inert {
@@ -742,7 +753,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.ddl_view.is_some() || tab.snapshot_only {
+        if tab.ddl_view.is_some() || tab.security_simulator.is_some() || tab.snapshot_only {
             return;
         }
         let content = if tab.is_file_backed() && !tab.dirty {
@@ -1325,5 +1336,91 @@ mod close_three_tabs_tests {
             worst < std::time::Duration::from_millis(250),
             "a tab switch took {worst:?}"
         );
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/823
+    #[gpui::test]
+    fn switching_tabs_keeps_each_grids_vertical_scroll_position(cx: &mut TestAppContext) {
+        use sqlly_core::{CellValue, ResultColumn};
+        use sqlly_services::QueryEvent;
+        let (app, cx) = open_app(cx);
+        cx.update(|_, cx| app.update(cx, |this, cx| this.new_tab(cx, Some("SELECT 1;".into()))));
+        let (first_id, results) = cx.update(|_, cx| {
+            let this = app.read(cx);
+            let tab = &this.tabs[this.active_tab];
+            (tab.id.clone(), tab.results.clone())
+        });
+        cx.update(|_, cx| {
+            results.update(cx, |view, cx| {
+                view.handle_event(QueryEvent::Started, cx);
+                view.handle_event(
+                    QueryEvent::ResultSet {
+                        index: 0,
+                        columns: vec![ResultColumn {
+                            name: "id".into(),
+                            data_type: "int".into(),
+                            nullable: false,
+                        }],
+                    },
+                    cx,
+                );
+                view.handle_event(
+                    QueryEvent::Rows {
+                        index: 0,
+                        rows: (0..2_000).map(|i| vec![CellValue::I64(i)]).collect(),
+                    },
+                    cx,
+                );
+                view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+            })
+        });
+        cx.run_until_parked();
+        let grid = cx.update(|_, cx| {
+            results
+                .read(cx)
+                .grid_state_for_slot(0, cx)
+                .expect("the tab has a grid")
+        });
+        let scrolled = cx.update(|_, cx| {
+            grid.update(cx, |state, cx| {
+                let y = gpui::px(300.0 * state.row_height);
+                state.scroll_handle.set_offset(gpui::Point {
+                    x: gpui::px(0.0),
+                    y,
+                });
+                cx.notify();
+                state.scroll_handle.offset()
+            })
+        });
+        cx.run_until_parked();
+
+        // Away to another tab and back.
+        cx.update(|_, cx| app.update(cx, |this, cx| this.new_tab(cx, Some("SELECT 2;".into()))));
+        cx.run_until_parked();
+        let away = cx.update(|_, cx| {
+            let this = app.read(cx);
+            this.tabs[this.active_tab].id.clone()
+        });
+        assert_ne!(away, first_id, "the new tab took focus");
+        cx.update(|_, cx| {
+            app.update(cx, |this, cx| {
+                let i = this.tab_index_by_id(&first_id).expect("first tab");
+                this.select_tab(i, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let this = app.read(cx);
+            let first = this.tab_index_by_id(&first_id).expect("first tab");
+            assert_eq!(this.active_tab, first);
+            let state = this.tabs[first]
+                .results
+                .read(cx)
+                .grid_state_for_slot(0, cx)
+                .expect("the grid survives the switch");
+            assert_eq!(state.entity_id(), grid.entity_id(), "grid was rebuilt");
+            assert_eq!(state.read(cx).scroll_handle.offset(), scrolled);
+        });
     }
 }

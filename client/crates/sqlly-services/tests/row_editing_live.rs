@@ -144,6 +144,7 @@ async fn remote_row_editing_full_lifecycle_live() {
                     },
                 ],
                 row: vec![CellValue::I64(1), CellValue::String("original".into())],
+                chosen_keys: Vec::new(),
             },
         )
         .await

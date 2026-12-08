@@ -82,7 +82,7 @@ impl DiskUsagePane {
             refresh_in_flight: false,
             focus_handle: cx.focus_handle(),
             // Fixed frame: the embedded data grid manages its own scrolling.
-            frame: DialogFrame::new(Theme::scaled(860.0), Theme::scaled(500.0)),
+            frame: DialogFrame::new(Theme::scaled(1260.0), Theme::scaled(500.0)),
             windowed: false,
         };
         this.refresh(cx);

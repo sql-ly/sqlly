@@ -229,16 +229,28 @@ pub fn sign_cache_token(
     )
 }
 
-/// Load credentials (named profile or default chain). Errors name the profile.
-async fn load_credentials(
-    region: &str,
-    profile: Option<&str>,
-) -> Result<Credentials, CloudAuthError> {
+/// The SDK config loader for a named profile or the default chain. The
+/// chain covers environment keys, `aws configure` keys, SSO, credential
+/// processes, and `aws login` sessions (a profile's `login_session`, read
+/// from the CLI's login cache and refreshed through AWS Sign-In).
+fn credentials_loader(region: &str, profile: Option<&str>) -> aws_config::ConfigLoader {
     let mut loader = aws_config::defaults(BehaviorVersion::latest())
         .region(aws_types::region::Region::new(region.to_string()));
     if let Some(profile_name) = profile.filter(|name| !name.is_empty()) {
         loader = loader.profile_name(profile_name);
     }
+    loader
+}
+
+/// Load credentials (named profile or default chain). Errors name the profile.
+async fn load_credentials(
+    region: &str,
+    profile: Option<&str>,
+) -> Result<Credentials, CloudAuthError> {
+    credentials_from(credentials_loader(region, profile)).await
+}
+
+async fn credentials_from(loader: aws_config::ConfigLoader) -> Result<Credentials, CloudAuthError> {
     let config = loader.load().await;
     let provider = config
         .credentials_provider()
@@ -246,7 +258,24 @@ async fn load_credentials(
     provider
         .provide_credentials()
         .await
-        .map_err(|error| CloudAuthError::AwsNoCredentials(format!(" ({error})")))
+        .map_err(|error| CloudAuthError::AwsNoCredentials(format!(" ({})", error_chain(&error))))
+}
+
+/// `error: cause: cause…` — the SDK's top-level credential errors are generic
+/// ("an error occurred while loading credentials"); the causes say which
+/// file or session was missing.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 /// Load credentials (named profile or default chain) and sign. Errors name the profile.
@@ -437,6 +466,90 @@ mod tests {
         assert_eq!(
             sign_cache_token(&t, "iam-user", "us-east-1", &identity, now).unwrap(),
             sign_cache_token(&t, "iam-user", "us-east-1", &identity, now).unwrap()
+        );
+    }
+
+    /// The `login_session` ARN and its cache file name (SHA-256 of the ARN)
+    /// as the AWS CLI's `aws login` writes them.
+    const LOGIN_SESSION_ARN: &str = "arn:aws:iam::0123456789012:user/Admin";
+    const LOGIN_CACHE_FILE: &str =
+        "36db1d138ff460920374e4c3d8e01f53f9f73537e89c88d639f68393df0e2726.json";
+
+    fn write_login_fixture(home: &std::path::Path) {
+        let aws = home.join(".aws");
+        std::fs::create_dir_all(aws.join("login/cache")).unwrap();
+        std::fs::write(
+            aws.join("config"),
+            format!("[profile console]\nlogin_session = {LOGIN_SESSION_ARN}\nregion = us-east-1\n"),
+        )
+        .unwrap();
+        let cache = r#"{
+  "accessToken": {
+    "accessKeyId": "ASIALOGINSESSIONKEY",
+    "secretAccessKey": "login-secret",
+    "sessionToken": "login-session-token",
+    "accountId": "0123456789012",
+    "expiresAt": "2199-12-25T21:30:00Z"
+  },
+  "tokenType": "aws_sigv4",
+  "refreshToken": "refresh-token-value",
+  "clientId": "arn:aws:signin:::devtools/same-device",
+  "dpopKey": "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIFDZHUzOG1Pzq+6F0mjMlOSp1syN9LRPBuHMoCFXTcXhoAoGCCqGSM49\nAwEHoUQDQgAE9qhj+KtcdHj1kVgwxWWWw++tqoh7H7UHs7oXh8jBbgF47rrYGC+t\ndjiIaHK3dBvvdE7MGj5HsepzLm3Kj91bqA==\n-----END EC PRIVATE KEY-----\n"
+}"#;
+        std::fs::write(aws.join("login/cache").join(LOGIN_CACHE_FILE), cache).unwrap();
+    }
+
+    /// The default chain for `profile`, seeing only a fixture HOME.
+    fn loader_for_home(home: &std::path::Path, profile: &str) -> aws_config::ConfigLoader {
+        let home = home.to_str().unwrap();
+        credentials_loader("us-east-1", Some(profile))
+            .env(aws_types::os_shim_internal::Env::from_slice(&[(
+                "HOME", home,
+            )]))
+            .fs(aws_types::os_shim_internal::Fs::real())
+    }
+
+    #[tokio::test]
+    async fn aws_login_session_profile_supplies_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        write_login_fixture(home.path());
+        let credentials = credentials_from(loader_for_home(home.path(), "console"))
+            .await
+            .expect("login session credentials");
+        assert_eq!(credentials.access_key_id(), "ASIALOGINSESSIONKEY");
+        assert_eq!(credentials.secret_access_key(), "login-secret");
+        assert_eq!(credentials.session_token(), Some("login-session-token"));
+        // The cached session signs an RDS token like any other identity.
+        let token = sign_rds_token(
+            "mydb.abc123.us-east-1.rds.amazonaws.com",
+            5432,
+            "jane",
+            "us-east-1",
+            &credentials,
+            SystemTime::now(),
+        )
+        .expect("sign");
+        assert!(token.contains("X-Amz-Credential=ASIALOGINSESSIONKEY%2F"));
+        assert!(token.contains("X-Amz-Security-Token=login-session-token"));
+    }
+
+    #[tokio::test]
+    async fn aws_login_session_without_a_cached_login_points_at_aws_login() {
+        let home = tempfile::tempdir().unwrap();
+        write_login_fixture(home.path());
+        std::fs::remove_file(home.path().join(".aws/login/cache").join(LOGIN_CACHE_FILE)).unwrap();
+        let error = credentials_from(loader_for_home(home.path(), "console"))
+            .await
+            .expect_err("no cached login");
+        // The cause names the missing login cache file, not just "an error
+        // occurred while loading credentials".
+        assert!(
+            matches!(&error, CloudAuthError::AwsNoCredentials(detail) if detail.contains(LOGIN_CACHE_FILE)),
+            "{error:?}"
+        );
+        assert!(
+            error.message().fallback().contains("`aws login`"),
+            "{error:?}"
         );
     }
 

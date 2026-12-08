@@ -453,6 +453,59 @@ mod tests {
     }
 
     #[test]
+    fn dependent_view_with_spaced_column_names_is_recreated_verbatim() {
+        // https://github.com/pawelsalawa/sqlitestudio/issues/5254
+        let view_sql = "CREATE VIEW \"v\" AS SELECT id, [Product name], \"Unit price\" FROM t";
+        let mut snapshot = snap();
+        snapshot
+            .dependent_views
+            .push(crate::alter::snapshot::DependentView {
+                schema: None,
+                name: "v".into(),
+                materialized: false,
+                definition: Some(format!("{view_sql};")),
+            });
+        let draft = TableDraft {
+            schema: None,
+            table: "t".into(),
+            columns: vec![DraftColumn {
+                origin: Some("id".into()),
+                def: ColumnDef {
+                    name: "id".into(),
+                    data_type: "TEXT".into(),
+                    nullable: false,
+                    identity: false,
+                    default: None,
+                    default_constraint_name: None,
+                },
+            }],
+            primary_key: vec!["id".into()],
+            pk_constraint_name: None,
+            indexes: vec![],
+            foreign_keys: vec![],
+            table_comment: None,
+            column_comments: Default::default(),
+            source_ddl: None,
+        };
+        let set = diff(&snapshot, &draft);
+        let script = render(
+            sqlly_lang::sqlmodel::DatabaseType::Sqlite,
+            &snapshot,
+            &draft,
+            &set,
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        assert!(script.sql.contains("DROP VIEW"), "{}", script.sql);
+        assert!(
+            script.sql.contains(&format!("{view_sql};")),
+            "{}",
+            script.sql
+        );
+        assert!(!script.sql.contains("NULL AS"), "{}", script.sql);
+    }
+
+    #[test]
     fn rebuild_omits_fk_pragmas_when_off() {
         let mut snapshot = snap();
         snapshot.sqlite_foreign_keys_on = false;

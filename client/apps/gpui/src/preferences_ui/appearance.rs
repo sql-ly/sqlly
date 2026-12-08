@@ -512,14 +512,7 @@ impl PreferencesWindow {
         current: &str,
         handler: fn(&mut Self, String, &mut Context<Self>),
     ) -> Vec<DropdownOption> {
-        let mut fonts = self.system_fonts.clone();
-        if !fonts.iter().any(|f| f.eq_ignore_ascii_case("System")) {
-            fonts.insert(0, "System".to_string());
-        }
-        if !fonts.iter().any(|f| f.eq_ignore_ascii_case(current)) {
-            fonts.insert(0, current.to_string());
-        }
-        fonts
+        font_choices(&self.system_fonts, current, Some("System"))
             .into_iter()
             .map(|font| {
                 let selected = font.eq_ignore_ascii_case(current);
@@ -537,11 +530,7 @@ impl PreferencesWindow {
         current: &str,
         handler: fn(&mut Self, String, &mut Context<Self>),
     ) -> Vec<DropdownOption> {
-        let mut fonts = self.system_fonts.clone();
-        if !fonts.iter().any(|f| f.eq_ignore_ascii_case(current)) {
-            fonts.insert(0, current.to_string());
-        }
-        fonts
+        font_choices(&self.system_fonts, current, None)
             .into_iter()
             .map(|font| {
                 let selected = font.eq_ignore_ascii_case(current);
@@ -948,6 +937,52 @@ fn activate_language_preferences(
     preferences.language = language.code().to_string();
     preferences.custom_translation_file = custom_file;
     Ok(preferences)
+}
+
+/// The font names a picker lists: the cached system fonts, plus
+/// `always_listed` and the current font whenever the system list lacks them,
+/// so the active choice (and the way back to a default) is always selectable.
+fn font_choices(
+    system_fonts: &[String],
+    current: &str,
+    always_listed: Option<&str>,
+) -> Vec<String> {
+    let mut fonts = system_fonts.to_vec();
+    if let Some(always) = always_listed
+        && !fonts.iter().any(|f| f.eq_ignore_ascii_case(always))
+    {
+        fonts.insert(0, always.to_string());
+    }
+    if !fonts.iter().any(|f| f.eq_ignore_ascii_case(current)) {
+        fonts.insert(0, current.to_string());
+    }
+    fonts
+}
+
+#[cfg(test)]
+mod font_choice_tests {
+    use super::*;
+
+    // Regression (Sequel Ace #2021, https://github.com/Sequel-Ace/Sequel-Ace/issues/2021):
+    // a font picker always lists the current font and the way back to the
+    // default, even when the system font list lacks them.
+    #[test]
+    fn font_pickers_keep_the_current_font_and_the_default_listed() {
+        let system = vec!["Menlo".to_string(), "Monaco".to_string()];
+
+        let editor = font_choices(&system, crate::DEFAULT_EDITOR_FONT, None);
+        assert_eq!(editor[0], crate::DEFAULT_EDITOR_FONT);
+        assert!(editor.contains(&"Menlo".to_string()));
+
+        let interface = font_choices(&system, "Monaco", Some("System"));
+        assert_eq!(interface, ["System", "Menlo", "Monaco"]);
+        let interface = font_choices(&system, "Gone Font", Some("System"));
+        assert_eq!(interface, ["Gone Font", "System", "Menlo", "Monaco"]);
+
+        // Listed once, whatever the case.
+        let menlo = font_choices(&system, "menlo", None);
+        assert_eq!(menlo, ["Menlo", "Monaco"]);
+    }
 }
 
 #[cfg(test)]

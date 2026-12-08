@@ -226,12 +226,18 @@ impl ConnectionBreadcrumb {
     }
 }
 
-/// Dim server name shown on inactive query tabs.
-pub fn inactive_tab_connection_cue(server: Option<&str>) -> Option<String> {
-    server
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+/// Dim `server · database` cue shown on inactive query tabs, or the server
+/// alone when the tab has no database. Two tabs on one server whose titles
+/// match (a `SELECT` on `actions` in two databases) still read differently.
+pub fn inactive_tab_connection_cue(server: Option<&str>, database: Option<&str>) -> Option<String> {
+    let server = server.map(str::trim).filter(|s| !s.is_empty())?;
+    match database.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(database) => Some(crate::localization::format(
+            "tabs.connection.server_database",
+            &[("server", server), ("database", database)],
+        )),
+        None => Some(server.to_string()),
+    }
 }
 
 /// Run is armed only while the active tab is connected.
@@ -293,7 +299,7 @@ pub fn disconnect_tab_action(
 }
 
 pub fn tab_targets_connection(tab: &QueryTab, profile_id: Option<&uuid::Uuid>) -> bool {
-    if tab.snapshot_only || tab.ddl_view.is_some() {
+    if tab.snapshot_only || tab.ddl_view.is_some() || tab.security_simulator.is_some() {
         return false;
     }
     match &tab.connection_target {
@@ -801,6 +807,8 @@ pub struct QueryTab {
     /// viewer instead of the editor+results stack. DDL tabs are session-only
     /// (not persisted to the workspace session).
     pub ddl_view: Option<Entity<DdlViewerView>>,
+    /// Session-only Security Simulator workbench tab.
+    pub security_simulator: Option<Entity<crate::security_simulator::SecuritySimulatorView>>,
     /// When `Some`, this tab is a SQL notebook: the cell list replaces the
     /// editor+results stack. `editor`/`results` stay allocated (hidden) so
     /// every existing per-tab call site keeps working.
@@ -937,6 +945,7 @@ impl QueryTab {
             results_detached: false,
             detached_results: None,
             ddl_view: None,
+            security_simulator: None,
             notebook: None,
             notebook_path: None,
             ddl_panel: None,
@@ -1071,7 +1080,10 @@ impl QueryTab {
     /// Snapshot-only and DDL viewer tabs are never watched.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn is_watchable(&self) -> bool {
-        self.is_file_backed() && !self.snapshot_only && self.ddl_view.is_none()
+        self.is_file_backed()
+            && !self.snapshot_only
+            && self.ddl_view.is_none()
+            && self.security_simulator.is_none()
     }
 
     /// Record the current on-disk bytes as the clean baseline (open, save, reload).
@@ -1757,11 +1769,34 @@ mod tests {
     #[test]
     fn inactive_tab_shows_dim_server_cue() {
         assert_eq!(
-            inactive_tab_connection_cue(Some("prod-sql")),
+            inactive_tab_connection_cue(Some("prod-sql"), None),
             Some("prod-sql".into())
         );
-        assert_eq!(inactive_tab_connection_cue(Some("  ")), None);
-        assert_eq!(inactive_tab_connection_cue(None), None);
+        assert_eq!(
+            inactive_tab_connection_cue(Some("prod-sql"), Some("  ")),
+            Some("prod-sql".into())
+        );
+        assert_eq!(inactive_tab_connection_cue(Some("  "), Some("sales")), None);
+        assert_eq!(inactive_tab_connection_cue(None, Some("sales")), None);
+    }
+
+    // Azure Data Studio #25857: two tabs on one server, each querying a
+    // same-named object in a different database, looked identical. The
+    // inactive cue names the database too.
+    #[test]
+    fn inactive_tab_cue_names_the_database() {
+        let sales = inactive_tab_connection_cue(Some("prod-sql"), Some("sales")).unwrap();
+        let hr = inactive_tab_connection_cue(Some("prod-sql"), Some("hr")).unwrap();
+        assert_eq!(
+            sales,
+            ConnectionBreadcrumb::from_names(Some("prod-sql"), Some("sales"))
+                .chip_label_with_state(true)
+        );
+        assert!(
+            sales.contains("prod-sql") && sales.contains("sales"),
+            "{sales}"
+        );
+        assert_ne!(sales, hr);
     }
 
     #[test]

@@ -47,6 +47,39 @@ pub fn transpose(
     (out_columns, out_rows, truncated)
 }
 
+/// Insert a Comment column after the Column header of a transposed grid,
+/// holding each source column's description (`comments` is in source
+/// column order, which is the transposed row order). No-op when no column
+/// has a description. Returns the inserted column's name.
+pub fn insert_comment_column(
+    columns: &mut Vec<ResultColumn>,
+    rows: &mut [Vec<CellValue>],
+    comments: &[Option<String>],
+) -> Option<String> {
+    if comments.iter().all(Option::is_none) {
+        return None;
+    }
+    let name = crate::localization::text("results.transpose.comment_column_header");
+    let at = 1.min(columns.len());
+    columns.insert(
+        at,
+        ResultColumn {
+            name: name.clone(),
+            data_type: "text".into(),
+            nullable: true,
+        },
+    );
+    for (i, row) in rows.iter_mut().enumerate() {
+        let cell = comments
+            .get(i)
+            .cloned()
+            .flatten()
+            .map_or(CellValue::Null, CellValue::String);
+        row.insert(at.min(row.len()), cell);
+    }
+    Some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +131,41 @@ mod tests {
         assert_eq!(t_rows[0], vec![CellValue::String("id".into())]);
         assert_eq!(t_rows[1], vec![CellValue::String("name".into())]);
         assert_eq!(t_rows[2], vec![CellValue::String("qty".into())]);
+    }
+
+    /// Descriptions ride beside each column name; without any, the grid
+    /// keeps its plain shape.
+    #[test]
+    fn comment_column_follows_the_column_header() {
+        let columns = vec![col("id"), col("qty")];
+        let rows = vec![vec![CellValue::I64(1), CellValue::I64(10)]];
+        let (mut t_cols, mut t_rows, _) = transpose(&columns, &rows, TRANSPOSE_MAX_ROWS);
+        let name = insert_comment_column(
+            &mut t_cols,
+            &mut t_rows,
+            &[Some("Order number".into()), None],
+        );
+        assert_eq!(name.as_deref(), Some("Comment"));
+        assert_eq!(
+            t_cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["Column", "Comment", "Row 1"]
+        );
+        assert_eq!(
+            t_rows[0],
+            vec![
+                CellValue::String("id".into()),
+                CellValue::String("Order number".into()),
+                CellValue::I64(1)
+            ]
+        );
+        assert_eq!(t_rows[1][1], CellValue::Null);
+
+        let (mut plain_cols, mut plain_rows, _) = transpose(&columns, &rows, TRANSPOSE_MAX_ROWS);
+        assert_eq!(
+            insert_comment_column(&mut plain_cols, &mut plain_rows, &[None, None]),
+            None
+        );
+        assert_eq!(plain_cols.len(), 2);
     }
 
     #[test]

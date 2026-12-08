@@ -44,8 +44,10 @@ pub mod ddl;
 pub mod deploy_cart;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dump;
+pub mod dump_catalog;
 pub mod dump_render;
 pub mod fakedb;
+pub mod graph_catalog;
 pub mod identifier_quoting;
 pub mod intellisense;
 pub mod local_analytics;
@@ -90,6 +92,7 @@ pub mod script_runner;
 pub mod script_set;
 pub mod scripting;
 pub mod security;
+pub mod security_simulator;
 pub mod server_info;
 pub mod services;
 pub mod table_snapshot;
@@ -220,8 +223,9 @@ pub use crate::admin::long_tail::{
 };
 pub use crate::admin::schema_plan::{
     ComparedDifference, DeployOptions, DeployPlan, DeployStep, DifferenceStatus,
-    RENAME_SIMILARITY_THRESHOLD, RenameCandidate, apply_renames, compare_objects, deploy_script,
-    detect_renames, plan_deploy, rollback_script, script_differences,
+    RENAME_SIMILARITY_THRESHOLD, RenameCandidate, align_single_database_names, apply_renames,
+    compare_objects, deploy_script, detect_renames, plan_deploy, rollback_script,
+    script_differences,
 };
 pub use crate::alter::{
     Change, ChangeSet, ColumnDef, DraftColumn, ForeignKeyDef, IndexDef, MysqlAlgorithm, MysqlLock,
@@ -249,6 +253,7 @@ pub use database_search::{
 };
 pub use ddl::{
     DdlDocument, DdlOptions, DdlSource, DdlSourceKind, fetch_ddl_document, fetch_ddl_document_with,
+    fetch_mysql_view_create_options, mariadb_view_create_options, mysql_view_create_options,
 };
 pub use deploy_cart::{
     AddOutcome, DEPLOY_CARTS_VERSION, DeployCart, DeployCartGroup, DeployCartItem, DeployCartsFile,
@@ -256,7 +261,10 @@ pub use deploy_cart::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use dump::{DumpPhase, DumpProgress, DumpReport, run_database_dump};
-pub use dump_render::{DumpContent, DumpLayout, DumpOptions};
+pub use dump_render::{
+    DatabaseDefaults, DumpContent, DumpLayout, DumpOptions, create_database_supported,
+    disconnect_sessions_supported, native_create_database_supported, transaction_wrap_supported,
+};
 pub use intellisense::{
     CompletionContext, CompletionRequest, CompletionResponse, CompletionState, DefaultIntellisense,
     FkRelation, IntelliSenseClause, IntelliSenseIntent, IntelliSenseRule,
@@ -274,6 +282,7 @@ pub use intellisense::{
 };
 pub use metadata::{
     BulkColumnRow, DefaultMetadataService, ForeignKeyRow, MetadataNode, MetadataService,
+    ObjectCommentRow, load_object_comments, object_comment_rows,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_dump::{

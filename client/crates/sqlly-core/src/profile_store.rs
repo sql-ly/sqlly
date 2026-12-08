@@ -665,6 +665,8 @@ impl ExportedProfile {
             block_all_but_select: self.block_all_but_select,
             confirm_data_changes: self.confirm_data_changes,
             allow_unbounded_mutations: self.allow_unbounded_mutations,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             production_override: None,
             rollback_policy_defaulted: false,
             entra_account: self.entra_account.clone(),

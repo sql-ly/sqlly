@@ -388,6 +388,29 @@ fn cast_target_types_take_data_type_casing() {
     assert!(out.contains("AS date"), "{out}");
 }
 
+// https://github.com/tconbeer/harlequin/issues/817
+#[test]
+fn keyword_casing_never_recases_user_identifiers() {
+    let sql = "select o.CustomerID, o.OrderTotal AS GrandTotal from Sales.SalesOrders o where o.Region = 'EU'";
+    for keyword_case in [KeywordCase::Uppercase, KeywordCase::Lowercase] {
+        let p = SqlFormattingPreferences {
+            keyword_case,
+            ..prefs()
+        };
+        let out = fmt(sql, &p);
+        for ident in [
+            "CustomerID",
+            "OrderTotal",
+            "GrandTotal",
+            "Sales",
+            "SalesOrders",
+            "Region",
+        ] {
+            assert!(out.contains(ident), "{keyword_case:?} lost {ident}: {out}");
+        }
+    }
+}
+
 #[test]
 fn old_identifier_case_setting_is_ignored() {
     let p: SqlFormattingPreferences =
@@ -559,6 +582,24 @@ fn function_case_and_parens_space() {
     assert!(out.contains("count (*)"), "{out}");
 }
 
+// https://github.com/mtxr/vscode-sqltools/issues/1503 — SQLTools kept the space
+// in `CAST (x AS DATETIME)`, which MySQL rejects by default. With the default
+// preference the space between a function name and its `(` is removed.
+#[test]
+fn space_between_function_name_and_paren_is_removed_by_default() {
+    let p = SqlFormattingPreferences::default();
+    assert!(!p.space_before_function_parentheses);
+    let out = fmt(
+        "select CAST (date_time AS DATETIME), count (*), COALESCE  (a, b) from t",
+        &p,
+    );
+    let upper = out.to_ascii_uppercase();
+    assert!(upper.contains("CAST(DATE_TIME AS DATETIME)"), "{out}");
+    assert!(!upper.contains("CAST ("), "{out}");
+    assert!(upper.contains("COUNT(*)"), "{out}");
+    assert!(upper.contains("COALESCE(A, B)"), "{out}");
+}
+
 #[test]
 fn function_args_stacked() {
     let mut p = prefs();
@@ -639,6 +680,33 @@ fn comments_are_never_dropped() {
     let out = fmt(sql, &p);
     for needle in ["-- top", "-- inline", "/* mid */", "-- tail"] {
         assert!(out.contains(needle), "lost {needle:?} in: {out}");
+    }
+}
+
+// https://github.com/pawelsalawa/letos/issues/5440
+#[test]
+fn quotes_inside_a_cte_body_survive_formatting() {
+    let sql = "with tab(ch) as (select \"a\", 'b' from t) select * from tab";
+    let out = fmt(sql, &prefs());
+    assert!(out.contains("\"a\""), "lost the quoted identifier: {out}");
+    assert!(out.contains("'b'"), "lost the string literal: {out}");
+    for preset in Preset::all() {
+        let out = fmt(sql, &SqlFormattingPreferences::for_preset(*preset));
+        assert!(out.contains("'b'"), "{preset:?} lost the literal: {out}");
+    }
+}
+
+// https://github.com/microsoft/vscode-mssql/issues/23300
+#[test]
+fn short_join_keywords_are_never_expanded() {
+    let sql = "select * from a join b on b.id = a.id left join c on c.id = a.id";
+    for preset in Preset::all() {
+        let out = fmt(sql, &SqlFormattingPreferences::for_preset(*preset)).to_ascii_uppercase();
+        assert!(
+            !out.contains("OUTER") && !out.contains("INNER"),
+            "{preset:?} rewrote a JOIN keyword: {out}"
+        );
+        assert_eq!(out.matches("JOIN").count(), 2, "{preset:?}: {out}");
     }
 }
 
@@ -1313,14 +1381,22 @@ fn multiline_index_columns_on_stacks_key_and_include_columns() {
 const TRAILING_COMMENTS: &str =
     "select a, -- note a\n b -- note b\n from t where x = 1 -- cond\n and y = 2";
 
+/// `keep_inline_comments_inline` (the default) alone keeps an end-of-line
+/// comment on the line of the code it followed, wherever the formatter
+/// breaks the line after that code. Until 2026-12 the comment dropped to a
+/// line of its own unless `move_trailing_comments_with_expression` was also
+/// on; now both settings give the same placement.
 #[test]
-fn move_trailing_comments_off_keeps_todays_placement() {
+fn trailing_comments_stay_on_their_code_line_with_move_option_off() {
     let mut p = prefs();
     p.move_trailing_comments_with_expression = false;
     assert_eq!(
         fmt(TRAILING_COMMENTS, &p),
-        "SELECT\n    a,\n    -- note a\n    b\n-- note b\nFROM t\nWHERE x = 1 -- cond\n    AND y = 2"
+        "SELECT\n    a, -- note a\n    b -- note b\nFROM t\nWHERE x = 1 -- cond\n    AND y = 2"
     );
+    let mut on = p.clone();
+    on.move_trailing_comments_with_expression = true;
+    assert_eq!(fmt(TRAILING_COMMENTS, &p), fmt(TRAILING_COMMENTS, &on));
 }
 
 #[test]
@@ -1714,13 +1790,18 @@ fn report_matches_format_sql_and_names_the_dialect() {
             assert_eq!(report.output, *sql);
         }
     }
-    // The corpus's mixed-quote line (backticks outside MySQL) is the one
-    // that does not lex under the auto-detected dialect.
+    // Nothing in the corpus is refused. Its mixed-quote line (`"a"`, `[b]`
+    // and backticks together) does not lex as the T-SQL its brackets
+    // suggest, so auto-detection falls back to the first dialect that reads
+    // it: MySQL, with `[…]` kept whole the way BigQuery arrays are.
     let declined = CORPUS
         .iter()
         .filter(|sql| format_sql_report(sql, &p, None).declined.is_some())
         .count();
-    assert_eq!(declined, 1);
+    assert_eq!(declined, 0);
+    let mixed = "select \"Weird Name\", [bracket col], `tick` from x";
+    assert!(CORPUS.contains(&mixed));
+    assert_eq!(format_sql_report(mixed, &p, None).dialect, Dialect::MySql);
     let tsql = SqlFormattingPreferences {
         dialect: SqlDialect::Tsql,
         ..prefs()
@@ -1961,6 +2042,33 @@ fn trailing_sign_after_an_operator_keeps_its_space() {
 }
 
 #[test]
+fn postgres_floor_division_operator_is_never_split() {
+    // https://github.com/mtxr/vscode-sqltools/issues/1234
+    let p = SqlFormattingPreferences {
+        dialect: SqlDialect::Postgresql,
+        ..prefs()
+    };
+    let out = fmt(
+        "select ((duration_seconds // 86400)::STRING) as days from t",
+        &p,
+    );
+    assert!(out.contains("duration_seconds // 86400"), "{out}");
+    assert!(!out.contains("/ /"), "{out}");
+}
+
+#[test]
+fn scientific_literals_are_kept_verbatim() {
+    // https://github.com/pawelsalawa/letos/issues/5450
+    for dialect in [SqlDialect::Sqlite, SqlDialect::Postgresql, SqlDialect::Tsql] {
+        let p = SqlFormattingPreferences { dialect, ..prefs() };
+        let out = fmt("select 5e-15 * 1e15, 1E-20 as tiny", &p);
+        assert!(out.contains("5e-15 * 1e15"), "{dialect:?}: {out}");
+        assert!(out.contains("1E-20"), "{dialect:?}: {out}");
+        assert!(!out.contains("0.0"), "{dialect:?}: {out}");
+    }
+}
+
+#[test]
 fn oracle_slash_lines_stay_on_their_own_line() {
     let p = SqlFormattingPreferences {
         dialect: SqlDialect::Oracle,
@@ -2058,4 +2166,247 @@ fn grammar_words_written_like_calls_take_function_casing() {
         out.contains("ROLLUP(a, b)") && out.contains("OPTION("),
         "{out}"
     );
+}
+
+// https://github.com/microsoft/vscode-mssql/issues/23077
+#[test]
+fn execute_statements_keep_the_semicolon_against_the_procedure_name() {
+    let p = SqlFormattingPreferences::default();
+    for (input, expected) in [
+        ("EXECUTE dbo.usp_something;", "EXECUTE dbo.usp_something;"),
+        ("EXEC dbo.usp_something ;", "EXEC dbo.usp_something;"),
+    ] {
+        let out = fmt(input, &p);
+        assert_eq!(out.trim_end(), expected, "{input:?}");
+    }
+    let with_args = fmt("EXECUTE dbo.usp_something @param1 = 1, @param2 = 'x';", &p);
+    assert!(!with_args.contains(" ;"), "{with_args}");
+    assert!(with_args.trim_end().ends_with("'x';"), "{with_args}");
+}
+
+// -- SELECT … INTO / FETCH … INTO variable lists ------------------------------
+
+fn dialect_prefs(dialect: SqlDialect) -> SqlFormattingPreferences {
+    SqlFormattingPreferences { dialect, ..prefs() }
+}
+
+#[test]
+fn select_into_variable_list_gets_its_own_clause_stacked() {
+    let p = dialect_prefs(SqlDialect::Tsql);
+    let out = fmt("select a, b into @x, @y from t where id = 1", &p);
+    assert_eq!(
+        out,
+        "SELECT\n    a,\n    b\nINTO\n    @x,\n    @y\nFROM t\nWHERE id = 1"
+    );
+    assert_eq!(fmt(&out, &p), out, "idempotent");
+}
+
+#[test]
+fn select_into_variable_list_follows_one_line_when_short() {
+    let mut p = dialect_prefs(SqlDialect::Mysql);
+    p.select_column_layout = SelectListStyle::OneLineWhenShort;
+    p.inline_column_threshold_raw = 3;
+    let out = fmt("select a, b into @x, @y from t", &p);
+    assert_eq!(out, "SELECT a, b\nINTO @x, @y\nFROM t");
+    let out = fmt("select a, b, c, d into v_a, v_b, v_c, v_d from t", &p);
+    assert!(
+        out.contains("INTO\n    v_a,\n    v_b,\n    v_c,\n    v_d\nFROM t"),
+        "{out}"
+    );
+}
+
+#[test]
+fn select_into_honors_leading_commas() {
+    let mut p = dialect_prefs(SqlDialect::Tsql);
+    p.comma_style = CommaStyle::Leading;
+    let out = fmt("select a, b into @x, @y from t", &p);
+    assert!(out.contains("INTO\n    @x\n    , @y\nFROM t"), "{out}");
+}
+
+#[test]
+fn fetch_into_variable_list_wraps() {
+    let p = dialect_prefs(SqlDialect::Tsql);
+    let out = fmt("fetch next from c into @a, @b, @c", &p);
+    assert_eq!(out, "FETCH NEXT FROM c\nINTO\n    @a,\n    @b,\n    @c");
+    assert_eq!(fmt(&out, &p), out, "idempotent");
+}
+
+#[test]
+fn plpgsql_and_plsql_into_targets_wrap() {
+    let p = dialect_prefs(SqlDialect::Postgresql);
+    assert_eq!(
+        fmt("fetch cur into v_id, v_name", &p),
+        "FETCH cur\nINTO\n    v_id,\n    v_name"
+    );
+    assert_eq!(
+        fmt("select id, name into strict v_id, v_name from t", &p),
+        "SELECT\n    id,\n    name\nINTO STRICT\n    v_id,\n    v_name\nFROM t"
+    );
+    let p = dialect_prefs(SqlDialect::Oracle);
+    assert_eq!(
+        fmt(
+            "select id, name bulk collect into v_ids, v_names from t",
+            &p
+        ),
+        "SELECT\n    id,\n    name\nBULK COLLECT INTO\n    v_ids,\n    v_names\nFROM t"
+    );
+    assert_eq!(
+        fmt("fetch c bulk collect into v_ids, v_names limit 100", &p),
+        "FETCH c\nBULK COLLECT INTO\n    v_ids,\n    v_names\nLIMIT 100"
+    );
+}
+
+#[test]
+fn single_into_target_stays_on_the_into_line() {
+    let p = dialect_prefs(SqlDialect::Tsql);
+    assert_eq!(
+        fmt("select a, b into #tmp from t", &p),
+        "SELECT\n    a,\n    b\nINTO #tmp\nFROM t"
+    );
+    assert_eq!(
+        fmt("select a, b into dbo.archive from t", &p),
+        "SELECT\n    a,\n    b\nINTO dbo.archive\nFROM t"
+    );
+}
+
+#[test]
+fn insert_merge_and_outfile_into_are_not_into_clauses() {
+    let p = dialect_prefs(SqlDialect::Mysql);
+    let out = fmt("insert into t (a, b) select a, b from s", &p);
+    assert!(out.starts_with("INSERT INTO t"), "{out}");
+    let out = fmt("select a, b into outfile '/tmp/x.csv' from t", &p);
+    assert!(!out.contains("\nINTO"), "{out}");
+    assert!(out.contains("b INTO OUTFILE '/tmp/x.csv'"), "{out}");
+    let out = fmt("replace into t (a) values (1)", &p);
+    assert!(out.starts_with("REPLACE INTO t"), "{out}");
+    let p = dialect_prefs(SqlDialect::Postgresql);
+    let out = fmt(
+        "with s as (select 1 as a) insert into t (a) select a from s",
+        &p,
+    );
+    assert!(out.contains("INSERT INTO t"), "{out}");
+    let out = fmt(
+        "merge into target t using source s on t.id = s.id when matched then update set v = s.v",
+        &p,
+    );
+    assert!(
+        out.to_ascii_uppercase()
+            .starts_with("MERGE INTO TARGET T\nUSING"),
+        "{out}"
+    );
+}
+
+#[test]
+fn into_layout_is_idempotent_under_every_preset() {
+    let corpus = [
+        "select a, b into @x, @y from t where id = 1",
+        "fetch next from c into @a, @b, @c",
+        "fetch cur into v_id, v_name",
+        "select id, name bulk collect into v_ids, v_names from t",
+        "select a into #tmp from t",
+        "select a, -- note\n b into @x, -- target\n @y from t",
+    ];
+    for preset in Preset::all() {
+        let mut p = SqlFormattingPreferences::for_preset(*preset);
+        for short in [true, false] {
+            p.keep_short_queries_on_one_line = short;
+            for sql in corpus {
+                let once = fmt(sql, &p);
+                assert_eq!(once, fmt(&once, &p), "{preset:?} {sql}");
+            }
+        }
+    }
+}
+
+#[test]
+fn into_targets_survive_aggressive_options_per_dialect() {
+    let cases = [
+        (
+            SqlDialect::Tsql,
+            "select a, b into @x, @y from t; select a into ##g from #tmp",
+        ),
+        (
+            SqlDialect::Mysql,
+            "select a, b into @x, @y from t; select @@sql_mode into @m",
+        ),
+        (
+            SqlDialect::Oracle,
+            "select id bulk collect into v_ids from t",
+        ),
+        (SqlDialect::Postgresql, "select id into strict v_id from t"),
+    ];
+    for (dialect, sql) in cases {
+        let p = SqlFormattingPreferences {
+            dialect,
+            keyword_case: KeywordCase::TitleCase,
+            identifier_quoting: IdentifierQuoting::AlwaysQuote,
+            comma_style: CommaStyle::Leading,
+            ..prefs()
+        };
+        let once = fmt(sql, &p);
+        assert_ne!(once, sql, "{dialect:?} formatter fell back to the input");
+        assert_eq!(once, fmt(&once, &p), "{dialect:?} {sql}");
+    }
+}
+
+#[test]
+fn blank_lines_inside_a_block_comment_survive_a_multi_statement_script() {
+    // Dropping the blank line fails the safety check and the whole script
+    // comes back unformatted.
+    let p = SqlFormattingPreferences::default();
+    let sql = "/*\n Header\n\n Notes\n*/\nSET NOCOUNT ON;\n\nselect a from t;\n\n/* one\n\n\ntwo */\nselect b from u;";
+    let report = format_sql_report(sql, &p, None);
+    assert_eq!(report.declined, None);
+    let out = report.output;
+    assert!(
+        out.starts_with("/*\n Header\n\n Notes\n*/\nSET NOCOUNT ON;"),
+        "{out}"
+    );
+    assert!(out.contains("/* one\n\n\ntwo */"), "{out}");
+    assert!(out.contains("SELECT\n    a\nFROM\n    t;"), "{out}");
+    assert_eq!(fmt(&out, &p), out);
+}
+
+#[test]
+fn multi_line_block_comments_in_indented_code_do_not_stop_the_format() {
+    // Indenting the comment's later lines changed its text, which failed the
+    // safety check and handed the whole script back unformatted.
+    let p = SqlFormattingPreferences {
+        dialect: SqlDialect::Tsql,
+        ..Default::default()
+    };
+    let sql = "create procedure p as\nbegin\n  /* first\n     second\n\n  third */\n  select a from t;\nend";
+    let report = format_sql_report(sql, &p, None);
+    assert_eq!(report.declined, None);
+    let out = report.output;
+    // The comment moves to the block's indent as a whole.
+    assert!(
+        out.contains("BEGIN\n    /* first\n       second\n\n    third */\n    SELECT"),
+        "{out}"
+    );
+    assert_eq!(fmt(&out, &p), out);
+
+    for sql in [
+        "create table t (a int not null, /* one\n two */\n b varchar(10))",
+        "select a from t /* one\n two */\n join u on u.id = t.id where a = 1 and b = 2",
+        "begin\n\t/*\n\t\ttabbed\n  mixed\n\t*/\n\tselect 1;\nend",
+    ] {
+        let report = format_sql_report(sql, &p, None);
+        assert_eq!(report.declined, None, "{sql}");
+        assert_ne!(report.output, sql);
+        assert_eq!(fmt(&report.output, &p), report.output, "{sql}");
+    }
+}
+
+#[test]
+fn a_line_comment_inside_a_values_row_keeps_the_code_after_it() {
+    // Joined onto one line, the comment swallowed the rest of the row.
+    let p = SqlFormattingPreferences::default();
+    let sql = "insert into t (a, b) values (1, -- first\n 2), (3, 4);";
+    let report = format_sql_report(sql, &p, None);
+    assert_eq!(report.declined, None);
+    let out = report.output;
+    assert!(out.contains("(1, -- first\n"), "{out}");
+    assert!(out.contains("(3, 4);"), "{out}");
+    assert_eq!(fmt(&out, &p), out);
 }

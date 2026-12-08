@@ -218,6 +218,52 @@ async fn duplicate_terminal_frames_end_the_stream_once_and_spare_the_session() {
     assert_eq!(terminal_count(&events), 1, "{events:?}");
 }
 
+/// A long-running query must not hold up a second query: the second one
+/// completes while the first is still running, and the first can still be
+/// cancelled afterwards.
+// https://github.com/vrana/adminer/issues/1084
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_running_query_does_not_block_a_second_query() {
+    let mut queries = 0usize;
+    let transport = ScriptedTransport::new(move |frame| {
+        if frame.tag == REQUEST_TAG_CANCEL {
+            let cancel_id = request_id_of(frame);
+            let target = cancel_target_of(frame);
+            return vec![cancelled(&cancel_id, &target)];
+        }
+        queries += 1;
+        let id = request_id_of(frame);
+        if queries == 1 {
+            // The slow query: started, never finished on its own.
+            vec![id_frame(FRAME_TAG_REQUEST_STARTED, &id)]
+        } else {
+            vec![id_frame(FRAME_TAG_REQUEST_STARTED, &id), completed(&id)]
+        }
+    });
+    let executor = RemoteQueryExecutor::new(RemoteEngine::new(transport));
+    let slow = executor
+        .execute(&profile(), "SELECT pg_sleep(600)", 8)
+        .await
+        .expect("slow execute");
+    let fast = executor
+        .execute(&profile(), "SELECT 1", 8)
+        .await
+        .expect("fast execute");
+    let fast_events = drain_all(fast.events).await;
+    assert!(
+        matches!(fast_events.last(), Some(QueryEvent::Completed { .. })),
+        "{fast_events:?}"
+    );
+
+    executor.cancel(&slow.task_id).await.expect("cancel");
+    let slow_events = drain_all(slow.events).await;
+    assert_eq!(terminal_count(&slow_events), 1, "{slow_events:?}");
+    assert!(
+        matches!(slow_events.last(), Some(QueryEvent::Cancelled)),
+        "{slow_events:?}"
+    );
+}
+
 /// Cancel/terminal race, completion first: the engine finishes the query just
 /// before it processes the cancel, so the stream gets `request_completed`
 /// followed by a late `request_cancelled` for the same id. The stream must
@@ -486,6 +532,7 @@ async fn remote_row_edit_open_session_round_trips_hermetically() {
                 key: "services.row_editing.not_editable.row_not_found".to_string(),
                 arguments: Vec::new(),
             }),
+            key_choice: None,
         })
         .unwrap();
         let mut body = encode_id_prefix(&id).expect("id");
@@ -505,6 +552,7 @@ async fn remote_row_edit_open_session_round_trips_hermetically() {
                 result_set_index: 0,
                 columns: Vec::new(),
                 row: Vec::new(),
+                chosen_keys: Vec::new(),
             },
         ),
     )
@@ -512,7 +560,9 @@ async fn remote_row_edit_open_session_round_trips_hermetically() {
     .expect("must answer promptly")
     .expect("open_session");
     match outcome {
-        RowEditOpenOutcome::NotEditable { reason, message } => {
+        RowEditOpenOutcome::NotEditable {
+            reason, message, ..
+        } => {
             assert_eq!(reason, "scripted");
             assert_eq!(
                 message.map(|message| message.key),

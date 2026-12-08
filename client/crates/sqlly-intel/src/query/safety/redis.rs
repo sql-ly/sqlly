@@ -264,8 +264,18 @@ fn parse_json_line(text: &str, line: usize) -> Result<Vec<Vec<u8>>, RedisParseEr
 /// bare words; `"…"` understands `\n \r \t \b \a \xHH \\ \"`; `'…'` only
 /// `\'`; a closing quote must be followed by whitespace or the end.
 pub fn tokenize_line(text: &str, line: usize) -> Result<Vec<Vec<u8>>, RedisParseError> {
+    Ok(tokenize_line_spans(text, line)?.0)
+}
+
+/// Arguments of one command line paired with each argument's byte span.
+pub type SpannedArgs = (Vec<Vec<u8>>, Vec<(usize, usize)>);
+
+/// [`tokenize_line`] that also returns each argument's byte span in `text`
+/// (quotes included), so a diagnostic can underline the argument.
+pub fn tokenize_line_spans(text: &str, line: usize) -> Result<SpannedArgs, RedisParseError> {
     let bytes = text.as_bytes();
     let mut args: Vec<Vec<u8>> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -274,6 +284,7 @@ pub fn tokenize_line(text: &str, line: usize) -> Result<Vec<Vec<u8>>, RedisParse
         if i >= bytes.len() {
             break;
         }
+        let start = i;
         let mut current: Vec<u8> = Vec::new();
         let mut in_double = false;
         let mut in_single = false;
@@ -282,12 +293,17 @@ pub fn tokenize_line(text: &str, line: usize) -> Result<Vec<Vec<u8>>, RedisParse
                 let Some(&b) = bytes.get(i) else {
                     return Err(RedisParseError::UnterminatedQuote { line });
                 };
-                if b == b'\\' && i + 3 < bytes.len() && bytes[i + 1] == b'x' {
-                    let hex = &text[i + 2..i + 4];
-                    let byte = u8::from_str_radix(hex, 16)
-                        .map_err(|_| RedisParseError::InvalidEscape { line })?;
-                    current.push(byte);
-                    i += 4;
+                // Byte-wise: the two bytes after `\x` need not be ASCII (a
+                // multi-byte character can sit right after the escape), so
+                // never slice the `&str` at them.
+                if b == b'\\' && bytes.get(i + 1) == Some(&b'x') && i + 3 < bytes.len() {
+                    match (hex_digit(bytes[i + 2]), hex_digit(bytes[i + 3])) {
+                        (Some(high), Some(low)) => {
+                            current.push(high << 4 | low);
+                            i += 4;
+                        }
+                        _ => return Err(RedisParseError::InvalidEscape { line }),
+                    }
                 } else if b == b'\\' && i + 1 < bytes.len() {
                     let escaped = match bytes[i + 1] {
                         b'n' => b'\n',
@@ -349,8 +365,18 @@ pub fn tokenize_line(text: &str, line: usize) -> Result<Vec<Vec<u8>>, RedisParse
             }
         }
         args.push(current);
+        spans.push((start, i));
     }
-    Ok(args)
+    Ok((args, spans))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// How a command touches the server, for the safety gates.
@@ -616,6 +642,16 @@ pub(crate) const READ_ONLY_COMMANDS: &[&str] = &[
     "GRAPH.RO_QUERY",
     "GRAPH.EXPLAIN",
     "GRAPH.LIST",
+    // Redis 8 vector sets
+    "VSIM",
+    "VCARD",
+    "VDIM",
+    "VEMB",
+    "VINFO",
+    "VGETATTR",
+    "VRANDMEMBER",
+    "VLINKS",
+    "VISMEMBER",
 ];
 
 /// Commands that delete data wholesale, reconfigure, or stop the server.
@@ -666,7 +702,108 @@ pub fn command_access(command: &RedisCommand) -> CommandAccess {
     if READ_ONLY_COMMANDS.contains(&name.as_str()) {
         return CommandAccess::ReadOnly;
     }
+    if script_wholesale_command(command).is_some() {
+        return CommandAccess::Destructive;
+    }
     CommandAccess::Write
+}
+
+/// The commands that empty or swap a whole database.
+pub const WHOLESALE_COMMANDS: [&str; 3] = ["FLUSHALL", "FLUSHDB", "SWAPDB"];
+
+/// The wholesale command (`FLUSHALL`, `FLUSHDB`, `SWAPDB`) this line runs:
+/// typed directly (also behind `SQLLY.ON`), or called from the literal Lua
+/// body of an `EVAL`. `EVALSHA` and `FCALL` name a script the editor cannot
+/// see, so they are never reported.
+pub fn wholesale_command(command: &RedisCommand) -> Option<&'static str> {
+    if let Some((_, inner)) = command.on_node() {
+        return wholesale_command(&inner);
+    }
+    let name = command.name();
+    WHOLESALE_COMMANDS
+        .iter()
+        .copied()
+        .find(|wholesale| *wholesale == name)
+        .or_else(|| script_wholesale_command(command))
+}
+
+/// For `EVAL <script> …`: the first `FLUSHALL` / `FLUSHDB` / `SWAPDB` the
+/// script body calls through `redis.call` / `redis.pcall` (or Valkey's
+/// `server.call` / `server.pcall`) with a literal command name, matched
+/// case-insensitively.
+pub fn script_wholesale_command(command: &RedisCommand) -> Option<&'static str> {
+    if command.name() != "EVAL" {
+        return None;
+    }
+    let body = command.args.get(1)?.to_ascii_lowercase();
+    // Every `<host>.call(` / `<host>.pcall(` whose first argument is a
+    // quoted literal.
+    for host in [&b"redis"[..], b"server"] {
+        for call in [&b".call"[..], b".pcall"] {
+            let needle = [host, call].concat();
+            let mut start = 0;
+            while let Some(at) = find_bytes(&body[start..], &needle) {
+                let mut i = start + at + needle.len();
+                start = start + at + 1;
+                while body.get(i).is_some_and(u8::is_ascii_whitespace) {
+                    i += 1;
+                }
+                if body.get(i) != Some(&b'(') {
+                    continue;
+                }
+                i += 1;
+                while body.get(i).is_some_and(u8::is_ascii_whitespace) {
+                    i += 1;
+                }
+                let Some(&quote) = body.get(i).filter(|b| matches!(b, b'\'' | b'"')) else {
+                    continue;
+                };
+                let rest = &body[i + 1..];
+                let Some(end) = rest.iter().position(|&b| b == quote) else {
+                    continue;
+                };
+                let called = &rest[..end];
+                if let Some(found) = WHOLESALE_COMMANDS
+                    .iter()
+                    .copied()
+                    .find(|w| w.as_bytes().eq_ignore_ascii_case(called))
+                {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The Messages line for a command a "Keep running" script skipped:
+/// `line N failed: <reason>`, with the reason's own `line N:` prefix (the
+/// driver's errors carry one) removed so the line number appears once.
+pub fn failed_command_message(line: usize, error_text: &str) -> String {
+    let own = format!("line {line}: ");
+    let reason = error_text.strip_prefix(own.as_str()).unwrap_or(error_text);
+    format!("{FAILED_LINE_PREFIX}{line}{FAILED_LINE_MARK}{reason}")
+}
+
+const FAILED_LINE_PREFIX: &str = "line ";
+const FAILED_LINE_MARK: &str = " failed: ";
+
+/// The script line a [`failed_command_message`] names, so the results view
+/// can tell which command produced no result set.
+pub fn failed_command_line(message: &str) -> Option<usize> {
+    let rest = message.strip_prefix(FAILED_LINE_PREFIX)?;
+    let (digits, _) = rest.split_once(FAILED_LINE_MARK)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 pub fn blocking_message(command: &RedisCommand) -> Option<sqlly_core::DisplayMessage> {
@@ -812,6 +949,108 @@ pub fn has_write_command(text: &str) -> bool {
     first_write_command(text).is_some()
 }
 
+// ---------------------------------------------------------------------------
+// Hash slots
+// ---------------------------------------------------------------------------
+
+/// Byte-exact key arguments of a multi-key command, `None` when the command
+/// takes at most one key (or is not known to take several).
+pub fn multi_key_arguments(command: &RedisCommand) -> Option<Vec<&[u8]>> {
+    let args = &command.args;
+    let name = command.name();
+    let all_from = |start: usize| -> Vec<&[u8]> {
+        args.iter()
+            .skip(start)
+            .map(Vec::as_slice)
+            .collect::<Vec<_>>()
+    };
+    let numkeys_at = |at: usize| -> Vec<&[u8]> {
+        let n = command.arg_text(at).trim().parse::<usize>().unwrap_or(0);
+        args.iter()
+            .skip(at + 1)
+            .take(n)
+            .map(Vec::as_slice)
+            .collect()
+    };
+    let keys: Vec<&[u8]> = match name.as_str() {
+        "MGET" | "DEL" | "UNLINK" | "EXISTS" | "TOUCH" | "WATCH" | "SDIFF" | "SINTER"
+        | "SUNION" | "SDIFFSTORE" | "SINTERSTORE" | "SUNIONSTORE" | "PFCOUNT" | "PFMERGE" => {
+            all_from(1)
+        }
+        "RENAME" | "RENAMENX" | "SMOVE" | "LMOVE" | "RPOPLPUSH" | "BLMOVE" | "BRPOPLPUSH"
+        | "COPY" | "GEOSEARCHSTORE" | "ZRANGESTORE" => {
+            args.iter().skip(1).take(2).map(Vec::as_slice).collect()
+        }
+        "BLPOP" | "BRPOP" | "BZPOPMIN" | "BZPOPMAX" => args
+            .iter()
+            .skip(1)
+            .take(args.len().saturating_sub(2))
+            .map(Vec::as_slice)
+            .collect(),
+        "MSET" | "MSETNX" => args.iter().skip(1).step_by(2).map(Vec::as_slice).collect(),
+        "EVAL" | "EVALSHA" | "EVAL_RO" | "EVALSHA_RO" | "FCALL" | "FCALL_RO" => numkeys_at(2),
+        "ZUNION" | "ZINTER" | "ZDIFF" | "SINTERCARD" | "ZINTERCARD" | "LMPOP" | "ZMPOP" => {
+            numkeys_at(1)
+        }
+        "BLMPOP" | "BZMPOP" => numkeys_at(2),
+        "ZUNIONSTORE" | "ZINTERSTORE" | "ZDIFFSTORE" => {
+            let mut keys = vec![args.get(1).map(Vec::as_slice).unwrap_or_default()];
+            keys.extend(numkeys_at(2));
+            keys
+        }
+        "BITOP" => all_from(2),
+        "JSON.MGET" => args
+            .iter()
+            .skip(1)
+            .take(args.len().saturating_sub(2))
+            .map(Vec::as_slice)
+            .collect(),
+        "XREAD" | "XREADGROUP" => {
+            let at = args
+                .iter()
+                .position(|a| a.eq_ignore_ascii_case(b"STREAMS"))?;
+            let rest = &args[at + 1..];
+            rest.iter()
+                .take(rest.len() / 2)
+                .map(Vec::as_slice)
+                .collect()
+        }
+        _ => return None,
+    };
+    (keys.len() > 1).then_some(keys)
+}
+
+/// Number of hash slots in a Redis Cluster.
+pub const SLOT_COUNT: u16 = 16384;
+
+/// The hash slot of a key: CRC16 (XMODEM) of the key, or of its `{tag}`
+/// when the key has a non-empty hash tag, modulo 16384 — exactly what
+/// `CLUSTER KEYSLOT` answers.
+pub fn key_slot(key: &[u8]) -> u16 {
+    crc16_xmodem(hash_tag(key).unwrap_or(key)) % SLOT_COUNT
+}
+
+pub(crate) fn hash_tag(key: &[u8]) -> Option<&[u8]> {
+    let open = key.iter().position(|&b| b == b'{')?;
+    let close = key[open + 1..].iter().position(|&b| b == b'}')?;
+    (close > 0).then(|| &key[open + 1..open + 1 + close])
+}
+
+pub fn crc16_xmodem(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0;
+    for &byte in bytes {
+        crc ^= (byte as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,6 +1101,20 @@ mod tests {
         assert_eq!(
             tokenize_line("SET k \"\\x4\"", 5),
             Err(RedisParseError::InvalidEscape { line: 5 })
+        );
+    }
+
+    #[test]
+    fn hex_escape_followed_by_a_multi_byte_character_does_not_panic() {
+        // The byte after `\x4` is the first byte of `é`, not ASCII.
+        assert_eq!(
+            tokenize_line("SET k \"\\x4é\"", 1),
+            Err(RedisParseError::InvalidEscape { line: 1 })
+        );
+        // Both bytes after `\x` belong to `é`: not hex digits either.
+        assert_eq!(
+            tokenize_line("SET k \"\\xé\"", 1),
+            Err(RedisParseError::InvalidEscape { line: 1 })
         );
     }
 
@@ -947,6 +1200,36 @@ mod tests {
         assert_eq!(command_access(&cmd("EVAL \"return 1\" 0")), Write);
         assert_eq!(command_access(&cmd("EVAL_RO \"return 1\" 0")), ReadOnly);
         assert_eq!(command_access(&cmd("UNKNOWN.THING x")), Write);
+    }
+
+    /// Redis 8: vector-set reads pass a read-only connection; its writes and
+    /// the hash-field expiration commands (which change TTLs) do not.
+    #[test]
+    fn redis_8_vector_set_and_hash_field_commands() {
+        use CommandAccess::*;
+        for read in [
+            "VSIM v ELE a COUNT 5 WITHSCORES",
+            "VCARD v",
+            "VDIM v",
+            "VEMB v a",
+            "VINFO v",
+            "VGETATTR v a",
+            "VRANDMEMBER v 10",
+            "VLINKS v a WITHSCORES",
+            "VISMEMBER v a",
+        ] {
+            assert_eq!(command_access(&cmd(read)), ReadOnly, "{read}");
+        }
+        for write in [
+            "VADD v VALUES 3 0.1 0.2 0.3 a",
+            "VREM v a",
+            "VSETATTR v a {}",
+            "HGETEX h EX 60 FIELDS 1 f",
+            "HGETDEL h FIELDS 1 f",
+            "HSETEX h EX 60 FIELDS 1 f v",
+        ] {
+            assert_eq!(command_access(&cmd(write)), Write, "{write}");
+        }
     }
 
     /// `SQLLY.ON` is only a routing prefix: every gate sees the command it
@@ -1109,5 +1392,64 @@ mod tests {
         assert_eq!(first_destructive_command("SET a 1"), None);
         assert!(has_write_command("INCR n"));
         assert!(!has_write_command("TTL n"));
+    }
+
+    #[test]
+    fn eval_scripts_that_empty_a_database_are_wholesale() {
+        for text in [
+            r#"EVAL "return redis.call('flushall')" 0"#,
+            r#"EVAL "redis.call( 'FLUSHDB', 'ASYNC')" 0"#,
+            r#"eval "return redis.pcall(\"SwapDb\", 0, 1)" 0"#,
+            r#"EVAL "server.call('flushall')" 0"#,
+        ] {
+            let command = cmd(text);
+            assert!(wholesale_command(&command).is_some(), "{text}");
+            assert_eq!(
+                command_access(&command),
+                CommandAccess::Destructive,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            wholesale_command(&cmd(r#"EVAL "return redis.call('flushall')" 0"#)),
+            Some("FLUSHALL")
+        );
+        // Other scripts, script bodies the editor cannot see, and a flush
+        // only mentioned in a string are left alone.
+        for text in [
+            r#"EVAL "return redis.call('get', KEYS[1])" 1 k"#,
+            "EVALSHA 1a2b3c 0",
+            "FCALL wipe 0",
+            r#"EVAL "return 'flushall'" 0"#,
+        ] {
+            let command = cmd(text);
+            assert_eq!(wholesale_command(&command), None, "{text}");
+            assert_eq!(command_access(&command), CommandAccess::Write, "{text}");
+        }
+        assert_eq!(wholesale_command(&cmd("flushdb")), Some("FLUSHDB"));
+        assert_eq!(
+            wholesale_command(&cmd("SQLLY.ON masters FLUSHALL")),
+            Some("FLUSHALL")
+        );
+        assert_eq!(wholesale_command(&cmd("DEL a")), None);
+    }
+
+    #[test]
+    fn a_skipped_command_names_its_line_once() {
+        assert_eq!(
+            failed_command_message(2, "line 2: ERR unknown command 'BADCMD'"),
+            "line 2 failed: ERR unknown command 'BADCMD'"
+        );
+        assert_eq!(
+            failed_command_message(5, "NOPERM no permissions"),
+            "line 5 failed: NOPERM no permissions"
+        );
+        assert_eq!(
+            failed_command_line("line 12 failed: ERR wrong number of arguments"),
+            Some(12)
+        );
+        assert_eq!(failed_command_line("line 2: WRONGTYPE"), None);
+        assert_eq!(failed_command_line("Cluster: 1 MOVED/ASK redirect"), None);
+        assert_eq!(failed_command_line("line x failed: y"), None);
     }
 }

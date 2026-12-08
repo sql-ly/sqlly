@@ -114,7 +114,9 @@ pub(super) fn check_destructive(
     for stmt in statements {
         match stmt {
             StatementNode::Update(node) => {
-                if !pins_primary_key(sql, node.span, &node.target, index, dialect) {
+                if !is_session_scoped(&node.target.reference.display())
+                    && !pins_primary_key(sql, node.span, &node.target, index, dialect)
+                {
                     issues.push(SqlValidationIssue {
                         code: SqlIssueCode::UpdateWithoutWhere,
                         severity: SqlIssueSeverity::RequireConfirmation,
@@ -230,9 +232,12 @@ fn unparseable_delete_is_constrained(sql: &str, span: Span, dialect: Dialect) ->
     has_top_level_keyword(&stripped, "where")
 }
 
-/// Whether a table name is a `#temp` table or `@table` variable.
+/// Whether a table name is a `#temp` / `##global` table or `@table`
+/// variable; a qualified name is judged by its last part.
 fn is_session_scoped(name: &str) -> bool {
-    name.starts_with('#') || name.starts_with('@')
+    name.rsplit('.')
+        .next()
+        .is_some_and(|last| last.starts_with('#') || last.starts_with('@'))
 }
 
 /// Whether an UPDATE/DELETE's outer WHERE clause pins the target table's full
@@ -1204,6 +1209,21 @@ mod tests {
             "{:?}",
             r.issues
         );
+    }
+
+    #[test]
+    fn temp_table_update_is_never_flagged() {
+        let store = store_with(&[table("Customers", &["CustomerId"])]);
+        for sql in ["UPDATE #staging SET id = 1", "UPDATE ##shared SET id = 1"] {
+            let r = validate_sql(&store, sql, &opts()).unwrap();
+            assert!(
+                !has_code(&r, SqlIssueCode::UpdateWithoutWhere),
+                "{sql}: {:?}",
+                r.issues
+            );
+        }
+        let r = validate_sql(&store, "UPDATE Customers SET CustomerId = 1", &opts()).unwrap();
+        assert!(has_code(&r, SqlIssueCode::UpdateWithoutWhere));
     }
 
     #[test]

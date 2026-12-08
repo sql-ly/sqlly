@@ -36,7 +36,7 @@ use sqlly_services::notebook_security::authorize::{
 };
 
 use super::dashboard::{DashboardState, section_label, tab_label};
-use super::rails::text_button;
+use super::rails::action_button;
 use super::view::NotebookView;
 use crate::theme::Theme;
 
@@ -697,7 +697,7 @@ impl NotebookView {
                     })
                     .child(
                         div().flex().flex_row().justify_end().child(
-                            text_button(
+                            action_button(
                                 "nb-refusal-back",
                                 crate::localization::text("notebook.dashboard.refusal.back"),
                             )

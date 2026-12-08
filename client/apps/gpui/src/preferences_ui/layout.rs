@@ -28,6 +28,9 @@ impl PreferencesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Each pane body counts its own section headers from zero, in the
+        // visible pass and in the search index pass alike.
+        self.section_index.set(0);
         use PreferencesPane as P;
         match pane {
             P::Themes => self.render_themes(window, cx),
@@ -210,7 +213,10 @@ impl PreferencesWindow {
             .collect()
     }
 
-    /// Breadcrumb above the pane body: folder path plus the pane's own title.
+    /// Breadcrumb beside the search field in the header strip: folder path
+    /// plus the pane's own title. It fills whatever the strip leaves after the
+    /// search cell and draws no rule of its own, so the strip's single rule
+    /// is the only line under either.
     fn render_breadcrumb(&self) -> AnyElement {
         let mut parts =
             preferences::tree_path_to(&self.tree, &self.selected_pane).unwrap_or_default();
@@ -221,11 +227,9 @@ impl PreferencesWindow {
             .flex_row()
             .items_center()
             .gap(px(Theme::scaled(6.)))
-            .px(px(Theme::scaled(20.)))
-            .h(px(Theme::scaled(38.)))
-            .flex_none()
-            .border_b_1()
-            .border_color(Theme::border());
+            .px(px(Theme::scaled(18.)))
+            .flex_1()
+            .min_w(px(0.));
         let last = parts.len().saturating_sub(1);
         for (i, part) in parts.into_iter().enumerate() {
             if i > 0 {
@@ -291,7 +295,33 @@ impl Render for PreferencesWindow {
 
         let focus_handle = self.focus_handle.clone();
 
-        // Sidebar: search on top, tree below.
+        // Header strip: the search field over the sidebar column, the
+        // breadcrumb over the content, and one rule under both. It is its own
+        // row so the rule cannot step: under a search box of one height and a
+        // breadcrumb bar of another, the two rules used to land at different
+        // heights across the dialog.
+        let header = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .w(px(Theme::scaled(250.)))
+                    .flex_none()
+                    .bg(Theme::sidebar_bg())
+                    .border_r_1()
+                    .border_color(Theme::border())
+                    .px(px(Theme::scaled(18.)))
+                    .py(px(Theme::scaled(12.)))
+                    // The search text routing lives in this input's Change
+                    // subscription (see the constructor).
+                    .child(self.search_box()),
+            )
+            .child(breadcrumb);
+
+        // Sidebar: the tree, under the search field.
         let sidebar = div()
             .w(px(Theme::scaled(250.)))
             .h_full()
@@ -303,15 +333,6 @@ impl Render for PreferencesWindow {
             .flex_col()
             .child(
                 div()
-                    .p(px(Theme::scaled(12.)))
-                    .border_b_1()
-                    .border_color(Theme::border())
-                    // The search text routing lives in this input's Change
-                    // subscription (see the constructor).
-                    .child(self.search_box()),
-            )
-            .child(
-                div()
                     .flex_1()
                     .py(px(Theme::scaled(4.)))
                     .id("prefs_sidebar_scroll")
@@ -320,14 +341,13 @@ impl Render for PreferencesWindow {
                     .children(sidebar_rows),
             );
 
-        // Detail: breadcrumb header + scrollable body.
+        // Detail: scrollable pane body.
         let detail = div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(breadcrumb)
             .child(
                 div()
                     .flex_1()
@@ -345,8 +365,8 @@ impl Render for PreferencesWindow {
                             .track_scroll(&self.pane_scroll)
                             .child(
                                 div()
-                                    .p(px(Theme::scaled(20.)))
-                                    .pr(px(Theme::scaled(20. + scrollbar_w)))
+                                    .p(px(Theme::scaled(18.)))
+                                    .pr(px(Theme::scaled(18. + scrollbar_w)))
                                     .child(pane_body),
                             ),
                     )
@@ -376,24 +396,38 @@ impl Render for PreferencesWindow {
                     ),
             );
 
-        // Sidebar + detail. The unified chrome owns the scrim, card, title
-        // bar, and footer; this two-column split manages its own scrolling
+        // Header strip, then sidebar + detail. The unified chrome owns the
+        // scrim, card, and title bar; this layout manages its own scrolling
         // and edge-to-edge layout, hence `.bare_body()` below.
         let body = div()
             .flex()
-            .flex_row()
+            .flex_col()
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
-            // Keeps a scrollbar drag tracking once the pointer leaves the
-            // narrow track.
-            .scrollbar_drag_area()
-            .child(sidebar)
-            .child(detail);
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    // Keeps a scrollbar drag tracking once the pointer leaves
+                    // the narrow track.
+                    .scrollbar_drag_area()
+                    .child(sidebar)
+                    .child(detail),
+            );
 
         Dialog::new("prefs_dialog", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("settings.layout.title.settings"))
             .easy_close(true)
+            // No footer. Settings applies every change as you make it, so
+            // there is nothing to confirm, and the title bar's ✕ and Esc
+            // both close: a footer holding only a second Close was a strip of
+            // dead space under every pane.
+            .use_default_close(false)
             // The dialog holds the window's focus, so every key the
             // Preferences window responds to arrives at the chrome's card.
             .track_focus(&focus_handle)

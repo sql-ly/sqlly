@@ -472,3 +472,67 @@ async fn dropping_the_current_database_leaves_the_profile_database() {
     // There is no name to announce.
     assert!(outcome.database_changes.is_empty());
 }
+
+// https://github.com/mtxr/vscode-sqltools/issues/1246
+#[tokio::test]
+async fn temporary_table_created_in_a_batch_is_readable_later_in_that_batch() {
+    let profile = live_or_skip!();
+    let client = open_client(&profile).await.expect("open");
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move {
+            execute_on_client(
+                client,
+                profile,
+                "DROP TEMPORARY TABLE IF EXISTS sqlly_tmp_batch; \
+                 CREATE TEMPORARY TABLE sqlly_tmp_batch (id INT); \
+                 INSERT INTO sqlly_tmp_batch VALUES (1), (2), (3); \
+                 SELECT id FROM sqlly_tmp_batch ORDER BY id;",
+                &bus,
+                None,
+            )
+            .await
+        }
+    })
+    .await;
+    result.expect("batch runs");
+    let (_, rows) = outcome
+        .result_sets
+        .iter()
+        .find(|(columns, _)| columns.iter().any(|c| c.name == "id"))
+        .expect("the SELECT's result set reaches the stream");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+}
+
+// https://github.com/TabularisDB/tabularis/issues/1012
+#[tokio::test]
+async fn float_columns_read_back_as_the_servers_text_not_widened_binary() {
+    let profile = live_or_skip!();
+    let client = open_client(&profile).await.expect("open");
+    let (result, outcome) = run_streaming(|bus| {
+        let client = &client;
+        let profile = &profile;
+        async move {
+            execute_on_client(
+                client,
+                profile,
+                "DROP TEMPORARY TABLE IF EXISTS sqlly_tmp_float; \
+                 CREATE TEMPORARY TABLE sqlly_tmp_float (v FLOAT); \
+                 INSERT INTO sqlly_tmp_float VALUES (89.9); \
+                 SELECT v FROM sqlly_tmp_float;",
+                &bus,
+                None,
+            )
+            .await
+        }
+    })
+    .await;
+    result.expect("batch runs");
+    let (_, rows) = outcome
+        .result_sets
+        .iter()
+        .find(|(columns, _)| columns.iter().any(|c| c.name == "v"))
+        .expect("the SELECT's result set reaches the stream");
+    assert_eq!(rows[0][0], CellValue::String("89.9".into()), "{rows:?}");
+}

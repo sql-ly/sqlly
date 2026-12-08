@@ -87,6 +87,10 @@ ignore = [
     # rsa 0.9 and the p256/p384 0.13 curves. jsonwebtoken 12 (2026-11-25) moved
     # to rsa 0.10 and the 0.14 curves (crypto-bigint 0.7), so neither advisory
     # matches the lockfile any more and the ignores were dropped.
+    # RUSTSEC-2026-0620 (curve25519-dalek 4.x AVX-512 scalar multiplication)
+    # was ignored here while snow 0.10.2 pinned curve25519-dalek 4.1.3. snow
+    # 0.10.3 moved to curve25519-dalek 5 (5.1.0), so 4.x left the graph and
+    # the ignore was dropped.
     # RUSTSEC-2026-0543 / RUSTSEC-2026-0555 (issued 2026-11-17): chrono and
     # chrono-tz are soft-deprecated by their maintainer
     # (chronotope/chrono#1768). Status notices only, no vulnerability, and no
@@ -95,15 +99,6 @@ ignore = [
     # own code plus waiting on those crates. Re-evaluate by 2027-02-28.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (status notice, no vulnerability); no replacement upstream across our deps yet. Re-evaluate by 2027-02-28." },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained (status notice, no vulnerability); tz data goes stale over time, revisit with the chrono migration. Re-evaluate by 2027-02-28." },
-    # RUSTSEC-2026-0620 (issued 2026-11-30): wrong scalar multiplication in
-    # curve25519-dalek's AVX-512 backend. The 5.x copy (russh, ed25519/x25519
-    # 3) is on the fixed 5.1.0. The 4.1.3 copy comes in through snow 0.10
-    # (sqlly-remote), which pins ^4.1.3, and 4.x has no fixed release. 4.x only
-    # selects the AVX-512 backend when compiled with nightly on x86_64; native
-    # builds use the pinned stable toolchain and the nightly wasm build has no
-    # AVX-512, so that copy never runs the affected code. Drop when snow moves
-    # to curve25519-dalek 5.
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via snow 0.10 has no fixed 4.x release; the AVX-512 backend is nightly-only on 4.x and our native builds are stable. Drop when snow moves to dalek 5." },
 ]
 
 [sources]

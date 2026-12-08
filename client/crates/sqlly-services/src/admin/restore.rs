@@ -144,6 +144,26 @@ mod tests {
     }
 
     #[test]
+    fn restore_validates_once_database_and_bak_path_are_set() {
+        // https://github.com/microsoft/azuredatastudio/issues/25976
+        let mut options = RestoreOptions {
+            database: "Sales".to_string(),
+            source: "/Users/me/Downloads/Sales.bak".to_string(),
+            replace: false,
+            recovery: true,
+            file_relocation: vec![],
+            point_in_time: None,
+        };
+        assert!(RestoreManager::validate(&options).is_ok());
+        // Only an empty database or source path can block the action.
+        options.source = "  ".to_string();
+        assert!(RestoreManager::validate(&options).is_err());
+        options.source = "C:\\backups\\Sales.bak".to_string();
+        options.database = String::new();
+        assert!(RestoreManager::validate(&options).is_err());
+    }
+
+    #[test]
     fn clickhouse_restore_reads_the_backups_disk() {
         assert_eq!(
             RestoreManager::clickhouse_restore_sql("shop", "shop.zip", false),

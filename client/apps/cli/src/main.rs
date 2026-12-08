@@ -180,6 +180,25 @@ enum Commands {
         /// writes its own in --native mode).
         #[arg(long)]
         include_privileges: bool,
+        /// Start the dump by creating the database (dropping it first with
+        /// --drop-if-exists) and switching into it: SQL Server and
+        /// MySQL/MariaDB portable dumps, mysqldump --databases, and pg_dump
+        /// --create for --pg-format plain. Not for data-only dumps.
+        #[arg(long)]
+        create_database: bool,
+        /// SQL Server portable dumps with --create-database and
+        /// --drop-if-exists: put the database in single-user mode first,
+        /// rolling back and disconnecting every other session, so DROP
+        /// DATABASE does not fail while others are connected.
+        #[arg(long)]
+        disconnect_sessions: bool,
+        /// Run the portable dump as one transaction: PostgreSQL and SQL Server
+        /// (stops at the first failed batch and rolls back), MySQL/MariaDB
+        /// data-only dumps. SQLite and DuckDB dumps are one transaction
+        /// already. Not with --per-object, whose files need not run in one
+        /// session.
+        #[arg(long)]
+        wrap_transaction: bool,
     },
     /// Restore a PostgreSQL custom/tar archive through pg_restore. Plain-SQL
     /// files (any engine) belong to `run-file` and are refused with a hint.
@@ -207,6 +226,11 @@ enum Commands {
     Notebook {
         #[command(subcommand)]
         action: agent::notebook::NotebookAction,
+    },
+    /// Explain database permissions, run multi-tenant policy scenarios, and export redacted security reviews.
+    SecuritySim {
+        #[command(subcommand)]
+        action: agent::security_sim::SecuritySimAction,
     },
     /// Persistent framed IPC engine used by the macOS app for low-latency queries.
     #[command(hide = true)]
@@ -1898,6 +1922,23 @@ mod tests {
                         &std::path::PathBuf::from(
                             "/var/backups/it's here/sales_3f2a9c1b_20260928-140500"
                         )
+                    );
+                }
+                (
+                    "dump-create-database-disconnect",
+                    Commands::DumpDatabase {
+                        drop_if_exists,
+                        create_database,
+                        disconnect_sessions,
+                        wrap_transaction,
+                        ..
+                    },
+                ) => {
+                    assert!(
+                        *drop_if_exists
+                            && *create_database
+                            && *disconnect_sessions
+                            && *wrap_transaction
                     );
                 }
                 (

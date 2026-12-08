@@ -1235,6 +1235,24 @@ impl MetadataService for BrowserMetadataRouter {
         route_metadata!(self, profile, list_materialized_views(database, schema))
     }
 
+    async fn list_packages(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        route_metadata!(self, profile, list_packages(database, schema))
+    }
+
+    async fn list_external_tables(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: Option<&str>,
+    ) -> StudioResult<Vec<MetadataNode>> {
+        route_metadata!(self, profile, list_external_tables(database, schema))
+    }
+
     async fn object_definition_text(
         &self,
         profile: &ConnectionProfile,

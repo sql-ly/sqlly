@@ -223,6 +223,8 @@ impl AppView {
             }
             self.ensure_file_watch_ticker(cx);
         }
+        // A newly file-backed tab may be a dbt model.
+        self.sync_dbt_contexts(cx);
     }
 
     /// Recompute resume effective state for all tabs (used when the scope

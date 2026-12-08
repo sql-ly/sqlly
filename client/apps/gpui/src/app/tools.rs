@@ -774,6 +774,112 @@ impl AppView {
         }
     }
 
+    /// Graph Statistics (feature 20). `preset` opens on one graph (schema
+    /// tree context menu); `None` lists the connection's graphs first.
+    pub(crate) fn open_graph_stats(
+        &mut self,
+        preset: Option<crate::graph::stats_panel::GraphChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.require_graph_connection(cx) else {
+            return;
+        };
+        self.open_graph_stats_for(profile, preset, cx);
+    }
+
+    /// Graph Statistics on an explicit connection (the schema tree passes
+    /// the profile and database of the graph node that was right-clicked).
+    pub(crate) fn open_graph_stats_for(
+        &mut self,
+        profile: sqlly_core::ConnectionProfile,
+        preset: Option<crate::graph::stats_panel::GraphChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        let pane = cx.new(|cx| crate::graph::stats_panel::GraphStatsPane::new(context, preset, cx));
+        cx.subscribe(&pane, |this, _view, event, cx| {
+            if this.apply_tool_dialog_event(event, cx) {
+                this.overlays.graph_stats_pane = None;
+                this.restore_editor_focus(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.overlays.graph_stats_pane = Some(pane);
+        cx.notify();
+    }
+
+    /// Graph Index Advisor (feature 19), same entry rules as
+    /// [`Self::open_graph_stats`].
+    pub(crate) fn open_graph_index_advisor(
+        &mut self,
+        preset: Option<crate::graph::stats_panel::GraphChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_graph_index_advisor_with(None, preset, Vec::new(), cx);
+    }
+
+    /// The advisor opened from a plan's Graph hops strip: the plan's edge
+    /// reads rank the suggestions, and the graph whose tables they name is
+    /// picked first.
+    pub(crate) fn open_graph_index_advisor_for_plan(
+        &mut self,
+        evidence: Vec<sqlly_intel::graph::index_advisor::PlanEvidence>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_graph_index_advisor_with(None, None, evidence, cx);
+    }
+
+    /// `profile` overrides the active connection (schema tree entry).
+    pub(crate) fn open_graph_index_advisor_with(
+        &mut self,
+        profile: Option<sqlly_core::ConnectionProfile>,
+        preset: Option<crate::graph::stats_panel::GraphChoice>,
+        evidence: Vec<sqlly_intel::graph::index_advisor::PlanEvidence>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = profile.or_else(|| self.require_graph_connection(cx)) else {
+            return;
+        };
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        let pane = cx.new(|cx| {
+            crate::graph::index_advisor_view::GraphIndexAdvisorPane::new(
+                context, preset, evidence, cx,
+            )
+        });
+        cx.subscribe(&pane, |this, _view, event, cx| {
+            if this.apply_tool_dialog_event(event, cx) {
+                this.overlays.graph_index_advisor_pane = None;
+                this.restore_editor_focus(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.overlays.graph_index_advisor_pane = Some(pane);
+        cx.notify();
+    }
+
+    fn require_graph_connection(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<sqlly_core::ConnectionProfile> {
+        let profile = self.active_profile.clone();
+        if profile.is_none() {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("graph.stats.connect_first"),
+            );
+            cx.notify();
+        }
+        profile
+    }
+
     pub(super) fn handle_redis_memory_analyzer(
         &mut self,
         _action: &RedisMemoryAnalyzerTool,
@@ -784,6 +890,18 @@ impl AppView {
     }
 
     pub(super) fn open_redis_memory_analyzer(&mut self, cx: &mut Context<Self>) {
+        self.open_redis_memory_analyzer_scoped(None, cx);
+    }
+
+    /// Open the analyzer limited to the keys matching `scope` (a key
+    /// prefix's glob from the explorer, the key table or the analyzer's own
+    /// prefix rows); `None` analyzes the whole database. An already-open
+    /// pane is retargeted and re-scoped rather than duplicated.
+    pub(crate) fn open_redis_memory_analyzer_scoped(
+        &mut self,
+        scope: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) =
             self.require_admin_tool(crate::capabilities::AdminTool::RedisMemoryAnalyzer, cx)
         else {
@@ -801,9 +919,12 @@ impl AppView {
                 if current.id != profile.id || current.database != profile.database {
                     pane.retarget(context, cx);
                 }
+                pane.set_scope(scope, cx);
             });
         } else {
-            let pane = cx.new(|cx| crate::redis_memory_analyzer::RedisMemoryPane::new(context, cx));
+            let pane = cx.new(|cx| {
+                crate::redis_memory_analyzer::RedisMemoryPane::new_scoped(context, scope, cx)
+            });
             cx.subscribe(&pane, Self::handle_redis_memory_analyzer_event)
                 .detach();
             self.overlays.redis_memory_pane = Some(pane);
@@ -883,7 +1004,7 @@ impl AppView {
     /// Open (or retarget) the key view on `profile` — the key's own server
     /// and logical database — for `key`, byte-exact.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn open_redis_key_view(
+    pub(crate) fn open_redis_key_view(
         &mut self,
         profile: sqlly_core::ConnectionProfile,
         key: Option<Vec<u8>>,
@@ -1682,6 +1803,35 @@ impl AppView {
                 );
                 false
             }
+            crate::tool_dialog::ToolDialogEvent::RenameDatabaseAndRun {
+                sql,
+                profile,
+                server_id,
+                old_name,
+                new_name,
+                disconnect_others,
+            } => {
+                let sql = sql.clone();
+                self.refresh_explorer_after_run = true;
+                self.pending_database_rename = Some(super::PendingDatabaseRename {
+                    server_id: *server_id,
+                    old_name: old_name.clone(),
+                    new_name: new_name.clone(),
+                    database_type: profile.database_type,
+                    disconnect_others: *disconnect_others,
+                });
+                self.with_explorer_target_active(
+                    Some(profile.as_ref().clone()),
+                    cx,
+                    move |app, cx| {
+                        app.new_tab(cx, Some(sql));
+                        let tab_idx = app.active_tab;
+                        app.execute_query(tab_idx, cx);
+                        cx.notify();
+                    },
+                );
+                false
+            }
             crate::tool_dialog::ToolDialogEvent::ScriptToEditorAndRun { sql } => {
                 // One-click re-run from the history browser: open the SQL in
                 // a new tab and execute it immediately on the active
@@ -1872,6 +2022,19 @@ impl AppView {
                 });
                 false
             }
+            crate::tool_dialog::ToolDialogEvent::InsertInEditor { text } => {
+                // The Command Helper's Insert: the text lands at the caret
+                // of the open tab, or in a new tab when none is open. It
+                // is only placed there; nothing runs until the user does.
+                if self.tabs.is_empty() {
+                    self.new_tab(cx, Some(text.clone()));
+                } else if let Some(tab) = self.tabs.get(self.active_tab) {
+                    tab.editor.update(cx, |editor, cx| editor.insert(text, cx));
+                }
+                self.restore_editor_focus(cx);
+                cx.notify();
+                true
+            }
             crate::tool_dialog::ToolDialogEvent::Close => true,
             #[cfg(not(target_arch = "wasm32"))]
             crate::tool_dialog::ToolDialogEvent::RunSqlFile { path } => {
@@ -1933,7 +2096,7 @@ impl AppView {
                 .active_profile
                 .as_ref()
                 .and_then(|p| p.database.clone());
-            self.open_database_dump_dialog(database, window, cx);
+            self.open_database_dump_dialog(database, None, window, cx);
         }
     }
 
@@ -1960,9 +2123,12 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// Open Export Database as SQL for `database`, scoped to `schema` when
+    /// given (Export Schema as SQL… on a schema folder).
     pub(super) fn open_database_dump_dialog(
         &mut self,
         database: Option<String>,
+        schema: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1981,7 +2147,7 @@ impl AppView {
             );
             let d = cx.new(|cx| {
                 crate::database_dump_dialog::DatabaseDumpDialog::new_export(
-                    context, database, window, cx,
+                    context, database, schema, window, cx,
                 )
             });
             cx.subscribe(&d, Self::handle_database_dump_dialog_event)
@@ -2290,6 +2456,16 @@ impl AppView {
                         cx,
                     )
                 }
+                crate::database_dialog::DatabaseDialogMode::Rename { name, is_active } => {
+                    crate::database_dialog::DatabaseDialog::new_rename(
+                        context,
+                        name,
+                        is_active,
+                        production_read_only,
+                        window,
+                        cx,
+                    )
+                }
             });
             cx.subscribe(&d, Self::handle_database_dialog_event)
                 .detach();
@@ -2395,6 +2571,48 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_redis_selected_keys_dialog_with(results, keys, cluster, action, None, window, cx);
+    }
+
+    /// Double-clicking a key table's TTL or expiry cell: the Set TTL dialog
+    /// for that one key, its current TTL filled in. The write, its
+    /// confirmation and the read-only lock are the Set TTL action's own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_redis_ttl_editor(
+        &mut self,
+        results: &gpui::WeakEntity<crate::results::ResultsView>,
+        key: Vec<u8>,
+        cluster: Option<bool>,
+        ttl: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_redis_selected_keys_dialog_with(
+            results,
+            vec![key],
+            cluster,
+            crate::result_grid_menu::SelectedKeysAction::SetTtl,
+            Some(ttl),
+            window,
+            cx,
+        );
+    }
+
+    /// [`Self::open_redis_selected_keys_dialog`]; `ttl_prefill` fills a Set
+    /// TTL dialog's seconds field (`Some(None)` leaves it blank for a key
+    /// that never expires).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    fn open_redis_selected_keys_dialog_with(
+        &mut self,
+        results: &gpui::WeakEntity<crate::results::ResultsView>,
+        keys: Vec<Vec<u8>>,
+        cluster: Option<bool>,
+        action: crate::result_grid_menu::SelectedKeysAction,
+        ttl_prefill: Option<Option<i64>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::result_grid_menu::SelectedKeysAction as Action;
         let in_active_tab = self.tabs.get(self.active_tab).is_some_and(|tab| {
             results
@@ -2421,6 +2639,43 @@ impl AppView {
             cx.notify();
             return;
         }
+        // View opens the first selected key in the key view; it changes
+        // nothing, so it needs no dialog.
+        if action == Action::View {
+            self.open_redis_key_view(profile, Some(keys[0].clone()), cx);
+            return;
+        }
+        // The analyzer, scoped to the first selected key's namespace.
+        if action == Action::AnalyzePrefix {
+            let delimiters = crate::redis_memory_analyzer::default_delimiters(&profile);
+            match crate::result_grid_menu::key_parent_pattern(&keys[0], &delimiters) {
+                Some(pattern) => self.open_redis_memory_analyzer_scoped(Some(pattern), cx),
+                None => {
+                    self.set_status(
+                        StatusLevel::Info,
+                        crate::localization::text("shell.tools.redis_key_without_prefix"),
+                    );
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        // A delete script to review: nothing runs.
+        if action == Action::CopyUnlink {
+            // A listing that cannot say whether it came from a cluster gets
+            // the per-key form, which runs on either.
+            let script = crate::result_grid_menu::unlink_script(&keys, cluster != Some(false));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(script));
+            self.set_status(
+                StatusLevel::Success,
+                crate::localization::format(
+                    "shell.tools.redis_unlink_copied",
+                    &[("count", keys.len())],
+                ),
+            );
+            cx.notify();
+            return;
+        }
         if self.overlays.redis_key_dialog.is_some() {
             return;
         }
@@ -2431,6 +2686,8 @@ impl AppView {
                 != Some(sqlly_core::redis_cluster::RedisClusterMode::Standalone)
         });
         let mode = match action {
+            // Handled above: each returned before a dialog was needed.
+            Action::View | Action::AnalyzePrefix | Action::CopyUnlink => return,
             Action::Delete => crate::redis_key_dialog::RedisKeyDialogMode::BulkDelete {
                 node_id: String::new(),
                 pattern: String::new(),
@@ -2458,7 +2715,11 @@ impl AppView {
                 cx,
             )
             .with_selected_keys(keys, cluster, persist)
+            .with_results_origin(results.clone())
         });
+        if let Some(Some(seconds)) = ttl_prefill {
+            d.update(cx, |d, cx| d.prefill_ttl(seconds, window, cx));
+        }
         cx.subscribe(&d, Self::handle_redis_key_dialog_event)
             .detach();
         self.overlays.redis_key_dialog = Some(d);
@@ -3479,6 +3740,130 @@ impl AppView {
         }
     }
 
+    /// A Run that hit SUBSCRIBE / PSUBSCRIBE / SSUBSCRIBE / MONITOR: ask
+    /// whether to open the matching live tool instead. The prompt needs a
+    /// window, so it opens on the next frame from the active one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn offer_redis_live_tool(
+        &mut self,
+        redirect: crate::redis_live_redirect::LiveRedirect,
+        cx: &mut Context<Self>,
+    ) {
+        cx.defer(move |app| {
+            AppView::update_active_app_view(app, move |this, window, cx| {
+                this.prompt_redis_live_tool(redirect, window, cx);
+            });
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prompt_redis_live_tool(
+        &mut self,
+        redirect: crate::redis_live_redirect::LiveRedirect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::redis_live_redirect::LiveRedirect;
+        let (command, message, detail, open) = match &redirect {
+            LiveRedirect::Profiler => (
+                "MONITOR".to_string(),
+                crate::localization::format(
+                    "shell.tools.redis_live_redirect_message",
+                    &[("command", "MONITOR")],
+                ),
+                crate::localization::text("shell.tools.redis_live_redirect_profiler_detail"),
+                crate::localization::text("shell.tools.redis_live_redirect_open_profiler"),
+            ),
+            LiveRedirect::PubSub {
+                command,
+                channels,
+                skipped,
+            } => {
+                let mut detail = if channels.is_empty() {
+                    crate::localization::text("shell.tools.redis_live_redirect_pubsub_empty_detail")
+                } else {
+                    crate::localization::format(
+                        "shell.tools.redis_live_redirect_pubsub_detail",
+                        &[("channels", channels.as_str())],
+                    )
+                };
+                if !skipped.is_empty() {
+                    detail.push_str("\n\n");
+                    detail.push_str(&crate::localization::format(
+                        "shell.tools.redis_live_redirect_skipped",
+                        &[("names", &skipped.join(", "))],
+                    ));
+                }
+                (
+                    command.clone(),
+                    crate::localization::format(
+                        "shell.tools.redis_live_redirect_message",
+                        &[("command", command.as_str())],
+                    ),
+                    detail,
+                    crate::localization::text("shell.tools.redis_live_redirect_open_pubsub"),
+                )
+            }
+        };
+        let cancel = crate::localization::text("shell.tools.redis_live_redirect_cancel");
+        let rx = window.prompt(
+            gpui::PromptLevel::Info,
+            &message,
+            Some(&detail),
+            &[
+                gpui::PromptButton::new(&open),
+                gpui::PromptButton::cancel(&cancel),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let open = rx.await == Ok(0);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if open {
+                    this.open_redis_live_redirect(redirect, window, cx);
+                } else {
+                    this.set_status(
+                        StatusLevel::Info,
+                        crate::localization::format(
+                            "shell.tools.redis_live_redirect_cancelled",
+                            &[("command", command.as_str())],
+                        ),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Open the live tool a refused listener belongs in: the Profiler for
+    /// MONITOR (the user presses Start), the Pub/Sub tab prefilled with the
+    /// script's channels and subscribed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_redis_live_redirect(
+        &mut self,
+        redirect: crate::redis_live_redirect::LiveRedirect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::activity_monitor::ActivityTab;
+        use crate::redis_live_redirect::LiveRedirect;
+        match redirect {
+            LiveRedirect::Profiler => self.open_redis_live_tab(ActivityTab::Profiler, window, cx),
+            LiveRedirect::PubSub { channels, .. } => {
+                self.open_redis_live_tab(ActivityTab::PubSub, window, cx);
+                // An already-open monitor may belong to another connection;
+                // it only switches tab then, never subscribes elsewhere.
+                let active = self.active_profile.as_ref().map(|p| p.id);
+                if let Some(pane) = self.overlays.activity_monitor_pane.clone()
+                    && Some(pane.read(cx).slowlog_profile().id) == active
+                {
+                    pane.update(cx, |pane, cx| pane.subscribe_channels(channels, window, cx));
+                }
+            }
+        }
+    }
+
     fn open_activity_monitor_inner(
         &mut self,
         scope: ToolScope,
@@ -3635,6 +4020,68 @@ impl AppView {
     ) {
         if self.apply_tool_dialog_event(event, cx) {
             self.overlays.redis_acl_pane = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
+    /// Open the Command Helper for the active Redis connection. The list is
+    /// the connection's own command vocabulary (the server's, or the bundled
+    /// one when the server refused to describe itself).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_redis_command_helper(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::RedisCommandHelper, cx)
+        else {
+            return;
+        };
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        let completion = self.redis_intellisense.context_for(&profile);
+        let pane = cx.new(|cx| {
+            crate::redis_command_helper::RedisCommandHelperPane::new(
+                context,
+                completion.vocabulary.clone(),
+                completion.values.clone(),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&pane, Self::handle_redis_command_helper_event)
+            .detach();
+        // The palette closing asked the editor to take focus on its next
+        // render, which would pull the caret out of the helper's search box.
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            tab.editor
+                .update(cx, |editor, _| editor.abandon_focus_request());
+        }
+        self.overlays.redis_command_helper = Some(pane);
+        cx.notify();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn open_redis_command_helper(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_redis_command_helper_event(
+        &mut self,
+        _view: Entity<crate::redis_command_helper::RedisCommandHelperPane>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.redis_command_helper = None;
             self.restore_editor_focus(cx);
             cx.notify();
         }

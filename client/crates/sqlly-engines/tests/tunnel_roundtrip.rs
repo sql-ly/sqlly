@@ -297,6 +297,26 @@ async fn load_secret_key_roundtrip_from_openssh_file() {
     assert_eq!(loaded.public_key(), key.public_key());
 }
 
+// https://github.com/sqlectron/sqlectron/issues/559
+#[tokio::test]
+async fn ed25519_and_ecdsa_key_files_load_for_the_tunnel() {
+    for algorithm in [
+        Algorithm::Ed25519,
+        Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP256,
+        },
+        Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP384,
+        },
+    ] {
+        let key = PrivateKey::random(&mut rng(), algorithm.clone()).unwrap();
+        let file = write_client_key(&key);
+        let loaded = load_secret_key(file.path(), None)
+            .unwrap_or_else(|e| panic!("{algorithm:?} key file must load: {e}"));
+        assert_eq!(loaded.public_key(), key.public_key(), "{algorithm:?}");
+    }
+}
+
 /// An SSH server that ends a session after `idle` with nothing received —
 /// what a bastion's idle timeout or a NAT gateway does to a quiet tunnel.
 async fn start_idle_limited_ssh_server(client_key: &PublicKey, idle: Duration) -> u16 {
@@ -344,6 +364,65 @@ fn tunneled_profile(
         ssm: None,
     };
     profile
+}
+
+// Regression (DBCode #1232, https://github.com/dbcodeio/public/issues/1232):
+// the connection editor's Test goes through the engine's `test_connection`,
+// which must dial the database through the profile's SSH tunnel (the SSH
+// server is contacted and forwards to the database port), not host:port
+// directly.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // serialized on SERIAL; see its doc comment
+async fn test_connection_dials_through_the_ssh_tunnel() {
+    use sqlly_engines::driver::SqlTransport;
+
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    install_recording_decider();
+    let known_hosts = temp_known_hosts();
+    set_known_hosts_path_for_tests(known_hosts.path().to_path_buf());
+    let client_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
+    let key_file = write_client_key(&client_key);
+    let ssh_port = start_ssh_server(client_key.public_key(), None).await;
+
+    // A "database" that accepts and hangs up: Test fails, but only after
+    // reaching it.
+    let db = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db_port = db.local_addr().unwrap().port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = db.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+
+    let mut profile = tunneled_profile(ssh_port, &key_file, db_port, SshKeepalive::default());
+    profile.database_type = sqlly_core::DatabaseType::Postgres;
+    profile.authentication = sqlly_core::AuthenticationType::SqlLogin {
+        username: "postgres".to_string(),
+        secret_ref: SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "pw".to_string(),
+        },
+    };
+    assert!(
+        std::fs::read_to_string(known_hosts.path())
+            .unwrap()
+            .is_empty()
+    );
+
+    let result = sqlly_engines::pg::PostgresTransport
+        .test_connection(&profile)
+        .await;
+    assert!(result.is_err(), "the fake database hangs up");
+    let learned = std::fs::read_to_string(known_hosts.path()).unwrap();
+    assert!(
+        learned.contains("127.0.0.1"),
+        "Test never reached the SSH server: {learned:?}"
+    );
+    assert!(accepted.load(Ordering::SeqCst) >= 1);
+    TunnelManager::global().close(&profile.id);
 }
 
 async fn echo_on(port: u16) -> std::io::Result<()> {

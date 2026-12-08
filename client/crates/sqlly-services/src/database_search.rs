@@ -628,6 +628,44 @@ mod tests {
         assert!(!column_is_searchable(SearchKind::Number, "varchar"));
     }
 
+    // Regression: https://github.com/vrana/adminer/issues/1216
+    #[test]
+    fn boolean_columns_never_get_a_search_predicate() {
+        for kind in [SearchKind::Text, SearchKind::Number] {
+            for ty in ["boolean", "bool", "BOOLEAN"] {
+                assert!(!column_is_searchable(kind, ty), "{kind:?} {ty}");
+            }
+        }
+        let tables = vec![("public".into(), "flags".into())];
+        let columns = vec![
+            BulkColumnRow {
+                schema: "public".into(),
+                object: "flags".into(),
+                column: "active".into(),
+                type_name: Some("boolean".into()),
+                nullable: Some(false),
+                is_identity: false,
+            },
+            BulkColumnRow {
+                schema: "public".into(),
+                object: "flags".into(),
+                column: "label".into(),
+                type_name: Some("text".into()),
+                nullable: Some(true),
+                is_identity: false,
+            },
+        ];
+        let targets = build_targets(SearchKind::Text, &tables, &columns, 10, None);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].columns, vec!["label".to_string()]);
+        let sql = build_table_sql(
+            DatabaseType::Postgres,
+            &targets[0],
+            &opts(SearchKind::Text, "aaa"),
+        );
+        assert!(!sql.contains("\"active\""), "{sql}");
+    }
+
     #[test]
     fn build_targets_drops_views_and_honours_limit() {
         let tables = vec![

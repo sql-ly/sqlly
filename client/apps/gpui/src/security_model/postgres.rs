@@ -566,6 +566,19 @@ mod tests {
     use sqlly_services::admin::security_sql::postgres::RoleOptions;
 
     #[test]
+    fn pg_role_flags_in_text_form_parse_as_booleans() {
+        let s = |v: &str| CellValue::String(v.to_string());
+        // rolname, rolsuper, rolcreatedb, rolcreaterole, rolinherit, rolcanlogin
+        let roles = parse_roles(&[
+            vec![s("postgres"), s("t"), s("t"), s("t"), s("t"), s("t")],
+            vec![s("app_reader"), s("f"), s("f"), s("f"), s("t"), s("f")],
+        ]);
+        assert!(roles[0].superuser && roles[0].createdb && roles[0].createrole);
+        assert!(roles[0].inherit && roles[0].login);
+        assert!(!roles[1].superuser && !roles[1].login && roles[1].inherit);
+    }
+
+    #[test]
     fn pg_new_login_role_scripts_create_then_membership_then_grants() {
         let mut form = PgRoleForm {
             name: "reader".to_string(),
@@ -718,6 +731,31 @@ mod tests {
             ..PgRoleBaseline::default()
         };
         assert!(diff_for(RoleScriptDialect::Postgres, Some(&base), &form).is_empty());
+    }
+
+    // https://github.com/pgadmin-org/pgadmin4/issues/10818
+    #[test]
+    fn pg_password_change_needs_no_saved_connection_password() {
+        let base = PgRoleBaseline {
+            name: "reader".to_string(),
+            ..PgRoleBaseline::default()
+        };
+        let form = PgRoleForm {
+            name: "reader".to_string(),
+            password: "n3w'pw".to_string(),
+            confirm: "n3w'pw".to_string(),
+            ..PgRoleForm::default()
+        };
+        // An existing role on a trust-auth server: no current or saved
+        // password is asked for or read.
+        let existing = BTreeSet::from(["reader".to_string()]);
+        assert!(validate(false, &existing, &form).is_empty());
+        let statements = diff_for(RoleScriptDialect::Postgres, Some(&base), &form);
+        assert_eq!(statements.len(), 1);
+        assert_eq!(
+            statements[0].sql,
+            "ALTER ROLE \"reader\" PASSWORD 'n3w''pw'"
+        );
     }
 
     #[test]

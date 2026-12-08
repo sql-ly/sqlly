@@ -383,6 +383,14 @@ mod tests {
         assert_eq!(parts[3].0, "SELECT f FROM DUAL");
     }
 
+    // https://github.com/dbgate/dbgate/issues/1447
+    #[test]
+    fn create_function_without_a_slash_is_sent_whole() {
+        let src = "CREATE OR REPLACE FUNCTION test_func RETURN VARCHAR2 IS BEGIN RETURN 'OK'; END;";
+        let parts = texts(src);
+        assert_eq!(parts, vec![(src.to_string(), true)]);
+    }
+
     #[test]
     fn package_spec_and_body_open_their_block_at_the_header() {
         let src = "CREATE OR REPLACE PACKAGE pkg AS\n  PROCEDURE a;\n  FUNCTION b RETURN NUMBER;\nEND pkg;\n/\nCREATE OR REPLACE PACKAGE BODY pkg AS\n  PROCEDURE a IS BEGIN NULL; END a;\n  FUNCTION b RETURN NUMBER IS BEGIN RETURN 1; END b;\nEND pkg;\n/\nCREATE TYPE BODY ty AS MEMBER FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; END;\n/";

@@ -1059,9 +1059,10 @@ impl Render for QueryHistoryBrowser {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
+                    .justify_end()
                     .items_center()
                     .gap(px(s(8.0)))
-                    .child(div().flex_1())
                     .child(
                         Button::new("qh-open")
                             .small()
@@ -1466,11 +1467,13 @@ mod tests {
                     ToolDialogEvent::SaveDumpSchedule { .. } => "save_dump_schedule".to_string(),
                     ToolDialogEvent::AnalyzeWithAi { .. } => "analyze".to_string(),
                     ToolDialogEvent::OpenTool(_) => "open_tool".to_string(),
+                    ToolDialogEvent::RenameDatabaseAndRun { .. } => "rename_database".to_string(),
                     ToolDialogEvent::SaveSchemaSnapshot { .. } => {
                         "save_schema_snapshot".to_string()
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     ToolDialogEvent::RunSqlFile { .. } => "run_sql_file".to_string(),
+                    ToolDialogEvent::InsertInEditor { .. } => "insert_in_editor".to_string(),
                 });
             })
             .detach();

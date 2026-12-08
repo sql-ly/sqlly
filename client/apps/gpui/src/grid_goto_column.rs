@@ -108,6 +108,31 @@ mod tests {
         assert_eq!(names, vec!["Name".to_string(), "username".to_string()]);
     }
 
+    // https://github.com/TablePlus/TablePlus/issues/3769
+    #[test]
+    fn clearing_the_search_box_never_leaves_a_dangling_selection() {
+        let mut model = GotoColumnModel::new(vec!["id".into(), "name".into(), "total".into()]);
+        // A query with no match, then the clear button: every step stays valid.
+        model.query = "zzz".into();
+        model.clamp_selection();
+        assert_eq!(model.chosen(), None);
+        model.move_selection(1);
+        assert_eq!(model.chosen(), None);
+        model.query = "t".into();
+        model.selected = 7;
+        model.clamp_selection();
+        assert_eq!(model.chosen(), Some(2));
+        model.query.clear();
+        model.clamp_selection();
+        assert_eq!(model.matches().len(), 3);
+        assert!(model.chosen().is_some());
+        // An empty column list with an empty query has nothing to choose.
+        let mut empty = GotoColumnModel::new(Vec::new());
+        empty.clamp_selection();
+        empty.move_selection(-1);
+        assert_eq!(empty.chosen(), None);
+    }
+
     #[test]
     fn selection_wraps_within_matches() {
         let mut model = GotoColumnModel {

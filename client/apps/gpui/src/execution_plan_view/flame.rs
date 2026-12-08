@@ -134,6 +134,9 @@ fn paint_flame(
                         &[run],
                         None,
                     );
+                    if text_x + f32::from(line.width) > x + w - 7.0 {
+                        return;
+                    }
                     let _ = line.paint(
                         point(px(text_x), px(y + (row_h - 2.0 - font_px * 1.4) / 2.0)),
                         px(font_px * 1.4),

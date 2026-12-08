@@ -20,6 +20,17 @@ impl TableTarget {
     pub fn quoted(&self) -> String {
         format!("{}.{}", quote_ident(&self.schema), quote_ident(&self.table))
     }
+
+    /// `schema.table` quoted the way `db` quotes identifiers (`"s"."t"` on
+    /// PostgreSQL, `` `s`.`t` `` on MySQL, `[s].[t]` on SQL Server), for
+    /// dialog titles and messages. [`Self::quoted`] is T-SQL only.
+    pub fn quoted_for(&self, db: sqlly_core::DatabaseType) -> String {
+        if db.connection_kind() == sqlly_core::ConnectionKind::Tds {
+            self.quoted()
+        } else {
+            crate::row_editing_sql::quote_table(db, self)
+        }
+    }
 }
 
 /// Everything the service needs to resolve a clicked result row.
@@ -33,6 +44,12 @@ pub struct RowEditOpenRequest {
     pub columns: Vec<ResultColumn>,
     /// The clicked row's values, aligned with `columns`.
     pub row: Vec<CellValue>,
+    /// Row keys the user picked for tables without a primary key. The
+    /// service uses the entry whose target matches the resolved table, and
+    /// only when that table really has no primary key. Older peers ignore it
+    /// and keep refusing such tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen_keys: Vec<super::chosen_key::ChosenRowKey>,
 }
 
 /// One column of the target table, from authoritative catalog metadata.
@@ -262,6 +279,11 @@ pub enum RowEditOpenOutcome {
         /// raw driver text and in reports from older peers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<sqlly_core::StoredMessage>,
+        /// Set when the table has no primary key (or the user's key for it
+        /// was rejected): what the app needs to ask the user which columns
+        /// identify a row. Older peers ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_choice: Option<Box<super::chosen_key::RowKeyChoice>>,
     },
 }
 
@@ -280,6 +302,7 @@ impl RowEditOpenOutcome {
         Self::NotEditable {
             reason: message.into_fallback(),
             message: stored,
+            key_choice: None,
         }
     }
 }
@@ -546,6 +569,28 @@ pub fn policy_block_message(profile: &ConnectionProfile) -> Option<sqlly_core::D
 mod tests {
     use super::*;
 
+    /// The Edit Row title read `[docs_demo].[orders]` on PostgreSQL.
+    #[test]
+    fn display_name_uses_the_engines_identifier_quoting() {
+        use sqlly_core::DatabaseType;
+        let target = TableTarget {
+            schema: "docs_demo".into(),
+            table: "orders".into(),
+        };
+        assert_eq!(
+            target.quoted_for(DatabaseType::Postgres),
+            "\"docs_demo\".\"orders\""
+        );
+        assert_eq!(
+            target.quoted_for(DatabaseType::MySql),
+            "`docs_demo`.`orders`"
+        );
+        assert_eq!(
+            target.quoted_for(DatabaseType::SqlServer),
+            "[docs_demo].[orders]"
+        );
+    }
+
     #[test]
     fn session_key_and_rowversion_values_come_from_original_row() {
         let session = RowEditSession {
@@ -626,7 +671,10 @@ mod tests {
         let outcome = RowEditOpenOutcome::not_editable(
             crate::row_editing::not_editable::key_column_null("[Id]"),
         );
-        let RowEditOpenOutcome::NotEditable { reason, message } = outcome else {
+        let RowEditOpenOutcome::NotEditable {
+            reason, message, ..
+        } = outcome
+        else {
             panic!("expected NotEditable");
         };
         assert_eq!(
@@ -646,7 +694,10 @@ mod tests {
     fn report_from_an_older_peer_without_message_still_decodes() {
         let json = r#"{"NotEditable":{"reason":"legacy bridge reason"}}"#;
         let outcome: RowEditOpenOutcome = serde_json::from_str(json).expect("old shape decodes");
-        let RowEditOpenOutcome::NotEditable { reason, message } = outcome else {
+        let RowEditOpenOutcome::NotEditable {
+            reason, message, ..
+        } = outcome
+        else {
             panic!("expected NotEditable");
         };
         assert_eq!(reason, "legacy bridge reason");

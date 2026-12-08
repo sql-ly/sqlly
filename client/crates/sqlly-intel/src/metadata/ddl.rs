@@ -319,6 +319,135 @@ pub fn build_create_table_ddl(
     )
 }
 
+/// The `WITH (…)` options of a SQL Server / Azure SQL external table, one
+/// [`crate::metadata::MetadataQuery::ExternalTableDefinition`] row. Every
+/// field is optional: PolyBase and data-virtualization tables carry a
+/// location, data source and file format; Azure SQL elastic query tables a
+/// data source, remote schema/object names and a distribution.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExternalTableOptions {
+    pub location: Option<String>,
+    pub data_source: Option<String>,
+    pub file_format: Option<String>,
+    pub reject_type: Option<String>,
+    pub reject_value: Option<String>,
+    pub reject_sample_value: Option<String>,
+    pub rejected_row_location: Option<String>,
+    pub distribution: Option<String>,
+    pub sharding_column: Option<String>,
+    pub remote_schema_name: Option<String>,
+    pub remote_object_name: Option<String>,
+}
+
+/// An N'…' literal.
+fn nstring(value: &str) -> String {
+    format!("N'{}'", escape_literal(value))
+}
+
+/// A catalog float (`0.000000000000000e+000`) as the plain number it is.
+fn plain_number(value: &str) -> String {
+    match value.trim().parse::<f64>() {
+        Ok(n) => n.to_string(),
+        Err(_) => value.trim().to_string(),
+    }
+}
+
+/// Generate `CREATE EXTERNAL TABLE` DDL: the columns (type, collation,
+/// nullability — external tables have no defaults, identities, computed
+/// columns or keys) and the table's `WITH (…)` options. The reject options
+/// are written only when they differ from the server defaults (VALUE, 0), so
+/// a table that never set them does not gain options its source type might
+/// reject.
+pub fn build_create_external_table_ddl(
+    schema: &str,
+    table: &str,
+    columns: &[TableDdlColumn],
+    options: &ExternalTableOptions,
+) -> String {
+    let lines: Vec<String> = columns
+        .iter()
+        .map(|col| {
+            let mut line = format!(
+                "    {} {}",
+                quote_name(&col.name),
+                render_sql_type(&col.type_name, col.max_length, col.precision, col.scale)
+            );
+            if let Some(collation) = &col.collation {
+                line.push_str(&format!(" COLLATE {collation}"));
+            }
+            line.push_str(if col.nullable { " NULL" } else { " NOT NULL" });
+            line
+        })
+        .collect();
+
+    let mut with: Vec<String> = Vec::new();
+    if let Some(location) = &options.location {
+        with.push(format!("LOCATION = {}", nstring(location)));
+    }
+    if let Some(data_source) = &options.data_source {
+        with.push(format!("DATA_SOURCE = {}", quote_name(data_source)));
+    }
+    if let Some(file_format) = &options.file_format {
+        with.push(format!("FILE_FORMAT = {}", quote_name(file_format)));
+    }
+    if let Some(schema_name) = &options.remote_schema_name {
+        with.push(format!("SCHEMA_NAME = {}", nstring(schema_name)));
+    }
+    if let Some(object_name) = &options.remote_object_name {
+        with.push(format!("OBJECT_NAME = {}", nstring(object_name)));
+    }
+    match options
+        .distribution
+        .as_deref()
+        .map(|d| d.trim().to_ascii_uppercase())
+        .as_deref()
+    {
+        Some("SHARDED") => {
+            if let Some(column) = &options.sharding_column {
+                with.push(format!("DISTRIBUTION = SHARDED({})", quote_name(column)));
+            }
+        }
+        Some(kind @ ("REPLICATED" | "ROUND_ROBIN")) => {
+            with.push(format!("DISTRIBUTION = {kind}"));
+        }
+        _ => {}
+    }
+    let reject_type = options
+        .reject_type
+        .as_deref()
+        .map(|t| t.trim().to_ascii_uppercase());
+    let reject_value = options.reject_value.as_deref().map(plain_number);
+    let default_reject = matches!(reject_type.as_deref(), None | Some("VALUE"))
+        && matches!(reject_value.as_deref(), None | Some("0"));
+    if !default_reject {
+        if let Some(reject_type) = &reject_type {
+            with.push(format!("REJECT_TYPE = {reject_type}"));
+        }
+        if let Some(reject_value) = &reject_value {
+            with.push(format!("REJECT_VALUE = {reject_value}"));
+        }
+        if reject_type.as_deref() == Some("PERCENTAGE")
+            && let Some(sample) = &options.reject_sample_value
+        {
+            with.push(format!("REJECT_SAMPLE_VALUE = {}", plain_number(sample)));
+        }
+    }
+    if let Some(rejected) = &options.rejected_row_location {
+        with.push(format!("REJECTED_ROW_LOCATION = {}", nstring(rejected)));
+    }
+
+    let mut ddl = format!(
+        "CREATE EXTERNAL TABLE {}.{} (\n{}\n)",
+        quote_name(schema),
+        quote_name(table),
+        lines.join(",\n")
+    );
+    if !with.is_empty() {
+        ddl.push_str(&format!("\nWITH (\n    {}\n)", with.join(",\n    ")));
+    }
+    ddl
+}
+
 /// Generate `CREATE TYPE … FROM …` DDL for an alias type.
 pub fn build_alias_type_ddl(
     schema: &str,
@@ -363,6 +492,121 @@ pub fn build_table_type_ddl(schema: &str, name: &str, columns: &[TableDdlColumn]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ext_col(name: &str, type_name: &str, max_length: i64, nullable: bool) -> TableDdlColumn {
+        TableDdlColumn {
+            name: name.into(),
+            type_name: type_name.into(),
+            max_length: Some(max_length),
+            nullable,
+            ..TableDdlColumn::default()
+        }
+    }
+
+    /// A PolyBase / data-virtualization table scripts its location, data
+    /// source and file format; the server's default reject settings
+    /// (VALUE, 0) are left out, and columns carry only type, collation and
+    /// nullability.
+    #[test]
+    fn external_table_ddl_restates_location_source_and_format() {
+        let mut label = ext_col("label", "nvarchar", 100, true);
+        label.collation = Some("Latin1_General_100_BIN2_UTF8".into());
+        let ddl = build_create_external_table_ddl(
+            "dbo",
+            "ext_sales",
+            &[ext_col("id", "int", 4, false), label],
+            &ExternalTableOptions {
+                location: Some("/sales/it's/*.parquet".into()),
+                data_source: Some("s3 ds".into()),
+                file_format: Some("pq".into()),
+                reject_type: Some("VALUE".into()),
+                reject_value: Some("0.000000000000000e+000".into()),
+                ..ExternalTableOptions::default()
+            },
+        );
+        assert_eq!(
+            ddl,
+            "CREATE EXTERNAL TABLE [dbo].[ext_sales] (\n    [id] int NOT NULL,\n    [label] nvarchar(50) COLLATE Latin1_General_100_BIN2_UTF8 NULL\n)\nWITH (\n    LOCATION = N'/sales/it''s/*.parquet',\n    DATA_SOURCE = [s3 ds],\n    FILE_FORMAT = [pq]\n)"
+        );
+        assert!(!ddl.contains("IDENTITY") && !ddl.contains("PRIMARY KEY"));
+    }
+
+    /// Non-default reject settings are kept; PERCENTAGE brings its sample
+    /// size along.
+    #[test]
+    fn external_table_ddl_keeps_non_default_reject_options() {
+        let ddl = build_create_external_table_ddl(
+            "dbo",
+            "logs",
+            &[ext_col("line", "varchar", -1, true)],
+            &ExternalTableOptions {
+                location: Some("/logs/".into()),
+                data_source: Some("hdfs".into()),
+                file_format: Some("csv".into()),
+                reject_type: Some("percentage".into()),
+                reject_value: Some("5.000000000000000e+000".into()),
+                reject_sample_value: Some("1000".into()),
+                rejected_row_location: Some("/rejects/".into()),
+                ..ExternalTableOptions::default()
+            },
+        );
+        assert!(ddl.contains("[line] varchar(max) NULL"), "{ddl}");
+        assert!(ddl.contains("REJECT_TYPE = PERCENTAGE,"), "{ddl}");
+        assert!(ddl.contains("REJECT_VALUE = 5,"), "{ddl}");
+        assert!(ddl.contains("REJECT_SAMPLE_VALUE = 1000,"), "{ddl}");
+        assert!(
+            ddl.contains("REJECTED_ROW_LOCATION = N'/rejects/'"),
+            "{ddl}"
+        );
+    }
+
+    /// An Azure SQL elastic query table names its remote object and
+    /// distribution instead of a location and file format.
+    #[test]
+    fn external_table_ddl_restates_elastic_query_options() {
+        let ddl = build_create_external_table_ddl(
+            "dbo",
+            "orders",
+            &[ext_col("id", "int", 4, false)],
+            &ExternalTableOptions {
+                data_source: Some("shards".into()),
+                remote_schema_name: Some("sales".into()),
+                remote_object_name: Some("orders".into()),
+                distribution: Some("SHARDED".into()),
+                sharding_column: Some("id".into()),
+                ..ExternalTableOptions::default()
+            },
+        );
+        assert!(
+            ddl.ends_with("WITH (\n    DATA_SOURCE = [shards],\n    SCHEMA_NAME = N'sales',\n    OBJECT_NAME = N'orders',\n    DISTRIBUTION = SHARDED([id])\n)"),
+            "{ddl}"
+        );
+        let replicated = build_create_external_table_ddl(
+            "dbo",
+            "codes",
+            &[ext_col("id", "int", 4, false)],
+            &ExternalTableOptions {
+                data_source: Some("remote".into()),
+                distribution: Some("REPLICATED".into()),
+                ..ExternalTableOptions::default()
+            },
+        );
+        assert!(
+            replicated.contains("DISTRIBUTION = REPLICATED"),
+            "{replicated}"
+        );
+        let none = build_create_external_table_ddl(
+            "dbo",
+            "plain",
+            &[ext_col("id", "int", 4, false)],
+            &ExternalTableOptions {
+                data_source: Some("remote".into()),
+                distribution: Some("NONE".into()),
+                ..ExternalTableOptions::default()
+            },
+        );
+        assert!(!none.contains("DISTRIBUTION"), "{none}");
+    }
 
     #[test]
     fn object_definition_sql_escapes_quotes() {

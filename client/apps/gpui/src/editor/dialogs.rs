@@ -127,6 +127,18 @@ pub(super) enum EditorContextAction {
         enabled: bool,
     },
     ResetAutomagicCommas,
+    /// A graph conversion (features 15, 16) of the statement under the
+    /// caret; `sql` is the whole document after it.
+    GraphConvert {
+        label: String,
+        sql: String,
+    },
+    /// A graph conversion whose result opens in a new query tab, leaving
+    /// this document alone; `sql` is the converted statement.
+    GraphConvertNewTab {
+        label: String,
+        sql: String,
+    },
 }
 
 #[derive(Clone)]
@@ -196,6 +208,8 @@ pub(super) fn editor_context_action_label(action: &EditorContextAction) -> Strin
         EditorContextAction::ResetAutomagicCommas => {
             text("editor.context_menu.automagic_commas_reset")
         }
+        EditorContextAction::GraphConvert { label, .. }
+        | EditorContextAction::GraphConvertNewTab { label, .. } => label.clone(),
     }
 }
 
@@ -415,6 +429,10 @@ pub(super) fn column_format_choices(
             (
                 "editor.format_column_dialog.choices.binary_hex",
                 "binary=hex",
+            ),
+            (
+                "editor.format_column_dialog.choices.binary_hex_lower",
+                "binary=hex-lower",
             ),
             (
                 "editor.format_column_dialog.choices.binary_base64",

@@ -593,9 +593,36 @@ impl RowEditEngine for DuckDbEngine<'_> {
             });
         }
 
+        // First UNIQUE constraint: only a suggestion for the key picker, so a
+        // catalog that cannot answer leaves it empty.
+        let unique_rows: Vec<(String, Option<String>)> = self
+            .run_query(
+                "SELECT CAST(constraint_index AS VARCHAR), \
+                 array_to_string(constraint_column_names, chr(31)) FROM duckdb_constraints() \
+                 WHERE database_name = current_database() AND schema_name = ? AND table_name = ? \
+                 AND constraint_type = 'UNIQUE' ORDER BY constraint_index LIMIT 1",
+                &name_params,
+            )
+            .await
+            .map(|set| {
+                set.rows
+                    .iter()
+                    .filter_map(|row| Some((cell_str(row.first())?, cell_str(row.get(1))?)))
+                    .flat_map(|(index, joined)| {
+                        joined
+                            .split('\u{1f}')
+                            .map(|name| (index.clone(), Some(name.to_string())))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unique_key_columns = crate::row_editing::first_unique_index(&unique_rows);
+
         Ok(Ok(LoadedTable {
             columns,
             key_columns,
+            unique_key_columns,
             foreign_keys,
             check_constraints,
             incoming_foreign_keys,
@@ -678,6 +705,7 @@ mod tests {
             result_set_index: 0,
             columns: set.columns,
             row: set.rows[row].clone(),
+            chosen_keys: Vec::new(),
         }
     }
 
@@ -906,6 +934,7 @@ mod tests {
                 .await
                 .columns,
             row: vec![CellValue::I64(1), CellValue::String("x".into())],
+            chosen_keys: Vec::new(),
         };
         let reason = not_editable_reason(service.open_session(&profile, script).await.unwrap());
         assert!(reason.contains("several statements"), "{reason}");
@@ -1145,5 +1174,47 @@ mod tests {
         );
         let p = StatementProvenance::parse("SELECT 1 + 1 AS calc").unwrap();
         assert_eq!(single_source_table(&p, &labels(&["calc"]), "main"), None);
+    }
+
+    #[tokio::test]
+    async fn duckdb_table_without_primary_key_suggests_its_unique_constraint() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = duckdb_profile(&dir, "nopk_unique.duckdb");
+        seed(
+            &profile,
+            "CREATE TABLE tag (grp VARCHAR, code VARCHAR, label VARCHAR, UNIQUE (grp, code));\
+             INSERT INTO tag VALUES ('a', 'x', 'one'), ('a', 'y', 'two');",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+
+        let request = grid_request(&profile, "SELECT grp, code, label FROM tag", 0).await;
+        let outcome = service
+            .open_session(&profile, request.clone())
+            .await
+            .unwrap();
+        let RowEditOpenOutcome::NotEditable {
+            key_choice: Some(choice),
+            ..
+        } = outcome
+        else {
+            panic!("expected a key choice, got {outcome:?}");
+        };
+        assert_eq!(
+            choice.suggested,
+            vec!["grp".to_string(), "code".to_string()]
+        );
+
+        let mut picked = request;
+        picked.chosen_keys = vec![crate::row_editing::ChosenRowKey {
+            target: choice.target.clone(),
+            columns: choice.suggested.clone(),
+        }];
+        match service.open_session(&profile, picked).await.unwrap() {
+            RowEditOpenOutcome::Editable(session) => {
+                assert_eq!(session.key_columns, vec!["grp", "code"]);
+            }
+            other => panic!("expected an editable session, got {other:?}"),
+        }
     }
 }

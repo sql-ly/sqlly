@@ -39,6 +39,18 @@ fn colon_names_are_markers_on_mysql_and_sql_server() {
     }
 }
 
+// Regression: https://github.com/jakob/Postico/issues/910 (`::` casts were
+// taken for query parameters).
+#[test]
+fn postgres_double_colon_casts_are_not_parameters() {
+    let sql = "SELECT a::int, '1'::text, b::numeric(10,2), c ::date, \
+               array[1,2]::int[] FROM t WHERE id = $1";
+    assert_eq!(
+        markers(sql, Dialect::Postgres),
+        vec![(ParamStyle::DollarNum, "$1".to_string())]
+    );
+}
+
 #[test]
 fn colon_touching_a_name_is_not_a_marker() {
     // A MySQL label written tight against its loop, and a T-SQL static
@@ -92,6 +104,16 @@ fn formatter_keeps_placeholders_whole_on_every_dialect() {
         SqlDialect::Postgresql,
     );
     assert!(out.contains("id = :id") && out.contains("x = $1"), "{out}");
+    // Beekeeper #4353: MySQL reads `$1` as a placeholder too, so the
+    // formatter must not split it.
+    let out = format(
+        "select * from t where foo=$1 and bar = $2",
+        SqlDialect::Mysql,
+    );
+    assert!(
+        out.contains("foo = $1") && out.contains("bar = $2"),
+        "{out}"
+    );
 }
 
 #[test]

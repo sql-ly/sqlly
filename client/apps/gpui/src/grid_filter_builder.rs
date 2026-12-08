@@ -1861,6 +1861,23 @@ mod tests {
         assert_eq!(pg, "\"name\" LIKE '%ab%' AND \"qty\" BETWEEN 1 AND 5");
     }
 
+    // https://github.com/jorgerojas26/lazysql/issues/297
+    #[test]
+    fn filter_sql_keeps_mixed_case_column_names_verbatim() {
+        let columns = vec![result_col("firstName", "text")];
+        let kinds = vec![ColumnKind::Text];
+        let model = and_model(vec![row(0, BuilderOp::Is, "foo", "")]);
+        let pg = model
+            .to_where_clause(DatabaseType::Postgres, &columns, &kinds)
+            .expect("clause");
+        assert!(pg.starts_with("\"firstName\" "), "{pg}");
+        assert!(!pg.contains("firstname"), "{pg}");
+        let my = model
+            .to_where_clause(DatabaseType::MySql, &columns, &kinds)
+            .expect("clause");
+        assert!(my.starts_with("`firstName` "), "{my}");
+    }
+
     #[test]
     fn to_where_clause_doubles_quotes_and_empty_is_none() {
         let columns = vec![result_col("name", "nvarchar")];

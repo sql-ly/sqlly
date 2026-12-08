@@ -497,6 +497,74 @@ fn group_thousands(literal: &str) -> String {
     }
 }
 
+/// `Infinity`, `-Infinity` or `NaN` for a non-finite float, `None` for a
+/// finite one. These are the spellings PostgreSQL, JavaScript and most CSV
+/// readers (pandas, DuckDB, R) parse back as the same value.
+pub fn non_finite_text(n: f64) -> Option<&'static str> {
+    if n.is_nan() {
+        Some("NaN")
+    } else if n == f64::INFINITY {
+        Some("Infinity")
+    } else if n == f64::NEG_INFINITY {
+        Some("-Infinity")
+    } else {
+        None
+    }
+}
+
+/// A float as an engine literal. Infinity and NaN use the engine's own form
+/// where its float type can hold them; where it cannot (SQL Server, MySQL,
+/// MariaDB and the rest, and NaN on SQLite, which stores it as NULL) the
+/// literal is `NULL` with a comment naming the lost value, so the script
+/// still runs and says what it dropped. Shared by the results INSERT export
+/// and the built-in database dump.
+pub fn float_sql_literal(db: sqlly_lang::sqlmodel::DatabaseType, v: f64) -> String {
+    use sqlly_lang::sqlmodel::DatabaseType::*;
+    let Some(text) = non_finite_text(v) else {
+        return v.to_string();
+    };
+    match db {
+        Postgres
+        | CockroachDb
+        | YugabyteDb
+        | AmazonAuroraPostgres
+        | AmazonRdsPostgres
+        | AzurePostgresFlexible
+        | CloudSqlPostgres
+        | Neon
+        | Supabase
+        | WarehousePg => format!("'{text}'::float8"),
+        DuckDb | Databricks => format!("CAST('{text}' AS DOUBLE)"),
+        // Snowflake and Spanner spell the special values `inf` / `-inf` / `nan`.
+        Snowflake => format!("CAST('{}' AS FLOAT)", short_non_finite(v)),
+        Spanner => format!("CAST('{}' AS FLOAT64)", short_non_finite(v)),
+        ClickHouse => short_non_finite(v).to_string(),
+        Oracle => if v.is_nan() {
+            "BINARY_DOUBLE_NAN"
+        } else if v > 0.0 {
+            "BINARY_DOUBLE_INFINITY"
+        } else {
+            "-BINARY_DOUBLE_INFINITY"
+        }
+        .to_string(),
+        // 9e999 overflows to the REAL infinity when SQLite parses it.
+        Sqlite | LibSql if !v.is_nan() => if v > 0.0 { "9e999" } else { "-9e999" }.to_string(),
+        _ => format!("NULL /* {text} */"),
+    }
+}
+
+/// `inf` / `-inf` / `nan`, the special-value spelling ClickHouse, Snowflake
+/// and Spanner accept.
+fn short_non_finite(v: f64) -> &'static str {
+    if v.is_nan() {
+        "nan"
+    } else if v > 0.0 {
+        "inf"
+    } else {
+        "-inf"
+    }
+}
+
 /// The shortest text that reads back as `n`, without an exponent for
 /// ordinary magnitudes.
 pub fn float_literal(n: f64) -> String {

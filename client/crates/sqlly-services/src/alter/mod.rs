@@ -18,5 +18,6 @@ pub use script::create::{
 pub use script::{AlterError, AlterScript, MysqlAlgorithm, MysqlLock, RenderOptions, render};
 pub use snapshot::{
     CheckConstraintDef, ColumnDef, ColumnExtras, DependentView, DraftColumn, ForeignKeyDef,
-    GeneratedColumn, IndexDef, PartitionDef, PartitionOf, TableDraft, TableSnapshot, TableStorage,
+    GeneratedColumn, IndexDef, PartitionDef, PartitionOf, PgSerial, TableDraft, TableSnapshot,
+    TableStorage,
 };

@@ -16,7 +16,9 @@ use tiberius::{ColumnData, DoneKind, QueryItem};
 use crate::sql_text::{may_change_database, may_open_transaction};
 use crate::tds::client::TdsClient;
 use crate::tds::convert::{column_data_to_cell, column_type_to_sql_name};
-use crate::tds::error::{format_server_error, is_recoverable_server_error, to_query_error};
+use crate::tds::error::{
+    format_server_error, is_recoverable_server_error, is_transport_failure, to_query_error,
+};
 
 // Batch coalescing size and partial-batch flush cadence come from the shared
 // driver contract — one source of truth so the streaming cadence can never
@@ -468,6 +470,11 @@ async fn run_one_batch(
                 consumer_gone: false,
                 first_error: Some(text),
             });
+        }
+        // The socket died before the server answered this run's first
+        // request: nothing ran, and the caller may retry on a new connection.
+        Err(err) if !*query_started && is_transport_failure(&err) => {
+            return Err(crate::driver::connection_lost(err));
         }
         Err(err) => return Err(to_query_error(err)),
     };

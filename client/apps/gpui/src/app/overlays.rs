@@ -43,6 +43,18 @@ pub(super) struct PinGroupDialogState {
 }
 
 /// Open dialog/overlay entities mounted above the workbench.
+/// A view designer request waiting for a `Window` to open in.
+pub(super) enum PendingViewDesign {
+    /// Views folder → New View…, with the folder's schema.
+    New { schema: String },
+    /// Design View on an existing view, with its fetched definition.
+    Existing {
+        schema: String,
+        name: String,
+        definition: String,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct OverlayHost {
     /// Result snapshot browser overlay, when open.
@@ -66,6 +78,9 @@ pub(super) struct OverlayHost {
     pub(super) pin_group_dialog: Option<PinGroupDialogState>,
     /// ER relationship graph overlay, when open.
     pub(super) er_diagram: Option<Entity<crate::er_diagram::ErDiagramView>>,
+    /// Property graph schema dialog (diagram, designer, generate review),
+    /// when open.
+    pub(super) graph_dialog: Option<crate::graph::schema_tree::GraphOverlay>,
     /// "Improve IntelliSense" feedback dialog, when open as the inline modal.
     /// Cleared on pop-out — the standalone window owns the entity from then
     /// on, and the detached subscription keeps routing its submissions.
@@ -75,6 +90,9 @@ pub(super) struct OverlayHost {
     pub(super) query_builder: Option<Entity<crate::query_builder::QueryBuilderView>>,
     /// Table to add after an explorer retarget that needed async connect.
     pub(super) pending_query_builder: Option<(String, String)>,
+    /// View designer to open once an explorer retarget (and, for Design
+    /// View, the definition fetch) has finished.
+    pub(super) pending_view_design: Option<PendingViewDesign>,
     /// Tools-submenu dialog to open once an explorer retarget has finished
     /// connecting — the async connect path has no `Window` to open it with.
     pub(super) pending_explorer_tool: Option<(
@@ -166,6 +184,10 @@ pub(super) struct OverlayHost {
     )>,
     pub(super) query_store_pane: Option<Entity<crate::query_store::QueryStorePane>>,
     pub(super) disk_usage_pane: Option<Entity<crate::database_disk_usage::DiskUsagePane>>,
+    /// Graph Statistics and Graph Index Advisor panes (one of each).
+    pub(super) graph_stats_pane: Option<Entity<crate::graph::stats_panel::GraphStatsPane>>,
+    pub(super) graph_index_advisor_pane:
+        Option<Entity<crate::graph::index_advisor_view::GraphIndexAdvisorPane>>,
     /// The Redis memory analyzer's report pane (one at a time).
     pub(super) redis_memory_pane: Option<Entity<crate::redis_memory_analyzer::RedisMemoryPane>>,
     /// The Security tool's Redis page (ACL users and log).
@@ -174,6 +196,10 @@ pub(super) struct OverlayHost {
     /// The Redis key view (one at a time; opening another key retargets it).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) redis_key_view: Option<Entity<crate::redis_key_view::RedisKeyViewPane>>,
+    /// The Redis Command Helper pane (one at a time).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) redis_command_helper:
+        Option<Entity<crate::redis_command_helper::RedisCommandHelperPane>>,
     /// The Redis Cluster topology pane (one at a time).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) redis_cluster_topology:
@@ -204,9 +230,10 @@ pub(super) struct OverlayHost {
     /// Opened on the next frame after an explorer retarget that needed async connect.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_data_transfer_preselect: Option<(Option<String>, Option<String>, String)>,
-    /// Database name for a deferred export dialog open after async connect.
+    /// Database name and optional schema scope for a deferred export dialog
+    /// open after async connect.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) pending_database_dump: Option<Option<String>>,
+    pub(super) pending_database_dump: Option<(Option<String>, Option<String>)>,
     /// Database and optional schema for a deferred table-export dialog.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_table_export: Option<(String, Option<String>)>,
@@ -254,6 +281,8 @@ pub(super) struct OverlayHost {
     /// so a committed save still refreshes it after the modal is gone.
     pub(super) popped_out_row_editors:
         Vec<(Entity<crate::row_editor::RowEditor>, Entity<ResultsView>)>,
+    /// "Choose Row Key Columns" dialog for a table without a primary key.
+    pub(super) row_key_picker: Option<Entity<crate::row_key_picker::RowKeyPicker>>,
     /// Run Statements picker overlay.
     pub(super) run_picker: Option<RunPickerOverlay>,
     /// Inline tab-strip rename, when a tab title is being edited.

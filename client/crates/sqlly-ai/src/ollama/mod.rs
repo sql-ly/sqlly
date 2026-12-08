@@ -33,8 +33,9 @@ pub(crate) use client::ensure_rustls_provider;
 
 pub use client::{
     BASE_URL_ENV, ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseMessage,
-    DEFAULT_BASE_URL, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS, OllamaClient, OllamaConfig,
-    OllamaError, PROBE_TIMEOUT_SECS_ENV, TIMEOUT_SECS_ENV,
+    DEFAULT_BASE_URL, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS, OLLAMA_HOST_ENV,
+    OllamaClient, OllamaConfig, OllamaError, PROBE_TIMEOUT_SECS_ENV, TIMEOUT_SECS_ENV,
+    base_url_from_env, resolve_base_url,
 };
 pub use embed::OllamaEmbeddingProvider;
 pub use llm::{DEFAULT_NUM_CTX, DEFAULT_TEMPERATURE, OllamaLlmProvider};
@@ -141,6 +142,62 @@ mod tests {
         assert_eq!(response.meta["prompt_eval_count"], 42);
         assert_eq!(response.meta["eval_count"], 9);
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// Answer one request with `body` and hand back the raw request text.
+    async fn capture_one(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).to_string();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length = text[..split]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= split + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+            String::from_utf8_lossy(&seen).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    // Regression: https://github.com/OtterMind/Chat2DB/issues/1667
+    #[tokio::test]
+    async fn chat_asks_for_one_non_streaming_answer_from_api_chat() {
+        let body = r#"{"message":{"role":"assistant","content":"SELECT 1"},"done":true}"#;
+        let (base_url, request) = capture_one(body).await;
+        let provider = OllamaLlmProvider::new(&config_for(base_url), "deepseek-r1:14b").unwrap();
+        let response = provider.ask(test_prompt("one")).await.unwrap();
+        assert_eq!(response.text, "SELECT 1");
+        let request = request.await.unwrap();
+        assert!(request.starts_with("POST /api/chat "), "{request}");
+        let json_start = request.find("\r\n\r\n").unwrap() + 4;
+        let sent: serde_json::Value = serde_json::from_str(&request[json_start..]).unwrap();
+        assert_eq!(sent["stream"], serde_json::Value::Bool(false));
     }
 
     #[tokio::test]
@@ -286,5 +343,29 @@ mod tests {
         .await
         .expect_err("connection refused should fail construction");
         assert!(err.to_string().contains("Ollama"), "transport error: {err}");
+    }
+
+    // Regression (WhoDB #231, https://github.com/clidey/whodb/issues/231):
+    // an answer far past 64 KB on one line (a large schema) is read whole,
+    // not cut off by a fixed-size line/token reader.
+    #[tokio::test]
+    async fn chat_reads_a_single_line_answer_larger_than_64_kib() {
+        let content = "x".repeat(256 * 1024);
+        let body: &'static str = Box::leak(
+            format!(r#"{{"message":{{"role":"assistant","content":"{content}"}}}}"#)
+                .into_boxed_str(),
+        );
+        let (base_url, _) = mock_server(vec![Canned {
+            status_line: "200 OK",
+            body,
+        }])
+        .await;
+
+        let provider = OllamaLlmProvider::new(&config_for(base_url), "llama3.2").unwrap();
+        let response = provider
+            .ask(test_prompt("describe the schema"))
+            .await
+            .unwrap();
+        assert_eq!(response.text.len(), content.len());
     }
 }

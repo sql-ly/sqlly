@@ -601,9 +601,8 @@ impl Render for ConditionalFormattingDialog {
                         .gap(px(s(8.0)))
                         .child(
                             div()
-                                .flex_1()
                                 .min_w(px(0.0))
-                                .truncate()
+                                .whitespace_normal()
                                 .text_size(px(Theme::font_size_ratio(0.88)))
                                 .text_color(Theme::text())
                                 .child(summary),
@@ -613,8 +612,10 @@ impl Render for ConditionalFormattingDialog {
                                 .label(crate::localization::text(
                                     "results.conditional_formatting.remove_rule_button",
                                 ))
-                                .ghost()
-                                .xsmall()
+                                .danger()
+                                .outline()
+                                .small()
+                                .flex_shrink_0()
                                 .on_click(cx.listener(move |this, _ev, _w, cx| {
                                     this.remove_rule(position, cx)
                                 })),

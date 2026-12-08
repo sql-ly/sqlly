@@ -6,7 +6,7 @@
 use sqlly_core::{CellValue, ResultColumn};
 
 use super::{excel_column_label, sanitize_excel_name, unique_column_names};
-use crate::report::format::{ColumnKind, numeric_literal};
+use crate::report::format::{ColumnKind, non_finite_text, numeric_literal};
 use crate::report::text::xml_escape;
 
 use super::zip::zip_archive;
@@ -187,13 +187,12 @@ fn cell_xml(ref_id: &str, value: &CellValue, numeric_column: bool) -> String {
         CellValue::I64(number) => {
             format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number)
         }
-        CellValue::F64(number) => {
-            if number.is_finite() {
-                format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number)
-            } else {
-                String::new()
-            }
-        }
+        // Excel has no infinity or NaN number, so those are written as the
+        // text `Infinity` / `-Infinity` / `NaN` rather than dropped.
+        CellValue::F64(number) => match non_finite_text(*number) {
+            Some(text) => inline_string_cell(ref_id, text),
+            None => format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number),
+        },
         CellValue::String(text) => match numeric_column.then(|| numeric_literal(text)).flatten() {
             Some(number) => format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number),
             None => inline_string_cell(ref_id, text),
@@ -298,6 +297,25 @@ mod tests {
         let bytes = excel_xlsx(&c, &[r], "Results", "Results");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("<v>1</v>"));
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn non_finite_doubles_are_written_as_text_not_dropped() {
+        let c = vec![col("f", "float")];
+        let rows = vec![
+            row(&[CellValue::F64(f64::INFINITY)]),
+            row(&[CellValue::F64(f64::NEG_INFINITY)]),
+            row(&[CellValue::F64(f64::NAN)]),
+        ];
+        let xml = worksheet_xml(&numeric(&c), &["f".to_string()], &rows, "A1:A4", true);
+        assert!(
+            xml.contains("<c r=\"A2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">Infinity</t>"),
+            "{xml}"
+        );
+        assert!(xml.contains(">-Infinity</t>"), "{xml}");
+        assert!(xml.contains(">NaN</t>"), "{xml}");
+        assert!(!xml.contains("<v>inf"), "{xml}");
     }
 
     #[test]

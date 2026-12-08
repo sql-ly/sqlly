@@ -42,12 +42,47 @@ pub enum QueryColumnFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryFormat {
+    /// `binary=hex`: uppercase hex digits (`DEAD`).
     Hex,
+    /// `binary=hex-lower`: lowercase hex digits (`dead`).
+    HexLower,
     Base64,
     /// 16-byte values as a canonical hyphenated UUID; other lengths as hex.
     Uuid,
     /// 16-byte values as a 26-character ULID; other lengths as hex.
     Ulid,
+}
+
+impl BinaryFormat {
+    /// The text a binary cell shows under this format. Hex carries no `0x`
+    /// prefix in either case.
+    pub fn encode(self, bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        match self {
+            Self::Hex | Self::HexLower => {
+                let mut out = String::with_capacity(bytes.len() * 2);
+                for byte in bytes {
+                    let _ = if self == Self::Hex {
+                        write!(out, "{byte:02X}")
+                    } else {
+                        write!(out, "{byte:02x}")
+                    };
+                }
+                out
+            }
+            Self::Base64 => {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            }
+            // A 16-byte value as UUID or ULID text; any other length falls
+            // back to the `binary=hex` rendering so nothing is hidden or
+            // misread as an id.
+            Self::Uuid => crate::binary_ids::uuid_text(bytes)
+                .unwrap_or_else(|| crate::binary_ids::hex_text(bytes)),
+            Self::Ulid => crate::binary_ids::ulid_text(bytes)
+                .unwrap_or_else(|| crate::binary_ids::hex_text(bytes)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +304,7 @@ fn parse_body(body: &str) -> Option<QueryFormatHint> {
     } else if let Some(value) = format_part.strip_prefix("binary=") {
         QueryColumnFormat::Binary(match value.to_ascii_lowercase().as_str() {
             "hex" => BinaryFormat::Hex,
+            "hex-lower" => BinaryFormat::HexLower,
             "base64" => BinaryFormat::Base64,
             "uuid" => BinaryFormat::Uuid,
             "ulid" => BinaryFormat::Ulid,
@@ -358,6 +394,7 @@ pub fn directive_line(hint: &QueryFormatHint) -> Option<String> {
             false_text,
         } => parts.push(format!("boolean={true_text}/{false_text}")),
         QueryColumnFormat::Binary(BinaryFormat::Hex) => parts.push("binary=hex".into()),
+        QueryColumnFormat::Binary(BinaryFormat::HexLower) => parts.push("binary=hex-lower".into()),
         QueryColumnFormat::Binary(BinaryFormat::Base64) => parts.push("binary=base64".into()),
         QueryColumnFormat::Binary(BinaryFormat::Uuid) => parts.push("binary=uuid".into()),
         QueryColumnFormat::Binary(BinaryFormat::Ulid) => parts.push("binary=ulid".into()),
@@ -595,6 +632,30 @@ pub fn display_format_for_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_lowercase_hex_parses_and_round_trips() {
+        let hints = parse(
+            "-- sqlly format: column=Hash; binary=hex-lower\n\
+             -- sqlly format: column=Other; binary=HEX\nSELECT 1",
+        );
+        assert_eq!(hints.len(), 2);
+        assert_eq!(
+            hints[0].format,
+            QueryColumnFormat::Binary(BinaryFormat::HexLower)
+        );
+        assert_eq!(
+            hints[1].format,
+            QueryColumnFormat::Binary(BinaryFormat::Hex)
+        );
+        assert_eq!(
+            directive_line(&hints[0]).as_deref(),
+            Some("-- sqlly format: column=Hash; binary=hex-lower")
+        );
+        assert_eq!(BinaryFormat::Hex.encode(&[0xDE, 0xAD, 0x0B]), "DEAD0B");
+        assert_eq!(BinaryFormat::HexLower.encode(&[0xDE, 0xAD, 0x0B]), "dead0b");
+        assert_eq!(BinaryFormat::Base64.encode(&[0xDE, 0xAD]), "3q0=");
+    }
 
     #[test]
     fn parses_last_name_based_override_for_each_column() {

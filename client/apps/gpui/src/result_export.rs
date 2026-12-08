@@ -137,13 +137,7 @@ pub fn cell_display(value: &CellValue) -> String {
         CellValue::Null => "NULL".to_string(),
         CellValue::Bool(b) => b.to_string(),
         CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => {
-            if v.is_finite() {
-                v.to_string()
-            } else {
-                "NULL".to_string()
-            }
-        }
+        CellValue::F64(v) => float_display(*v),
         CellValue::String(s) => s.clone(),
         CellValue::Bytes(b) => format!(
             "0x{}",
@@ -159,17 +153,21 @@ pub fn cell_display_with(value: &CellValue, opts: &ExportOptions) -> String {
         CellValue::String(s) => apply_line_breaks(s, opts.line_breaks).into_owned(),
         CellValue::Bool(b) => b.to_string(),
         CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => {
-            if v.is_finite() {
-                v.to_string()
-            } else {
-                opts.null_text().to_string()
-            }
-        }
+        CellValue::F64(v) => float_display(*v),
         CellValue::Bytes(b) => format!(
             "0x{}",
             b.iter().map(|x| format!("{:02X}", x)).collect::<String>()
         ),
+    }
+}
+
+/// A float as export text: Rust's shortest round-trip form, with infinity
+/// and NaN spelled `Infinity` / `-Infinity` / `NaN` (never the NULL text — a
+/// non-finite value is a value, not a missing one).
+pub fn float_display(v: f64) -> String {
+    match sqlly_services::report::format::non_finite_text(v) {
+        Some(text) => text.to_string(),
+        None => v.to_string(),
     }
 }
 
@@ -530,12 +528,58 @@ pub fn sql_in_list_for(
 /// per row. Returns `Err(UpdateRenderError::MissingKey(name))` when a key column is
 /// not present in `columns`, `Err(UpdateRenderError::NoNonKeyColumns)` when every
 /// projected column is a key. Key predicates use `IS NULL` for null key values.
+#[cfg(test)]
 pub fn update_statements_for(
     db: DatabaseType,
     table: &str,
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
     key_columns: &[String],
+) -> Result<String, UpdateRenderError> {
+    update_statements_skipping(db, table, columns, rows, key_columns, &[])
+}
+
+/// Projected column indexes that must stay out of an UPDATE's SET list for the
+/// edited table: identity, computed and rowversion columns (the server rejects
+/// writes to them) and projected columns that are not table columns at all
+/// (expressions, aliases of other tables). Key columns are left alone; they go
+/// to the WHERE clause.
+pub fn unwritable_update_columns(
+    table_columns: &[sqlly_services::row_editing::RowEditColumn],
+    columns: &[ResultColumn],
+    key_columns: &[String],
+) -> Vec<usize> {
+    (0..columns.len())
+        .filter(|&i| {
+            let name = &columns[i].name;
+            if key_columns.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+                return false;
+            }
+            let table_column = table_columns
+                .iter()
+                .find(|c| c.result_ordinal == Some(i))
+                .or_else(|| {
+                    table_columns
+                        .iter()
+                        .find(|c| c.result_ordinal.is_none() && c.name.eq_ignore_ascii_case(name))
+                });
+            match table_column {
+                Some(c) => c.is_identity || c.is_computed || c.is_rowversion,
+                None => true,
+            }
+        })
+        .collect()
+}
+
+/// One `UPDATE` per row as described above, leaving the projected columns at
+/// `skip` out of every SET list (see [`unwritable_update_columns`]).
+pub fn update_statements_skipping(
+    db: DatabaseType,
+    table: &str,
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    key_columns: &[String],
+    skip: &[usize],
 ) -> Result<String, UpdateRenderError> {
     let mut key_indexes = Vec::with_capacity(key_columns.len());
     for key in key_columns {
@@ -546,7 +590,7 @@ pub fn update_statements_for(
         key_indexes.push(idx);
     }
     let set_indexes: Vec<usize> = (0..columns.len())
-        .filter(|i| !key_indexes.contains(i))
+        .filter(|i| !key_indexes.contains(i) && !skip.contains(i))
         .collect();
     if set_indexes.is_empty() {
         return Err(UpdateRenderError::NoNonKeyColumns);
@@ -806,12 +850,29 @@ pub fn sql_literal_in_column(
     column: Option<&ResultColumn>,
     value: &CellValue,
 ) -> String {
-    if let CellValue::String(s) = value
-        && let Some(number) = numeric_text_in_column(column, s)
-    {
-        return number.to_string();
+    if let CellValue::String(s) = value {
+        if let Some(number) = numeric_text_in_column(column, s) {
+            return number.to_string();
+        }
+        if let Some(v) = non_finite_text_in_float_column(column, s) {
+            return float_sql_literal(db, v);
+        }
     }
     sql_literal_for(db, value)
+}
+
+/// A float column's `Infinity` / `-Infinity` / `NaN` that arrived as text
+/// (PostgreSQL's text protocol cannot hand them over as numbers; ClickHouse
+/// sends `inf` / `nan`), as the value, so the INSERT carries the engine's
+/// float literal rather than a string. Text in any other column is left
+/// alone: `'NaN'` in a `varchar` is just a word.
+fn non_finite_text_in_float_column(column: Option<&ResultColumn>, text: &str) -> Option<f64> {
+    let column = column?;
+    let key = crate::result_cell_format::type_name_key(&column.data_type);
+    if crate::codegen_types::categorize(&key) != crate::codegen_types::SqlTypeCategory::Float {
+        return None;
+    }
+    text.trim().parse::<f64>().ok().filter(|v| !v.is_finite())
 }
 
 /// Renders a `CellValue` as a literal in the engine's own string, boolean,
@@ -822,17 +883,15 @@ pub fn sql_literal_for(db: DatabaseType, value: &CellValue) -> String {
         CellValue::Null => "NULL".to_string(),
         CellValue::Bool(b) => db.bool_literal(*b).to_string(),
         CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => {
-            if v.is_finite() {
-                v.to_string()
-            } else {
-                "NULL".to_string()
-            }
-        }
+        CellValue::F64(v) => float_sql_literal(db, *v),
         CellValue::String(s) => db.string_literal(s),
         CellValue::Bytes(b) => db.bytes_literal(b),
     }
 }
+
+// A float as an engine literal; Infinity and NaN in the engine's own form,
+// shared with the built-in database dump.
+use sqlly_services::report::format::float_sql_literal;
 
 /// Deduplicates column names by appending `_2`, `_3`, etc. for duplicates,
 /// skipping any suffix another column is already named. Empty names become
@@ -1231,6 +1290,23 @@ mod tests {
         );
     }
 
+    // Regression: https://github.com/dbeaver/dbeaver/issues/42726 (XML export
+    // collapsed non-ASCII column names to "_").
+    #[test]
+    fn xml_keeps_non_ascii_column_names_distinct() {
+        let c = cols(&["顧客", "氏名", "Größe"]);
+        let r = row(&[
+            CellValue::I64(1),
+            CellValue::String("山田".into()),
+            CellValue::String("XL".into()),
+        ]);
+        let out = xml(&c, &[r]);
+        assert!(out.contains("<column name=\"顧客\">1</column>"), "{out}");
+        assert!(out.contains("<column name=\"氏名\">山田</column>"), "{out}");
+        assert!(out.contains("<column name=\"Größe\">XL</column>"), "{out}");
+        assert!(!out.contains("name=\"_\""), "{out}");
+    }
+
     #[test]
     fn xml_null_attribute() {
         let c = cols(&["id", "name"]);
@@ -1397,10 +1473,187 @@ mod tests {
         assert_eq!(escape_identifier("my]col"), "[my]]col]");
     }
 
+    // https://github.com/dbeaver/dbeaver/issues/43134
     #[test]
-    fn cell_display_f64_nan_is_null() {
-        assert_eq!(cell_display(&CellValue::F64(f64::NAN)), "NULL");
-        assert_eq!(cell_display(&CellValue::F64(f64::INFINITY)), "NULL");
+    fn json_export_never_writes_bare_nan_or_infinity() {
+        let columns = vec![ResultColumn {
+            name: "v".to_string(),
+            data_type: "float8".to_string(),
+            nullable: true,
+        }];
+        let rows = vec![
+            row(&[CellValue::F64(f64::NAN)]),
+            row(&[CellValue::F64(f64::INFINITY)]),
+            row(&[CellValue::F64(f64::NEG_INFINITY)]),
+            // PostgreSQL/MySQL text protocol: `'NaN'::float8` arrives as text.
+            row(&[CellValue::String("NaN".into())]),
+            row(&[CellValue::String("Infinity".into())]),
+            row(&[CellValue::F64(1.5)]),
+        ];
+        for out in [json(&columns, &rows), json_lines(&columns, &rows)] {
+            for line in out.lines() {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|e| panic!("strict JSON must parse: {e}: {line}"));
+            }
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&json(&columns, &rows)).unwrap();
+        assert_eq!(parsed[0]["v"], serde_json::Value::Null);
+        assert_eq!(parsed[3]["v"], "NaN");
+        assert_eq!(parsed[5]["v"], 1.5);
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn cell_display_spells_out_non_finite_floats() {
+        assert_eq!(cell_display(&CellValue::F64(f64::NAN)), "NaN");
+        assert_eq!(cell_display(&CellValue::F64(f64::INFINITY)), "Infinity");
+        assert_eq!(
+            cell_display(&CellValue::F64(f64::NEG_INFINITY)),
+            "-Infinity"
+        );
+    }
+
+    fn non_finite_rows() -> (Vec<ResultColumn>, Vec<Vec<CellValue>>) {
+        let columns = vec![
+            ResultColumn {
+                name: "f".to_string(),
+                data_type: "float8".to_string(),
+                nullable: true,
+            },
+            ResultColumn {
+                name: "d".to_string(),
+                data_type: "numeric".to_string(),
+                nullable: true,
+            },
+        ];
+        let rows = vec![
+            row(&[
+                CellValue::F64(f64::INFINITY),
+                CellValue::String("Infinity".into()),
+            ]),
+            row(&[
+                CellValue::F64(f64::NEG_INFINITY),
+                CellValue::String("-Infinity".into()),
+            ]),
+            row(&[CellValue::F64(f64::NAN), CellValue::String("NaN".into())]),
+        ];
+        (columns, rows)
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn text_exports_write_non_finite_floats_instead_of_blanks() {
+        let (c, r) = non_finite_rows();
+        assert_eq!(
+            csv(&c, &r, true),
+            "f,d\nInfinity,Infinity\n-Infinity,-Infinity\nNaN,NaN"
+        );
+        assert_eq!(
+            tsv(&c, &r, false),
+            "Infinity\tInfinity\n-Infinity\t-Infinity\nNaN\tNaN"
+        );
+        let md = markdown(&c, &r, false);
+        assert_eq!(
+            md,
+            "| Infinity | Infinity |\n| -Infinity | -Infinity |\n| NaN | NaN |"
+        );
+        let html = html(&c, &r, false);
+        assert!(html.contains("<td>-Infinity</td>"), "{html}");
+        let xml = xml(&c, &r);
+        assert!(xml.contains("<column name=\"f\">NaN</column>"), "{xml}");
+        // A custom NULL token is for NULLs only, never for infinity.
+        let opts = ExportOptions {
+            header_row: false,
+            null_as: crate::export_options::NullAs::Empty,
+            ..ExportOptions::default_for(crate::results::ExportFormat::Csv)
+        };
+        assert!(csv_with(&c, &r, &opts).starts_with("Infinity,"));
+    }
+
+    // https://github.com/TabularisDB/tabularis/issues/1433
+    #[test]
+    fn insert_export_writes_engine_literals_for_non_finite_floats() {
+        let (c, r) = non_finite_rows();
+        let pg = insert_statements_for(DatabaseType::Postgres, &c, &r, "t");
+        assert!(pg.contains("('Infinity'::float8, 'Infinity')"), "{pg}");
+        assert!(pg.contains("('-Infinity'::float8, '-Infinity')"), "{pg}");
+        assert!(pg.contains("('NaN'::float8, 'NaN')"), "{pg}");
+
+        let sqlite = insert_statements_for(DatabaseType::Sqlite, &c, &r, "t");
+        assert!(sqlite.contains("(9e999, 'Infinity')"), "{sqlite}");
+        assert!(sqlite.contains("(-9e999, '-Infinity')"), "{sqlite}");
+        // SQLite stores NaN as NULL itself; say so rather than guess.
+        assert!(sqlite.contains("(NULL /* NaN */, 'NaN')"), "{sqlite}");
+
+        let duck = insert_statements_for(DatabaseType::DuckDb, &c, &r, "t");
+        assert!(duck.contains("CAST('-Infinity' AS DOUBLE)"), "{duck}");
+
+        let ch = insert_statements_for(DatabaseType::ClickHouse, &c, &r, "t");
+        assert!(ch.contains("(inf, 'Infinity')"), "{ch}");
+        assert!(ch.contains("(-inf, '-Infinity')"), "{ch}");
+        assert!(ch.contains("(nan, 'NaN')"), "{ch}");
+
+        let oracle = insert_statements_for(DatabaseType::Oracle, &c, &r, "t");
+        assert!(oracle.contains("-BINARY_DOUBLE_INFINITY"), "{oracle}");
+        assert!(oracle.contains("BINARY_DOUBLE_NAN"), "{oracle}");
+
+        // SQL Server and MySQL floats cannot hold these values at all.
+        for db in [DatabaseType::SqlServer, DatabaseType::MySql] {
+            let out = insert_statements_for(db, &c, &r, "t");
+            assert!(out.contains("NULL /* Infinity */"), "{out}");
+            assert!(out.contains("NULL /* -Infinity */"), "{out}");
+            assert!(out.contains("NULL /* NaN */"), "{out}");
+        }
+    }
+
+    /// PostgreSQL's text protocol hands `Infinity` / `NaN` in a float
+    /// column over as text (they don't parse to a finite number); the
+    /// INSERT must still write the float literal, while the same words in a
+    /// text column stay strings.
+    #[test]
+    fn insert_export_casts_non_finite_text_in_float_columns_only() {
+        let column = |name: &str, data_type: &str| ResultColumn {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+            nullable: true,
+        };
+        let columns = vec![
+            column("d", "float8"),
+            column("r", "float4"),
+            column("p", "double precision"),
+            column("label", "text"),
+        ];
+        let rows = vec![
+            row(&[
+                CellValue::String("Infinity".into()),
+                CellValue::String("-Infinity".into()),
+                CellValue::String("NaN".into()),
+                CellValue::String("Infinity".into()),
+            ]),
+            row(&[
+                CellValue::String("1.5".into()),
+                CellValue::String("NaN".into()),
+                CellValue::Null,
+                CellValue::String("NaN".into()),
+            ]),
+        ];
+        let pg = insert_statements_for(DatabaseType::Postgres, &columns, &rows, "t");
+        assert!(
+            pg.contains("('Infinity'::float8, '-Infinity'::float8, 'NaN'::float8, 'Infinity')"),
+            "{pg}"
+        );
+        assert!(pg.contains("(1.5, 'NaN'::float8, NULL, 'NaN')"), "{pg}");
+
+        let ch = insert_statements_for(
+            DatabaseType::ClickHouse,
+            &[column("f", "Float64"), column("s", "String")],
+            &[row(&[
+                CellValue::String("inf".into()),
+                CellValue::String("inf".into()),
+            ])],
+            "t",
+        );
+        assert!(ch.contains("(inf, 'inf')"), "{ch}");
     }
 
     #[test]
@@ -1445,6 +1698,33 @@ mod tests {
     }
 
     #[test]
+    fn json_column_values_copy_as_quoted_literals() {
+        // https://github.com/dbeaver/dbeaver/issues/41838
+        let cols = vec![
+            ResultColumn {
+                name: "id".into(),
+                data_type: "int".into(),
+                nullable: false,
+            },
+            ResultColumn {
+                name: "doc".into(),
+                data_type: "json".into(),
+                nullable: true,
+            },
+        ];
+        let rows = vec![vec![
+            CellValue::I64(1),
+            CellValue::String(r#"{"key":"it's"}"#.into()),
+        ]];
+        let pg = insert_statements_for(DatabaseType::Postgres, &cols, &rows, "t");
+        assert!(pg.contains(r#"(1, '{"key":"it''s"}');"#), "{pg}");
+        let ms = insert_statements_for(DatabaseType::SqlServer, &cols, &rows, "t");
+        assert!(ms.contains(r#"(1, N'{"key":"it''s"}');"#), "{ms}");
+        let my = insert_statements_for(DatabaseType::MySql, &cols, &rows, "t");
+        assert!(my.contains(r#"(1, '{"key":"it''s"}');"#), "{my}");
+    }
+
+    #[test]
     fn insert_statements_for_postgres_uses_engine_forms() {
         let out = insert_statements_for(DatabaseType::Postgres, &two_cols(), &one_row(), "users");
         assert!(
@@ -1453,6 +1733,40 @@ mod tests {
         );
         assert!(out.contains("(1, 'O''Brien');"), "{out}");
         assert!(!out.contains("N'"), "{out}");
+    }
+
+    // https://github.com/dbeaver/dbeaver/issues/41867
+    #[test]
+    fn datetimeoffset_is_quoted_for_a_single_cell_and_for_whole_rows() {
+        let stamp = "2026-08-21 10:15:00.0000000 +02:00";
+        let id = ResultColumn {
+            name: "id".into(),
+            data_type: "int".into(),
+            nullable: false,
+        };
+        let at = ResultColumn {
+            name: "at".into(),
+            data_type: "datetimeoffset".into(),
+            nullable: true,
+        };
+        let expected = format!("N'{stamp}'");
+        let single = insert_statements_for(
+            DatabaseType::SqlServer,
+            std::slice::from_ref(&at),
+            &[vec![CellValue::String(stamp.into())]],
+            "t",
+        );
+        assert!(single.contains(&expected), "{single}");
+        let rows = insert_statements_for(
+            DatabaseType::SqlServer,
+            &[id, at],
+            &[
+                vec![CellValue::I64(1), CellValue::String(stamp.into())],
+                vec![CellValue::I64(2), CellValue::String(stamp.into())],
+            ],
+            "t",
+        );
+        assert_eq!(rows.matches(&expected).count(), 2, "{rows}");
     }
 
     #[test]
@@ -1812,6 +2126,110 @@ mod copy_format_tests {
     }
 
     #[test]
+    fn update_set_list_skips_columns_the_server_will_not_write() {
+        fn table_col(
+            name: &str,
+            ordinal: Option<usize>,
+        ) -> sqlly_services::row_editing::RowEditColumn {
+            sqlly_services::row_editing::RowEditColumn {
+                name: name.into(),
+                data_type: "int".into(),
+                char_max_length: None,
+                precision: None,
+                scale: None,
+                nullable: true,
+                is_primary_key: false,
+                is_identity: false,
+                is_computed: false,
+                is_rowversion: false,
+                default_definition: None,
+                result_ordinal: ordinal,
+                enum_values: Vec::new(),
+            }
+        }
+        let projected: Vec<ResultColumn> = ["Id", "Name", "Total", "RowVer", "Seq", "Upper"]
+            .into_iter()
+            .map(col)
+            .collect();
+        let mut id = table_col("Id", Some(0));
+        id.is_primary_key = true;
+        id.is_identity = true;
+        let name = table_col("Name", Some(1));
+        let mut total = table_col("Total", Some(2));
+        total.is_computed = true;
+        let mut row_ver = table_col("RowVer", Some(3));
+        row_ver.is_rowversion = true;
+        let mut seq = table_col("Seq", Some(4));
+        seq.is_identity = true;
+        // "Upper" is an expression column (UPPER(Name) AS Upper): no table column.
+        let table = vec![id, name, total, row_ver, seq];
+        let keys = vec!["Id".to_string()];
+
+        let skip = unwritable_update_columns(&table, &projected, &keys);
+        assert_eq!(skip, vec![2, 3, 4, 5]);
+
+        let row = vec![
+            CellValue::I64(1),
+            CellValue::String("Ada".into()),
+            CellValue::I64(10),
+            CellValue::Null,
+            CellValue::I64(3),
+            CellValue::String("ADA".into()),
+        ];
+        let sql = update_statements_skipping(
+            DatabaseType::SqlServer,
+            "dbo.Users",
+            &projected,
+            &[row],
+            &keys,
+            &skip,
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE [dbo].[Users] SET [Name] = N'Ada' WHERE [Id] = 1;"
+        );
+    }
+
+    #[test]
+    fn unwritable_update_columns_falls_back_to_names_without_ordinals() {
+        let projected = vec![col("id"), col("name")];
+        let table = vec![
+            sqlly_services::row_editing::RowEditColumn {
+                name: "id".into(),
+                data_type: "int".into(),
+                char_max_length: None,
+                precision: None,
+                scale: None,
+                nullable: false,
+                is_primary_key: true,
+                is_identity: false,
+                is_computed: false,
+                is_rowversion: false,
+                default_definition: None,
+                result_ordinal: None,
+                enum_values: Vec::new(),
+            },
+            sqlly_services::row_editing::RowEditColumn {
+                name: "NAME".into(),
+                data_type: "text".into(),
+                char_max_length: None,
+                precision: None,
+                scale: None,
+                nullable: true,
+                is_primary_key: false,
+                is_identity: false,
+                is_computed: false,
+                is_rowversion: false,
+                default_definition: None,
+                result_ordinal: None,
+                enum_values: Vec::new(),
+            },
+        ];
+        assert!(unwritable_update_columns(&table, &projected, &["id".into()]).is_empty());
+    }
+
+    #[test]
     fn update_render_error_display_mentions_primary_key() {
         assert!(
             UpdateRenderError::MissingKey("Id".into())
@@ -1897,6 +2315,23 @@ mod options_tests {
         let legacy = csv(&cols, &rows, true);
         let opts = ExportOptions::default_for(ExportFormat::Csv);
         assert_eq!(csv_with(&cols, &rows, &opts), legacy);
+    }
+
+    #[test]
+    fn default_csv_export_starts_with_the_header_row() {
+        // https://github.com/sqlitebrowser/sqlitebrowser/issues/4132
+        let cols = sample_columns();
+        let rows = vec![vec![CellValue::I64(1), CellValue::String("a".into())]];
+        for formula_safe in [true, false] {
+            let prefs = crate::preferences::ExportPreferences {
+                formula_safe,
+                ..Default::default()
+            };
+            let opts = crate::results::adhoc_export_options(ExportFormat::Csv, &prefs);
+            assert!(opts.header_row);
+            let out = csv_with(&cols, &rows, &opts);
+            assert_eq!(out.lines().next(), Some("id,name"), "{out}");
+        }
     }
 
     #[test]

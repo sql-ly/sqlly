@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod graph;
 pub mod oauth;
 
 use std::collections::VecDeque;
@@ -59,6 +60,15 @@ pub struct PgClient {
     /// Server notices captured by the connection task, drained by
     /// [`execute_on_client`] into `Message` events.
     notices: Arc<NoticeQueue>,
+}
+
+impl PgClient {
+    /// Whether the connection behind this client has shut down (the server
+    /// ended the session or the socket failed). A closed client can never
+    /// run another statement and must not be kept or re-pooled.
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
 }
 
 /// Upper bound on undrained notices held per connection. Notices raised
@@ -522,9 +532,20 @@ pub fn config_from_profile(
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<PgClient> {
     let client = connect(profile).await.map_err(|error| match error {
         ConnectError::Studio(error) => error,
-        ConnectError::Driver(error) => with_direct_tls_hint(profile, to_connection_error(error)),
+        ConnectError::Driver(error) => {
+            tracing::warn!(
+                "postgres connect to {}:{} failed: {}",
+                profile.server,
+                profile.port,
+                error_with_causes(&error)
+            );
+            with_direct_tls_hint(profile, to_connection_error(error))
+        }
     })?;
     apply_startup_sql(&client, profile).await?;
+    if graph::may_have_age(profile.database_type) {
+        graph::prepare_age_session(&client).await;
+    }
     Ok(client)
 }
 
@@ -682,11 +703,18 @@ pub async fn execute_on_client(
     // Notices left over from work outside a run (catalog reads, startup SQL)
     // do not belong to this batch.
     client.notices.drain();
-    let stream = client
-        .client
-        .simple_query_raw(&policed)
-        .await
-        .map_err(to_query_error)?;
+    // `simple_query_raw` only hands the request to the connection task; it
+    // fails when that task has already shut down (the server terminated the
+    // session, the socket reset while the client sat idle). Nothing reached
+    // the server then, so say so in the form pooled callers retry on. A
+    // server's ERROR answer arrives later, on the stream.
+    let stream = match client.client.simple_query_raw(&policed).await {
+        Ok(stream) => stream,
+        Err(error) if client.client.is_closed() => {
+            return Err(crate::driver::connection_lost(error));
+        }
+        Err(error) => return Err(to_query_error(error)),
+    };
     tokio::pin!(stream);
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
@@ -893,6 +921,29 @@ mod text_cell_tests {
             CellValue::String("12.50".into())
         );
     }
+
+    // https://github.com/beekeeper-studio/beekeeper-studio/issues/4223
+    #[test]
+    fn jsonb_object_and_jsonb_string_scalar_keep_their_distinct_server_text() {
+        assert_eq!(text_kind_for(&Type::JSONB), TextKind::Text);
+        assert_eq!(text_kind_for(&Type::JSON), TextKind::Text);
+        // `SELECT '{"hello": "world"}'::jsonb` versus the same text stored
+        // as a jsonb string scalar: the server sends different text.
+        let object = r#"{"hello": "world"}"#;
+        let scalar = r#""{\"hello\": \"world\"}""#;
+        assert_eq!(
+            text_cell(object, TextKind::Text),
+            CellValue::String(object.into())
+        );
+        assert_eq!(
+            text_cell(scalar, TextKind::Text),
+            CellValue::String(scalar.into())
+        );
+        assert_ne!(
+            text_cell(object, TextKind::Text),
+            text_cell(scalar, TextKind::Text)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1095,12 +1146,29 @@ fn to_connection_error(error: tokio_postgres::Error) -> StudioError {
     if let Some(oauth) = oauth::oauth_error(&error) {
         return oauth::connection_error(oauth);
     }
-    let text = error.to_string();
+    let text = error_with_causes(&error);
     if text.contains("password") || text.contains("authentication") {
         StudioError::Authentication(crate::connect_hint::with_local_network_hint(text))
     } else {
         crate::connect_hint::connection_with_local_network_hint(text)
     }
+}
+
+/// tokio-postgres displays a connect failure as the bare "error connecting
+/// to server" and keeps the reason (refused, unreachable, reset) in its
+/// source chain; spell the chain out.
+fn error_with_causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let part = cause.to_string();
+        if !part.is_empty() && !text.contains(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 fn to_query_error(error: tokio_postgres::Error) -> StudioError {
@@ -1178,6 +1246,31 @@ mod tests {
     use super::*;
     use sqlly_core::{SecretProvider, SecretRef};
 
+    #[derive(Debug)]
+    struct Outer(std::io::Error);
+    impl std::fmt::Display for Outer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("error connecting to server")
+        }
+    }
+    impl std::error::Error for Outer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn connect_errors_name_their_cause() {
+        let e = Outer(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "Connection refused (os error 61)",
+        ));
+        assert_eq!(
+            error_with_causes(&e),
+            "error connecting to server: Connection refused (os error 61)"
+        );
+    }
+
     fn pg_profile() -> ConnectionProfile {
         let mut p = ConnectionProfile::sql_login(
             "pg",
@@ -1192,6 +1285,20 @@ mod tests {
         p.database = Some("appdb".into());
         p.database_type = sqlly_core::DatabaseType::Postgres;
         p
+    }
+
+    // https://github.com/sosedoff/pgweb/issues/554
+    #[test]
+    fn bytea_and_cjk_text_keep_the_server_text_form() {
+        let hex = r"\xe4bda0e5a5bd";
+        assert_eq!(
+            text_cell(hex, text_kind_for(&Type::BYTEA)),
+            CellValue::String(hex.into())
+        );
+        assert_eq!(
+            text_cell("你好", text_kind_for(&Type::TEXT)),
+            CellValue::String("你好".into())
+        );
     }
 
     fn config_for(profile: &ConnectionProfile) -> StudioResult<tokio_postgres::Config> {
@@ -1263,6 +1370,30 @@ mod tests {
             config.get_keepalives_retries(),
             Some(crate::tcp_keepalive::RETRIES)
         );
+    }
+
+    // Regression: https://github.com/achristmascarl/rainfrog/issues/213
+    #[test]
+    fn ipv6_literal_host_is_a_valid_tls_server_name() {
+        let mut p = pg_profile();
+        p.server = "::1".into();
+        let config = config_for(&p).unwrap();
+        assert_eq!(
+            config.get_hosts(),
+            &[tokio_postgres::config::Host::Tcp("::1".into())]
+        );
+        // The rustls connector names the server with this host string.
+        let name = rustls::pki_types::ServerName::try_from("::1").unwrap();
+        assert!(matches!(name, rustls::pki_types::ServerName::IpAddress(_)));
+    }
+
+    // Regression: https://github.com/antares-sql/antares/issues/781
+    #[test]
+    fn switched_database_reaches_the_driver_config() {
+        let mut p = pg_profile();
+        p.database = Some("reporting".into());
+        let config = config_for(&p).unwrap();
+        assert_eq!(config.get_dbname(), Some("reporting"));
     }
 
     #[test]
@@ -1469,6 +1600,50 @@ mod tests {
         );
     }
 
+    // https://github.com/jakob/Postico/issues/816
+    #[cfg(unix)]
+    #[test]
+    fn tls_files_are_read_through_symlinks() {
+        let real = tempfile::tempdir().unwrap();
+        let ca = real.path().join("root.crt");
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let key = real.path().join("client.key");
+        std::fs::write(
+            &key,
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let ca_link = links.path().join("root.crt");
+        let key_link = links.path().join("client.key");
+        std::os::unix::fs::symlink(&ca, &ca_link).unwrap();
+        std::os::unix::fs::symlink(&key, &key_link).unwrap();
+
+        assert_eq!(
+            load_ca_certs(&ca_link).expect("CA through a symlink").len(),
+            1
+        );
+        ensure_key_not_encrypted(&key_link).expect("key through a symlink");
+    }
+
+    #[test]
+    fn unencrypted_pem_client_identity_builds_a_verify_full_config() {
+        // https://github.com/dbeaver/dbeaver/issues/42454
+        let certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/tiberius/docker/certs");
+        let mut p = pg_profile();
+        p.tls_client_cert_file = Some(certs.join("server.pem"));
+        p.tls_client_key_file = Some(certs.join("server.key"));
+        rustls_config(&p, TlsMode::VerifyFull)
+            .expect("an unencrypted PEM cert/key pair must load directly for verify-full");
+        // Loading twice (a reconnect) reads the same files the same way.
+        rustls_config(&p, TlsMode::VerifyFull).expect("second load");
+    }
+
     #[test]
     fn encrypted_client_key_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -1647,5 +1822,16 @@ mod tests {
             }
         }
         assert_eq!(result_sets, 2);
+    }
+
+    // Regression (Postico #888, https://github.com/jakob/Postico/issues/888):
+    // the connection sends no session options of its own (no search_path),
+    // so ALTER DATABASE/ROLE ... SET search_path defaults apply as in psql.
+    #[test]
+    fn config_sends_no_session_options_so_server_search_path_applies() {
+        let mut p = pg_profile();
+        p.database = Some("app".into());
+        let config = config_for(&p).unwrap();
+        assert_eq!(config.get_options(), None);
     }
 }

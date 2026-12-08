@@ -394,6 +394,22 @@ mod tests {
         assert_eq!(beta.folder, PathBuf::from("reports/daily"));
     }
 
+    // https://github.com/OtterMind/Chat2DB/issues/2049
+    #[test]
+    fn deleting_the_last_saved_query_leaves_nothing_to_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("reports")).unwrap();
+        fs::write(root.join("reports/only.sql"), "SELECT 1\n").unwrap();
+        assert_eq!(scan_library(root).unwrap().entries.len(), 1);
+        fs::remove_file(root.join("reports/only.sql")).unwrap();
+        // A fresh scan is what a restart does: nothing remembers the file.
+        let tree = scan_library(root).unwrap();
+        assert!(tree.entries.is_empty(), "{:?}", tree.entries);
+        fs::remove_dir_all(root.join("reports")).unwrap();
+        assert!(scan_library(root).unwrap().folders.is_empty());
+    }
+
     #[test]
     fn scan_skips_non_sql_and_hidden_dirs() {
         let dir = tempfile::tempdir().unwrap();
@@ -409,6 +425,43 @@ mod tests {
         assert_eq!(tree.entries[0].name, "ok");
         assert!(!tree.folders.iter().any(|f| f == Path::new(".secret")));
         assert!(!tree.folders.iter().any(|f| f == Path::new("target")));
+    }
+
+    // https://github.com/jakob/Postico/issues/862 — Postico stripped the
+    // "extension" from folder names, so `backups.old` showed as `backups`.
+    #[test]
+    fn dotted_folder_names_keep_their_suffix_and_files_lose_only_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("backups.old")).unwrap();
+        fs::write(root.join("backups.old/v1.2.sql"), "SELECT 1\n").unwrap();
+        let tree = scan_library(root).unwrap();
+        assert_eq!(tree.folders, vec![PathBuf::from("backups.old")]);
+        assert_eq!(
+            tree.folders[0].file_name().and_then(|n| n.to_str()),
+            Some("backups.old")
+        );
+        assert_eq!(tree.entries.len(), 1);
+        assert_eq!(tree.entries[0].name, "v1.2");
+        assert_eq!(tree.entries[0].folder, PathBuf::from("backups.old"));
+    }
+
+    #[test]
+    fn deleted_query_leaves_the_rescan_even_after_repeated_saves() {
+        // https://github.com/beekeeper-studio/beekeeper-studio/issues/4759
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("report.sql");
+        fs::write(&path, "SELECT 1\n").unwrap();
+        fs::write(&path, "SELECT 1, 2\n").unwrap();
+        fs::write(&path, "-- sqlly: database=sales\nSELECT 1, 2, 3\n").unwrap();
+        fs::write(root.join("keep.sql"), "SELECT 9\n").unwrap();
+        assert_eq!(scan_library(root).unwrap().entries.len(), 2);
+
+        fs::remove_file(&path).unwrap();
+        let tree = scan_library(root).unwrap();
+        let names: Vec<_> = tree.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["keep"]);
     }
 
     #[test]

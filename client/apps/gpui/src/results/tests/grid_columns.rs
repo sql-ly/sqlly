@@ -165,6 +165,65 @@ fn flat_filter_targets_the_result_column_behind_the_marker(cx: &mut gpui::TestAp
     });
 }
 
+// Regression: https://github.com/TablePlus/TablePlus/issues/3892 (the filter
+// bar listed columns from the previously opened table until a refresh).
+#[gpui::test]
+fn filter_builder_lists_the_new_results_columns_after_a_rerun(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |view, cx| {
+        view.open_filter_builder(0, cx);
+        assert_eq!(
+            view.filter_builder.as_ref().expect("builder").column_names,
+            vec!["id", "name"]
+        );
+        view.close_filter_builder(cx);
+        view.clear(cx);
+        view.handle_event(QueryEvent::Started, cx);
+        view.handle_event(
+            QueryEvent::ResultSet {
+                index: 0,
+                columns: vec![
+                    ResultColumn {
+                        name: "sku".into(),
+                        data_type: "varchar".into(),
+                        nullable: false,
+                    },
+                    ResultColumn {
+                        name: "price".into(),
+                        data_type: "decimal".into(),
+                        nullable: true,
+                    },
+                    ResultColumn {
+                        name: "stock".into(),
+                        data_type: "int".into(),
+                        nullable: true,
+                    },
+                ],
+            },
+            cx,
+        );
+        view.handle_event(
+            QueryEvent::Rows {
+                index: 0,
+                rows: vec![vec![
+                    CellValue::String("A-1".into()),
+                    CellValue::F64(9.5),
+                    CellValue::I64(4),
+                ]],
+            },
+            cx,
+        );
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.open_filter_builder(0, cx);
+        let builder = view.filter_builder.as_ref().expect("builder");
+        assert_eq!(builder.column_names, vec!["sku", "price", "stock"]);
+        assert_eq!(builder.result_columns.len(), 3);
+    });
+}
+
 #[gpui::test]
 fn tree_filter_evaluates_result_columns_with_the_marker_present(cx: &mut gpui::TestAppContext) {
     let (view, cx) = make_results_view_with_data(cx);

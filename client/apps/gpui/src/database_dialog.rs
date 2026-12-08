@@ -1,4 +1,4 @@
-//! Create and drop database dialogs with per-engine DDL preview.
+//! Create, drop and rename database dialogs with per-engine DDL preview.
 
 use crate::tooltip::AppTooltip;
 use gpui::{
@@ -12,9 +12,10 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{Select, SelectEvent, SelectState};
 use sqlly_core::ConnectionProfile;
 use sqlly_intel::metadata::database_ddl::{
-    CreateDatabaseSpec, DatabaseDdlError, DropDatabaseSpec, collations_sql, create_database_sql,
-    drop_database_sql, encodings_sql, fallback_collations, fallback_encodings,
-    maintenance_database, owners_sql, templates_sql,
+    CreateDatabaseSpec, DatabaseDdlError, DropDatabaseSpec, RenameDatabaseSpec, collations_sql,
+    create_database_sql, drop_database_sql, encodings_sql, fallback_collations, fallback_encodings,
+    maintenance_database, owners_sql, rename_database_sql, rename_maintenance_database,
+    templates_sql,
 };
 use sqlly_lang::sqlmodel::ConnectionKind;
 
@@ -25,7 +26,16 @@ use crate::tool_dialog::{ToolDialogContext, ToolDialogEvent, ToolQueryOutcome};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DatabaseDialogMode {
     Create,
-    Drop { name: String, is_active: bool },
+    Drop {
+        name: String,
+        is_active: bool,
+    },
+    /// PostgreSQL `ALTER DATABASE … RENAME TO` / SQL Server `MODIFY NAME`,
+    /// run from another database.
+    Rename {
+        name: String,
+        is_active: bool,
+    },
 }
 
 pub struct DatabaseDialog {
@@ -34,6 +44,10 @@ pub struct DatabaseDialog {
     production_read_only: bool,
     create_spec: CreateDatabaseSpec,
     drop_spec: DropDatabaseSpec,
+    rename_spec: RenameDatabaseSpec,
+    /// The last rename run was refused because other sessions use the
+    /// database: offer the one-click retry that disconnects them.
+    in_use_retry: bool,
     typed_name: String,
     name_input: Entity<InputState>,
     owner_select: Entity<SelectState<Vec<String>>>,
@@ -88,6 +102,23 @@ impl DatabaseDialog {
         )
     }
 
+    pub fn new_rename(
+        context: ToolDialogContext,
+        name: String,
+        is_active: bool,
+        production_read_only: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        Self::new_inner(
+            context,
+            DatabaseDialogMode::Rename { name, is_active },
+            production_read_only,
+            window,
+            cx,
+        )
+    }
+
     fn new_inner(
         context: ToolDialogContext,
         mode: DatabaseDialogMode,
@@ -136,6 +167,15 @@ impl DatabaseDialog {
                     "explorer.database_dialog.name_placeholder",
                 ))
             }),
+            DatabaseDialogMode::Rename { name, .. } => cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(crate::localization::input_placeholder(
+                        window,
+                        cx,
+                        "explorer.database_dialog.new_name_placeholder",
+                    ))
+                    .default_value(name.clone())
+            }),
             DatabaseDialogMode::Drop { name, .. } => cx.new(|cx| {
                 let name = name.clone();
                 InputState::new(window, cx).placeholder(
@@ -167,8 +207,13 @@ impl DatabaseDialog {
             window,
             cx,
         );
-        if let DatabaseDialogMode::Drop { name, .. } = &this.mode {
-            this.drop_spec.name = name.clone();
+        match &this.mode {
+            DatabaseDialogMode::Drop { name, .. } => this.drop_spec.name = name.clone(),
+            DatabaseDialogMode::Rename { name, .. } => {
+                this.rename_spec.name = name.clone();
+                this.rename_spec.new_name = name.clone();
+            }
+            DatabaseDialogMode::Create => {}
         }
         this
     }
@@ -206,6 +251,9 @@ impl DatabaseDialog {
                             }
                             DatabaseDialogMode::Drop { .. } => {
                                 this.typed_name = value;
+                            }
+                            DatabaseDialogMode::Rename { .. } => {
+                                this.rename_spec.new_name = value;
                             }
                         }
                         this.error = None;
@@ -282,6 +330,8 @@ impl DatabaseDialog {
             production_read_only,
             create_spec,
             drop_spec,
+            rename_spec: RenameDatabaseSpec::default(),
+            in_use_retry: false,
             typed_name,
             name_input,
             owner_select,
@@ -309,6 +359,10 @@ impl DatabaseDialog {
     }
 
     fn load_pickers(&mut self, cx: &mut gpui::Context<Self>) {
+        // Only Create has pickers.
+        if self.mode != DatabaseDialogMode::Create {
+            return;
+        }
         let db = self.db();
         self.pickers_loading = true;
         let mut pending = 0usize;
@@ -384,12 +438,22 @@ impl DatabaseDialog {
         match self.mode {
             DatabaseDialogMode::Create => create_database_sql(self.db(), &self.create_spec),
             DatabaseDialogMode::Drop { .. } => drop_database_sql(self.db(), &self.drop_spec),
+            DatabaseDialogMode::Rename { .. } => rename_database_sql(self.db(), &self.rename_spec),
+        }
+    }
+
+    /// The database the statement runs from: the maintenance database, or
+    /// (renaming that very database) another one the engine always has.
+    fn run_from_database(&self) -> Option<&'static str> {
+        match &self.mode {
+            DatabaseDialogMode::Rename { name, .. } => rename_maintenance_database(self.db(), name),
+            _ => maintenance_database(self.db()),
         }
     }
 
     fn maintenance_profile(&self) -> ConnectionProfile {
         let mut profile = self.context.profile.clone();
-        if let Some(db) = maintenance_database(self.db()) {
+        if let Some(db) = self.run_from_database() {
             profile.database = Some(db.to_string());
         }
         profile
@@ -398,7 +462,7 @@ impl DatabaseDialog {
     fn drop_confirmed(&self) -> bool {
         match &self.mode {
             DatabaseDialogMode::Drop { name, .. } => self.typed_name.trim() == name.as_str(),
-            DatabaseDialogMode::Create => true,
+            DatabaseDialogMode::Create | DatabaseDialogMode::Rename { .. } => true,
         }
     }
 
@@ -436,13 +500,62 @@ impl DatabaseDialog {
         match self.preview_sql() {
             Ok(sql) => {
                 let profile = Box::new(self.maintenance_profile());
-                cx.emit(ToolDialogEvent::ScriptToEditorForProfileAndRun { sql, profile });
+                if let DatabaseDialogMode::Rename { name, .. } = &self.mode {
+                    // Same run path as Script + Run, plus the bookkeeping
+                    // (tabs, saved default database) once it succeeds.
+                    cx.emit(ToolDialogEvent::RenameDatabaseAndRun {
+                        sql,
+                        profile,
+                        server_id: self.context.profile.id.0,
+                        old_name: name.clone(),
+                        new_name: self.rename_spec.new_name.trim().to_string(),
+                        disconnect_others: self.rename_spec.disconnect_others,
+                    });
+                } else {
+                    cx.emit(ToolDialogEvent::ScriptToEditorForProfileAndRun { sql, profile });
+                }
                 cx.emit(ToolDialogEvent::Close);
             }
             Err(err) => {
                 self.error = Some(err.to_string());
                 cx.notify();
             }
+        }
+    }
+
+    /// Reopened after a rename run was refused because the database is in
+    /// use: keep the name the user chose and offer the disconnecting retry.
+    /// Returns false when this dialog is not renaming `old_name`.
+    pub fn offer_disconnect_retry(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        if !matches!(&self.mode, DatabaseDialogMode::Rename { name, .. } if name == old_name) {
+            return false;
+        }
+        self.name_input.update(cx, |state, cx| {
+            state.set_value(new_name.to_string(), window, cx)
+        });
+        self.rename_spec.new_name = new_name.to_string();
+        self.rename_spec.disconnect_others = false;
+        self.in_use_retry = true;
+        self.error = None;
+        cx.notify();
+        true
+    }
+
+    /// "Retry and disconnect other sessions": the same rename with the
+    /// disconnect prefix. Production connections still only get the script.
+    fn retry_disconnecting(&mut self, cx: &mut gpui::Context<Self>) {
+        self.rename_spec.disconnect_others = true;
+        self.in_use_retry = false;
+        if self.production_read_only {
+            self.script_to_editor(cx);
+        } else {
+            self.run_sql(cx);
         }
     }
 
@@ -648,6 +761,74 @@ impl Render for DatabaseDialog {
                     ));
                 }
             }
+            DatabaseDialogMode::Rename { name, is_active } => {
+                body = body
+                    .child(field(
+                        "explorer.database_dialog.database_label",
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.95)))
+                            .text_color(Theme::text())
+                            .child(name.clone())
+                            .into_any_element(),
+                    ))
+                    .child(field(
+                        "explorer.database_dialog.new_name_label",
+                        Input::new(&self.name_input).w_full().into_any_element(),
+                    ));
+                if let Some(database) = self.run_from_database() {
+                    body = body.child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.87)))
+                            .text_color(if *is_active {
+                                Theme::warning()
+                            } else {
+                                Theme::text_dim()
+                            })
+                            .child(crate::localization::format(
+                                "explorer.database_dialog.rename_runs_from",
+                                &[("database", &database)],
+                            )),
+                    );
+                }
+                if self.in_use_retry {
+                    let label = if self.production_read_only {
+                        "explorer.database_dialog.retry_disconnect_script"
+                    } else {
+                        "explorer.database_dialog.retry_disconnect"
+                    };
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(s(6.0)))
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.87)))
+                                    .text_color(Theme::warning())
+                                    .child(crate::localization::format(
+                                        "explorer.database_dialog.rename_in_use",
+                                        &[("database", name)],
+                                    )),
+                            )
+                            .child(
+                                Button::new("database-dialog-retry-disconnect")
+                                    .warning()
+                                    .label(crate::localization::text(label))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.retry_disconnecting(cx)
+                                    })),
+                            ),
+                    );
+                }
+                body = body.child(self.checkbox(
+                    "rename-disconnect-others",
+                    "explorer.database_dialog.disconnect_others",
+                    self.rename_spec.disconnect_others,
+                    cx,
+                    |this, checked| this.rename_spec.disconnect_others = checked,
+                ));
+            }
             DatabaseDialogMode::Drop { name, is_active } => {
                 if *is_active {
                     let warning = if let Some(database) = maintenance_database(self.db()) {
@@ -785,6 +966,13 @@ impl Render for DatabaseDialog {
                     ("connection", &self.context.profile.name),
                 ],
             ),
+            DatabaseDialogMode::Rename { name, .. } => crate::localization::format(
+                "explorer.database_dialog.rename_title",
+                &[
+                    ("database", name),
+                    ("connection", &self.context.profile.name),
+                ],
+            ),
         };
 
         let script_allowed = self.script_allowed();
@@ -850,5 +1038,35 @@ mod tests {
         assert_eq!(selection_row(&items, &Some(default_label)), 1);
         assert_eq!(selection_row(&items, &Some("gone".to_string())), 0);
         assert_eq!(selection_row(&items, &None), 0);
+    }
+
+    // https://github.com/antares-sql/antares/issues/995 — MariaDB 11.8 returns
+    // NULL charsets for uca1400_* collations; the collation list must not trip.
+    #[test]
+    fn collation_rows_with_null_cells_are_skipped_not_fatal() {
+        use sqlly_core::CellValue;
+        let outcome = ToolQueryOutcome {
+            sets: vec![crate::tool_dialog::ToolQuerySet {
+                columns: Vec::new(),
+                rows: vec![
+                    vec![
+                        CellValue::String("utf8mb4_general_ci".into()),
+                        CellValue::String("utf8mb4".into()),
+                    ],
+                    vec![CellValue::String("uca1400_ai_ci".into()), CellValue::Null],
+                    vec![CellValue::Null, CellValue::Null],
+                    Vec::new(),
+                ],
+            }],
+            error: None,
+        };
+        assert_eq!(
+            column_strings(&outcome),
+            vec![
+                "utf8mb4_general_ci".to_string(),
+                "uca1400_ai_ci".to_string()
+            ]
+        );
+        assert!(column_strings(&ToolQueryOutcome::default()).is_empty());
     }
 }

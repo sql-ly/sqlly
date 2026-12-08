@@ -41,6 +41,10 @@ pub enum ExplorerMenuAction {
         limit: usize,
     },
     DesignQuery,
+    /// Open the view's definition in the visual view designer.
+    DesignView,
+    /// Start a new view in the visual view designer (Views folder).
+    NewView,
     CreateTo {
         destination: ScriptDestination,
     },
@@ -78,6 +82,8 @@ pub enum ExplorerMenuAction {
     FindJoinPath,
     PinToContext,
     FocusInRelationships,
+    /// Open the Graph Database Studio sampling this table.
+    ExploreInGraphStudio,
 
     /// Export the whole database as a SQL dump file.
     ExportDatabaseSql,
@@ -106,6 +112,8 @@ pub enum ExplorerMenuAction {
     CreateDatabase,
     /// Open the Drop Database dialog for this database.
     DropDatabase,
+    /// Open the Rename Database dialog (PostgreSQL, SQL Server).
+    RenameDatabase,
 
     // Redis key browser
     /// Open the key view: header strip, paged value, per-type edits.
@@ -123,6 +131,9 @@ pub enum ExplorerMenuAction {
     RedisDeleteKey,
     /// Prompt for the MATCH pattern the database node scans with.
     RedisFilterKeys,
+    /// Open a tab that lists the database's keys in a sortable table with
+    /// their encoding, element count, memory and expiry time.
+    RedisKeyTable,
     /// Scan every key again.
     RedisClearFilter,
     /// Materialize the next window of rows the listing already scanned (no
@@ -170,6 +181,19 @@ pub enum ExplorerMenuAction {
     /// Open a reviewed `FT.DROPINDEX` script for the index (destructive:
     /// running it confirms first).
     RedisIndexDrop,
+    /// FalkorDB: run a sample of the graph (or of the label / relationship
+    /// type) in a new tab, drawn by the graph result view.
+    RedisGraphOpen,
+    /// FalkorDB: open a `GRAPH.EXPLAIN` script for the graph.
+    RedisGraphExplain,
+    /// FalkorDB: open a `GRAPH.PROFILE` script for the graph.
+    RedisGraphProfile,
+    /// FalkorDB: run the graph's statistics (labels, types, degrees, hubs,
+    /// orphans) in a new tab.
+    RedisGraphStats,
+    /// FalkorDB: open a reviewed `GRAPH.DELETE` script (destructive:
+    /// running it confirms first).
+    RedisGraphDelete,
 
     /// Script as CREATE for explorer leaf objects (triggers, constraints, etc.).
     ScriptCreate,
@@ -238,6 +262,10 @@ pub enum ExplorerMenuAction {
     },
     /// Open the Deploy Cart window.
     OpenDeployCart,
+
+    /// A property graph action (`crate::graph::schema_tree::GraphAction`),
+    /// routed to `AppView`.
+    Graph(crate::graph::schema_tree::GraphAction),
 }
 
 /// Script-first (review in a tab) or run-now (confirm, then execute) form of
@@ -334,6 +362,7 @@ pub enum ExplorerTool {
     ServerDashboard,
     SqlAgent,
     Security,
+    SecuritySimulator,
     ConnectionHealth,
     BackupRestore,
     ActivityMonitor,
@@ -348,6 +377,7 @@ pub enum ExplorerTool {
     IndexAnalyzer,
     TestDataGenerator,
     RelationshipGraph,
+    GraphStudio,
     QueryBuilder,
     DocumentSchema,
     TenantScoping,
@@ -367,6 +397,7 @@ impl ExplorerTool {
             Self::ServerDashboard => "explorer.menus.tool_server_dashboard",
             Self::SqlAgent => "explorer.menus.tool_sql_agent",
             Self::Security => "explorer.menus.tool_security",
+            Self::SecuritySimulator => "explorer.menus.tool_security_simulator",
             Self::ConnectionHealth => "explorer.menus.tool_connection_health",
             Self::BackupRestore => "explorer.menus.tool_backup_restore",
             Self::ActivityMonitor => "explorer.menus.tool_activity_monitor",
@@ -381,6 +412,7 @@ impl ExplorerTool {
             Self::IndexAnalyzer => "explorer.menus.tool_index_analyzer",
             Self::TestDataGenerator => "explorer.menus.tool_test_data_generator",
             Self::RelationshipGraph => "explorer.menus.tool_relationship_graph",
+            Self::GraphStudio => "graph.studio.menu.tool_label",
             Self::QueryBuilder => "explorer.menus.tool_query_builder",
             Self::DocumentSchema => "explorer.menus.tool_document_schema",
             Self::TenantScoping => "explorer.menus.tool_tenant_scoping",
@@ -397,6 +429,7 @@ pub const SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::ServerDashboard,
     ExplorerTool::SqlAgent,
     ExplorerTool::Security,
+    ExplorerTool::SecuritySimulator,
     ExplorerTool::ConnectionHealth,
     // Server-scoped Disk Usage lists every database; the database-node entry
     // (in `DATABASE_TOOLS`) scopes to a single database.
@@ -410,6 +443,7 @@ pub const SERVER_TOOLS: &[ExplorerTool] = &[
 #[cfg(test)]
 pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::Security,
+    ExplorerTool::SecuritySimulator,
     ExplorerTool::BackupRestore,
     ExplorerTool::ActivityMonitor,
     ExplorerTool::Designers,
@@ -423,6 +457,7 @@ pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::IndexAnalyzer,
     ExplorerTool::TestDataGenerator,
     ExplorerTool::RelationshipGraph,
+    ExplorerTool::GraphStudio,
     ExplorerTool::QueryBuilder,
     ExplorerTool::DocumentSchema,
     ExplorerTool::TenantScoping,
@@ -440,6 +475,9 @@ pub const REDIS_DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::QueryHistory,
     // The ACL page (ACL users and log).
     ExplorerTool::Security,
+    // FalkorDB graphs; the Studio probes for the module when it opens.
+    ExplorerTool::GraphStudio,
+    ExplorerTool::SecuritySimulator,
 ];
 
 /// Context menus of the Redis key browser (everything under a Redis server
@@ -490,6 +528,11 @@ pub(crate) fn redis_menu_entries(
                 action(
                     "explorer.menus.redis_database_new_query",
                     A::NewQuery,
+                    availability.has_connection,
+                ),
+                action(
+                    "explorer.menus.redis_database_key_table",
+                    A::RedisKeyTable,
                     availability.has_connection,
                 ),
                 action(
@@ -565,6 +608,16 @@ pub(crate) fn redis_menu_entries(
                     "explorer.menus.redis_folder_scan_more",
                     A::RedisScanMore,
                     availability.has_connection && availability.redis_scan_more,
+                ),
+                action(
+                    "explorer.menus.redis_folder_key_table",
+                    A::RedisKeyTable,
+                    availability.has_connection,
+                ),
+                action(
+                    "explorer.menus.redis_folder_memory_analyzer",
+                    A::RedisMemoryAnalyzer,
+                    availability.has_connection,
                 ),
                 M::Separator,
                 action(
@@ -664,6 +717,50 @@ pub(crate) fn redis_menu_entries(
                 "explorer.menus.redis_indexes_refresh",
                 A::Refresh,
                 !availability.is_loading,
+            )]);
+        }
+        NodeKind::RedisGraphsFolder => {
+            entries.extend([action(
+                "graph.engines.falkordb.menu_refresh",
+                A::Refresh,
+                !availability.is_loading,
+            )]);
+        }
+        NodeKind::RedisGraph { .. } => {
+            entries.extend([
+                action(
+                    "graph.engines.falkordb.menu_open",
+                    A::RedisGraphOpen,
+                    availability.has_connection,
+                ),
+                action(
+                    "graph.engines.falkordb.menu_stats",
+                    A::RedisGraphStats,
+                    availability.has_connection,
+                ),
+                action(
+                    "graph.engines.falkordb.menu_explain",
+                    A::RedisGraphExplain,
+                    availability.has_connection,
+                ),
+                action(
+                    "graph.engines.falkordb.menu_profile",
+                    A::RedisGraphProfile,
+                    availability.has_connection,
+                ),
+                M::Separator,
+                action(
+                    "graph.engines.falkordb.menu_delete",
+                    A::RedisGraphDelete,
+                    availability.can_mutate,
+                ),
+            ]);
+        }
+        NodeKind::RedisGraphLabel { .. } => {
+            entries.extend([action(
+                "graph.engines.falkordb.menu_open_label",
+                A::RedisGraphOpen,
+                availability.has_connection,
             )]);
         }
         NodeKind::RedisIndex { .. } => {
@@ -1080,6 +1177,10 @@ pub(crate) fn menu_entries_for_context(
         return redis_menu_entries(ctx, availability);
     }
 
+    if let Some(entries) = crate::graph::schema_tree::menu_entries(&ctx.kind, availability) {
+        return entries;
+    }
+
     let mut entries = match &ctx.kind {
         // The large menus lay out their own groups (Copy and Pin sit in the
         // footer with Refresh and Properties) so the actions people reach for
@@ -1112,8 +1213,22 @@ pub(crate) fn menu_entries_for_context(
         | NodeKind::Extension { .. } => {
             with_copy(scriptable_leaf_menu_entries(&ctx.kind, availability))
         }
+        NodeKind::ViewsFolder => {
+            let mut entries = vec![
+                localized_action(
+                    "explorer.menus.views_folder_new_view",
+                    A::NewView,
+                    availability.has_connection
+                        && crate::view_designer_model::view_designer_supported(availability.db),
+                ),
+                MenuEntry::Separator,
+            ];
+            entries.extend(with_copy_name(folder_menu_entries(availability)));
+            entries
+        }
+        NodeKind::Package { .. } => with_copy(package_menu_entries(availability)),
+        NodeKind::ExternalTable { .. } => with_copy(external_table_menu_entries(availability)),
         NodeKind::TablesFolder
-        | NodeKind::ViewsFolder
         | NodeKind::ProgrammabilityFolder
         | NodeKind::IndexesFolder { .. }
         | NodeKind::StatisticsFolder { .. }
@@ -1121,11 +1236,14 @@ pub(crate) fn menu_entries_for_context(
         | NodeKind::TypesFolder
         | NodeKind::TriggersFolder { .. }
         | NodeKind::ConstraintsFolder { .. }
+        | NodeKind::PartitionsFolder { .. }
         | NodeKind::DatabaseTriggersFolder
         | NodeKind::SequencesFolder
         | NodeKind::SynonymsFolder
         | NodeKind::EventsFolder
-        | NodeKind::MaterializedViewsFolder => with_copy_name(folder_menu_entries(availability)),
+        | NodeKind::MaterializedViewsFolder
+        | NodeKind::PackagesFolder
+        | NodeKind::ExternalTablesFolder => with_copy_name(folder_menu_entries(availability)),
         NodeKind::ExtensionsFolder => {
             let mut entries = with_copy_name(folder_menu_entries(availability));
             entries.insert(
@@ -1244,7 +1362,9 @@ fn flat_mode_object_schema<'a>(
         | NodeKind::Type { schema, .. }
         | NodeKind::Sequence { schema, .. }
         | NodeKind::Synonym { schema, .. }
-        | NodeKind::Event { schema, .. } => schema.as_str(),
+        | NodeKind::Event { schema, .. }
+        | NodeKind::Package { schema, .. }
+        | NodeKind::ExternalTable { schema, .. } => schema.as_str(),
         _ => return None,
     };
     let flat = !ctx.node_id.contains(":sch:");
@@ -1407,6 +1527,11 @@ pub(crate) fn schema_folder_menu_entries(availability: &MenuAvailability) -> Vec
             availability.has_connection,
         ),
         localized_action(
+            "explorer.menus.schema_export_sql",
+            A::ExportDatabaseSql,
+            availability.has_connection,
+        ),
+        localized_action(
             "explorer.menus.schema_export_tables",
             A::ExportTables,
             availability.has_connection,
@@ -1473,10 +1598,11 @@ pub(crate) fn database_menu_entries(
     ]);
 
     // Designing and documenting the schema, and its history.
-    let schema = vec![
+    let mut schema = vec![
         tool(T::Designers),
         tool(T::QueryBuilder),
         tool(T::RelationshipGraph),
+        tool(T::GraphStudio),
         tool(T::DocumentSchema),
         M::Separator,
         tool(T::SchemaCompare),
@@ -1493,6 +1619,21 @@ pub(crate) fn database_menu_entries(
         M::Separator,
         generate_all_models_submenu(availability),
     ];
+    // Property graph entries sit right after the relationship diagram.
+    schema.splice(
+        3..3,
+        crate::graph::schema_tree::database_menu_entries(availability),
+    );
+    // Renaming lives with the schema actions so the top level stays within
+    // the menu-size budget.
+    if sqlly_intel::metadata::database_ddl::supports_rename_database(availability.db) {
+        schema.push(M::Separator);
+        schema.push(localized_action(
+            "explorer.menus.database_rename",
+            A::RenameDatabase,
+            availability.can_mutate,
+        ));
+    }
 
     // Watching and administering it.
     let tools = vec![
@@ -1504,6 +1645,7 @@ pub(crate) fn database_menu_entries(
         tool(T::QueryHistory),
         M::Separator,
         tool(T::Security),
+        tool(T::SecuritySimulator),
         tool(T::TenantScoping),
         M::Separator,
         maintenance_submenu(MaintenanceScope::Database, availability),
@@ -1548,12 +1690,12 @@ pub(crate) fn database_menu_entries(
         ),
         properties(),
         M::Separator,
-        localized_action(
-            "explorer.menus.database_drop",
-            A::DropDatabase,
-            availability.can_mutate,
-        ),
     ];
+    entries.push(localized_action(
+        "explorer.menus.database_drop",
+        A::DropDatabase,
+        availability.can_mutate,
+    ));
     if hidden_schemas > 0 {
         // Beside Refresh in the footer: it reshapes this database's listing.
         let at = entries
@@ -1736,6 +1878,11 @@ pub(crate) fn table_menu_entries(
                     A::FocusInRelationships,
                     availability.has_connection,
                 ),
+                localized_action(
+                    "graph.studio.menu.table_explore",
+                    A::ExploreInGraphStudio,
+                    availability.has_connection,
+                ),
             ],
         ),
         ai_submenu("table", true),
@@ -1755,7 +1902,12 @@ pub(crate) fn view_menu_entries(
     use ExplorerMenuAction as A;
     use MenuEntry as M;
 
-    let mut tools = vec![generate_model_submenu(availability)];
+    // Design View opens the view itself in the designer; using the view as
+    // a source in a new query moves into Tools.
+    let mut tools = vec![
+        localized_action("explorer.menus.view_design_query", A::DesignQuery, true),
+        generate_model_submenu(availability),
+    ];
     tools.extend(object_extras(kind, availability));
 
     vec![
@@ -1770,7 +1922,12 @@ pub(crate) fn view_menu_entries(
             availability.has_connection,
         ),
         M::Separator,
-        localized_action("explorer.menus.view_design_query", A::DesignQuery, true),
+        localized_action(
+            "explorer.menus.view_design_view",
+            A::DesignView,
+            availability.has_connection
+                && crate::view_designer_model::view_designer_supported(availability.db),
+        ),
         localized_action(
             "explorer.menus.view_edit_definition",
             A::EditDefinition,
@@ -2111,6 +2268,57 @@ pub(crate) fn scriptable_leaf_menu_entries(
     entries
 }
 
+/// A MariaDB package: its spec + body source and a DROP PACKAGE script. No
+/// Properties page — none of the editor pages describe a package.
+pub(crate) fn package_menu_entries(availability: &MenuAvailability) -> Vec<MenuEntry> {
+    use ExplorerMenuAction as A;
+    vec![
+        localized_action(
+            "explorer.menus.package_script_create",
+            A::ScriptCreate,
+            availability.has_connection,
+        ),
+        localized_action(
+            "explorer.menus.package_script_drop",
+            A::ScriptDrop,
+            availability.can_mutate,
+        ),
+    ]
+}
+
+/// A SQL Server / Azure SQL external table: reads and its CREATE EXTERNAL
+/// TABLE / DROP EXTERNAL TABLE scripts. The table actions that cannot apply
+/// to a table whose rows live elsewhere — editing rows, DELETE/TRUNCATE,
+/// structure and index design, maintenance, rename, data import — are left
+/// out rather than offered as SQL the server would refuse.
+pub(crate) fn external_table_menu_entries(availability: &MenuAvailability) -> Vec<MenuEntry> {
+    use ExplorerMenuAction as A;
+    use MenuEntry as M;
+    vec![
+        localized_action(
+            "explorer.menus.external_table_select_top",
+            A::SelectTopRows { limit: 1000 },
+            availability.has_connection,
+        ),
+        localized_action(
+            "explorer.menus.external_table_count_rows",
+            A::CountRows,
+            availability.has_connection,
+        ),
+        M::Separator,
+        localized_action(
+            "explorer.menus.external_table_script_create",
+            A::ScriptCreate,
+            availability.has_connection,
+        ),
+        localized_action(
+            "explorer.menus.external_table_script_drop",
+            A::ScriptDrop,
+            availability.can_mutate,
+        ),
+    ]
+}
+
 pub(crate) fn folder_menu_entries(availability: &MenuAvailability) -> Vec<MenuEntry> {
     use ExplorerMenuAction as A;
 
@@ -2122,6 +2330,19 @@ pub(crate) fn folder_menu_entries(availability: &MenuAvailability) -> Vec<MenuEn
         ),
         localized_action("explorer.menus.properties", A::Properties, true),
     ]
+}
+
+/// Whether Script As ▸ CREATE To on this node needs the catalog-backed
+/// script (fetched by the app) rather than one built from the tree's column
+/// list. PostgreSQL's column list reports enums, domains and arrays as
+/// `USER-DEFINED`/`ARRAY` and carries no defaults or primary key, so a script
+/// built from it does not run.
+pub fn create_to_uses_catalog_script(
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    kind: &NodeKind,
+) -> bool {
+    db.connection_kind() == sqlly_core::ConnectionKind::PostgresWire
+        && matches!(kind, NodeKind::Table { .. } | NodeKind::View { .. })
 }
 
 /// Map a typed `ExplorerMenuAction` to the appropriate `SchemaTreeEvent`.
@@ -2183,6 +2404,12 @@ pub(crate) fn action_to_event_for(
         ExplorerMenuAction::CountRows => open_sql(count_rows_sql_for(db, &qt)),
         ExplorerMenuAction::ScriptInsert => script_as(TableScriptKind::Insert),
         ExplorerMenuAction::ScriptMerge => script_as(TableScriptKind::Merge),
+        ExplorerMenuAction::CreateTo { .. } if create_to_uses_catalog_script(db, &ctx.kind) => {
+            SchemaTreeEvent::ExplorerActionRequested {
+                context: ctx.clone(),
+                action: action.clone(),
+            }
+        }
         ExplorerMenuAction::CreateTo { destination: _ } => {
             open_sql(create_table_ddl_for(db, &qt, &ctx.columns))
         }
@@ -2224,19 +2451,27 @@ pub(crate) fn action_to_event_for(
             context: ctx.clone(),
             action: ExplorerMenuAction::Rename,
         },
-        ExplorerMenuAction::CreateDatabase | ExplorerMenuAction::DropDatabase => {
-            SchemaTreeEvent::ExplorerActionRequested {
-                context: ctx.clone(),
-                action: action.clone(),
-            }
-        }
+        ExplorerMenuAction::CreateDatabase
+        | ExplorerMenuAction::DropDatabase
+        | ExplorerMenuAction::RenameDatabase => SchemaTreeEvent::ExplorerActionRequested {
+            context: ctx.clone(),
+            action: action.clone(),
+        },
         ExplorerMenuAction::TransferDataTo => SchemaTreeEvent::ExplorerActionRequested {
             context: ctx.clone(),
             action: ExplorerMenuAction::TransferDataTo,
         },
+        ExplorerMenuAction::Graph(_) => SchemaTreeEvent::ExplorerActionRequested {
+            context: ctx.clone(),
+            action: action.clone(),
+        },
         ExplorerMenuAction::ExportDatabaseSql => SchemaTreeEvent::ExportDatabaseSql {
             server_id: ctx.server_id,
             database: ctx.database.clone(),
+            schema: match &ctx.kind {
+                NodeKind::SchemaFolder { schema } => Some(schema.clone()),
+                _ => None,
+            },
         },
         ExplorerMenuAction::ExportTables => SchemaTreeEvent::ExplorerActionRequested {
             context: ctx.clone(),
@@ -2334,6 +2569,45 @@ pub(crate) fn action_to_event_for(
                 action: action.clone(),
             },
         },
+        // FalkorDB graphs: Open and Statistics run read-only queries at
+        // once; Explain, Profile and Delete open for editing and review.
+        ExplorerMenuAction::RedisGraphOpen
+        | ExplorerMenuAction::RedisGraphExplain
+        | ExplorerMenuAction::RedisGraphProfile
+        | ExplorerMenuAction::RedisGraphStats
+        | ExplorerMenuAction::RedisGraphDelete => {
+            use sqlly_intel::graph::engines::falkordb as f;
+            let graph = match &ctx.kind {
+                NodeKind::RedisGraph { name } => Some(name.clone()),
+                NodeKind::RedisGraphLabel { graph, .. } => Some(graph.clone()),
+                _ => None,
+            };
+            let run = |sql: String| SchemaTreeEvent::RunCommandInNewTab {
+                sql,
+                title: None,
+                server_id: ctx.server_id,
+                database: ctx.database.clone(),
+            };
+            match (action, graph) {
+                (ExplorerMenuAction::RedisGraphOpen, Some(_)) => {
+                    match crate::graph::falkordb::open_command(&ctx.kind) {
+                        Some(sql) => run(sql),
+                        None => SchemaTreeEvent::ExplorerActionRequested {
+                            context: ctx.clone(),
+                            action: action.clone(),
+                        },
+                    }
+                }
+                (ExplorerMenuAction::RedisGraphStats, Some(g)) => run(f::overview_stats_script(&g)),
+                (ExplorerMenuAction::RedisGraphExplain, Some(g)) => open_sql(f::explain_script(&g)),
+                (ExplorerMenuAction::RedisGraphProfile, Some(g)) => open_sql(f::profile_script(&g)),
+                (ExplorerMenuAction::RedisGraphDelete, Some(g)) => open_sql(f::delete_script(&g)),
+                _ => SchemaTreeEvent::ExplorerActionRequested {
+                    context: ctx.clone(),
+                    action: action.clone(),
+                },
+            }
+        }
         _ => SchemaTreeEvent::ExplorerActionRequested {
             context: ctx.clone(),
             action: action.clone(),
@@ -2446,6 +2720,17 @@ pub(crate) fn add_menu_entries(
                     menu_ctx,
                 ));
             }
+            // A disabled row carrying a reason ("Install sqlcmd (Microsoft's
+            // SQL Server command-line tool) to open a terminal") is a sentence,
+            // not a label: wrap it inside the menu instead of letting it run
+            // past the menu's edge.
+            MenuEntry::ActionOwned {
+                label,
+                enabled: false,
+                ..
+            } if wraps_as_reason(label) => {
+                menu = menu.item(menu_reason_item(label.clone().into()));
+            }
             MenuEntry::ActionOwned {
                 label,
                 action,
@@ -2479,6 +2764,35 @@ pub(crate) fn add_menu_entries(
         }
     }
     menu
+}
+
+/// Widest a wrapped reason row gets (unscaled px): wide enough for a short
+/// sentence per line, narrow enough that one hint doesn't stretch the whole
+/// menu out to the popup's 500px ceiling.
+const MENU_REASON_MAX_WIDTH: f32 = 300.0;
+
+/// Disabled labels longer than this (in characters) are reasons, rendered
+/// wrapped by [`menu_reason_item`]; shorter ones stay ordinary items.
+const MENU_REASON_MIN_CHARS: usize = 40;
+
+pub(crate) fn wraps_as_reason(label: &str) -> bool {
+    label.chars().count() > MENU_REASON_MIN_CHARS
+}
+
+/// A disabled menu row whose text wraps within [`MENU_REASON_MAX_WIDTH`].
+fn menu_reason_item(label: gpui::SharedString) -> PopupMenuItem {
+    use crate::theme::Theme;
+    use gpui::{ParentElement as _, Styled as _, div, px};
+    PopupMenuItem::element(move |_window, _cx| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(Theme::scaled(MENU_REASON_MAX_WIDTH)))
+            .py(px(Theme::scaled(3.0)))
+            .whitespace_normal()
+            .child(label.clone())
+    })
+    .disabled(true)
 }
 
 /// One clickable menu item that maps its action to the same [`SchemaTreeEvent`]

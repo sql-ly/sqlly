@@ -131,10 +131,28 @@ fn arg_upper(args: &[Vec<u8>], index: usize) -> String {
         .unwrap_or_default()
 }
 
-fn has_flag(args: &[Vec<u8>], flag: &str) -> bool {
+/// Whether `flag` appears among the arguments at or after `from`.
+fn has_flag_from(args: &[Vec<u8>], flag: &str, from: usize) -> bool {
     args.iter()
-        .skip(1)
+        .skip(from)
         .any(|a| a.eq_ignore_ascii_case(flag.as_bytes()))
+}
+
+/// Whether the command ends in `flag`. These flags close their syntax, so a
+/// value that merely spells the same word earlier in the line is not one.
+fn has_trailing_flag(args: &[Vec<u8>], flag: &str) -> bool {
+    args.last()
+        .is_some_and(|a| a.eq_ignore_ascii_case(flag.as_bytes()))
+}
+
+/// Where `GEOSEARCH`/`GEORADIUS*` options begin: after the key and the
+/// origin (`FROMLONLAT lon lat` or `FROMMEMBER member`).
+fn geo_options_start(args: &[Vec<u8>]) -> usize {
+    match args.get(2).map(|a| a.to_ascii_uppercase()).as_deref() {
+        Some(b"FROMLONLAT") => 5,
+        Some(b"FROMMEMBER") => 4,
+        _ => 1,
+    }
 }
 
 /// Shape the reply to a command (`args[0]` is the command name).
@@ -157,7 +175,7 @@ pub fn shape_reply(args: &[Vec<u8>], value: Value) -> Shaped {
         ("HGETALL", Value::Array(items))
         | ("CONFIG", Value::Array(items))
         | ("HRANDFIELD", Value::Array(items))
-            if name != "HRANDFIELD" || has_flag(args, "WITHVALUES") =>
+            if name != "HRANDFIELD" || has_trailing_flag(args, "WITHVALUES") =>
         {
             if name == "CONFIG" && sub != "GET" {
                 return generic(Value::Array(items));
@@ -168,7 +186,7 @@ pub fn shape_reply(args: &[Vec<u8>], value: Value) -> Shaped {
             "ZRANGE" | "ZRANGEBYSCORE" | "ZREVRANGE" | "ZREVRANGEBYSCORE" | "ZRANDMEMBER"
             | "ZPOPMIN" | "ZPOPMAX" | "ZUNION" | "ZINTER" | "ZDIFF",
             Value::Array(items),
-        ) if has_flag(args, "WITHSCORES") => pairs(items, "member", "score"),
+        ) if has_trailing_flag(args, "WITHSCORES") => pairs(items, "member", "score"),
         ("SCAN", Value::Array(items)) => scan_rows(items, "key"),
         ("SSCAN", Value::Array(items)) => scan_rows(items, "member"),
         ("HSCAN", Value::Array(items)) => scan_pairs(items, "field", "value"),
@@ -205,7 +223,7 @@ pub fn shape_reply(args: &[Vec<u8>], value: Value) -> Shaped {
         ("BF.MADD", Value::Array(items)) => item_rows(args, items, "added", true),
         ("CMS.QUERY", Value::Array(items)) => item_rows(args, items, "count", false),
         ("TOPK.LIST", Value::Array(items)) => {
-            if has_flag(args, "WITHCOUNT") {
+            if has_trailing_flag(args, "WITHCOUNT") {
                 pairs(items, "item", "count")
             } else {
                 name_rows(items, "item")
@@ -224,6 +242,9 @@ pub fn shape_reply(args: &[Vec<u8>], value: Value) -> Shaped {
         ("XINFO", Value::Array(items)) if sub == "GROUPS" || sub == "CONSUMERS" => {
             record_rows(items)
         }
+        // One row per module (name, ver, path, args), so a module's name is
+        // a `name` cell, not a nested list.
+        ("MODULE", Value::Array(items)) if sub == "LIST" => record_rows(items),
         ("LATENCY", Value::Array(items)) if sub == "LATEST" => latency_latest_rows(items),
         ("LATENCY", Value::Array(items)) if sub == "HISTORY" => latency_history_rows(items),
         (_, value) => generic(value),
@@ -730,10 +751,10 @@ fn search_rows(args: &[Vec<u8>], value: Value) -> Shaped {
 }
 
 fn search_docs_resp2(args: &[Vec<u8>], items: Vec<Value>) -> (Option<i64>, Vec<SearchDoc>) {
-    let nocontent = has_flag(args, "NOCONTENT");
-    let withscores = has_flag(args, "WITHSCORES");
-    let withpayloads = has_flag(args, "WITHPAYLOADS");
-    let withsortkeys = has_flag(args, "WITHSORTKEYS");
+    let nocontent = has_flag_from(args, "NOCONTENT", 3);
+    let withscores = has_flag_from(args, "WITHSCORES", 3);
+    let withpayloads = has_flag_from(args, "WITHPAYLOADS", 3);
+    let withsortkeys = has_flag_from(args, "WITHSORTKEYS", 3);
     let mut iter = items.into_iter();
     let total = match iter.next() {
         Some(Value::Int(n)) => Some(n),
@@ -1156,9 +1177,10 @@ fn lon_lat(value: Value) -> (CellValue, CellValue) {
 /// `GEOSEARCH` / `GEORADIUS*`: member, then the distance, hash and
 /// coordinates the query asked for (in the order the server sends them).
 fn geo_rows(args: &[Vec<u8>], items: Vec<Value>) -> Shaped {
-    let with_dist = has_flag(args, "WITHDIST");
-    let with_hash = has_flag(args, "WITHHASH");
-    let with_coord = has_flag(args, "WITHCOORD");
+    let from = geo_options_start(args);
+    let with_dist = has_flag_from(args, "WITHDIST", from);
+    let with_hash = has_flag_from(args, "WITHHASH", from);
+    let with_coord = has_flag_from(args, "WITHCOORD", from);
     if !(with_dist || with_hash || with_coord) {
         return name_rows(items, "member");
     }
@@ -1883,6 +1905,28 @@ mod tests {
     }
 
     #[test]
+    fn module_list_is_one_row_per_module() {
+        let module = |name: &str, ver: i64| {
+            Value::Array(vec![
+                bulk("name"),
+                bulk(name),
+                bulk("ver"),
+                Value::Int(ver),
+                bulk("path"),
+                bulk("/opt/m.so"),
+            ])
+        };
+        let shaped = shape_reply(
+            &args("MODULE LIST"),
+            Value::Array(vec![module("graph", 60201), module("ReJSON", 20800)]),
+        );
+        assert_eq!(names(&shaped), vec!["name", "ver", "path"]);
+        assert_eq!(shaped.rows.len(), 2);
+        assert_eq!(shaped.rows[0][0], CellValue::String("graph".into()));
+        assert_eq!(shaped.rows[1][0], CellValue::String("ReJSON".into()));
+    }
+
+    #[test]
     fn scalars_become_one_result_row() {
         let ok = shape_reply(&args("SET k v"), Value::Okay);
         assert_eq!(names(&ok), vec!["result"]);
@@ -1950,6 +1994,30 @@ mod tests {
             map.rows,
             vec![vec![CellValue::String("k".into()), CellValue::I64(1)]]
         );
+    }
+
+    #[test]
+    fn a_value_named_like_a_flag_is_not_the_flag() {
+        // The key `WITHSCORES` is an input, not the option: two members.
+        let plain = shape_reply(
+            &args("ZUNION 2 WITHSCORES a"),
+            Value::Array(vec![bulk("x"), bulk("y")]),
+        );
+        assert_eq!(names(&plain), vec!["index", "value"]);
+        assert_eq!(plain.rows.len(), 2);
+        // The option only counts when it closes the command.
+        let scored = shape_reply(
+            &args("ZUNION 2 a b WITHSCORES"),
+            Value::Array(vec![bulk("x"), bulk("1"), bulk("y"), bulk("2")]),
+        );
+        assert_eq!(names(&scored), vec!["member", "score"]);
+        assert_eq!(scored.rows.len(), 2);
+        // A search for the literal word is not the `FT.SEARCH` option.
+        let search = shape_reply(
+            &args("FT.SEARCH idx WITHSCORES"),
+            Value::Array(vec![Value::Int(1), bulk("doc"), bulk("{}")]),
+        );
+        assert!(!names(&search).contains(&"score"), "{:?}", names(&search));
     }
 
     #[test]

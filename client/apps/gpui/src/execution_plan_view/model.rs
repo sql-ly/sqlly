@@ -36,6 +36,9 @@ pub struct StatementPlans {
     pub used_schema: bool,
     /// Tables whose alias in the plan was replaced by the real name.
     pub resolved_aliases: usize,
+    /// Graph pattern hops mapped onto the plan, when the statement is a
+    /// graph query (feature 18, `crate::graph::plan_overlay`).
+    pub graph_hops: Option<sqlly_intel::graph::plan_annotations::PlanGraphAnnotations>,
 }
 
 /// A whole capture: every statement plus the line that says which one
@@ -123,6 +126,7 @@ impl BatchPlans {
                     batch_share,
                     used_schema,
                     resolved_aliases: aliases.get(index).map_or(0, Vec::len),
+                    graph_hops: crate::graph::plan_overlay::annotate(&plan, query_text),
                     plan,
                 }
             })

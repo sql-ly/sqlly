@@ -510,6 +510,30 @@ mod tests {
         assert_eq!(edit_seed_text(&CellValue::Bytes(vec![1])), None);
     }
 
+    // Regression: https://github.com/pawelsalawa/sqlitestudio/issues/5555
+    #[test]
+    fn newlines_in_the_value_editor_are_staged_as_plain_line_feeds() {
+        let draft = "line one\nline two\r\nline three";
+        let staged = edit_for_apply_as(
+            &CellValue::String("old".into()),
+            "old",
+            draft,
+            "text",
+            crate::json_edit_format::JsonEditStorage::KeepAsTyped,
+        );
+        assert_eq!(staged, Some(PanelEdit::Text(draft.to_string())));
+        let Some(PanelEdit::Text(text)) = staged else {
+            unreachable!()
+        };
+        // Built from code points so the browser-font symbol scan skips them.
+        let (line_sep, para_sep) = (
+            char::from_u32(0x2028).unwrap(),
+            char::from_u32(0x2029).unwrap(),
+        );
+        assert!(!text.contains(para_sep) && !text.contains(line_sep));
+        assert_eq!(text.matches('\n').count(), 2);
+    }
+
     #[test]
     fn edit_gate_reports_the_first_reason() {
         assert_eq!(edit_gate(EditGateInputs::default()), CellEditGate::Editable);

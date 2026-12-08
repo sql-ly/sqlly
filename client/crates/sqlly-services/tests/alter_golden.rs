@@ -576,6 +576,41 @@ fn add_column_does_not_touch_views() {
     assert!(!script.sql.contains("DROP VIEW"));
 }
 
+// https://github.com/pgadmin-org/pgadmin4/issues/10891 — pgAdmin emitted
+// DROP NOT NULL on a primary-key column before dropping the key, which
+// PostgreSQL refuses. The old key must go first, the new one last.
+#[test]
+fn postgres_drops_the_old_primary_key_before_relaxing_its_column() {
+    let snapshot = TableSnapshot {
+        schema: Some("public".into()),
+        table: "t".into(),
+        columns: vec![
+            mysql_col("a", "integer", false, None),
+            mysql_col("b", "integer", false, None),
+        ],
+        primary_key: vec!["a".into()],
+        pk_constraint_name: Some("t_pkey".into()),
+        ..Default::default()
+    };
+    let mut draft = orders_draft(&snapshot);
+    draft.primary_key = vec!["b".into()];
+    draft.columns[0].def.nullable = true;
+    let set = diff(&snapshot, &draft);
+    let sql = render(
+        DatabaseType::Postgres,
+        &snapshot,
+        &draft,
+        &set,
+        &RenderOptions::default(),
+    )
+    .expect("render")
+    .sql;
+    let drop_pk = sql.find("DROP CONSTRAINT \"t_pkey\"").expect(&sql);
+    let relax = sql.find("ALTER COLUMN \"a\" DROP NOT NULL").expect(&sql);
+    let add_pk = sql.find("PRIMARY KEY (\"b\")").expect(&sql);
+    assert!(drop_pk < relax && relax < add_pk, "{sql}");
+}
+
 // ---------------------------------------------------------------------------
 // MySQL/MariaDB: a description edit folded into the same column's structural
 // clause. Restating the column from the PRE-edit `SHOW CREATE TABLE` after a
@@ -695,6 +730,23 @@ fn mysql_default_change_plus_description_is_one_clause() {
         sql.contains("-- WARNING: Column status: the rebuilt definition does not restate CHARACTER SET, COLLATE"),
         "{sql}"
     );
+}
+
+// https://github.com/beekeeper-studio/beekeeper-studio/issues/4082
+#[test]
+fn mysql_retyping_a_charset_string_column_to_int_drops_charset_clauses() {
+    let snapshot = orders_snapshot();
+    let mut draft = orders_draft(&snapshot);
+    draft.columns[1].def.data_type = "int".into();
+    draft.columns[1].def.default = None;
+    let sql = render_mysql(&snapshot, &draft);
+    let alter = statements(&sql);
+    assert!(
+        alter.contains("MODIFY COLUMN `status` int NOT NULL"),
+        "{sql}"
+    );
+    assert!(!alter.contains("CHARACTER SET"), "{sql}");
+    assert!(!alter.contains("COLLATE"), "{sql}");
 }
 
 #[test]
@@ -1311,4 +1363,68 @@ fn golden_tds_retype_with_new_default_is_one_drop_and_one_add() {
         "{sql}"
     );
     assert_alter_golden(&sql, "people_retype_default_tds.sql");
+}
+
+// Regression: https://github.com/antares-sql/antares/issues/979 (adding a
+// CHARACTER VARYING column with a length, or a custom-typed column, crashed
+// the Postgres table editor).
+#[test]
+fn pg_add_column_keeps_typed_length_and_custom_types_verbatim() {
+    let snapshot = people_views_snapshot();
+    let mut draft = TableDraft {
+        schema: snapshot.schema.clone(),
+        table: snapshot.table.clone(),
+        columns: snapshot
+            .columns
+            .iter()
+            .map(|c| DraftColumn {
+                origin: Some(c.name.clone()),
+                def: c.clone(),
+            })
+            .collect(),
+        primary_key: snapshot.primary_key.clone(),
+        pk_constraint_name: snapshot.pk_constraint_name.clone(),
+        indexes: snapshot.indexes.clone(),
+        foreign_keys: snapshot.foreign_keys.clone(),
+        table_comment: snapshot.table_comment.clone(),
+        column_comments: snapshot.column_comments.clone(),
+        source_ddl: snapshot.stored_table_ddl.clone(),
+    };
+    for (name, ty) in [
+        ("nickname", "character varying(40)"),
+        ("mood", "public.mood_enum"),
+    ] {
+        draft.columns.push(DraftColumn {
+            origin: None,
+            def: ColumnDef {
+                name: name.into(),
+                data_type: ty.into(),
+                nullable: true,
+                identity: false,
+                default: None,
+                default_constraint_name: None,
+            },
+        });
+    }
+    let set = people_change_set(&snapshot, &draft);
+    let script = render(
+        DatabaseType::Postgres,
+        &snapshot,
+        &draft,
+        &set,
+        &RenderOptions::default(),
+    )
+    .expect("render");
+    assert!(
+        script
+            .sql
+            .contains("ADD COLUMN \"nickname\" character varying(40)"),
+        "{}",
+        script.sql
+    );
+    assert!(
+        script.sql.contains("ADD COLUMN \"mood\" public.mood_enum"),
+        "{}",
+        script.sql
+    );
 }

@@ -2,6 +2,7 @@ pub mod clickhouse;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
+pub mod script_all;
 
 /// Double-quote a PostgreSQL identifier, escaping embedded `"`.
 pub(crate) fn pg_ident(s: &str) -> String {

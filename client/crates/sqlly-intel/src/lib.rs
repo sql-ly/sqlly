@@ -14,10 +14,15 @@
 //! (through `sqlly_services::plans`) and the free online plan viewer
 //! (`apps/planview-wasm`) share it.
 //!
+//! `graph` holds property-graph SQL generation, catalog contracts and
+//! result-to-graph extraction (pure, wasm-safe) over `sqlly_lang::graph`.
+//!
 //! `query`'s dialect-invariant surfaces (safety classification, parameter
 //! scanning, paren diagnostics) must never reach the language layer's
 //! dialect-aware lexer — see ADR-016 and `tests/adr016_guard.rs`.
 
+pub mod dbt;
+pub mod graph;
 pub mod intellisense;
 pub mod matching;
 pub mod metadata;

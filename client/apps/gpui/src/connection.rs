@@ -236,6 +236,10 @@ pub struct ConnectionStore {
     /// from the command line, Gridex #18): listed like any other, never
     /// written to the saved connections file.
     unsaved: RwLock<std::collections::HashSet<Uuid>>,
+    /// Why provisioned connections were skipped or a provisioning file
+    /// could not be read, so startup can tell the user instead of the
+    /// connection silently not appearing.
+    provisioning_warnings: RwLock<Vec<String>>,
 }
 
 /// Whether this session's connections come from a relay proxy (see
@@ -279,7 +283,7 @@ impl ConnectionStore {
             for warning in &provisioning.warnings {
                 eprintln!("warning: provisioned connections: {warning}");
             }
-            store.add_provisioned(provisioning.profiles());
+            store.apply_provisioning(&provisioning);
         }
         store
     }
@@ -287,7 +291,22 @@ impl ConnectionStore {
     /// Add connections from a provisioning file or `SQLLY_CONNECTION_*`
     /// variables (see [`sqlly_core::provisioning`]). They are listed like
     /// saved connections but never persisted; a saved profile with the same
-    /// id wins.
+    /// id wins. Skipped entries are kept for [`Self::provisioning_warnings`].
+    pub fn apply_provisioning(&self, provisioning: &sqlly_core::provisioning::Provisioning) {
+        self.add_provisioned(provisioning.profiles());
+        self.provisioning_warnings
+            .write()
+            .extend(provisioning.warnings.iter().cloned());
+    }
+
+    /// Why provisioned connections were skipped at load (one line each,
+    /// naming the file or variable and the problem).
+    pub fn provisioning_warnings(&self) -> Vec<String> {
+        self.provisioning_warnings.read().clone()
+    }
+
+    /// Add already-built provisioned profiles; a saved profile with the
+    /// same id wins.
     pub fn add_provisioned(&self, profiles: Vec<ConnectionProfile>) {
         let mut guard = self.inner.write();
         for profile in profiles {
@@ -320,6 +339,7 @@ impl ConnectionStore {
             load_error,
             proxied: AtomicBool::new(false),
             unsaved: RwLock::new(std::collections::HashSet::new()),
+            provisioning_warnings: RwLock::new(Vec::new()),
         }
     }
 
@@ -992,6 +1012,8 @@ impl ConnectionStore {
             block_all_but_select: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
+            confirm_redis_flush_commands: true,
+            redis_continue_on_error: false,
             production_override: None,
             rollback_policy_defaulted: false,
             entra_account: None,
@@ -1699,6 +1721,8 @@ mod tests {
                 block_all_but_select: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
+                confirm_redis_flush_commands: true,
+                redis_continue_on_error: false,
                 production_override: None,
                 rollback_policy_defaulted: false,
                 entra_account: None,
@@ -1774,6 +1798,76 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    // https://github.com/OtterMind/Chat2DB/issues/1752
+    #[test]
+    fn upgrading_an_older_store_keeps_groups_and_their_members() {
+        let tmp =
+            std::env::temp_dir().join(format!("sqlly-test-upgrade-groups-{}", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+        let client_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        store.upsert_client(ClientEntity {
+            id: client_id,
+            name: "Acme".into(),
+            color_hex: None,
+            image_path: None,
+            safety: SafetyFeatures::default(),
+        });
+        store.upsert_project(ProjectEntity {
+            id: project_id,
+            name: "Billing".into(),
+            color_hex: None,
+            image_path: None,
+            safety: SafetyFeatures::default(),
+        });
+        let mut profile = ConnectionStore::create_sql_login(
+            "grouped",
+            "localhost",
+            1433,
+            None,
+            "sa",
+            "",
+            true,
+            false,
+        );
+        profile.client = Some("Acme".into());
+        profile.project = Some("Billing".into());
+        store.add(profile);
+        store.set_server_grouping(ServerGroupingMode::ByClient);
+        drop(store);
+
+        // Pretend an older build wrote the file.
+        let mut disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&tmp).unwrap()).unwrap();
+        disk["version"] = serde_json::json!(1u32);
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+
+        for reopened in [
+            ConnectionStore::from_path(&tmp),
+            ConnectionStore::from_path(&tmp),
+        ] {
+            assert_eq!(reopened.inner.read().version, STORE_VERSION);
+            assert_eq!(reopened.server_grouping(), ServerGroupingMode::ByClient);
+            assert!(
+                reopened
+                    .clients()
+                    .iter()
+                    .any(|c| c.id == client_id && c.name == "Acme")
+            );
+            assert!(
+                reopened
+                    .projects()
+                    .iter()
+                    .any(|p| p.id == project_id && p.name == "Billing")
+            );
+            let profiles = reopened.list();
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles[0].client.as_deref(), Some("Acme"));
+            assert_eq!(profiles[0].project.as_deref(), Some("Billing"));
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
     #[test]
     fn migrate_skips_empty_in_memory_sql_password() {
         let tmp = std::env::temp_dir().join(format!("sqlly-test-migrate-empty-{}", Uuid::new_v4()));
@@ -1810,6 +1904,8 @@ mod tests {
                 block_all_but_select: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
+                confirm_redis_flush_commands: true,
+                redis_continue_on_error: false,
                 production_override: None,
                 rollback_policy_defaulted: false,
                 entra_account: None,
@@ -1899,6 +1995,8 @@ mod tests {
                 block_all_but_select: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
+                confirm_redis_flush_commands: true,
+                redis_continue_on_error: false,
                 production_override: None,
                 rollback_policy_defaulted: false,
                 entra_account: None,
@@ -2158,6 +2256,23 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    // Regression: https://github.com/jorgerojas26/lazysql/issues/169
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn saved_connections_live_in_the_user_config_dir_not_beside_the_binary() {
+        let path = ConnectionStore::default_path();
+        assert!(path.ends_with(Path::new("SQLLY").join("connections.json")));
+        if let Some(config) = dirs::config_dir() {
+            assert!(path.starts_with(&config), "{}", path.display());
+        }
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        {
+            assert!(!path.starts_with(&exe_dir), "{}", path.display());
+        }
+    }
+
     #[test]
     fn corrupt_store_refuses_persist_without_clobbering() {
         let tmp = std::env::temp_dir().join(format!("sqlly-test-corrupt-store-{}", Uuid::new_v4()));
@@ -2277,6 +2392,34 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    // https://github.com/RedisInsight/RedisInsight/issues/5315 — the key
+    // delimiter reset to `:` on every launch. It must survive a reopen.
+    #[test]
+    fn redis_key_delimiter_survives_reopening_the_store() {
+        let tmp = std::env::temp_dir().join(format!("sqlly-test-delim-{}", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+        let mut profile = ConnectionStore::create_sql_login(
+            "cache",
+            "localhost",
+            6379,
+            None,
+            "default",
+            "pwd",
+            true,
+            false,
+        );
+        profile.database_type = sqlly_core::DatabaseType::Redis;
+        profile.redis_key_delimiter = Some("-".into());
+        let id = profile.id.0;
+        store.add(profile);
+
+        let reopened = ConnectionStore::from_path(&tmp);
+        let profile = reopened.get(id).unwrap();
+        assert_eq!(profile.redis_key_delimiter.as_deref(), Some("-"));
+        assert_eq!(sqlly_core::redis_keys::effective_delimiter(&profile), "-");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn persist_leaves_no_tmp_files() {
@@ -2363,6 +2506,33 @@ mod tests {
         }
         let reloaded = ConnectionStore::from_path(&path);
         assert_eq!(reloaded.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skipped_provisioned_connections_are_kept_as_warnings_for_startup() {
+        let dir = std::env::temp_dir().join(format!("sqlly-test-provisioned-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ConnectionStore::from_path(dir.join("connections.json"));
+        assert!(store.provisioning_warnings().is_empty());
+        let file = dir.join("provisioned-connections.json");
+        let text = r#"{ "connections": [
+            { "name": "Postgres", "url": "postgres://postgres@localhost:5432/postgres" },
+            { "name": "Typo", "engine": "postgres", "server": "h",
+              "authentication": { "type": "sql-login", "username": "u", "pasword": "x" } }
+        ] }"#;
+        let provisioning =
+            sqlly_core::provisioning::provision(Some((&file, text)), &Default::default());
+        store.apply_provisioning(&provisioning);
+
+        let names: Vec<String> = store.list().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["Postgres".to_string()]);
+        let warnings = store.provisioning_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("\"Typo\": skipped") && warnings[0].contains("pasword"),
+            "{warnings:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2486,6 +2656,54 @@ mod tests {
                 .iter()
                 .any(|client| client.name == "Shared" && client.safety.use_confirmation_dialog)
         );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    // https://github.com/qishibo/AnotherRedisDesktopManager/issues/1363
+    #[test]
+    fn credential_import_adds_connections_and_keeps_the_saved_ones() {
+        let tmp = std::env::temp_dir().join(format!("sqlly-test-cred-import-{}", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+        let saved = ConnectionStore::create_sql_login(
+            "saved",
+            "localhost",
+            1433,
+            None,
+            "sa",
+            "pwd",
+            true,
+            false,
+        );
+        let saved_id = saved.id.0;
+        store.add(saved);
+
+        let incoming = ConnectionStore::create_sql_login(
+            "imported",
+            "db.example.com",
+            5432,
+            None,
+            "app",
+            "pwd",
+            true,
+            false,
+        );
+        let incoming_id = incoming.id.0;
+        store
+            .apply_credential_import(SecuredCredentialImport {
+                profiles: vec![incoming],
+                ..SecuredCredentialImport::default()
+            })
+            .unwrap();
+        // An empty import changes nothing either.
+        store
+            .apply_credential_import(SecuredCredentialImport::default())
+            .unwrap();
+
+        let ids: Vec<_> = store.list().iter().map(|p| p.id.0).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&saved_id), "the saved connection survived");
+        assert!(ids.contains(&incoming_id));
+        assert_eq!(store.get(saved_id).unwrap().name, "saved");
         let _ = std::fs::remove_file(&tmp);
     }
 

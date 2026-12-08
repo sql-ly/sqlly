@@ -1119,6 +1119,45 @@ mod tests {
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
     }
 
+    // https://github.com/OtterMind/Chat2DB/issues/1833
+    #[test]
+    fn openai_compatible_requests_never_ask_for_a_server_sent_event_stream() {
+        use sqlly_ai::catalog::{ChatMessage, ChatRole, CompletionRequest};
+        let provider = CloudLlmProvider::new(CloudProviderSpec {
+            wire: CloudWire::OpenAiChat,
+            endpoint: "https://llm.example/v1/chat/completions".into(),
+            headers: vec![],
+            model: "local-model".into(),
+            provider_id: "compatible:local-model".into(),
+            reasoning: CloudReasoning::None,
+        })
+        .unwrap();
+        let body = provider.build_body(&CompletionRequest {
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "hi".into(),
+            }],
+            model: None,
+            capability: None,
+            max_tokens: None,
+            temperature: None,
+            metadata: serde_json::Value::Null,
+        });
+        // The answer is parsed as one JSON document, so the request must not
+        // opt into `data:`-prefixed SSE chunks.
+        assert!(
+            body.get("stream")
+                .is_none_or(|s| s == &serde_json::json!(false)),
+            "{body}"
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"choices":[{"message":{"content":"ok"}}]}"#).unwrap();
+        assert_eq!(
+            provider.extract_response_text(&value).as_deref(),
+            Some("ok")
+        );
+    }
+
     #[test]
     fn cloud_answers_parse_per_provider() {
         let openai = CloudLlmProvider::new(CloudProviderSpec {

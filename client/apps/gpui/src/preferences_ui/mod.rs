@@ -269,6 +269,10 @@ pub struct PreferencesWindow {
     /// Per-frame guard so only the *first* match in a render carries the
     /// reveal marker. Reset at the top of `render`.
     pane_match_claimed: std::cell::Cell<bool>,
+    /// How many section headers the pane body being rendered has drawn so
+    /// far, so the first can go without an opening hairline. Reset per pane
+    /// body in `render_pane_body`.
+    section_index: std::cell::Cell<u32>,
     /// The sidebar should scroll the selected row into view on the next
     /// render (set when a search is cleared or the dialog reopens).
     sidebar_reveal_pending: std::cell::Cell<bool>,

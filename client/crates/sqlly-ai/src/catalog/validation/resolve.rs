@@ -438,6 +438,26 @@ mod tests {
         );
     }
 
+    // Regression: https://github.com/microsoft/azuredatastudio/issues/25466 (a
+    // user-defined function created earlier was flagged "Invalid object name"
+    // because the validator only knew design-time scope).
+    #[test]
+    fn calls_to_functions_missing_from_the_catalog_are_not_flagged() {
+        let store = store_with(&[table("users", &["id", "name"])]);
+        for sql in [
+            "SELECT dbo.mytsqlfunction(id) AS v FROM dbo.users",
+            "SELECT dbo.mytsqlfunction(1, 'a')",
+            "SELECT name FROM dbo.users WHERE dbo.mytsqlfunction(id) = 1",
+        ] {
+            let result = validate_sql(&store, sql, &opts()).unwrap();
+            assert_eq!(
+                codes(&result),
+                Vec::<SqlIssueCode>::new(),
+                "{sql}: {result:?}"
+            );
+        }
+    }
+
     #[test]
     fn bare_column_on_two_tables_is_ambiguous() {
         let store = store_with(&[

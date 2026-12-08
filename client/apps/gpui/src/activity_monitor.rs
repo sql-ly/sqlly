@@ -175,6 +175,140 @@ struct SlowlogReview {
     explanation: String,
 }
 
+/// The Latency tab's grid: the latest and all-time worst spike per event.
+const LATENCY_LATEST_QUERY: &str = "LATENCY LATEST";
+/// The Latency tab's read of the latency monitor's threshold.
+const LATENCY_THRESHOLD_QUERY: &str = "CONFIG GET latency-monitor-threshold";
+/// The server's own plain-language analysis of the recorded spikes.
+const LATENCY_DOCTOR_QUERY: &str = "LATENCY DOCTOR";
+/// The `CONFIG GET` field the Latency tab reads.
+const LATENCY_THRESHOLD_FIELD: &str = "latency-monitor-threshold";
+
+/// `LATENCY HISTORY <event>`, the event quoted the way `redis-cli` would.
+fn latency_history_query(event: &str) -> String {
+    format!(
+        "LATENCY HISTORY {}",
+        sqlly_intel::query::safety::redis::quote_argument(event.as_bytes())
+    )
+}
+
+/// The reviewed statement for a latency threshold typed into the Latency
+/// tab's field: whole milliseconds, `0` turns the monitor off. `None` for
+/// anything else, so invalid input never reaches the server.
+fn latency_threshold_statement(text: &str) -> Option<String> {
+    let millis = text.trim().replace('_', "").parse::<i64>().ok()?;
+    (millis >= 0).then(|| format!("CONFIG SET {LATENCY_THRESHOLD_FIELD} {millis}"))
+}
+
+/// An integer setting from a shaped `CONFIG GET` reply (field/value rows).
+fn config_i64_from_rows(rows: &[Vec<sqlly_core::CellValue>], field: &str) -> Option<i64> {
+    rows.iter().find_map(|row| {
+        let name = match row.first() {
+            Some(sqlly_core::CellValue::String(s)) => s.as_str(),
+            _ => return None,
+        };
+        if !name.eq_ignore_ascii_case(field) {
+            return None;
+        }
+        match row.get(1) {
+            Some(sqlly_core::CellValue::String(s)) => s.trim().parse().ok(),
+            Some(sqlly_core::CellValue::I64(n)) => Some(*n),
+            _ => None,
+        }
+    })
+}
+
+/// The event name in a `LATENCY LATEST` row.
+fn latency_event_in_row(
+    columns: &[sqlly_core::ResultColumn],
+    row: &[sqlly_core::CellValue],
+) -> Option<String> {
+    let index = column_index(columns, &["event"])?;
+    cell_text(row.get(index))
+        .filter(|event| !event.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The latencies (ms) of a shaped `LATENCY HISTORY` reply, oldest first as
+/// the server sends them; cells that are not numbers are skipped.
+fn latency_points(set: &ToolQuerySet) -> Vec<i64> {
+    let Some(index) = column_index(&set.columns, &["latency_ms"]) else {
+        return Vec::new();
+    };
+    set.rows
+        .iter()
+        .filter_map(|row| cell_i64(row.get(index)))
+        .collect()
+}
+
+/// What the history sparkline summarizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LatencyStats {
+    samples: usize,
+    min: i64,
+    max: i64,
+    avg: i64,
+}
+
+fn latency_stats(points: &[i64]) -> Option<LatencyStats> {
+    let min = *points.iter().min()?;
+    let max = *points.iter().max()?;
+    let sum: i128 = points.iter().map(|&p| p as i128).sum();
+    Some(LatencyStats {
+        samples: points.len(),
+        min,
+        max,
+        avg: (sum / points.len() as i128) as i64,
+    })
+}
+
+/// `LATENCY DOCTOR`'s report: the text cells of its reply, one per line
+/// (the driver shapes a bulk reply as one cell, a verbatim one may split).
+fn doctor_text(sets: &[ToolQuerySet]) -> Option<String> {
+    let lines: Vec<&str> = sets
+        .iter()
+        .flat_map(|set| set.rows.iter())
+        .flat_map(|row| row.iter())
+        .filter_map(|cell| match cell {
+            sqlly_core::CellValue::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The Latency tab's threshold line: what the monitor records, or why it
+/// records nothing.
+fn latency_threshold_note(threshold: Option<Option<i64>>, error: Option<&str>) -> String {
+    match threshold {
+        None => crate::localization::text("explorer.activity_monitor.latency_reading"),
+        Some(Some(millis)) if millis <= 0 => {
+            crate::localization::text("explorer.activity_monitor.latency_off")
+        }
+        Some(Some(millis)) => crate::localization::format(
+            "explorer.activity_monitor.latency_threshold",
+            &[("millis", &millis.to_string())],
+        ),
+        Some(None) => match error {
+            Some(error) => crate::localization::format(
+                "explorer.activity_monitor.latency_threshold_unknown_error",
+                &[("error", error)],
+            ),
+            None => {
+                crate::localization::text("explorer.activity_monitor.latency_threshold_unknown")
+            }
+        },
+    }
+}
+
+/// The history the Latency tab shows for one event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LatencyHistory {
+    event: String,
+    points: Vec<i64>,
+    error: Option<String>,
+}
+
 /// The Pub/Sub tab's read of the keyspace-notification classes.
 const KEYSPACE_NOTIFY_QUERY: &str = "CONFIG GET notify-keyspace-events";
 /// The reviewed statement that turns key-event and keyspace notifications
@@ -604,6 +738,10 @@ pub enum ActivityTab {
     Waits,
     Profiler,
     PubSub,
+    /// Redis's latency monitor: the latest and worst spike per event, one
+    /// event's history, and the server's own analysis. Query-backed like
+    /// the first four, offered only on RESP engines.
+    Latency,
 }
 
 impl ActivityTab {
@@ -623,10 +761,14 @@ impl ActivityTab {
 
     /// The tab strip for a connection: the DMV tabs for every engine, plus
     /// the live tools where their capability allows (every RESP-compatible
-    /// engine — the same entry the command palette checks).
+    /// engine — the same entry the command palette checks) and, on those
+    /// engines, the latency monitor.
     pub fn tabs_for(db: sqlly_core::DatabaseType) -> Vec<ActivityTab> {
         let mut tabs: Vec<ActivityTab> = Self::all().into_iter().collect();
         tabs.extend(Self::live().into_iter().filter(|tab| tab.offered_for(db)));
+        if ActivityTab::Latency.offered_for(db) {
+            tabs.push(ActivityTab::Latency);
+        }
         tabs
     }
 
@@ -637,6 +779,9 @@ impl ActivityTab {
         let tool = match self {
             ActivityTab::Profiler => crate::capabilities::AdminTool::RedisProfiler,
             ActivityTab::PubSub => crate::capabilities::AdminTool::RedisPubSub,
+            ActivityTab::Latency => {
+                return db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Resp;
+            }
             _ => return true,
         };
         crate::capabilities::admin_tool(db, tool).is_available()
@@ -647,6 +792,15 @@ impl ActivityTab {
         matches!(self, ActivityTab::Profiler | ActivityTab::PubSub)
     }
 
+    /// Whether the session/query row tools apply: the triage filter, the
+    /// attention ranking, Copy SQL, Copy Diagnostic, Script Termination and
+    /// Open as Query. The Latency tab lists latency events, not sessions or
+    /// statements, so it carries only the refresh controls (and the live
+    /// tabs carry their own controls).
+    pub fn has_row_actions(self) -> bool {
+        !self.is_live() && self != ActivityTab::Latency
+    }
+
     pub fn label(self) -> String {
         crate::localization::text(match self {
             ActivityTab::Sessions => "explorer.activity_monitor.tab_sessions",
@@ -655,6 +809,7 @@ impl ActivityTab {
             ActivityTab::Waits => "explorer.activity_monitor.tab_waits",
             ActivityTab::Profiler => "explorer.activity_monitor.tab_profiler",
             ActivityTab::PubSub => "explorer.activity_monitor.tab_pubsub",
+            ActivityTab::Latency => "explorer.activity_monitor.tab_latency",
         })
     }
 
@@ -668,6 +823,7 @@ impl ActivityTab {
             // the match stays exhaustive.
             ActivityTab::Profiler => "profiler",
             ActivityTab::PubSub => "pubsub",
+            ActivityTab::Latency => "latency",
         }
     }
 
@@ -749,6 +905,20 @@ pub struct ActivityMonitorPane {
     keyspace_loading: bool,
     /// Why the keyspace-flags read failed, in the user's terms.
     keyspace_error: Option<String>,
+    /// `latency-monitor-threshold` for the Latency tab: `None` not read
+    /// yet, `Some(None)` the read failed, `Some(Some(ms))` the setting
+    /// (0 = the monitor records nothing).
+    latency_threshold: Option<Option<i64>>,
+    latency_threshold_loading: bool,
+    latency_threshold_error: Option<String>,
+    latency_threshold_input: Entity<InputState>,
+    /// The history on screen (or loading) for one event.
+    latency_history: Option<LatencyHistory>,
+    latency_history_loading: bool,
+    /// The event a history load is in flight for, so a stale reply for a
+    /// previously selected event is dropped.
+    latency_history_wanted: Option<String>,
+    latency_doctor_loading: bool,
     error: Option<String>,
     loading: bool,
     /// One refresh in flight at a time; a stale completion is discarded when
@@ -811,6 +981,15 @@ pub struct ActivityMonitorPane {
     windowed: bool,
 }
 
+/// The footer's row-count key: "1 row", "3 rows".
+fn summary_rows_key(count: usize) -> &'static str {
+    if count == 1 {
+        "explorer.activity_monitor.summary_rows_one"
+    } else {
+        "explorer.activity_monitor.summary_rows"
+    }
+}
+
 /// The selected row's SQL text, from the first column whose name mentions
 /// query/sql text and holds a non-empty string. Pure so it's testable.
 fn sql_text_in_row(
@@ -861,7 +1040,7 @@ fn session_column(tab: ActivityTab, columns: &[sqlly_core::ResultColumn]) -> Opt
         // target; the confirmation copy names it explicitly before scripting.
         ActivityTab::Blocking => column_index(columns, &["blocking_session_id", "blocking_pid"]),
         ActivityTab::ExpensiveQueries | ActivityTab::Waits => None,
-        ActivityTab::Profiler | ActivityTab::PubSub => None,
+        ActivityTab::Profiler | ActivityTab::PubSub | ActivityTab::Latency => None,
     }
 }
 
@@ -873,7 +1052,7 @@ fn blocked_column(tab: ActivityTab, columns: &[sqlly_core::ResultColumn]) -> Opt
             &["blocked_session_id", "waiting_session_id", "waiting_pid"],
         ),
         ActivityTab::ExpensiveQueries | ActivityTab::Waits => None,
-        ActivityTab::Profiler | ActivityTab::PubSub => None,
+        ActivityTab::Profiler | ActivityTab::PubSub | ActivityTab::Latency => None,
     }
 }
 
@@ -965,6 +1144,7 @@ fn triaged_set(
             | ActivityTab::Waits
             | ActivityTab::Profiler
             | ActivityTab::PubSub
+            | ActivityTab::Latency
     ) {
         return ToolQuerySet {
             columns: columns.to_vec(),
@@ -1310,6 +1490,13 @@ impl ActivityMonitorPane {
                 "explorer.activity_monitor.slowlog_threshold_placeholder",
             ))
         });
+        let latency_threshold_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "explorer.activity_monitor.latency_threshold_placeholder",
+            ))
+        });
         let channels_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
                 window,
@@ -1379,6 +1566,14 @@ impl ActivityMonitorPane {
             keyspace_flags: None,
             keyspace_loading: false,
             keyspace_error: None,
+            latency_threshold: None,
+            latency_threshold_loading: false,
+            latency_threshold_error: None,
+            latency_threshold_input,
+            latency_history: None,
+            latency_history_loading: false,
+            latency_history_wanted: None,
+            latency_doctor_loading: false,
             error: None,
             loading: !initial_tab.is_live(),
             refresh_generation: 0,
@@ -1612,6 +1807,7 @@ impl ActivityMonitorPane {
         self.error = None;
         self.wait_snapshot = None;
         self.live_notice = None;
+        self.latency_history_wanted = None;
         // Invalidate any in-flight refresh for the previous tab.
         self.refresh_generation += 1;
         self.refresh_in_flight = false;
@@ -1632,6 +1828,26 @@ impl ActivityMonitorPane {
     /// tools land here). Same rules as clicking the tab.
     pub fn show_tab(&mut self, tab: ActivityTab, cx: &mut gpui::Context<Self>) {
         self.switch_tab(tab, cx);
+    }
+
+    /// Switch to the Pub/Sub tab, fill its channel field with `channels`
+    /// (the viewer's comma-separated syntax) and subscribe — the Run path's
+    /// answer to a SUBSCRIBE typed in a query tab. A blank list only opens
+    /// the tab. Same refusals as pressing Subscribe.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn subscribe_channels(
+        &mut self,
+        channels: String,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.switch_tab(ActivityTab::PubSub, cx);
+        if self.tab != ActivityTab::PubSub || channels.trim().is_empty() {
+            return;
+        }
+        self.channels_input
+            .update(cx, |state, cx| state.set_value(channels, window, cx));
+        self.start_pubsub_capture(cx);
     }
 
     /// The 500 ms ticker that syncs live grids from their captures. Dropped
@@ -2694,6 +2910,9 @@ impl ActivityMonitorPane {
                 if this.tab == ActivityTab::PubSub {
                     this.keyspace_flags = None;
                     this.load_keyspace_flags(cx);
+                } else if this.tab == ActivityTab::Latency {
+                    this.latency_threshold = None;
+                    this.load_latency_threshold(cx);
                 } else {
                     this.slowlog_threshold = None;
                     this.load_slowlog_threshold(cx);
@@ -2880,6 +3099,285 @@ impl ActivityMonitorPane {
         Some(strip.into_any_element())
     }
 
+    /// Read `latency-monitor-threshold` for the Latency tab's strip.
+    fn load_latency_threshold(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.latency_threshold_loading {
+            return;
+        }
+        self.latency_threshold_loading = true;
+        crate::tool_dialog::run_query(
+            &self.context,
+            LATENCY_THRESHOLD_QUERY.to_string(),
+            cx,
+            |this, outcome, cx| {
+                this.latency_threshold_loading = false;
+                // CONFIG GET fails the same ways for every setting.
+                this.latency_threshold_error = outcome.error.as_deref().map(|error| {
+                    crate::localization::message(
+                        sqlly_services::admin::activity::ActivityMonitor::slowlog_threshold_error_message(error),
+                    )
+                });
+                let threshold = if outcome.error.is_some() {
+                    None
+                } else {
+                    outcome
+                        .sets
+                        .first()
+                        .and_then(|set| config_i64_from_rows(&set.rows, LATENCY_THRESHOLD_FIELD))
+                };
+                this.latency_threshold = Some(threshold);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Stage the typed latency threshold for review (nothing runs yet).
+    fn review_latency_threshold(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.slowlog_write_block.is_some() {
+            return;
+        }
+        let text = Self::input_value(&self.latency_threshold_input, cx);
+        match latency_threshold_statement(&text) {
+            Some(statement) => {
+                self.slowlog_message = None;
+                self.slowlog_review = Some(SlowlogReview {
+                    statement,
+                    explanation: crate::localization::text(
+                        "explorer.activity_monitor.latency_change_explanation",
+                    ),
+                });
+            }
+            None => {
+                self.slowlog_review = None;
+                self.slowlog_message = Some((
+                    false,
+                    crate::localization::text("explorer.activity_monitor.latency_invalid"),
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The event whose history the strip shows: the selected row's, or the
+    /// first row's until the user picks one.
+    fn latency_event_for_history(&self, cx: &gpui::App) -> Option<String> {
+        let selected = self
+            .grid
+            .as_ref()
+            .and_then(|grid| crate::tool_dialog::selected_source_row(grid, cx))
+            .and_then(|row| self.rows.get(row));
+        selected
+            .or_else(|| self.rows.first())
+            .and_then(|row| latency_event_in_row(&self.columns, row))
+    }
+
+    /// Load the history for the event the strip should show, when it is
+    /// not the one already on screen (or being loaded).
+    fn sync_latency_history(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.tab != ActivityTab::Latency {
+            return;
+        }
+        let wanted = self.latency_event_for_history(cx);
+        if wanted == self.latency_history_wanted {
+            return;
+        }
+        self.latency_history_wanted = wanted.clone();
+        let Some(event) = wanted else {
+            self.latency_history = None;
+            return;
+        };
+        self.latency_history_loading = true;
+        crate::tool_dialog::run_query(
+            &self.context,
+            latency_history_query(&event),
+            cx,
+            move |this, outcome, cx| {
+                if this.latency_history_wanted.as_deref() != Some(event.as_str()) {
+                    return;
+                }
+                this.latency_history_loading = false;
+                this.latency_history = Some(LatencyHistory {
+                    points: outcome.sets.first().map(latency_points).unwrap_or_default(),
+                    error: outcome.error,
+                    event,
+                });
+                cx.notify();
+            },
+        );
+    }
+
+    /// Run `LATENCY DOCTOR` and open its report in the text viewer.
+    fn run_latency_doctor(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.latency_doctor_loading {
+            return;
+        }
+        self.latency_doctor_loading = true;
+        crate::tool_dialog::run_query(
+            &self.context,
+            LATENCY_DOCTOR_QUERY.to_string(),
+            cx,
+            |this, outcome, cx| {
+                this.latency_doctor_loading = false;
+                match (outcome.error, doctor_text(&outcome.sets)) {
+                    (None, Some(text)) => {
+                        this.slowlog_message = None;
+                        crate::structured_data_viewer::open_cell_preview(
+                            "LATENCY DOCTOR",
+                            crate::structured_data::ContentPreview::Text,
+                            &text,
+                            cx,
+                        );
+                    }
+                    (error, _) => {
+                        this.slowlog_message = Some((
+                            false,
+                            crate::localization::format(
+                                "explorer.activity_monitor.latency_doctor_failed",
+                                &[("error", &error.unwrap_or_default())],
+                            ),
+                        ));
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// The Latency tab's strip (Redis only): the monitor's threshold with
+    /// a reviewed change, the server's Doctor report, and the history of
+    /// the selected event as a sparkline.
+    fn render_latency_strip(&mut self, cx: &mut gpui::Context<Self>) -> Option<gpui::AnyElement> {
+        if self.tab != ActivityTab::Latency {
+            return None;
+        }
+        self.sync_latency_history(cx);
+        let s = Theme::scaled;
+        let writes_blocked = self.slowlog_write_block.is_some();
+        let note = latency_threshold_note(
+            self.latency_threshold,
+            self.latency_threshold_error.as_deref(),
+        );
+        let small = |text: String| {
+            div()
+                .text_size(px(Theme::font_size_ratio(0.85)))
+                .text_color(Theme::text_dim())
+                .whitespace_normal()
+                .child(text)
+        };
+        let threshold_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(s(6.0)))
+            // min_w(0) lets the note wrap instead of pushing the input and
+            // buttons past the dialog's edge.
+            .child(small(note).flex_1().min_w(px(0.0)))
+            .child(
+                div()
+                    .w(px(s(150.0)))
+                    .flex_shrink_0()
+                    .child(Input::new(&self.latency_threshold_input)),
+            )
+            .child(
+                Button::new("am-latency-set")
+                    .small()
+                    .label(crate::localization::text(
+                        "explorer.activity_monitor.latency_change_button",
+                    ))
+                    .disabled(writes_blocked)
+                    .on_click(
+                        cx.listener(|this, _, _window, cx| this.review_latency_threshold(cx)),
+                    ),
+            )
+            .child(
+                Button::new("am-latency-doctor")
+                    .small()
+                    .label(crate::localization::text(
+                        "explorer.activity_monitor.latency_doctor_button",
+                    ))
+                    .disabled(self.latency_doctor_loading)
+                    .on_click(cx.listener(|this, _, _window, cx| this.run_latency_doctor(cx))),
+            );
+        let history = self.latency_history.clone();
+        let history_text = match &history {
+            None if self.latency_history_loading => {
+                crate::localization::text("explorer.activity_monitor.latency_history_loading")
+            }
+            None => crate::localization::text("explorer.activity_monitor.latency_history_none"),
+            Some(LatencyHistory {
+                event,
+                error: Some(error),
+                ..
+            }) => crate::localization::format(
+                "explorer.activity_monitor.latency_history_failed",
+                &[("event", event.as_str()), ("error", error.as_str())],
+            ),
+            Some(LatencyHistory { event, points, .. }) => match latency_stats(points) {
+                Some(stats) => crate::localization::format(
+                    "explorer.activity_monitor.latency_history_summary",
+                    &[
+                        ("event", event.clone()),
+                        ("samples", stats.samples.to_string()),
+                        ("min", stats.min.to_string()),
+                        ("avg", stats.avg.to_string()),
+                        ("max", stats.max.to_string()),
+                    ],
+                ),
+                None => crate::localization::format(
+                    "explorer.activity_monitor.latency_history_empty",
+                    &[("event", event.as_str())],
+                ),
+            },
+        };
+        let points: Vec<f64> = history
+            .as_ref()
+            .map(|h| h.points.iter().map(|&p| p as f64).collect())
+            .unwrap_or_default();
+        let history_event = history.map(|h| h.event);
+        let history_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(s(8.0)))
+            .child(small(history_text).flex_1().min_w(px(0.0)))
+            .child(
+                div()
+                    .w(px(s(200.0)))
+                    .h(px(s(24.0)))
+                    .flex_shrink_0()
+                    .child(crate::server_dashboard::sparkline(points)),
+            )
+            .child(
+                Button::new("am-latency-history-open")
+                    .small()
+                    .label(crate::localization::text(
+                        "explorer.activity_monitor.latency_history_open_button",
+                    ))
+                    .disabled(history_event.is_none())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(event) = history_event.clone() {
+                            cx.emit(ToolDialogEvent::ScriptToEditor {
+                                sql: latency_history_query(&event),
+                            });
+                            this.close(window, cx);
+                        }
+                    })),
+            );
+        Some(
+            div()
+                .mx(px(s(14.0)))
+                .mt(px(s(8.0)))
+                .flex()
+                .flex_col()
+                .gap(px(s(6.0)))
+                .child(threshold_row)
+                .child(history_row)
+                .children(self.render_config_review(cx))
+                .into_any_element(),
+        )
+    }
+
     fn refresh(&mut self, cx: &mut gpui::Context<Self>) {
         if self.refresh_in_flight {
             return;
@@ -2889,7 +3387,12 @@ impl ActivityMonitorPane {
         let generation = self.refresh_generation;
         let tab = self.tab;
         let admin = self.context.services.admin_tools.clone();
-        let Some(mut query) = tab.query_for(&*admin, self.context.profile.database_type) else {
+        let query = if tab == ActivityTab::Latency {
+            Some(LATENCY_LATEST_QUERY.to_string())
+        } else {
+            tab.query_for(&*admin, self.context.profile.database_type)
+        };
+        let Some(mut query) = query else {
             self.loading = false;
             self.refresh_in_flight = false;
             self.error = Some(crate::localization::format(
@@ -2914,6 +3417,9 @@ impl ActivityMonitorPane {
         }
         if tab == ActivityTab::ExpensiveQueries && self.slowlog_threshold.is_none() {
             self.load_slowlog_threshold(cx);
+        }
+        if tab == ActivityTab::Latency && self.latency_threshold.is_none() {
+            self.load_latency_threshold(cx);
         }
         crate::tool_dialog::run_query(&self.context, query, cx, move |this, outcome, cx| {
             if this.refresh_generation != generation {
@@ -2944,6 +3450,10 @@ impl ActivityMonitorPane {
                     this.wait_snapshot = Some(snapshot);
                 }
                 this.row_count = set.rows.len();
+                if tab == ActivityTab::Latency {
+                    // New spikes may have landed: re-read the history too.
+                    this.latency_history_wanted = None;
+                }
                 this.source_columns = set.columns;
                 this.source_rows = set.rows;
                 this.rebuild_grid(cx);
@@ -3022,7 +3532,7 @@ impl ActivityMonitorPane {
             ));
         } else {
             parts.push(format_count(
-                "explorer.activity_monitor.summary_rows",
+                summary_rows_key(self.row_count),
                 self.row_count,
             ));
         }
@@ -3157,6 +3667,7 @@ impl Render for ActivityMonitorPane {
         let termination = self.selected_termination_review(cx);
         let has_termination = termination.is_some();
         let slowlog_strip = self.render_slowlog_strip(cx);
+        let latency_strip = self.render_latency_strip(cx);
 
         let focus_handle = self.focus_handle.clone();
         let dialog = Dialog::new("activity-monitor-pane", |this: &mut Self| &mut this.frame)
@@ -3234,6 +3745,7 @@ impl Render for ActivityMonitorPane {
                     )
             }))
             .children_body(slowlog_strip)
+            .children_body(latency_strip)
             .child(
                 div()
                     .flex_1()
@@ -3255,22 +3767,29 @@ impl Render for ActivityMonitorPane {
             );
         // The DMV toolbar and row actions apply to the query-backed tabs;
         // the live tools carry their own controls inside the content area.
+        // The Latency tab lists events, not sessions: it keeps only the
+        // refresh controls.
+        let row_actions = self.tab.has_row_actions();
         let mut dialog = if !self.tab.is_live() {
-            let dialog = dialog.leading_button(
-                Button::new("am-triage-filter")
-                    .label(self.triage_filter.label())
-                    .disabled(matches!(
-                        self.tab,
-                        ActivityTab::ExpensiveQueries | ActivityTab::Waits
-                    ))
-                    .on_click(cx.listener(|this, _, _window, cx| this.cycle_triage_filter(cx))),
-            );
+            let dialog = if row_actions {
+                dialog.leading_button(
+                    Button::new("am-triage-filter")
+                        .label(self.triage_filter.label())
+                        .disabled(matches!(
+                            self.tab,
+                            ActivityTab::ExpensiveQueries | ActivityTab::Waits
+                        ))
+                        .on_click(cx.listener(|this, _, _window, cx| this.cycle_triage_filter(cx))),
+                )
+            } else {
+                dialog
+            };
             // Off by default, never persisted: turning this on sends the
             // visible rows — SQL text of other sessions included — to the
             // configured decision provider on each ranking pass. Absent
             // entirely while no provider is configured or row data is not
             // allowed.
-            let dialog = if self.attention_offered {
+            let dialog = if self.attention_offered && row_actions {
                 dialog.leading_button(
                     Button::new("am-attention")
                         .label(crate::localization::text(if self.attention_enabled {
@@ -3283,7 +3802,7 @@ impl Render for ActivityMonitorPane {
             } else {
                 dialog
             };
-            dialog
+            let dialog = dialog
                 .leading_button(
                     Button::new("am-interval")
                         .label(crate::localization::format(
@@ -3319,58 +3838,63 @@ impl Render for ActivityMonitorPane {
                         ))
                         .disabled(self.refresh_in_flight)
                         .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
-                )
-                // Action cluster, secondary first and the primary action last —
-                // the same shape Query Insights uses for "Open Selected Query".
-                .button(
-                    Button::new("am-copy-sql")
-                        .label(crate::localization::text(
-                            "explorer.activity_monitor.copy_sql_button",
-                        ))
-                        .disabled(!has_sql)
-                        .on_click(cx.listener(move |_this, _, _window, cx| {
-                            if let Some(sql) = sql_for_copy.clone() {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
-                            }
-                        })),
-                )
-                .button(
-                    Button::new("am-copy-diagnostic")
-                        .label(crate::localization::text(
-                            "explorer.activity_monitor.copy_diagnostic_button",
-                        ))
-                        .disabled(!has_diagnostic)
-                        .on_click(cx.listener(move |_this, _, _window, cx| {
-                            if let Some(sql) = diagnostic.clone() {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
-                            }
-                        })),
-                )
-                .button(
-                    Button::new("am-script-termination")
-                        .label(crate::localization::text(
-                            "explorer.activity_monitor.script_termination_button",
-                        ))
-                        .disabled(!has_termination)
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.pending_termination = termination.clone();
-                            cx.notify();
-                        })),
-                )
-                .button(
-                    Button::new("am-open-sql")
-                        .primary()
-                        .label(crate::localization::text(
-                            "explorer.activity_monitor.open_query_button",
-                        ))
-                        .disabled(!has_sql)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(sql) = sql.clone() {
-                                cx.emit(ToolDialogEvent::ScriptToEditor { sql });
-                                this.close(window, cx);
-                            }
-                        })),
-                )
+                );
+            if !row_actions {
+                dialog
+            } else {
+                dialog
+                    // Action cluster, secondary first and the primary action last —
+                    // the same shape Query Insights uses for "Open Selected Query".
+                    .button(
+                        Button::new("am-copy-sql")
+                            .label(crate::localization::text(
+                                "explorer.activity_monitor.copy_sql_button",
+                            ))
+                            .disabled(!has_sql)
+                            .on_click(cx.listener(move |_this, _, _window, cx| {
+                                if let Some(sql) = sql_for_copy.clone() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
+                                }
+                            })),
+                    )
+                    .button(
+                        Button::new("am-copy-diagnostic")
+                            .label(crate::localization::text(
+                                "explorer.activity_monitor.copy_diagnostic_button",
+                            ))
+                            .disabled(!has_diagnostic)
+                            .on_click(cx.listener(move |_this, _, _window, cx| {
+                                if let Some(sql) = diagnostic.clone() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
+                                }
+                            })),
+                    )
+                    .button(
+                        Button::new("am-script-termination")
+                            .label(crate::localization::text(
+                                "explorer.activity_monitor.script_termination_button",
+                            ))
+                            .disabled(!has_termination)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.pending_termination = termination.clone();
+                                cx.notify();
+                            })),
+                    )
+                    .button(
+                        Button::new("am-open-sql")
+                            .primary()
+                            .label(crate::localization::text(
+                                "explorer.activity_monitor.open_query_button",
+                            ))
+                            .disabled(!has_sql)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(sql) = sql.clone() {
+                                    cx.emit(ToolDialogEvent::ScriptToEditor { sql });
+                                    this.close(window, cx);
+                                }
+                            })),
+                    )
+            }
         } else {
             dialog
         };
@@ -3395,6 +3919,42 @@ fn tab_queries() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_says_row_for_one_and_rows_otherwise() {
+        let summary = |count: usize| {
+            crate::localization::format(summary_rows_key(count), &[("count", &count.to_string())])
+        };
+        assert_eq!(summary(1), "1 row");
+        assert_eq!(summary(0), "0 rows");
+        assert_eq!(summary(7), "7 rows");
+    }
+
+    /// The Latency tab lists latency events, not sessions: no triage
+    /// columns, and none of the session/statement actions.
+    #[test]
+    fn the_latency_tab_has_no_session_columns_or_actions() {
+        assert!(!ActivityTab::Latency.has_row_actions());
+        assert!(!ActivityTab::Profiler.has_row_actions());
+        assert!(!ActivityTab::PubSub.has_row_actions());
+        assert!(ActivityTab::Sessions.has_row_actions());
+        assert!(ActivityTab::Blocking.has_row_actions());
+        let columns = vec![column("event"), column("latest_ms"), column("max_ms")];
+        let rows = vec![vec![
+            sqlly_core::CellValue::String("command".into()),
+            sqlly_core::CellValue::I64(473),
+            sqlly_core::CellValue::I64(832),
+        ]];
+        let set = triaged_set(
+            ActivityTab::Latency,
+            ActivityTriageFilter::All,
+            &columns,
+            &rows,
+        );
+        let names: Vec<&str> = set.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["event", "latest_ms", "max_ms"]);
+        assert_eq!(set.rows, rows);
+    }
 
     fn column(name: &str) -> sqlly_core::ResultColumn {
         sqlly_core::ResultColumn {
@@ -3573,12 +4133,15 @@ mod tests {
     #[test]
     fn live_tabs_are_redis_only_in_the_strip() {
         let redis = ActivityTab::tabs_for(sqlly_core::DatabaseType::Redis);
-        assert_eq!(redis.len(), 6);
+        assert_eq!(redis.len(), 7);
         assert_eq!(redis[4], ActivityTab::Profiler);
         assert_eq!(redis[5], ActivityTab::PubSub);
+        assert_eq!(redis[6], ActivityTab::Latency);
+        assert!(!ActivityTab::Latency.is_live());
         assert!(redis.iter().all(|tab| !tab.label().is_empty()));
         let postgres = ActivityTab::tabs_for(sqlly_core::DatabaseType::Postgres);
         assert_eq!(postgres.len(), 4);
+        assert!(!postgres.contains(&ActivityTab::Latency));
         assert!(!postgres.iter().any(|tab| tab.is_live()));
         assert!(ActivityTab::Profiler.is_live());
         assert!(ActivityTab::PubSub.is_live());
@@ -4150,6 +4713,213 @@ mod tests {
                 "still on message b"
             );
             assert_eq!(selected_source_row(&second, cx), Some(1));
+        });
+    }
+
+    fn latency_set(names: &[&str], rows: Vec<Vec<sqlly_core::CellValue>>) -> ToolQuerySet {
+        ToolQuerySet {
+            columns: names.iter().map(|n| live_column(n, "string")).collect(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn slow_log_entries_open_in_an_editor_tab() {
+        // The Redis slow log's command column is what Open Selected Query
+        // and Copy Query read, so a slow command opens in a query tab.
+        use sqlly_core::CellValue;
+        let columns: Vec<_> = [
+            "query_id",
+            "executed_at",
+            "duration_us",
+            "avg_duration_ms",
+            "query_text",
+            "client_addr",
+            "client_name",
+        ]
+        .iter()
+        .map(|n| live_column(n, "string"))
+        .collect();
+        let row = vec![
+            CellValue::I64(7),
+            CellValue::String("2026-12-04 10:00:00".into()),
+            CellValue::I64(15_000),
+            CellValue::F64(15.0),
+            CellValue::String("KEYS \"user:*\"".into()),
+            CellValue::String("10.0.0.5:5000".into()),
+            CellValue::Null,
+        ];
+        assert_eq!(
+            sql_text_in_row(&columns, &row).as_deref(),
+            Some("KEYS \"user:*\"")
+        );
+    }
+
+    #[test]
+    fn latency_threshold_input_builds_a_reviewed_config_set() {
+        assert_eq!(
+            latency_threshold_statement(" 100 ").as_deref(),
+            Some("CONFIG SET latency-monitor-threshold 100")
+        );
+        assert_eq!(
+            latency_threshold_statement("1_000").as_deref(),
+            Some("CONFIG SET latency-monitor-threshold 1000")
+        );
+        assert_eq!(
+            latency_threshold_statement("0").as_deref(),
+            Some("CONFIG SET latency-monitor-threshold 0")
+        );
+        assert_eq!(latency_threshold_statement("-1"), None);
+        assert_eq!(latency_threshold_statement("fast"), None);
+        assert_eq!(latency_threshold_statement(""), None);
+    }
+
+    #[test]
+    fn latency_threshold_reads_from_config_get_and_says_when_monitoring_is_off() {
+        use sqlly_core::CellValue;
+        let rows = vec![vec![
+            CellValue::String("latency-monitor-threshold".into()),
+            CellValue::String("0".into()),
+        ]];
+        assert_eq!(
+            config_i64_from_rows(&rows, LATENCY_THRESHOLD_FIELD),
+            Some(0)
+        );
+        assert_eq!(config_i64_from_rows(&rows, "maxmemory"), None);
+        assert!(
+            latency_threshold_note(Some(Some(0)), None).contains("off"),
+            "{}",
+            latency_threshold_note(Some(Some(0)), None)
+        );
+        assert!(latency_threshold_note(Some(Some(100)), None).contains("100"));
+        assert!(latency_threshold_note(Some(None), Some("NOPERM")).contains("NOPERM"));
+    }
+
+    #[test]
+    fn latency_history_reply_becomes_points_and_stats() {
+        use sqlly_core::CellValue;
+        let history = latency_set(
+            &["measured_at", "latency_ms"],
+            vec![
+                vec![CellValue::String("t1".into()), CellValue::I64(120)],
+                vec![CellValue::String("t2".into()), CellValue::I64(300)],
+                vec![
+                    CellValue::String("t3".into()),
+                    CellValue::String("90".into()),
+                ],
+                vec![CellValue::String("t4".into()), CellValue::Null],
+            ],
+        );
+        let points = latency_points(&history);
+        assert_eq!(points, vec![120, 300, 90]);
+        assert_eq!(
+            latency_stats(&points),
+            Some(LatencyStats {
+                samples: 3,
+                min: 90,
+                max: 300,
+                avg: 170,
+            })
+        );
+        assert_eq!(latency_stats(&[]), None);
+        assert!(latency_points(&latency_set(&["other"], vec![])).is_empty());
+        assert_eq!(
+            latency_history_query("fast-command"),
+            "LATENCY HISTORY fast-command"
+        );
+        assert_eq!(
+            latency_history_query("odd event"),
+            "LATENCY HISTORY \"odd event\""
+        );
+    }
+
+    #[test]
+    fn latency_latest_rows_name_their_event_and_doctor_text_joins_lines() {
+        use sqlly_core::CellValue;
+        let latest = latency_set(
+            &["event", "measured_at", "latest_ms", "max_ms"],
+            vec![vec![
+                CellValue::String("command".into()),
+                CellValue::String("now".into()),
+                CellValue::I64(250),
+                CellValue::I64(900),
+            ]],
+        );
+        assert_eq!(
+            latency_event_in_row(&latest.columns, &latest.rows[0]).as_deref(),
+            Some("command")
+        );
+        let doctor = latency_set(
+            &["value"],
+            vec![
+                vec![CellValue::String(
+                    "Dave, I have observed latency spikes".into(),
+                )],
+                vec![CellValue::String("1. command: 3 latency spikes".into())],
+            ],
+        );
+        assert_eq!(
+            doctor_text(&[doctor]).as_deref(),
+            Some("Dave, I have observed latency spikes\n1. command: 3 latency spikes")
+        );
+        assert_eq!(doctor_text(&[]), None);
+    }
+
+    /// The Latency tab draws its grid and strip, and the history follows
+    /// the first event until the user selects another.
+    #[gpui::test]
+    fn latency_tab_renders_and_follows_the_first_event(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::CellValue;
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context = crate::tool_dialog::unreachable_tool_context(sqlly_core::DatabaseType::Redis);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ActivityMonitorPane::new(
+                context,
+                crate::tool_dialog::ToolScope::Server,
+                ActivityTab::Latency,
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        cx.run_until_parked();
+        view.update(cx, |pane, cx| {
+            assert_eq!(pane.tab, ActivityTab::Latency);
+            let set = latency_set(
+                &["event", "measured_at", "latest_ms", "max_ms"],
+                vec![
+                    vec![
+                        CellValue::String("command".into()),
+                        CellValue::String("now".into()),
+                        CellValue::I64(250),
+                        CellValue::I64(900),
+                    ],
+                    vec![
+                        CellValue::String("fork".into()),
+                        CellValue::String("now".into()),
+                        CellValue::I64(40),
+                        CellValue::I64(40),
+                    ],
+                ],
+            );
+            pane.error = None;
+            pane.loading = false;
+            pane.latency_threshold = Some(Some(0));
+            pane.source_columns = set.columns;
+            pane.source_rows = set.rows;
+            pane.row_count = 2;
+            pane.rebuild_grid(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |pane, cx| {
+            let grid = pane.grid.as_ref().expect("grid");
+            crate::tool_dialog::assert_grid_shows_rows(grid, 2, "Latency", cx);
+            assert_eq!(pane.latency_history_wanted.as_deref(), Some("command"));
         });
     }
 

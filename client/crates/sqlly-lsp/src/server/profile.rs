@@ -116,6 +116,8 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         block_all_but_select: false,
         confirm_data_changes: false,
         allow_unbounded_mutations: true,
+        confirm_redis_flush_commands: true,
+        redis_continue_on_error: false,
         production_override: None,
         rollback_policy_defaulted: false,
         entra_account: None,

@@ -44,7 +44,7 @@ use sqlly_services::notebook::cells::layout::{
 use super::cells;
 use super::doc_adapter::{KIND_MARKDOWN, KIND_SQL, RunScope};
 use super::params::widget::{ParamWidget, Surface as WidgetSurface};
-use super::rails::{icon_button, text_button};
+use super::rails::{action_button, icon_button, text_button};
 use super::view::{CellStatus, NotebookView};
 use crate::icon_catalog::AppIcon;
 use crate::theme::Theme;
@@ -1396,7 +1396,7 @@ impl NotebookView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .items_center()
+            .items_end()
             .gap(px(s(8.0)))
             .px(px(s(10.0)))
             .py(px(s(5.0)))
@@ -1421,7 +1421,8 @@ impl NotebookView {
         if any_apply {
             bar = bar
                 .child(
-                    text_button("nb-dash-apply", t("notebook.dashboard.filters.apply"))
+                    action_button("nb-dash-apply", t("notebook.dashboard.filters.apply"))
+                        .small()
                         .disabled(!pending)
                         .on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx))),
                 )

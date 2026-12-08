@@ -27,6 +27,8 @@ pub struct HoverColumn {
     /// `None` when nullability is unknown.
     pub nullable: Option<bool>,
     pub is_primary_key: bool,
+    /// The column's description as the database stores it, when known.
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub enum HoverInfo {
     Table {
         qualified_name: String,
         is_view: bool,
+        /// The table's description as the database stores it, when known.
+        description: Option<String>,
         columns: Vec<HoverColumn>,
         more_columns: usize,
     },
@@ -267,6 +271,7 @@ fn table_hover(
                 return HoverInfo::Table {
                     qualified_name: target.qualified_name(),
                     is_view,
+                    description: table.descriptions.table.clone(),
                     columns,
                     more_columns,
                 };
@@ -276,6 +281,7 @@ fn table_hover(
                 return HoverInfo::Table {
                     qualified_name: target.qualified_name(),
                     is_view: true,
+                    description: None,
                     columns,
                     more_columns,
                 };
@@ -289,6 +295,7 @@ fn table_hover(
     HoverInfo::Table {
         qualified_name: target.qualified_name(),
         is_view,
+        description: None,
         columns,
         more_columns,
     }
@@ -305,7 +312,12 @@ fn column_hover(
         if let Some(table) = entry.table()
             && let Some(col) = table.column_by_fold(&fold)
         {
-            return hover_column_from_def(col, table.is_key_column(&col.name));
+            let mut column = hover_column_from_def(col, table.is_key_column(&col.name));
+            column.description = table
+                .descriptions
+                .column(col.name.spelling())
+                .map(str::to_string);
+            return column;
         }
         if let ObjectBody::View(view) = &entry.body
             && let Some(col) = view.columns.iter().find(|c| c.name.fold_key() == fold)
@@ -321,6 +333,7 @@ fn column_hover(
             data_type: String::new(),
             nullable: None,
             is_primary_key: false,
+            description: None,
         };
     }
     HoverColumn {
@@ -328,6 +341,7 @@ fn column_hover(
         data_type: String::new(),
         nullable: None,
         is_primary_key: false,
+        description: None,
     }
 }
 
@@ -422,6 +436,7 @@ fn hover_column_from_def(
             .unwrap_or_default(),
         nullable: col.nullable,
         is_primary_key,
+        description: None,
     }
 }
 
@@ -453,6 +468,7 @@ fn hover_columns_from_names(names: &[String]) -> (Vec<HoverColumn>, usize) {
                 data_type: String::new(),
                 nullable: None,
                 is_primary_key: false,
+                description: None,
             })
             .collect(),
     )
@@ -634,11 +650,13 @@ mod tests {
             HoverInfo::Table {
                 qualified_name,
                 is_view,
+                description,
                 columns,
                 more_columns,
             } => {
                 assert_eq!(qualified_name, "dbo.Orders");
                 assert!(!is_view);
+                assert_eq!(description, None);
                 assert_eq!(more_columns, 0);
                 assert_eq!(
                     columns,
@@ -648,23 +666,79 @@ mod tests {
                             data_type: "int".into(),
                             nullable: Some(false),
                             is_primary_key: true,
+                            description: None,
                         },
                         HoverColumn {
                             name: "CustomerId".into(),
                             data_type: "int".into(),
                             nullable: Some(true),
                             is_primary_key: false,
+                            description: None,
                         },
                         HoverColumn {
                             name: "Total".into(),
                             data_type: "decimal(18,2)".into(),
                             nullable: Some(false),
                             is_primary_key: false,
+                            description: None,
                         },
                     ]
                 );
             }
             other => panic!("expected table, got {other:?}"),
+        }
+    }
+
+    /// The database's own descriptions ride on the table card and on a
+    /// column's card, read from the snapshot (no catalog round trip).
+    #[test]
+    fn hover_shows_table_and_column_descriptions() {
+        let sql = "SELECT o.total FROM dbo.Orders o";
+        let catalog = catalog_with(vec![catalog_table("dbo", "Orders", &["Id", "Total"])]);
+        let mut fragment = table_fragment(
+            "dbo",
+            "Orders",
+            vec![
+                col("Id", "int", Some(false), 0),
+                col("Total", "decimal(18,2)", Some(false), 1),
+            ],
+            &["Id"],
+        );
+        if let ObjectBody::Table(table) = &mut fragment.body {
+            table.descriptions.table = Some("One row per customer order".into());
+            table
+                .descriptions
+                .columns
+                .insert("total".into(), "Gross amount incl. tax".into());
+        }
+        let snapshot = snapshot_from(vec![fragment]);
+        let hover = |needle: &str| {
+            hover_at(
+                sql,
+                offset_of(sql, needle),
+                &catalog,
+                &snapshot,
+                &[],
+                "dbo",
+                None,
+            )
+            .expect("hover")
+            .0
+        };
+        match hover("Orders") {
+            HoverInfo::Table { description, .. } => {
+                assert_eq!(description.as_deref(), Some("One row per customer order"));
+            }
+            other => panic!("expected table, got {other:?}"),
+        }
+        match hover("total") {
+            HoverInfo::Column { column, .. } => {
+                assert_eq!(
+                    column.description.as_deref(),
+                    Some("Gross amount incl. tax")
+                );
+            }
+            other => panic!("expected column, got {other:?}"),
         }
     }
 

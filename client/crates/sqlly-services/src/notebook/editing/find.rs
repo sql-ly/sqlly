@@ -424,6 +424,21 @@ mod tests {
         assert!(find_in("café é", &opts("é")).len() == 2);
     }
 
+    // Regression: https://github.com/sqlitebrowser/sqlitebrowser/issues/3894
+    // (a "whole" match option that matched neither whole words nor whole
+    // cells and could not find "4" in "1 2 3 4").
+    #[test]
+    fn whole_word_finds_a_lone_token_and_skips_it_inside_a_longer_word() {
+        let whole = FindOptions {
+            whole_word: true,
+            ..opts("4")
+        };
+        assert_eq!(find_in("1 2 3 4", &whole), vec![(6, 7)]);
+        assert_eq!(find_in("1 2 3 4", &opts("4")), vec![(6, 7)]);
+        assert!(find_in("1234", &whole).is_empty());
+        assert_eq!(find_in("1234", &opts("4")), vec![(3, 4)]);
+    }
+
     #[test]
     fn replace_all_skips_read_only_cells_and_reports_renames() {
         let mut d = doc();

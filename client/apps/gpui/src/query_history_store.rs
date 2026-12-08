@@ -757,6 +757,39 @@ mod tests {
     }
 
     #[test]
+    fn search_over_long_history_returns_one_page_from_sql() {
+        // https://github.com/jakob/Postico/issues/927
+        let _serial = serial_lock();
+        let dir = tempfile::tempdir().unwrap();
+        set_store_path_override(Some(dir.path().join("h.db")));
+        let history = QueryHistory::new();
+        for index in 0..600 {
+            let sql = if index % 2 == 0 {
+                format!("SELECT needle_{index} FROM t")
+            } else {
+                format!("SELECT hay_{index} FROM t")
+            };
+            history.insert_at(
+                &record(&sql, "srv", Some("db")),
+                &format!("2026-08-01T{:02}:{:02}:00Z", index / 60, index % 60),
+            );
+        }
+        let (sql, _) = build_read_sql(
+            &crate::query_history::HistoryFilter::parse("needle"),
+            None,
+            50,
+        );
+        assert!(sql.contains("instr(lower(sql), lower(?))"), "{sql}");
+        assert!(sql.ends_with("LIMIT ?"), "{sql}");
+
+        let page = read_page("NEEDLE", None, 50);
+        assert_eq!(page.entries.len(), 50);
+        assert!(page.next.is_some(), "more matches remain past one page");
+        assert!(page.entries.iter().all(|e| e.sql.contains("needle_")));
+        set_store_path_override(None);
+    }
+
+    #[test]
     fn retention_by_age_then_count_in_one_transaction() {
         let _serial = serial_lock();
         let dir = tempfile::tempdir().unwrap();

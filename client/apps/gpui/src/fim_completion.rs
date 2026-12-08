@@ -636,13 +636,15 @@ impl FimCompletionService {
         Ok(parsed.response)
     }
 
-    /// Construct a service from environment + prefs. Reads the `OLLAMA_HOST`
-    /// env var (default `http://127.0.0.1:11434`), mirroring the Swift
-    /// `activeOllamaBaseURL()`.
+    /// Construct a service from environment + prefs, on the same runtime as
+    /// the rest of on-device AI (see
+    /// [`crate::query_ai_summary::local_runtime_base_url`]).
     pub fn from_env(model: FimAiModel, prefs: FimPreferences) -> Self {
-        let base_url =
-            std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
-        Self::new(base_url, model, prefs)
+        Self::new(
+            crate::query_ai_summary::local_runtime_base_url(),
+            model,
+            prefs,
+        )
     }
 }
 

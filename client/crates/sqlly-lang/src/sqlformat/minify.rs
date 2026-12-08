@@ -22,13 +22,14 @@
 //!   tokens as the input minus the dropped comments; otherwise the input is
 //!   returned unchanged.
 
-use crate::sqllex::{CommentShape, IdentQuote, StrictLexer, Token, TokenKind};
+use super::format::script_tokens;
+use crate::sqllex::{CommentShape, IdentQuote, Token, TokenKind};
 use crate::sqlmodel::Dialect;
 
 /// Minify `sql` under `dialect`. Infallible: input that fails to lex cleanly
 /// comes back unchanged.
 pub fn minify(sql: &str, dialect: Dialect) -> String {
-    let tokens = StrictLexer::tokenize(sql, dialect);
+    let tokens = script_tokens(sql, dialect);
     if tokens.iter().any(|t| matches!(t.kind, TokenKind::Error(_))) {
         return sql.to_string();
     }
@@ -49,9 +50,16 @@ pub fn minify(sql: &str, dialect: Dialect) -> String {
                         out.push_str(t.text.trim_end());
                         out.push('\n');
                     }
-                    CommentShape::Block => {
+                    CommentShape::Block | CommentShape::Template => {
                         separate(&mut out, t);
                         out.push_str(t.text);
+                    }
+                    // A client-tool line (sqlcmd `:r`, psql `\d`, `COPY`
+                    // data rows) is kept whole on lines of its own.
+                    CommentShape::ClientLine => {
+                        newline(&mut out);
+                        out.push_str(t.text);
+                        out.push('\n');
                     }
                 }
             }
@@ -72,7 +80,7 @@ pub fn minify(sql: &str, dialect: Dialect) -> String {
     while out.ends_with('\n') || out.ends_with(' ') {
         out.pop();
     }
-    if same_sql(&tokens, &StrictLexer::tokenize(&out, dialect)) {
+    if same_sql(&tokens, &script_tokens(&out, dialect)) {
         out
     } else {
         sql.to_string()
@@ -120,6 +128,9 @@ fn keep_comment(t: &Token<'_>, shape: CommentShape) -> bool {
         // what is inside `/*! … */` and `/*M! … */`, so dropping one changes
         // the statement.
         CommentShape::Block => ["/*+", "/*!", "/*M!"].iter().any(|p| t.text.starts_with(p)),
+        // A template's `{% if %}` steers the SQL dbt renders, and a client
+        // line is a command or data: both stay.
+        CommentShape::Template | CommentShape::ClientLine => true,
     }
 }
 
@@ -302,8 +313,8 @@ mod tests {
         ];
         for (sql, dialect) in cases {
             let out = minify(sql, dialect);
-            let before = StrictLexer::tokenize(sql, dialect);
-            let after = StrictLexer::tokenize(&out, dialect);
+            let before = script_tokens(sql, dialect);
+            let after = script_tokens(&out, dialect);
             assert!(same_sql(&before, &after), "{sql:?} -> {out:?}");
             assert_ne!(out, sql, "{sql:?} should have been minified");
         }

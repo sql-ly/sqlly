@@ -41,20 +41,54 @@ impl EventEmitter<ToolDialogEvent> for RedisMemoryPane {}
 /// offers, so switching depth never resamples. The editable variant users
 /// can copy (with its honest-bounds header comment) lives in
 /// `memory_analysis_script`.
-pub fn report_script(delimiters: &[String]) -> String {
-    let mut script = format!(
-        "SQLLY.MEMSUMMARY {MEMORY_ANALYSIS_SAMPLE}\n\
-         SQLLY.MEMBYTYPE {MEMORY_ANALYSIS_SAMPLE}\n\
-         SQLLY.TOPKEYS {MEMORY_ANALYSIS_SAMPLE} {MEMORY_ANALYSIS_TOP}\n\
-         SQLLY.TTLBUCKETS {MEMORY_ANALYSIS_SAMPLE}"
-    );
+///
+/// `scope` narrows every report to the keys matching one `SCAN MATCH` glob
+/// (a key prefix, escaped so it matches only itself): each command gets the
+/// same trailing `MATCH`, so the reports still share one sample.
+pub fn report_script(delimiters: &[String], scope: Option<&str>) -> String {
+    let mut lines = vec![
+        format!("SQLLY.MEMSUMMARY {MEMORY_ANALYSIS_SAMPLE}"),
+        format!("SQLLY.MEMBYTYPE {MEMORY_ANALYSIS_SAMPLE}"),
+        format!("SQLLY.TOPKEYS {MEMORY_ANALYSIS_SAMPLE} {MEMORY_ANALYSIS_TOP}"),
+        format!("SQLLY.TTLBUCKETS {MEMORY_ANALYSIS_SAMPLE}"),
+    ];
     let delimiters = delimiter_argument(delimiters);
     for depth in 1..=PREFIX_DEPTHS {
-        script.push_str(&format!(
-            "\nSQLLY.MEMBYPREFIX {MEMORY_ANALYSIS_SAMPLE} {depth} {delimiters}"
+        lines.push(format!(
+            "SQLLY.MEMBYPREFIX {MEMORY_ANALYSIS_SAMPLE} {depth} {delimiters}"
         ));
     }
-    script
+    if let Some(scope) = scope.filter(|s| !s.is_empty() && *s != "*") {
+        let quoted = sqlly_intel::query::safety::redis::quote_argument(scope.as_bytes());
+        for line in &mut lines {
+            line.push_str(" MATCH ");
+            line.push_str(&quoted);
+        }
+    }
+    lines.join("\n")
+}
+
+/// The key prefix a by-prefix row stands for, as the glob that matches
+/// exactly the keys under it; `None` for the row of keys with no delimiter.
+pub fn prefix_row_pattern(set: &crate::tool_dialog::ToolQuerySet, row: usize) -> Option<String> {
+    let column = set.columns.iter().position(|c| c.name == "prefix")?;
+    match set.rows.get(row)?.get(column)? {
+        CellValue::String(prefix) if !prefix.is_empty() => {
+            Some(crate::schema_tree::redis::prefix_pattern(prefix))
+        }
+        _ => None,
+    }
+}
+
+/// The key name in a top-keys row, byte-exact.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn top_key_in_row(set: &crate::tool_dialog::ToolQuerySet, row: usize) -> Option<Vec<u8>> {
+    let column = set.columns.iter().position(|c| c.name == "key")?;
+    match set.rows.get(row)?.get(column)? {
+        CellValue::String(key) => Some(key.clone().into_bytes()),
+        CellValue::Bytes(key) => Some(key.clone()),
+        _ => None,
+    }
 }
 
 /// The delimiter set as one `SQLLY.MEMBYPREFIX` argument: space-separated
@@ -70,6 +104,8 @@ pub fn delimiter_argument(delimiters: &[String]) -> String {
 
 /// Result-set index of the summary row; the reports follow it.
 const SUMMARY_SET: usize = 0;
+/// Report slot of the top-keys grid (after memory by type).
+const TOP_KEYS_SLOT: usize = 1;
 /// Prefix depths the by-prefix report offers (1..=this).
 pub const PREFIX_DEPTHS: usize = 3;
 /// Result-set index of the depth-1 by-prefix report; deeper ones follow.
@@ -121,6 +157,8 @@ pub struct SampleSummary {
     pub vanished_keys: i64,
     pub memory_measured: bool,
     pub memory_note: Option<String>,
+    /// The `MATCH` glob the sample was limited to, if any.
+    pub scope: Option<String>,
 }
 
 impl SampleSummary {
@@ -150,11 +188,18 @@ impl SampleSummary {
                 Some(CellValue::String(text)) => Some(text.clone()),
                 _ => None,
             },
+            scope: match cell("scope") {
+                Some(CellValue::String(text)) if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            },
         })
     }
 
     /// The footer line: sample size, exact vs extrapolated, db.
     pub fn describe(&self) -> String {
+        if let Some(scope) = &self.scope {
+            return self.describe_scoped(scope);
+        }
         let sampled = self.sampled_keys.to_string();
         let total = self.total_keys.to_string();
         let database = self.database.map(|db| db.to_string()).unwrap_or_default();
@@ -186,13 +231,32 @@ impl SampleSummary {
                 ),
             };
         let mut text = crate::localization::format(key, &arguments);
+        self.push_vanished(&mut text);
+        text
+    }
+
+    /// A scoped sample has no database-wide total: it either found every
+    /// matching key, or stopped at the sample size with more to find.
+    fn describe_scoped(&self, scope: &str) -> String {
+        let sampled = self.sampled_keys.to_string();
+        let key = if self.complete {
+            "explorer.redis_memory.sample_scoped_exact"
+        } else {
+            "explorer.redis_memory.sample_scoped_partial"
+        };
+        let mut text =
+            crate::localization::format(key, &[("sampled", sampled.as_str()), ("pattern", scope)]);
+        self.push_vanished(&mut text);
+        text
+    }
+
+    fn push_vanished(&self, text: &mut String) {
         if self.vanished_keys > 0 {
             text.push_str(&crate::localization::format(
                 "explorer.redis_memory.sample_vanished",
                 &[("count", &self.vanished_keys.to_string())],
             ));
         }
-        text
     }
 }
 
@@ -202,6 +266,15 @@ pub const REPORT_TITLES: [&str; 3] = [
     "explorer.redis_memory.report_top_keys",
     "explorer.redis_memory.report_ttl_distribution",
 ];
+
+/// The report heading's key for `count` rows ("1 row", "3 rows").
+fn report_row_count_key(count: usize) -> &'static str {
+    if count == 1 {
+        "explorer.redis_memory.report_row_count_one"
+    } else {
+        "explorer.redis_memory.report_row_count"
+    }
+}
 
 fn report_title(slot: usize) -> String {
     crate::localization::text(REPORT_TITLES[slot])
@@ -213,7 +286,14 @@ fn pane_title(connection: &str) -> String {
 
 pub struct RedisMemoryPane {
     context: ToolDialogContext,
+    /// The `SCAN MATCH` glob every report is limited to (a key prefix from
+    /// the explorer or the key table); `None` samples the whole database.
+    scope: Option<String>,
     grids: [Option<Entity<SqllyDataTable>>; 3],
+    /// The top-keys report's rows, for Open Key.
+    top_keys: crate::tool_dialog::ToolQuerySet,
+    /// The by-prefix reports' rows (depths 1..=3), for the prefix actions.
+    prefix_sets: [crate::tool_dialog::ToolQuerySet; PREFIX_DEPTHS],
     row_counts: [usize; 3],
     /// The by-prefix report at depths 1..=3 (all from the same sample).
     prefix_grids: [Option<Entity<SqllyDataTable>>; PREFIX_DEPTHS],
@@ -241,11 +321,20 @@ pub struct RedisMemoryPane {
 }
 
 impl RedisMemoryPane {
-    pub fn new(context: ToolDialogContext, cx: &mut gpui::Context<Self>) -> Self {
+    /// A pane whose first sample is already limited to the keys matching
+    /// `scope` (see [`Self::set_scope`]).
+    pub fn new_scoped(
+        context: ToolDialogContext,
+        scope: Option<String>,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
         let delimiters = default_delimiters(&context.profile);
         let mut this = Self {
             context,
+            scope: scope.filter(|s| !s.is_empty() && s != "*"),
             grids: [None, None, None],
+            top_keys: Default::default(),
+            prefix_sets: Default::default(),
             row_counts: [0; 3],
             prefix_grids: [None, None, None],
             prefix_rows: [0; PREFIX_DEPTHS],
@@ -273,7 +362,29 @@ impl RedisMemoryPane {
     pub fn retarget(&mut self, context: ToolDialogContext, cx: &mut gpui::Context<Self>) {
         self.delimiters = default_delimiters(&context.profile);
         self.context = context;
+        self.scope = None;
+        self.reset_and_resample(cx);
+    }
+
+    /// Limit every report to the keys matching `scope` (or lift the limit
+    /// with `None`) and take a new sample; nothing happens when the scope
+    /// is already the one on screen.
+    pub fn set_scope(&mut self, scope: Option<String>, cx: &mut gpui::Context<Self>) {
+        let scope = scope.filter(|s| !s.is_empty() && s != "*");
+        if scope == self.scope {
+            return;
+        }
+        self.scope = scope;
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel(cx);
+        }
+        self.reset_and_resample(cx);
+    }
+
+    fn reset_and_resample(&mut self, cx: &mut gpui::Context<Self>) {
         self.grids = [None, None, None];
+        self.top_keys = Default::default();
+        self.prefix_sets = Default::default();
         self.row_counts = [0; 3];
         self.prefix_grids = [None, None, None];
         self.prefix_rows = [0; PREFIX_DEPTHS];
@@ -303,7 +414,7 @@ impl RedisMemoryPane {
         let generation = self.refresh_generation;
         let cancel = crate::tool_dialog::run_query_cancellable(
             &self.context,
-            report_script(&self.delimiters),
+            report_script(&self.delimiters, self.scope.as_deref()),
             crate::tool_dialog::TOOL_QUERY_ROW_CAP,
             cx,
             move |this, outcome, cx| {
@@ -327,6 +438,18 @@ impl RedisMemoryPane {
                     .sets
                     .get(SUMMARY_SET)
                     .and_then(SampleSummary::from_set);
+                this.top_keys = outcome
+                    .sets
+                    .get(SUMMARY_SET + 1 + TOP_KEYS_SLOT)
+                    .cloned()
+                    .unwrap_or_default();
+                for (depth, set) in this.prefix_sets.iter_mut().enumerate() {
+                    *set = outcome
+                        .sets
+                        .get(PREFIX_SET + depth)
+                        .cloned()
+                        .unwrap_or_default();
+                }
                 for slot in 0..3 {
                     match outcome.sets.get(SUMMARY_SET + 1 + slot) {
                         Some(set) => {
@@ -391,6 +514,58 @@ impl RedisMemoryPane {
         cx.notify();
     }
 
+    /// The selected top-keys row's key name, byte-exact.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn selected_top_key(&self, cx: &gpui::App) -> Option<Vec<u8>> {
+        let grid = self.grids[TOP_KEYS_SLOT].as_ref()?;
+        let row = crate::tool_dialog::selected_source_row(grid, cx)?;
+        top_key_in_row(&self.top_keys, row)
+    }
+
+    /// The selected by-prefix row (at the depth on screen) as the glob for
+    /// the keys under it.
+    fn selected_prefix_pattern(&self, cx: &gpui::App) -> Option<String> {
+        let depth = self.prefix_depth.clamp(1, PREFIX_DEPTHS) - 1;
+        let grid = self.prefix_grids[depth].as_ref()?;
+        let row = crate::tool_dialog::selected_source_row(grid, cx)?;
+        prefix_row_pattern(&self.prefix_sets[depth], row)
+    }
+
+    /// Open the selected top key in the key view on this pane's connection
+    /// and database; the report stays open beneath it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_selected_key(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(key) = self.selected_top_key(cx) else {
+            return;
+        };
+        let profile = self.context.profile.clone();
+        cx.defer(move |cx| {
+            crate::app::AppView::update_active_app_view(cx, move |app, _window, cx| {
+                app.open_redis_key_view(profile, Some(key), cx);
+            });
+        });
+    }
+
+    /// List the selected prefix's keys in a key table on this pane's
+    /// connection and database (a read the user asked for, so it runs).
+    fn open_prefix_key_table(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(pattern) = self.selected_prefix_pattern(cx) else {
+            return;
+        };
+        cx.emit(ToolDialogEvent::ScriptToEditorForProfileAndRun {
+            sql: crate::schema_tree::redis::key_table_command(&pattern),
+            profile: Box::new(self.context.profile.clone()),
+        });
+        self.close(window, cx);
+    }
+
+    /// Re-sample with every report limited to the selected prefix.
+    fn analyze_selected_prefix(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(pattern) = self.selected_prefix_pattern(cx) {
+            self.set_scope(Some(pattern), cx);
+        }
+    }
+
     /// Hand the user the commented, editable analyzer script so a custom
     /// sample size or a longer top list stays one paste away.
     fn copy_editable_script(&mut self, cx: &mut gpui::Context<Self>) {
@@ -452,6 +627,9 @@ impl Render for RedisMemoryPane {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
         let focus_handle = self.focus_handle.clone();
+        let has_prefix = self.selected_prefix_pattern(cx).is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_top_key = self.selected_top_key(cx).is_some();
         let mut dialog = Dialog::new("redis-memory-pane", |this: &mut Self| &mut this.frame)
             .title(pane_title(&self.context.profile.name))
             .easy_close(true)
@@ -470,6 +648,35 @@ impl Render for RedisMemoryPane {
                     .flex_col()
                     .gap(px(s(8.0)))
                     .p(px(s(14.0)))
+                    .children(self.scope.clone().map(|scope| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(s(8.0)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(Theme::font_size_ratio(0.86)))
+                                    .text_color(Theme::text())
+                                    .child(crate::localization::format(
+                                        "explorer.redis_memory.scope_banner",
+                                        &[("pattern", scope.as_str())],
+                                    )),
+                            )
+                            .child(
+                                Button::new("redis-memory-clear-scope")
+                                    .xsmall()
+                                    .label(crate::localization::text(
+                                        "explorer.redis_memory.clear_scope_button",
+                                    ))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| {
+                                            this.set_scope(None, cx)
+                                        }),
+                                    ),
+                            )
+                    }))
                     .children(self.error.clone().map(|err| {
                         div()
                             .text_size(px(Theme::font_size_ratio(0.92)))
@@ -541,7 +748,45 @@ impl Render for RedisMemoryPane {
                         "explorer.redis_memory.copy_script_button",
                     ))
                     .on_click(cx.listener(|this, _, _window, cx| this.copy_editable_script(cx))),
+            )
+            .button(
+                Button::new("redis-memory-analyze-prefix")
+                    .label(crate::localization::text(
+                        "explorer.redis_memory.analyze_prefix_button",
+                    ))
+                    .tooltip(crate::localization::text(
+                        "explorer.redis_memory.analyze_prefix_tooltip",
+                    ))
+                    .disabled(!has_prefix)
+                    .on_click(cx.listener(|this, _, _window, cx| this.analyze_selected_prefix(cx))),
+            )
+            .button(
+                Button::new("redis-memory-prefix-table")
+                    .label(crate::localization::text(
+                        "explorer.redis_memory.prefix_key_table_button",
+                    ))
+                    .tooltip(crate::localization::text(
+                        "explorer.redis_memory.prefix_key_table_tooltip",
+                    ))
+                    .disabled(!has_prefix)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_prefix_key_table(window, cx)),
+                    ),
             );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            dialog = dialog.button(
+                Button::new("redis-memory-open-key")
+                    .label(crate::localization::text(
+                        "explorer.redis_memory.open_key_button",
+                    ))
+                    .tooltip(crate::localization::text(
+                        "explorer.redis_memory.open_key_tooltip",
+                    ))
+                    .disabled(!has_top_key)
+                    .on_click(cx.listener(|this, _, _window, cx| this.open_selected_key(cx))),
+            );
+        }
         if !self.windowed {
             dialog = dialog.detachable(|this, _window, cx| this.pop_out(cx));
         }
@@ -556,7 +801,7 @@ impl RedisMemoryPane {
         let s = Theme::scaled;
         let depth = self.prefix_depth;
         let title = crate::localization::format(
-            "explorer.redis_memory.report_row_count",
+            report_row_count_key(self.prefix_rows[depth - 1]),
             &[
                 (
                     "title",
@@ -700,7 +945,7 @@ impl RedisMemoryPane {
                     .text_size(px(Theme::font_size_ratio(0.86)))
                     .text_color(Theme::text())
                     .child(crate::localization::format(
-                        "explorer.redis_memory.report_row_count",
+                        report_row_count_key(self.row_counts[slot]),
                         &[
                             ("title", &title),
                             ("count", &self.row_counts[slot].to_string()),
@@ -725,8 +970,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn report_headings_say_row_for_one_and_rows_otherwise() {
+        let heading = |count: usize| {
+            crate::localization::format(
+                report_row_count_key(count),
+                &[("title", "Top keys"), ("count", &count.to_string())],
+            )
+        };
+        assert_eq!(heading(1), "Top keys · 1 row");
+        assert_eq!(heading(0), "Top keys · 0 rows");
+        assert_eq!(heading(25), "Top keys · 25 rows");
+    }
+
+    #[test]
     fn report_script_runs_the_summary_and_every_report_over_one_sample_size() {
-        let script = report_script(&[":".to_string()]);
+        let script = report_script(&[":".to_string()], None);
         let lines: Vec<&str> = script.lines().collect();
         assert_eq!(lines.len(), 4 + PREFIX_DEPTHS, "{script}");
         assert!(
@@ -762,6 +1020,90 @@ mod tests {
                 .any(|line| line.trim_start().to_uppercase().starts_with("KEYS")),
             "the analyzer samples with SCAN, never the KEYS command: {script}"
         );
+    }
+
+    #[test]
+    fn a_scoped_script_limits_every_report_to_the_same_keys() {
+        let scope = crate::schema_tree::redis::prefix_pattern("orders[eu]:");
+        let script = report_script(&[":".to_string()], Some(&scope));
+        let commands = sqlly_intel::query::safety::redis::parse_script(&script).unwrap();
+        assert_eq!(commands.len(), 4 + PREFIX_DEPTHS);
+        for command in &commands {
+            let n = command.args.len();
+            assert_eq!(command.arg_text(n - 2), "MATCH", "{script}");
+            // The literal brackets stay literal for SCAN MATCH.
+            assert_eq!(command.arg_text(n - 1), "orders\\[eu\\]:*", "{script}");
+            assert_eq!(command.arg_text(1), MEMORY_ANALYSIS_SAMPLE.to_string());
+        }
+        // The by-prefix delimiters keep their position before the scope.
+        assert_eq!(commands[PREFIX_SET].arg_text(3), ":");
+        // No scope, or match-everything, adds nothing.
+        assert!(!report_script(&[":".to_string()], None).contains("MATCH"));
+        assert!(!report_script(&[":".to_string()], Some("*")).contains("MATCH"));
+    }
+
+    fn set(columns: &[&str], rows: Vec<Vec<CellValue>>) -> crate::tool_dialog::ToolQuerySet {
+        crate::tool_dialog::ToolQuerySet {
+            columns: columns
+                .iter()
+                .map(|name| sqlly_core::ResultColumn {
+                    name: name.to_string(),
+                    data_type: String::new(),
+                    nullable: true,
+                })
+                .collect(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn report_rows_resolve_to_a_key_or_a_prefix_glob() {
+        let prefixes = set(
+            &["prefix", "sampled_keys"],
+            vec![
+                vec![CellValue::String("user:".into()), CellValue::I64(4)],
+                vec![CellValue::String("a*b:".into()), CellValue::I64(1)],
+                vec![CellValue::Null, CellValue::I64(2)],
+            ],
+        );
+        assert_eq!(prefix_row_pattern(&prefixes, 0).as_deref(), Some("user:*"));
+        assert_eq!(prefix_row_pattern(&prefixes, 1).as_deref(), Some("a\\*b:*"));
+        // The no-delimiter row has no prefix to scope to.
+        assert_eq!(prefix_row_pattern(&prefixes, 2), None);
+        assert_eq!(prefix_row_pattern(&prefixes, 9), None);
+        let top = set(
+            &["rank", "key", "type"],
+            vec![
+                vec![
+                    CellValue::I64(1),
+                    CellValue::String("big".into()),
+                    CellValue::String("hash".into()),
+                ],
+                vec![
+                    CellValue::I64(2),
+                    CellValue::Bytes(vec![0xff, 0x00]),
+                    CellValue::String("string".into()),
+                ],
+            ],
+        );
+        assert_eq!(top_key_in_row(&top, 0), Some(b"big".to_vec()));
+        assert_eq!(top_key_in_row(&top, 1), Some(vec![0xff, 0x00]));
+        assert_eq!(top_key_in_row(&top, 2), None);
+    }
+
+    #[test]
+    fn a_scoped_summary_says_what_it_covered_without_a_database_total() {
+        let mut summary = SampleSummary::from_set(&summary_set(None, true)).unwrap();
+        assert_eq!(summary.scope, None);
+        summary.scope = Some("user:*".into());
+        summary.vanished_keys = 0;
+        let exact = summary.describe();
+        assert!(exact.contains("user:*"), "{exact}");
+        assert!(!exact.contains("52000"), "{exact}");
+        summary.complete = false;
+        let partial = summary.describe();
+        assert!(partial.contains("user:*"), "{partial}");
+        assert_ne!(exact, partial);
     }
 
     fn summary_set(memory_note: Option<&str>, complete: bool) -> crate::tool_dialog::ToolQuerySet {
@@ -833,7 +1175,8 @@ mod tests {
         for windowed in [false, true] {
             let context =
                 crate::tool_dialog::unreachable_tool_context(sqlly_core::DatabaseType::Redis);
-            let (view, cx) = cx.add_window_view(|_window, cx| RedisMemoryPane::new(context, cx));
+            let (view, cx) =
+                cx.add_window_view(|_window, cx| RedisMemoryPane::new_scoped(context, None, cx));
             cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
             cx.run_until_parked();
             view.update(cx, |pane, cx| {
@@ -869,7 +1212,7 @@ mod tests {
         let two = vec![":".to_string(), "|".to_string()];
         let argument = delimiter_argument(&two);
         assert_eq!(argument, "\": |\"");
-        let script = report_script(&two);
+        let script = report_script(&two, None);
         let commands = sqlly_intel::query::safety::redis::parse_script(&script).unwrap();
         let prefix = &commands[PREFIX_SET];
         assert_eq!(prefix.arg_text(2), "1");
@@ -879,7 +1222,7 @@ mod tests {
         );
         let long = vec!["::".to_string(), "|".to_string()];
         let commands =
-            sqlly_intel::query::safety::redis::parse_script(&report_script(&long)).unwrap();
+            sqlly_intel::query::safety::redis::parse_script(&report_script(&long, None)).unwrap();
         assert_eq!(
             sqlly_core::redis_keys::parse_delimiters(&commands[PREFIX_SET].arg_text(3)),
             long

@@ -975,6 +975,19 @@ mod tests {
         reset();
     }
 
+    // Regression: https://github.com/antares-sql/antares/issues/996
+    #[test]
+    fn spanish_about_labels_use_acerca_de() {
+        for key in [
+            "menu.application.about",
+            "menu.help.about",
+            "about.window_title",
+        ] {
+            let value = compiled_value(Language::Spanish, key).unwrap_or_default();
+            assert!(value.starts_with("Acerca de"), "{key}: {value}");
+        }
+    }
+
     #[test]
     fn every_compiled_spanish_value_uses_the_english_placeholders() {
         let mismatched = KEYS

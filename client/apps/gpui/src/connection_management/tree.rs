@@ -255,7 +255,7 @@ impl ConnectionManagement {
         let name = Input::new(&self.name_input);
         let server = Input::new(&self.server_input);
         let port = Input::new(&self.port_input).disabled(file_engine);
-        let engine = Select::new(&self.engine_select);
+        let engine = Select::new(&self.engine_select).menu_max_h(px(Theme::scaled(260.0)));
         let database = Input::new(&self.database_input);
         // A saved account owns both credentials: the username is the account's
         // and the password lives in the keychain, so neither field is the

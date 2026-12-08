@@ -452,14 +452,15 @@ impl PreferencesWindow {
                 cx,
                 Self::choose_alias_caps,
             ),
-            // Indented sub-option for the capitals strategy.
+            // Sub-option for the capitals strategy: indented under the
+            // radio's label, and leading its own label like the radios.
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(Theme::scaled(6.)))
                 .pl(px(Theme::scaled(24.)))
-                .child(self.checkbox(
+                .child(self.nested_checkbox(
                     "alias_include_schema",
                     &crate::localization::text("settings.editor.checkbox.alias_include_schema"),
                     e.include_schema_in_alias,

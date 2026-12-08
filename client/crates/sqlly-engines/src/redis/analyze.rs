@@ -144,15 +144,32 @@ pub fn merge_usage(keys: Vec<KeyInfo>, usage: Option<Vec<Value>>) -> (Vec<KeySam
 /// chunks of [`USAGE_CHUNK`]. The size is clamped to
 /// [`MAX_ANALYSIS_SAMPLE`].
 pub async fn analyze_current(client: &RedisClient, sample: usize) -> StudioResult<AnalysisSample> {
+    analyze_matching(client, sample, None).await
+}
+
+/// [`analyze_current`] over only the keys matching a `SCAN MATCH` glob
+/// (`None` or `*` = every key). A scoped sample has no `DBSIZE` of its own
+/// to extrapolate to: its total is the keys it found, so its figures are
+/// exact when the walk covered the keyspace and plain sampled counts (never
+/// scaled up) when it stopped at the sample size.
+pub async fn analyze_matching(
+    client: &RedisClient,
+    sample: usize,
+    pattern: Option<&str>,
+) -> StudioResult<AnalysisSample> {
     let sample = sample.clamp(1, MAX_ANALYSIS_SAMPLE);
+    let pattern = scope_pattern(pattern);
     let (listing, total_keys) = if client.is_cluster() {
         // Each master's share of the sample, in proportion to its DBSIZE.
-        super::cluster::sample_across(client, sample).await?
+        super::cluster::sample_across_matching(client, sample, pattern).await?
     } else {
-        let listing = super::browse::scan_keys(client, "*", sample).await?;
-        let total_keys = match client.run(&redis::cmd("DBSIZE")).await {
-            Ok(Value::Int(n)) => n,
-            _ => listing.keys.len() as i64,
+        let listing = super::browse::scan_keys(client, pattern.unwrap_or("*"), sample).await?;
+        let total_keys = match pattern {
+            Some(_) => listing.keys.len() as i64,
+            None => match client.run(&redis::cmd("DBSIZE")).await {
+                Ok(Value::Int(n)) => n,
+                _ => listing.keys.len() as i64,
+            },
         };
         (listing, total_keys)
     };
@@ -192,11 +209,18 @@ pub async fn analyze_current(client: &RedisClient, sample: usize) -> StudioResul
     Ok(out)
 }
 
-/// One cached sample: the database and size it was taken for.
+/// A scope worth scanning with: `None` for a blank or match-everything
+/// pattern.
+pub fn scope_pattern(pattern: Option<&str>) -> Option<&str> {
+    pattern.filter(|p| !p.is_empty() && *p != "*")
+}
+
+/// One cached sample: the database, size and key scope it was taken for.
 #[derive(Debug, Clone)]
 struct CachedAnalysis {
     database: i64,
     sample: usize,
+    pattern: Option<String>,
     analysis: Arc<AnalysisSample>,
 }
 
@@ -212,17 +236,42 @@ pub struct AnalysisCache {
 
 impl AnalysisCache {
     pub fn get(&self, database: i64, sample: usize) -> Option<Arc<AnalysisSample>> {
-        self.slot
-            .lock()
-            .as_ref()
-            .filter(|cached| cached.database == database && cached.sample == sample)
-            .map(|cached| cached.analysis.clone())
+        self.get_matching(database, sample, None)
     }
 
     pub fn put(&self, database: i64, sample: usize, analysis: Arc<AnalysisSample>) {
+        self.put_matching(database, sample, None, analysis);
+    }
+
+    /// [`Self::get`] for a sample scoped to the keys matching `pattern`.
+    pub fn get_matching(
+        &self,
+        database: i64,
+        sample: usize,
+        pattern: Option<&str>,
+    ) -> Option<Arc<AnalysisSample>> {
+        self.slot
+            .lock()
+            .as_ref()
+            .filter(|cached| {
+                cached.database == database
+                    && cached.sample == sample
+                    && cached.pattern.as_deref() == pattern
+            })
+            .map(|cached| cached.analysis.clone())
+    }
+
+    pub fn put_matching(
+        &self,
+        database: i64,
+        sample: usize,
+        pattern: Option<&str>,
+        analysis: Arc<AnalysisSample>,
+    ) {
         *self.slot.lock() = Some(CachedAnalysis {
             database,
             sample,
+            pattern: pattern.map(str::to_string),
             analysis,
         });
     }
@@ -238,16 +287,44 @@ pub async fn analysis_for_run(
     client: &RedisClient,
     sample: usize,
 ) -> StudioResult<Arc<AnalysisSample>> {
+    analysis_for_run_matching(client, sample, None).await
+}
+
+/// [`analysis_for_run`] scoped to the keys matching `pattern` (the
+/// analyzer reports' optional `MATCH <pattern>`); reports of one run that
+/// name the same scope share one sample.
+pub async fn analysis_for_run_matching(
+    client: &RedisClient,
+    sample: usize,
+    pattern: Option<&str>,
+) -> StudioResult<Arc<AnalysisSample>> {
     let sample = sample.clamp(1, MAX_ANALYSIS_SAMPLE);
+    let pattern = scope_pattern(pattern);
     let database = client.current_database();
-    if let Some(hit) = client.analysis_cache.get(database, sample) {
+    if let Some(hit) = client
+        .analysis_cache
+        .get_matching(database, sample, pattern)
+    {
         return Ok(hit);
     }
-    let analysis = Arc::new(analyze_current(client, sample).await?);
+    let analysis = Arc::new(analyze_matching(client, sample, pattern).await?);
     client
         .analysis_cache
-        .put(database, sample, analysis.clone());
+        .put_matching(database, sample, pattern, analysis.clone());
     Ok(analysis)
+}
+
+/// The analyzer reports' optional trailing `MATCH <pattern>` (any position
+/// after the command name, so positional arguments keep their places).
+pub fn match_option(args: &[Vec<u8>]) -> Option<String> {
+    args.iter()
+        .enumerate()
+        .skip(1)
+        .rev()
+        .find(|(_, arg)| arg.eq_ignore_ascii_case(b"MATCH"))
+        .and_then(|(at, _)| args.get(at + 1))
+        .map(|pattern| String::from_utf8_lossy(pattern).into_owned())
+        .filter(|pattern| scope_pattern(Some(pattern)).is_some())
 }
 
 /// Scale a sampled figure to the keyspace: exact when the walk completed,
@@ -475,6 +552,61 @@ mod tests {
             vanished: 0,
             memory_unavailable: None,
         }
+    }
+
+    #[test]
+    fn match_option_scopes_the_reports_without_moving_positional_arguments() {
+        let args = |line: &str| -> Vec<Vec<u8>> {
+            line.split(' ').map(|a| a.as_bytes().to_vec()).collect()
+        };
+        assert_eq!(
+            match_option(&args("SQLLY.MEMSUMMARY 5000 MATCH user:*")).as_deref(),
+            Some("user:*")
+        );
+        assert_eq!(
+            match_option(&args("SQLLY.MEMBYPREFIX 5000 2 : match orders:\\[eu\\]*")).as_deref(),
+            Some("orders:\\[eu\\]*")
+        );
+        // Match-everything and a dangling keyword are no scope at all.
+        assert_eq!(match_option(&args("SQLLY.TOPKEYS 5000 25 MATCH *")), None);
+        assert_eq!(match_option(&args("SQLLY.TOPKEYS 5000 25 MATCH")), None);
+        assert_eq!(match_option(&args("SQLLY.TOPKEYS 5000 25")), None);
+        assert_eq!(scope_pattern(Some("")), None);
+        assert_eq!(scope_pattern(Some("a*")), Some("a*"));
+    }
+
+    #[test]
+    fn the_run_cache_keeps_scoped_and_whole_database_samples_apart() {
+        let cache = AnalysisCache::default();
+        let whole = Arc::new(sample(vec![("a", "string", None, Some(1))], 1, true));
+        cache.put(0, 100, whole.clone());
+        assert!(cache.get_matching(0, 100, Some("user:*")).is_none());
+        assert!(Arc::ptr_eq(&cache.get(0, 100).unwrap(), &whole));
+        let scoped = Arc::new(sample(vec![("user:1", "hash", None, Some(9))], 1, true));
+        cache.put_matching(0, 100, Some("user:*"), scoped.clone());
+        assert!(cache.get(0, 100).is_none());
+        assert!(Arc::ptr_eq(
+            &cache.get_matching(0, 100, Some("user:*")).unwrap(),
+            &scoped
+        ));
+        assert!(cache.get_matching(0, 100, Some("order:*")).is_none());
+    }
+
+    #[test]
+    fn a_partial_scoped_sample_is_never_scaled_past_what_it_found() {
+        // A scoped sample's total is the keys it found, so estimates stay at
+        // the sampled figures even when the walk stopped early.
+        let scoped = sample(
+            vec![
+                ("user:1", "hash", None, Some(100)),
+                ("user:2", "hash", None, Some(300)),
+            ],
+            2,
+            false,
+        );
+        let rows = by_prefix(&scoped, 1, ":");
+        assert_eq!(rows[0].estimated_keys, 2);
+        assert_eq!(rows[0].estimated_bytes, Some(400));
     }
 
     #[test]

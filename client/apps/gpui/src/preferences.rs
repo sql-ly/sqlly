@@ -1016,25 +1016,22 @@ impl TransactionPreferences {
 /// location is the app's concern.
 ///
 /// Cached in memory after the first read, like [`PerformancePreferences`]:
-/// the editor consults these on every Enter (format as you go) and every
-/// accepted completion, which must not cost a disk read and a JSON parse.
-/// [`save_sql_formatting_preferences`] refreshes the cache.
+/// the editor consults these on every Format SQL, paste, Enter (format as
+/// you go) and accepted completion, which must not cost a disk (or browser
+/// storage) read and a JSON parse each time. [`save_sql_formatting_preferences`]
+/// refreshes the cache; anything else that rewrites the file (iCloud sync)
+/// calls [`invalidate_sql_formatting_cache`].
 pub fn load_sql_formatting_preferences() -> SqlFormattingPreferences {
-    #[cfg(target_arch = "wasm32")]
-    return wasm_load_json("sql-formatting.json");
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(cached) = sql_formatting_prefs_cache().read().as_ref() {
-            return cached.clone();
-        }
-        let prefs = load_sql_formatting_preferences_from_disk();
-        *sql_formatting_prefs_cache().write() = Some(prefs.clone());
-        prefs
+    if let Some(cached) = sql_formatting_prefs_cache().read().as_ref() {
+        return cached.clone();
     }
+    let prefs = load_sql_formatting_preferences_from_storage();
+    *sql_formatting_prefs_cache().write() = Some(prefs.clone());
+    prefs
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_sql_formatting_preferences_from_disk() -> SqlFormattingPreferences {
+fn load_sql_formatting_preferences_from_storage() -> SqlFormattingPreferences {
     let path = sql_formatting_path();
     match std::fs::read(&path) {
         Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
@@ -1042,30 +1039,48 @@ fn load_sql_formatting_preferences_from_disk() -> SqlFormattingPreferences {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn load_sql_formatting_preferences_from_storage() -> SqlFormattingPreferences {
+    wasm_load_json("sql-formatting.json")
+}
+
 pub fn save_sql_formatting_preferences(prefs: &SqlFormattingPreferences) {
     #[cfg(target_arch = "wasm32")]
-    return wasm_save_json("sql-formatting.json", prefs);
+    wasm_save_json("sql-formatting.json", prefs);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let path = sql_formatting_path();
         if let Ok(data) = crate::config_version::to_vec_pretty(prefs) {
             let _ = crate::fs_safe::write_atomic(&path, &data);
         }
-        *sql_formatting_prefs_cache().write() = Some(prefs.clone());
     }
+    *sql_formatting_prefs_cache().write() = Some(prefs.clone());
 }
 
-/// Clears the in-memory formatter settings so the next load re-reads disk.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+/// Clears the in-memory formatter settings so the next load re-reads them
+/// from storage. For writers of `sql-formatting.json` other than
+/// [`save_sql_formatting_preferences`]. (The browser build has no iCloud
+/// sync, the only such writer today.)
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn invalidate_sql_formatting_cache() {
     *sql_formatting_prefs_cache().write() = None;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// What the formatter-settings cache holds (tests of its invalidation).
+#[cfg(test)]
+pub(crate) fn sql_formatting_cache_snapshot() -> Option<SqlFormattingPreferences> {
+    sql_formatting_prefs_cache().read().clone()
+}
+
+/// Put `prefs` in the formatter-settings cache without touching storage.
+#[cfg(test)]
+pub(crate) fn prime_sql_formatting_cache(prefs: SqlFormattingPreferences) {
+    *sql_formatting_prefs_cache().write() = Some(prefs);
+}
+
 static SQL_FORMATTING_PREFS_CACHE: OnceLock<RwLock<Option<SqlFormattingPreferences>>> =
     OnceLock::new();
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sql_formatting_prefs_cache() -> &'static RwLock<Option<SqlFormattingPreferences>> {
     SQL_FORMATTING_PREFS_CACHE.get_or_init(|| RwLock::new(None))
 }
@@ -5151,6 +5166,21 @@ mod tests {
     }
 
     #[test]
+    fn sql_formatting_invalidate_drops_the_cache_and_the_next_load_refills_it() {
+        let stale = SqlFormattingPreferences {
+            indent_width_raw: 11,
+            format_on_save: true,
+            ..Default::default()
+        };
+        prime_sql_formatting_cache(stale.clone());
+        invalidate_sql_formatting_cache();
+        // Other tests share the cache; whatever is in it now came from
+        // storage, never from the dropped copy.
+        assert_ne!(sql_formatting_cache_snapshot(), Some(stale.clone()));
+        assert_ne!(load_sql_formatting_preferences(), stale);
+    }
+
+    #[test]
     fn result_run_history_runs_default_and_clamp() {
         let p = PerformancePreferences::default();
         assert_eq!(p.result_run_history_runs(), 5);
@@ -5930,7 +5960,7 @@ mod tests {
         assert!(p.respect_control_comments);
         assert_eq!(p.control_comment_prefix, "formatter");
         assert!(!p.format_on_save);
-        assert!(!p.format_on_paste);
+        assert!(p.format_on_paste);
         assert!(p.use_editor_indentation);
         assert_eq!(p.indent_style, IndentStyle::Spaces);
         assert_eq!(p.indent_width_raw, 4);
@@ -6114,7 +6144,7 @@ mod tests {
     #[test]
     fn sql_formatting_spec_compliant_defaults() {
         let d = SqlFormattingPreferences::default();
-        assert!(!d.format_on_paste);
+        assert!(d.format_on_paste);
         assert_eq!(d.max_line_length_raw, 120);
         assert_eq!(d.function_case, FunctionCase::Uppercase);
         assert_eq!(d.identifier_quoting, IdentifierQuoting::PreserveExisting);

@@ -8,6 +8,22 @@ use super::*;
 use sqlly_lang::sqlmodel::DatabaseType;
 use std::path::Path;
 
+/// The Server menu's disabled terminal hint ("Install sqlcmd (Microsoft's
+/// SQL Server command-line tool) to open a terminal") ran past the menu's
+/// edge; long disabled reasons are now rendered as wrapping rows, while
+/// ordinary short labels stay plain items.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn long_disabled_menu_reasons_wrap_inside_the_menu() {
+    use super::menus::wraps_as_reason;
+    let hint = crate::localization::text(crate::terminal_launch::terminal_install_key(
+        sqlly_services::NativeTool::Sqlcmd,
+    ));
+    assert!(wraps_as_reason(&hint), "{hint}");
+    let plain = crate::localization::text("explorer.menus.server_open_in_terminal");
+    assert!(!wraps_as_reason(&plain), "{plain}");
+}
+
 fn ctx(kind: NodeKind) -> ExplorerActionContext {
     let (schema, name, table) = match &kind {
         NodeKind::Table { schema, name }
@@ -18,6 +34,8 @@ fn ctx(kind: NodeKind) -> ExplorerActionContext {
         | NodeKind::Sequence { schema, name }
         | NodeKind::Synonym { schema, name, .. }
         | NodeKind::Event { schema, name }
+        | NodeKind::Package { schema, name }
+        | NodeKind::ExternalTable { schema, name }
         | NodeKind::MaterializedView { schema, name } => {
             (Some(schema.clone()), Some(name.clone()), None)
         }
@@ -210,6 +228,22 @@ fn kinds() -> Vec<(&'static str, NodeKind)> {
             },
         ),
         ("extensions folder", NodeKind::ExtensionsFolder),
+        ("packages folder", NodeKind::PackagesFolder),
+        ("external tables folder", NodeKind::ExternalTablesFolder),
+        (
+            "external table",
+            NodeKind::ExternalTable {
+                schema: s("dbo"),
+                name: s("ext_sales"),
+            },
+        ),
+        (
+            "package",
+            NodeKind::Package {
+                schema: s("app"),
+                name: s("pkg"),
+            },
+        ),
         ("sequences folder", NodeKind::SequencesFolder),
         ("error", NodeKind::Error),
         ("azure account", NodeKind::AzureAccount),
@@ -525,6 +559,24 @@ fn schema_folder_menu_offers_hide_schema() {
         &availability(DatabaseType::Postgres),
     );
     assert!(has_action(&entries, &super::ExplorerMenuAction::HideSchema));
+}
+
+/// A schema folder offers a SQL dump of just that schema (structure and
+/// data), next to Export Tables.
+#[test]
+fn schema_folder_menu_offers_export_schema_as_sql() {
+    for db in [DatabaseType::Postgres, DatabaseType::SqlServer] {
+        let entries = menu_entries_for_context(
+            &ctx(NodeKind::SchemaFolder {
+                schema: s("reporting"),
+            }),
+            &availability(db),
+        );
+        assert!(has_action(
+            &entries,
+            &super::ExplorerMenuAction::ExportDatabaseSql
+        ));
+    }
 }
 
 /// A database offers Show Hidden Schemas (with the count) only when its

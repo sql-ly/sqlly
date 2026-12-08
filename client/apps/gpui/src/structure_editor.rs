@@ -1,7 +1,5 @@
 //! Edit Structure — load a table snapshot, edit a draft, script ALTER SQL.
 
-use std::collections::BTreeMap;
-
 use gpui::{
     Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Render, Styled, Subscription,
     Window, div, prelude::*, px,
@@ -17,7 +15,8 @@ use gpui_component::tab::{Tab, TabBar};
 use sqlly_core::{CellValue, ConnectionProfile, ResultColumn};
 use sqlly_datatable::SqllyDataTable;
 use sqlly_services::alter::{
-    Change, ChangeSet, MysqlAlgorithm, MysqlLock, RenderOptions, diff, render,
+    AlterError, AlterScript, Change, ChangeSet, MysqlAlgorithm, MysqlLock, RenderOptions, diff,
+    render,
 };
 use sqlly_services::{ColumnDef, DraftColumn, ForeignKeyDef, IndexDef, TableDraft, TableSnapshot};
 
@@ -504,7 +503,6 @@ pub struct StructureEditorDialog {
     /// Columns-tab filter text; narrows which rows render, never the draft.
     column_filter: String,
     column_filter_input: Entity<InputState>,
-    pg_using: BTreeMap<String, String>,
     mysql_algorithm: Option<MysqlAlgorithm>,
     mysql_lock: Option<MysqlLock>,
     mysql_algorithm_select: Entity<SelectState<Vec<String>>>,
@@ -598,7 +596,6 @@ impl StructureEditorDialog {
             long_text: None,
             column_filter: String::new(),
             column_filter_input,
-            pg_using: BTreeMap::new(),
             mysql_algorithm: None,
             mysql_lock: None,
             mysql_algorithm_select,
@@ -689,13 +686,6 @@ impl StructureEditorDialog {
 
     fn rebuild_preview(&mut self, cx: &mut gpui::Context<Self>) {
         let set = self.change_set();
-        for change in &set.changes {
-            if let Change::AlterColumnType { name, to, .. } = change {
-                self.pg_using
-                    .entry(name.clone())
-                    .or_insert_with(|| format!("\"{name}\"::{ty}", ty = to.data_type));
-            }
-        }
         let preview = preview_set(&set);
         self.preview_grid = build_result_grid(&preview, cx);
     }
@@ -1070,6 +1060,25 @@ impl StructureEditorDialog {
         self.columns_dirty = true;
     }
 
+    /// The ALTER script for `set` against the current draft. A PostgreSQL
+    /// type change carries no USING override here: the renderer casts the
+    /// column to its final type, so a type typed one keystroke at a time
+    /// never leaves an early half-typed cast behind.
+    fn render_script(&self, set: &ChangeSet) -> Result<AlterScript, AlterError> {
+        let opts = RenderOptions {
+            mysql_algorithm: self.mysql_algorithm,
+            mysql_lock: self.mysql_lock,
+            ..RenderOptions::default()
+        };
+        render(
+            self.profile.database_type,
+            &self.snapshot,
+            &self.draft(),
+            set,
+            &opts,
+        )
+    }
+
     fn script_to_editor(&mut self, cx: &mut gpui::Context<Self>) {
         let set = self.change_set();
         if set.changes.is_empty() && set.manual_review.is_empty() {
@@ -1079,19 +1088,7 @@ impl StructureEditorDialog {
             });
             return;
         }
-        let draft = self.draft();
-        let opts = RenderOptions {
-            mysql_algorithm: self.mysql_algorithm,
-            mysql_lock: self.mysql_lock,
-            pg_using: self.pg_using.clone(),
-        };
-        match render(
-            self.profile.database_type,
-            &self.snapshot,
-            &draft,
-            &set,
-            &opts,
-        ) {
+        match self.render_script(&set) {
             Ok(script) => {
                 let profile = Box::new(self.profile.clone());
                 cx.emit(ToolDialogEvent::ScriptToEditorForProfile {
@@ -2049,6 +2046,109 @@ mod tests {
             assert_eq!(this.visible_column_rows(), vec![0, 1, 2, 3, 4]);
             assert_eq!(this.column_rows[3].description, "free text");
             assert_eq!(this.draft().columns.len(), 5);
+        });
+    }
+
+    // https://github.com/vrana/adminer/issues/1178
+    #[gpui::test]
+    fn typing_into_the_new_blank_column_row_does_not_append_another(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{SecretProvider, SecretRef};
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let secret = SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "k".to_string(),
+        };
+        let profile = ConnectionProfile::sql_login("dev", "127.0.0.1", "sa", secret);
+        let mut editor_slot = None;
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            let editor =
+                cx.new(|cx| StructureEditorDialog::new(sample_snapshot(), profile, window, cx));
+            editor_slot = Some(editor.clone());
+            crate::tool_dialog::OverlayStack {
+                overlay: editor.into(),
+            }
+        });
+        let editor = editor_slot.unwrap();
+        cx.run_until_parked();
+        let before = editor.read_with(cx, |e, _| e.column_rows.len());
+        editor.update_in(cx, |e, window, cx| e.add_column(window, cx));
+        cx.run_until_parked();
+        let (name, type_input) = editor.read_with(cx, |e, _| {
+            let inputs = e.column_inputs.last().expect("inputs for the new row");
+            (inputs.name.clone(), inputs.type_input.clone())
+        });
+        // Fill in the new (last) row field by field, the way a user types.
+        for (input, text) in [
+            (&name, "created"),
+            (&name, "created_at"),
+            (&type_input, "int"),
+        ] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+            });
+            cx.run_until_parked();
+        }
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.column_rows.len(), before + 1, "exactly one new row");
+            let row = e.column_rows.last().unwrap();
+            assert_eq!(row.name, "created_at");
+            assert_eq!(row.data_type, "int");
+        });
+    }
+
+    /// Changing a PostgreSQL column's type one keystroke at a time rebuilt
+    /// the preview after the first key and pinned `USING "id"::b` from that
+    /// half-typed value, so the script cast to the wrong type. The cast must
+    /// follow the type the field ends up holding.
+    #[gpui::test]
+    fn postgres_type_change_casts_to_the_final_typed_type(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{SecretProvider, SecretRef};
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let secret = SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "k".to_string(),
+        };
+        let mut profile = ConnectionProfile::sql_login("dev", "127.0.0.1", "sa", secret);
+        profile.database_type = sqlly_core::DatabaseType::Postgres;
+        let mut snapshot = sample_snapshot();
+        snapshot.schema = Some("public".into());
+        snapshot.columns[0].data_type = "integer".into();
+        let mut editor_slot = None;
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| StructureEditorDialog::new(snapshot, profile, window, cx));
+            editor_slot = Some(editor.clone());
+            crate::tool_dialog::OverlayStack {
+                overlay: editor.into(),
+            }
+        });
+        let editor = editor_slot.unwrap();
+        cx.run_until_parked();
+        editor.update_in(cx, |this, _window, cx| {
+            for typed in ["b", "bi", "bigint"] {
+                this.column_rows[0].data_type = typed.into();
+                this.rebuild_preview(cx);
+            }
+            let set = this.change_set();
+            let script = this.render_script(&set).expect("script");
+            assert!(
+                script
+                    .sql
+                    .contains(r#"ALTER COLUMN "id" TYPE bigint USING "id"::bigint"#),
+                "{}",
+                script.sql
+            );
+            assert!(!script.sql.contains("::b "), "{}", script.sql);
         });
     }
 

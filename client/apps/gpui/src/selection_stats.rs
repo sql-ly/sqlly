@@ -599,6 +599,26 @@ mod tests {
         assert!(!out.contains("Sum:"));
     }
 
+    // https://github.com/microsoft/azuredatastudio/issues/25927
+    #[test]
+    fn a_column_cast_to_varchar_gets_the_text_summary_not_sum_and_avg() {
+        let prefs = ResultFormattingPreferences::default();
+        let column = sqlly_core::ResultColumn {
+            name: "code".into(),
+            data_type: "varchar".into(),
+            nullable: true,
+        };
+        let kind = crate::result_cell_format::infer_result_kind_for(
+            Some(sqlly_lang::sqlmodel::DatabaseType::SqlServer),
+            Some(&column),
+        );
+        assert_eq!(kind, ResultKind::Text);
+        let out = footer(&[v_s("10"), v_s("20"), v_s("10")], kind, &prefs).unwrap();
+        assert!(out.contains("Distinct: 2"), "{out}");
+        assert!(!out.contains("Sum:"), "{out}");
+        assert!(!out.contains("Avg:"), "{out}");
+    }
+
     #[test]
     fn format_int_with_separators() {
         let fmt = IntegerFormat::default();

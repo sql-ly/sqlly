@@ -176,6 +176,16 @@ mod tests {
         );
     }
 
+    // https://github.com/Sequel-Ace/Sequel-Ace/issues/2019
+    #[test]
+    fn pretty_keeps_decimal_numbers_exactly_as_written() {
+        assert_eq!(
+            pretty_json(r#"{"levelRatio":0.30,"tiny":1.000000000000000000001,"e":2.5E-3}"#)
+                .unwrap(),
+            "{\n  \"levelRatio\": 0.30,\n  \"tiny\": 1.000000000000000000001,\n  \"e\": 2.5E-3\n}"
+        );
+    }
+
     #[test]
     fn pretty_then_minify_round_trips() {
         let text = r#"{"k":[true,null,{"n":-0.0}],"dup":1,"dup":2}"#;

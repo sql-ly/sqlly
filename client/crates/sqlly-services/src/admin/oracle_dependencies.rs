@@ -136,6 +136,21 @@ mod tests {
         assert!(hostile.contains("'%A\\%B''C%'"), "{hostile}");
     }
 
+    // https://github.com/dbeaver/dbeaver/issues/42856
+    #[test]
+    fn dependency_types_pass_through_as_text_without_a_known_type_list() {
+        let sql = dependencies_sql("HR", "EMP");
+        // The type columns are selected raw: DIMENSION, EDITION, DATABASE
+        // LINK, an OceanBase-only type or NULL all reach the grid as text.
+        assert!(sql.contains("d.type AS \"Type\""), "{sql}");
+        assert!(sql.contains("d2.referenced_type\n"), "{sql}");
+        let upper = sql.to_ascii_uppercase();
+        for mapping in ["CASE ", "DECODE(", "TYPE IN (", "TYPE NOT IN ("] {
+            assert!(!upper.contains(mapping), "{mapping} in {sql}");
+        }
+        assert!(!upper.contains("TYPE IS NOT NULL"), "{sql}");
+    }
+
     #[test]
     fn queries_are_read_only() {
         for sql in [dependencies_sql("S", "T"), usages_sql("S", "T", 10)] {

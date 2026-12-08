@@ -1374,6 +1374,22 @@ mod tests {
         );
     }
 
+    // https://github.com/vrana/adminer/issues/1021
+    #[test]
+    fn postgres_bytea_rows_classify_by_declared_type() {
+        let pg = Some(DatabaseType::Postgres);
+        assert_eq!(type_family(pg, "bytea"), Some(TypeFamily::Binary));
+        assert_eq!(
+            infer_result_kind_for(pg, Some(&col("payload", "bytea"))),
+            ResultKind::Text
+        );
+        assert_eq!(
+            infer_result_kind_for(pg, Some(&col("name", "varchar(255)"))),
+            ResultKind::Text
+        );
+        assert_eq!(type_family(pg, "timestamp"), Some(TypeFamily::Date));
+    }
+
     #[test]
     fn infer_text_for_unknown() {
         assert_eq!(

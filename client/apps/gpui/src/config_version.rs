@@ -19,12 +19,14 @@
 //! - **3** — JetBrains Mono becomes the default editor font. Anything
 //!   written before this version has its editor font reset to it, whatever
 //!   was picked before; later picks are kept.
+//! - **4** — Format on paste becomes the default. Anything written before
+//!   this version has it turned on; turning it off afterwards is kept.
 
 use serde::Serialize;
 use serde_json::Value;
 
 /// The current config version written to every config file.
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 /// Files older than this lose all tenant-scope configuration on load.
 pub const TENANT_SCOPE_RESET_VERSION: u32 = 2;
@@ -32,6 +34,12 @@ pub const TENANT_SCOPE_RESET_VERSION: u32 = 2;
 /// Files older than this have their editor font reset to
 /// [`crate::DEFAULT_EDITOR_FONT`] on load.
 pub const EDITOR_FONT_RESET_VERSION: u32 = 3;
+
+/// Files older than this have SQL format on paste turned on at load.
+pub const FORMAT_ON_PASTE_DEFAULT_VERSION: u32 = 4;
+
+/// The SQL-formatting key holding the format-on-paste switch.
+const FORMAT_ON_PASTE_KEY: &str = "formatOnPaste";
 
 /// The appearance-settings key holding the editor font family.
 const EDITOR_FONT_KEY: &str = "editorFont";
@@ -148,6 +156,9 @@ pub fn migrate_settings(json: &mut Value) -> bool {
                 EDITOR_FONT_KEY.to_string(),
                 Value::from(crate::DEFAULT_EDITOR_FONT),
             );
+        }
+        if version < FORMAT_ON_PASTE_DEFAULT_VERSION && map.contains_key(FORMAT_ON_PASTE_KEY) {
+            map.insert(FORMAT_ON_PASTE_KEY.to_string(), Value::from(true));
         }
         map.insert(VERSION_KEY.to_string(), Value::from(CONFIG_VERSION));
     }
@@ -284,6 +295,30 @@ mod tests {
         let mut doc = json!({ "configVersion": CONFIG_VERSION, "editorFont": "Menlo" });
         assert!(!migrate_settings(&mut doc));
         assert_eq!(doc["editorFont"], "Menlo");
+    }
+
+    #[test]
+    fn older_sql_formatting_turns_format_on_paste_on_once() {
+        let mut doc = json!({ "configVersion": 3, "formatOnPaste": false, "formatOnSave": false });
+        assert!(migrate_settings(&mut doc));
+        assert_eq!(
+            doc,
+            json!({
+                "configVersion": CONFIG_VERSION,
+                "formatOnPaste": true,
+                "formatOnSave": false
+            })
+        );
+
+        // Switched off after the migration: the choice is kept.
+        let mut off = json!({ "configVersion": CONFIG_VERSION, "formatOnPaste": false });
+        assert!(!migrate_settings(&mut off));
+        assert_eq!(off["formatOnPaste"], false);
+
+        // Other settings files do not gain the key.
+        let mut other = json!({ "configVersion": 3, "fontSize": 13 });
+        assert!(migrate_settings(&mut other));
+        assert!(other.get("formatOnPaste").is_none());
     }
 
     #[test]

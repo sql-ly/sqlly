@@ -15,6 +15,16 @@ impl AppView {
     ) {
         use sqlly_intel::intellisense::SymbolResolution;
 
+        // dbt model: a `ref('…')` / `source('…')` jumps to its definition
+        // file; any other symbol resolves against the plain-SQL view.
+        if self.try_dbt_navigation(tab_idx, &sql, offset, cx) {
+            return;
+        }
+        let sql = match self.tabs.get(tab_idx).map(|tab| tab.editor.read(cx)) {
+            Some(editor) if editor.dbt_context().is_some() => editor.analysis_text(),
+            _ => sql,
+        };
+
         let Some(profile) = self.active_profile.clone() else {
             self.set_status(
                 StatusLevel::Info,

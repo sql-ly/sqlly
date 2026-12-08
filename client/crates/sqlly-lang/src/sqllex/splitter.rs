@@ -1136,4 +1136,18 @@ mod tests {
             }
         }
     }
+
+    // https://github.com/achristmascarl/rainfrog/issues/32
+    #[test]
+    fn a_comment_line_before_the_statement_still_yields_that_statement() {
+        let src = "-- hi\nSELECT * FROM \"Table\";";
+        for dialect in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+            let parts = split_statements(src, dialect);
+            assert_eq!(parts.len(), 1, "{dialect:?}: {parts:#?}");
+            assert!(
+                parts[0].text.contains("SELECT * FROM \"Table\""),
+                "{dialect:?}: {parts:#?}"
+            );
+        }
+    }
 }

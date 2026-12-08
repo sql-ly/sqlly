@@ -4,6 +4,9 @@ use super::*;
 /// scans, and the column-layout store's corrupt-file handling.
 mod grid_columns;
 
+/// The toolbar's Graph control opening the graph beside the grid.
+mod graph_panel;
+
 /// The grid context menu clicked for real (right-click, then the row), and
 /// where the dialogs it opens are painted.
 mod grid_menu_dispatch;
@@ -828,6 +831,25 @@ fn copying_from_a_grid_filtered_to_nothing_copies_nothing(cx: &mut gpui::TestApp
     });
 }
 
+// Regression: https://github.com/mtxr/vscode-sqltools/issues/1346
+#[gpui::test]
+fn a_filter_from_one_run_never_hides_rows_of_the_next(cx: &mut gpui::TestAppContext) {
+    use crate::grid_filter_builder::{BuilderOp, FilterRow};
+    let (view, cx) = loaded_five_row_view(cx);
+    view.update(cx, |view, cx| {
+        let mut row = FilterRow::new(0, BuilderOp::Ge);
+        row.a = "100".into();
+        view.apply_quick_filter(0, row, cx);
+        assert!(visible_ids(view, cx).is_empty());
+        view.start_query(cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(rows_batch(0..3), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        assert_eq!(visible_ids(view, cx), vec![0, 1, 2]);
+        assert!(view.client_filter.iter().all(|f| f.is_none()));
+    });
+}
+
 #[gpui::test]
 fn a_new_run_bumps_the_result_epoch(cx: &mut gpui::TestAppContext) {
     let (view, cx) = loaded_five_row_view(cx);
@@ -1640,6 +1662,68 @@ fn detailed_diff_table_filters_by_class() {
     assert!(matches!(&changed_only[0][2], CellValue::String(s) if s == "v"));
 }
 
+/// Once a source table's descriptions are known, they reach the header
+/// tooltip (ahead of the provenance line), the record form, and the
+/// transposed grid; a new run forgets them.
+#[gpui::test]
+fn column_descriptions_reach_tooltip_form_and_transpose(cx: &mut gpui::TestAppContext) {
+    use crate::result_column_comments::{SourceTable, TableComments};
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_query_sql("SELECT p.id, p.name FROM dbo.people p", cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(rows_batch(0..2), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        view.ensure_grid_for_slot(0, cx);
+        let table = SourceTable::from_chain(&["dbo".to_string(), "People".to_string()]).unwrap();
+        let mut comments = TableComments::default();
+        comments
+            .columns
+            .insert("id".to_string(), "Person number".to_string());
+        view.column_comments.insert_table(&table, comments);
+        view.refresh_column_comments(0, cx);
+    });
+    view.read_with(cx, |view, cx| {
+        let grid = view.grid_views[0].as_ref().expect("grid");
+        let state = grid.read(cx).state.read(cx);
+        assert_eq!(
+            state.config.column_overrides[0].header_tooltip.as_deref(),
+            Some("Person number\nSource: p.id from dbo.people p")
+        );
+        assert_eq!(
+            state.config.column_overrides[1].header_tooltip.as_deref(),
+            Some("Source: p.name from dbo.people p")
+        );
+    });
+    view.update(cx, |view, cx| view.open_row_form(0, 0, cx));
+    view.read_with(cx, |view, _| {
+        let form = view.row_form.as_ref().expect("form open");
+        assert_eq!(form.comments, vec![Some("Person number".to_string()), None]);
+    });
+    view.update(cx, |view, cx| {
+        view.close_row_form(cx);
+        view.toggle_transpose(0, cx);
+    });
+    view.read_with(cx, |view, cx| {
+        let grid = view.transposed[0].as_ref().expect("transposed grid");
+        let names: Vec<String> = grid
+            .read(cx)
+            .state
+            .read(cx)
+            .data
+            .columns
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(names, vec!["Column", "Comment", "Row 1", "Row 2"]);
+    });
+    view.update(cx, |view, cx| view.clear(cx));
+    view.read_with(cx, |view, _| {
+        assert!(view.column_comments.for_slot(0).is_none())
+    });
+}
+
 #[gpui::test]
 fn row_form_opens_steps_and_clamps(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
@@ -2171,6 +2255,7 @@ fn bare_results_view() -> ResultsView {
         formula_bar: None,
         canvas_layout: None,
         show_export_menu: false,
+        export_all_mode: false,
         last_export_notice: None,
         grid_views: vec![],
         grid_zoom: crate::editor_zoom::DEFAULT_ZOOM,
@@ -2186,6 +2271,12 @@ fn bare_results_view() -> ResultsView {
         total_row_counts: HashMap::new(),
         result_set_names: BTreeMap::new(),
         index_labels: BTreeMap::new(),
+        command_labels: Vec::new(),
+        command_lines: Vec::new(),
+        slot_commands: Vec::new(),
+        next_command: 0,
+        result_durations: BTreeMap::new(),
+        command_clock: None,
         collapsed_cards: vec![],
         source_db_type: None,
         layout_scope: None,
@@ -2205,6 +2296,8 @@ fn bare_results_view() -> ResultsView {
         fk_label_cache: crate::fk_labels::LabelCache::default(),
         fk_labels_by_slot: Vec::new(),
         fk_label_fetch_generation: Vec::new(),
+        enum_menus: Vec::new(),
+        column_comments: Default::default(),
         track_difference: false,
         previous_result_sets: vec![],
         diff: None,
@@ -2265,6 +2358,7 @@ fn bare_results_view() -> ResultsView {
         cell_detail: None,
         cell_detail_side: crate::cell_detail_model::DockSide::Right,
         cell_detail_size: crate::workspace_session::DEFAULT_CELL_DETAIL_WIDTH,
+        graph_panel: None,
         last_focus: None,
         pane_maximized: false,
         hydration_requested: None,
@@ -3496,6 +3590,45 @@ fn manifest_finalize_open_failure_keeps_file_out_of_guard(cx: &mut gpui::TestApp
     );
     std::fs::remove_file(&spill_file).ok();
     std::fs::remove_file(format!("{spill_file}.idx")).ok();
+}
+
+// https://github.com/TablePlus/TablePlus/issues/3978
+#[gpui::test]
+fn selection_text_never_shares_a_row_with_the_status_buttons(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut v = ResultsView::new(cx);
+        v.handle_event(QueryEvent::Started, cx);
+        v.handle_event(two_column_result_set(), cx);
+        v.handle_event(rows_batch(0..6), cx);
+        v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        v
+    });
+    // A pane squeezed far narrower than its bars' content.
+    cx.simulate_resize(gpui::size(px(180.0), px(420.0)));
+    cx.run_until_parked();
+    let grid = view.read_with(cx, |v, _| v.grid_views[0].as_ref().expect("grid").clone());
+    let grid_state = grid.read_with(cx, |table, _| table.state.clone());
+    grid_state.update(cx, |s, cx| {
+        s.selection = sqlly_datatable::Selection::CellRange(0, 0, 3, 0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, cx| v.selection_stats_text(cx).is_some()),
+        "the selection has stats to show"
+    );
+
+    let stats = cx
+        .debug_bounds("results-selection-stats")
+        .expect("the selection row is painted");
+    let status = cx
+        .debug_bounds("results-status-bar")
+        .expect("the status bar is painted");
+    assert!(
+        stats.origin.y + stats.size.height <= status.origin.y,
+        "selection text overlaps the status bar: {stats:?} vs {status:?}"
+    );
 }
 
 /// Selection stats on a spill-backed slot: cell-range selections page
@@ -5088,11 +5221,9 @@ fn messages_pane_reports_row_counts_server_messages_and_run_clock() {
         vec![
             format!("[{}] Query started", format_run_stamp(started)),
             String::new(),
-            String::new(),
             "Changed database context to 'Accounting'.".to_string(),
             format!("Result 1: {} row(s)", fmt.format_integer(3)),
             format!("Result 2: {} row(s) affected", fmt.format_integer(5)),
-            String::new(),
             String::new(),
             format!(
                 "[{}] Completed in {} ms",
@@ -5104,6 +5235,38 @@ fn messages_pane_reports_row_counts_server_messages_and_run_clock() {
     // The default formatting preferences group thousands, so a long run's
     // elapsed time reads with a separator.
     assert!(body.contains("12,128 ms"), "{body}");
+}
+
+// https://github.com/pgadmin-org/pgadmin4/issues/10906
+/// Binary cells are served from the locally held rows, so the last row of a
+/// fully fetched result reads like any other — there is no cursor position
+/// to restore afterwards.
+#[test]
+fn last_row_bytes_of_a_fully_fetched_result_are_readable() {
+    let view = ResultsView {
+        result_sets: vec![ResultSet {
+            index: 0,
+            columns: vec![ResultColumn {
+                name: "payload".into(),
+                data_type: "bytea".into(),
+                nullable: true,
+            }],
+            rows: vec![
+                vec![CellValue::Bytes(vec![0x01])],
+                vec![CellValue::Bytes(vec![0x02])],
+                vec![CellValue::Bytes(vec![0xDE, 0xAD])],
+            ],
+            row_count_hint: 3,
+            ..Default::default()
+        }],
+        ..bare_results_view()
+    };
+    let last = |view: &ResultsView| view.raw_row_at(0, 2).map(|r| r.cells.to_vec());
+    assert_eq!(last(&view), Some(vec![CellValue::Bytes(vec![0xDE, 0xAD])]));
+    assert!(view.raw_row_at(0, 0).is_some());
+    // Reading again after another row changes nothing.
+    assert_eq!(last(&view), Some(vec![CellValue::Bytes(vec![0xDE, 0xAD])]));
+    assert!(view.raw_row_at(0, 3).is_none());
 }
 
 /// Before the first run there is nothing to report — no stray clock line.
@@ -5903,6 +6066,81 @@ fn tabbed_grid_right_click_data_cell_opens_menu(cx: &mut gpui::TestAppContext) {
         has_menu,
         "right-click on a results data cell should open the context menu"
     );
+}
+
+/// Export All Result Tabs renders every tab — not just the active one —
+/// through the single-tab exporter, named in tab order, and the files land
+/// in the chosen folder.
+#[gpui::test]
+fn export_all_renders_every_result_tab_like_a_single_export(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let column = |name: &str| ResultColumn {
+        name: name.into(),
+        data_type: "int".into(),
+        nullable: false,
+    };
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut v = ResultsView::new(cx);
+        v.set_copy_format(crate::preferences::CopyFormat::Csv);
+        for (index, name, value) in [(0, "id", 1), (1, "total", 42)] {
+            v.handle_event(
+                QueryEvent::ResultSet {
+                    index,
+                    columns: vec![column(name)],
+                },
+                cx,
+            );
+            v.handle_event(
+                QueryEvent::Rows {
+                    index,
+                    rows: vec![vec![CellValue::I64(value)]],
+                },
+                cx,
+            );
+        }
+        v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        v
+    });
+    cx.run_until_parked();
+
+    let (files, truncated) = view.update(cx, |v, cx| {
+        assert!(v.has_result_sets());
+        v.result_files_for_all_slots(ExportFormat::Csv, cx)
+    });
+    assert!(truncated.is_empty());
+    let stems: Vec<&str> = files.iter().map(|f| f.stem.as_str()).collect();
+    assert_eq!(stems, vec!["01-Results_1", "02-Results_2"]);
+    for (file, (name, value)) in files.iter().zip([("id", 1), ("total", 42)]) {
+        let expected = export_text_for_format(
+            ExportFormat::Csv,
+            sqlly_lang::sqlmodel::DatabaseType::default(),
+            &[column(name)],
+            &[vec![CellValue::I64(value)]],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(file.bytes.clone()).unwrap(), expected);
+    }
+
+    // XLSX goes through the grid workbook for each tab.
+    let (workbooks, _) = view.update(cx, |v, cx| {
+        v.result_files_for_all_slots(ExportFormat::Xlsx, cx)
+    });
+    assert_eq!(workbooks.len(), 2);
+    assert!(workbooks.iter().all(|f| f.bytes.starts_with(b"PK")));
+
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = super::export_all::write_result_files(dir.path(), &files, "csv");
+    assert_eq!(outcome.written.len(), 2);
+    assert!(dir.path().join("01-Results_1.csv").exists());
+    assert!(dir.path().join("02-Results_2.csv").exists());
+
+    // The palette entry opens the Export dropdown in its every-tab mode.
+    view.update(cx, |v, cx| {
+        v.open_export_all_menu(cx);
+        assert!(v.show_export_menu && v.export_all_mode);
+        v.toggle_export_menu(cx);
+        assert!(!v.show_export_menu && !v.export_all_mode);
+    });
 }
 
 #[gpui::test]
@@ -7454,6 +7692,23 @@ fn messages_pane_clear_empties_the_field(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// Every run starts with an empty Messages pane, so output from earlier runs
+/// never piles up (DbGate #1446 asked for this as an opt-in setting).
+#[gpui::test]
+fn start_query_clears_messages_from_the_previous_run(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut v = ResultsView::new(cx);
+        v.messages = vec!["(3 rows affected)".into(), "Warning: old run".into()];
+        v
+    });
+    view.update(cx, |v, cx| {
+        v.start_query(cx);
+        assert!(v.messages.is_empty(), "stale messages: {:?}", v.messages);
+        assert!(v.diagnostics.is_empty());
+    });
+}
+
 /// When a query error arrives via `QueryEvent::Error`, the messages pane
 /// must show the actual error text, not "Query cancelled".
 #[gpui::test]
@@ -7662,6 +7917,165 @@ fn index_label_wins_over_parsed_name_for_that_slot(cx: &mut gpui::TestAppContext
     });
     view.read_with(cx, |view, _cx| {
         assert_eq!(view.result_set_label(0), "Dev server");
+    });
+}
+
+#[gpui::test]
+fn redis_result_sets_are_named_after_their_command(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_lang::sqlmodel::DatabaseType::Redis);
+        view.set_query_sql("GET a\nSET b 1\nSQLLY.ON 127.0.0.1:6379 GET c", cx);
+        view.handle_event(QueryEvent::Started, cx);
+        for _ in 0..3 {
+            view.handle_event(
+                QueryEvent::ResultSet {
+                    index: 0,
+                    columns: vec![ResultColumn {
+                        name: "value".into(),
+                        data_type: "string".into(),
+                        nullable: true,
+                    }],
+                },
+                cx,
+            );
+        }
+    });
+    view.read_with(cx, |view, _cx| {
+        assert_eq!(view.result_set_label(0), "GET a");
+        assert_eq!(view.result_set_label(1), "SET b");
+        assert_eq!(view.result_set_label(2), "GET c");
+        assert!(view.command_duration_ms(0).is_some());
+        assert!(view.command_duration_ms(1).is_some());
+    });
+}
+
+fn value_set() -> QueryEvent {
+    QueryEvent::ResultSet {
+        index: 0,
+        columns: vec![ResultColumn {
+            name: "value".into(),
+            data_type: "string".into(),
+            nullable: true,
+        }],
+    }
+}
+
+/// "Keep running" skipped line 2: the result after it is still named after
+/// its own command, not the failed one.
+#[gpui::test]
+fn a_skipped_redis_command_does_not_shift_the_names_after_it(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_lang::sqlmodel::DatabaseType::Redis);
+        view.set_query_sql("GET a\nBADCMD\n\nGET c", cx);
+        view.handle_event(QueryEvent::Started, cx);
+        view.handle_event(value_set(), cx);
+        view.handle_event(
+            QueryEvent::Message {
+                text: sqlly_intel::query::safety::redis::failed_command_message(
+                    2,
+                    "line 2: ERR unknown command 'BADCMD'",
+                ),
+            },
+            cx,
+        );
+        view.handle_event(value_set(), cx);
+    });
+    view.read_with(cx, |view, _cx| {
+        assert_eq!(view.result_set_label(0), "GET a");
+        assert_eq!(view.result_set_label(1), "GET c");
+        assert!(view.command_duration_ms(1).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_redis_exec_is_named_for_its_transaction(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_lang::sqlmodel::DatabaseType::Redis);
+        view.set_query_sql(
+            "MULTI\nSET a 1\nINCR n\nGET a\nEXEC\nMULTI\nGET a\nEXEC",
+            cx,
+        );
+        view.handle_event(QueryEvent::Started, cx);
+        for _ in 0..8 {
+            view.handle_event(value_set(), cx);
+        }
+    });
+    view.read_with(cx, |view, _cx| {
+        assert_eq!(view.result_set_label(0), "MULTI");
+        assert_eq!(view.result_set_label(4), "EXEC (3 commands)");
+        assert_eq!(view.result_set_label(7), "EXEC (1 command)");
+    });
+    // An EXEC with no MULTI before it keeps the plain name.
+    assert_eq!(
+        ResultsView::command_labels_for("EXEC\nMULTI\nDISCARD\nEXEC"),
+        vec!["EXEC", "MULTI", "DISCARD", "EXEC"]
+    );
+}
+
+#[gpui::test]
+fn command_labels_stay_out_of_sql_results_and_long_keys_are_cut(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_lang::sqlmodel::DatabaseType::Postgres);
+        view.set_query_sql("SELECT 1", cx);
+        view.handle_event(QueryEvent::Started, cx);
+        view.handle_event(
+            QueryEvent::ResultSet {
+                index: 0,
+                columns: vec![ResultColumn {
+                    name: "value".into(),
+                    data_type: "string".into(),
+                    nullable: true,
+                }],
+            },
+            cx,
+        );
+    });
+    view.read_with(cx, |view, _cx| {
+        assert!(view.result_set_label(0).starts_with("Result"));
+        assert!(view.command_duration_ms(0).is_none());
+    });
+    let long = format!("GET {}", "k".repeat(60));
+    let labels = ResultsView::command_labels_for(&long);
+    assert_eq!(labels, vec![format!("GET {}…", "k".repeat(36))]);
+    // A name directive does not count as a command line.
+    assert_eq!(
+        ResultsView::command_labels_for("-- sqlly name 1: Named\nSELECT 1"),
+        vec!["SELECT 1".to_string()]
+    );
+}
+
+#[gpui::test]
+fn redis_command_labels_yield_to_a_name_directive(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_lang::sqlmodel::DatabaseType::Redis);
+        view.set_query_sql("-- sqlly name 1: Named\nGET a\nGET b", cx);
+        for _ in 0..2 {
+            view.handle_event(
+                QueryEvent::ResultSet {
+                    index: 0,
+                    columns: vec![ResultColumn {
+                        name: "value".into(),
+                        data_type: "string".into(),
+                        nullable: true,
+                    }],
+                },
+                cx,
+            );
+        }
+    });
+    view.read_with(cx, |view, _cx| {
+        assert_eq!(view.result_set_label(0), "Named");
+        assert_eq!(view.result_set_label(1), "GET b");
     });
 }
 
@@ -11301,5 +11715,221 @@ fn the_plan_finding_count_follows_a_background_analysis(cx: &mut gpui::TestAppCo
             view.plan_chrome_caption(cx),
             chrome_tab_caption(OutputPanelTab::Plan.label(), expected)
         );
+    });
+}
+
+// https://github.com/TablePlus/TablePlus-Windows/issues/810 — sorting jumped
+// back to the focused cell and threw away the user's horizontal scroll.
+// https://github.com/TabularisDB/tabularis/issues/844 — column widths were
+// re-measured while scrolling. Sorting and scrolling leave both alone.
+#[gpui::test]
+fn sorting_keeps_the_scroll_position_and_column_widths(cx: &mut gpui::TestAppContext) {
+    use sqlly_datatable::{CellValue as GridCell, Column, ColumnKind, GridData, GridState};
+    let dummy = cx.new(|_| 0i32);
+    dummy.update(cx, |_, cx| {
+        let columns: Vec<Column> = (0..12)
+            .map(|i| Column::new(format!("c{i}"), ColumnKind::Text, 90.0 + i as f32))
+            .collect();
+        let rows: Vec<Vec<GridCell>> = (0..50)
+            .map(|r| {
+                (0..12)
+                    .map(|c| GridCell::Text(format!("r{}c{c}", 50 - r)))
+                    .collect()
+            })
+            .collect();
+        let mut state = GridState::new(
+            GridData::new(columns, rows).expect("rectangular"),
+            sqlly_datatable::GridConfig::default(),
+            cx.focus_handle(),
+        );
+        // The focused cell sits right of the sorted column; the user has
+        // scrolled away from it horizontally and down.
+        state.selection = sqlly_datatable::Selection::Cell(3, 10);
+        let scrolled = gpui::Point {
+            x: gpui::px(-400.0),
+            y: gpui::px(-120.0),
+        };
+        state.scroll_handle.set_offset(scrolled);
+        let widths: Vec<f32> = state.data.columns.iter().map(|c| c.width).collect();
+        state.toggle_sort(0);
+        state.recompute();
+        assert_eq!(state.scroll_handle.offset(), scrolled);
+        let after: Vec<f32> = state.data.columns.iter().map(|c| c.width).collect();
+        assert_eq!(after, widths);
+        state.scroll_handle.set_offset(gpui::Point {
+            x: gpui::px(-800.0),
+            y: gpui::px(-900.0),
+        });
+        state.recompute();
+        let after: Vec<f32> = state.data.columns.iter().map(|c| c.width).collect();
+        assert_eq!(after, widths);
+    });
+}
+
+/// A result with columns but no rows: the template-row paths must still work.
+fn make_results_view_with_no_rows(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<ResultsView>, &mut gpui::VisualTestContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut v = ResultsView::new(cx);
+        v.handle_event(
+            QueryEvent::ResultSet {
+                index: 0,
+                columns: vec![
+                    ResultColumn {
+                        name: "id".into(),
+                        data_type: "int".into(),
+                        nullable: false,
+                    },
+                    ResultColumn {
+                        name: "created".into(),
+                        data_type: "timestamp".into(),
+                        nullable: true,
+                    },
+                ],
+            },
+            cx,
+        );
+        v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        v
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// "Results: Stage New Row" on a query that returned nothing used to do
+/// nothing at all: there was no row to template from. A new row needs no
+/// existing one, so the request goes out with an all-NULL template.
+#[gpui::test]
+fn stage_new_row_works_on_an_empty_result(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_no_rows(cx);
+    let events: std::rc::Rc<std::cell::RefCell<Vec<Vec<CellValue>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = events.clone();
+    cx.update(|_window, cx| {
+        cx.subscribe(&view, move |_view, event: &ResultsViewEvent, _cx| {
+            if let ResultsViewEvent::StageRequested { row, intent, .. } = event {
+                assert_eq!(*intent, crate::row_editor::RowEditorIntent::Insert);
+                seen.borrow_mut().push(row.clone());
+            }
+        })
+        .detach();
+    });
+
+    view.update(cx, |view, cx| {
+        view.set_query_sql("SELECT * FROM retest.defaults_only", cx);
+        view.stage_insert_from_grid(cx);
+    });
+
+    let recorded = events.borrow();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "an empty result must still stage a new row"
+    );
+    assert_eq!(recorded[0], vec![CellValue::Null, CellValue::Null]);
+}
+
+/// Editing an existing row still needs a real row: an empty result has none.
+#[gpui::test]
+fn stage_edit_on_an_empty_result_sends_nothing(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_no_rows(cx);
+    let events = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let seen = events.clone();
+    cx.update(|_window, cx| {
+        cx.subscribe(&view, move |_view, event: &ResultsViewEvent, _cx| {
+            if matches!(event, ResultsViewEvent::StageRequested { .. }) {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .detach();
+    });
+    view.update(cx, |view, cx| {
+        view.set_query_sql("SELECT * FROM retest.defaults_only", cx);
+        view.open_row_editor_stage_with(0, 0, crate::row_editor::RowEditorIntent::Edit, cx);
+    });
+    assert_eq!(events.get(), 0);
+}
+
+fn stage_one_insert(view: &mut ResultsView, cx: &mut gpui::Context<ResultsView>) {
+    view.apply_staged_op(
+        0,
+        items_paste_session(),
+        crate::row_editor::StagedRowOp::Insert {
+            values: vec![(
+                "id".to_string(),
+                crate::pending_changes::CellEdit::Value(CellValue::I64(99)),
+            )],
+        },
+        cx,
+    );
+}
+
+/// Saving (or discarding) the staged changes removes the Preview SQL tab;
+/// the pane must not be left on that now-tabless view. Save success clears
+/// the batch through `discard_staged` too.
+#[gpui::test]
+fn clearing_staged_changes_leaves_the_preview_sql_pane(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |view, cx| {
+        stage_one_insert(view, cx);
+        view.preview_staged_sql(cx);
+        assert_eq!(view.active_output_tab(), OutputPanelTab::PreviewSql);
+        view.discard_staged(cx);
+        assert_eq!(view.active_output_tab(), OutputPanelTab::Results);
+    });
+}
+
+/// Undoing the last staged edit empties the batch the same way.
+#[gpui::test]
+fn undoing_the_last_staged_edit_leaves_the_preview_sql_pane(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |view, cx| {
+        stage_one_insert(view, cx);
+        view.preview_staged_sql(cx);
+        view.stage_undo(cx);
+        assert!(view.pending.is_empty());
+        assert_eq!(view.active_output_tab(), OutputPanelTab::Results);
+    });
+}
+
+/// Clearing staged changes while another pane is up leaves that pane alone.
+#[gpui::test]
+fn clearing_staged_changes_keeps_other_panes(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |view, cx| {
+        stage_one_insert(view, cx);
+        view.select_output_tab(OutputPanelTab::Messages, cx);
+        view.discard_staged(cx);
+        assert_eq!(view.active_output_tab(), OutputPanelTab::Messages);
+    });
+}
+
+/// The row staged from an empty result appears in its grid as a pending
+/// insert, ready to Preview SQL / Save.
+#[gpui::test]
+fn staged_insert_shows_in_an_empty_result_grid(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = make_results_view_with_no_rows(cx);
+    view.update(cx, |view, cx| {
+        view.apply_staged_op(
+            0,
+            items_paste_session(),
+            crate::row_editor::StagedRowOp::Insert {
+                values: vec![(
+                    "id".to_string(),
+                    crate::pending_changes::CellEdit::Value(CellValue::I64(7)),
+                )],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let grid = view.read_with(cx, |v, _cx| {
+        v.grid_views[0].as_ref().expect("grid exists").clone()
+    });
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.pending.counts().1, 1);
+        assert_eq!(grid.read(cx).state.read(cx).display_row_count(), 1);
     });
 }
