@@ -1023,6 +1023,8 @@ mod tests {
             service_tier: Some("GeneralPurpose".to_string()),
             status: Some("Online".to_string()),
             linked_profile_id: None,
+            kind: Default::default(),
+            arc_host: None,
         }
     }
 

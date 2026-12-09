@@ -69,6 +69,7 @@ pub use toolbar::{QueryToggle, QueryToolbarState, StatusLevel, ToolbarIcon};
 mod account;
 mod ai;
 mod azure;
+pub(crate) use azure::split_discovered_server;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser_proxy;
 mod commands;

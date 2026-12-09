@@ -1261,13 +1261,15 @@ pub(crate) fn menu_entries_for_context(
             A::Refresh,
             true,
         )]),
-        NodeKind::AzureAccount | NodeKind::AzureSubscription | NodeKind::AzureSqlServer => {
-            with_copy_name(vec![localized_action(
-                "explorer.menus.azure_refresh",
-                A::Refresh,
-                true,
-            )])
-        }
+        NodeKind::AzureAccount
+        | NodeKind::AzureSubscription
+        | NodeKind::AzureArcFolder
+        | NodeKind::AzureArcMachine
+        | NodeKind::AzureSqlServer => with_copy_name(vec![localized_action(
+            "explorer.menus.azure_refresh",
+            A::Refresh,
+            true,
+        )]),
         NodeKind::AzureDatabase(_) => with_copy_name(vec![localized_action(
             "explorer.menus.azure_database_link_connect",
             A::Connect,

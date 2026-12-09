@@ -360,6 +360,32 @@ pub(crate) fn highlighted_title(
 /// Async load children for a node based on its kind.
 /// The databases SQL Server ships with, for the system-database placement
 /// preference.
+/// Tooltip for an Arc SQL Server instance row: full `MACHINE\\INSTANCE`
+/// name, region, and the addresses a connect will try, in order.
+pub(crate) fn arc_instance_tooltip(
+    discoveries: &[sqlly_core::AzureSqlDiscovery],
+    node_id: &str,
+) -> Option<String> {
+    let server_id = node_id.strip_prefix("azure-server:")?;
+    let d = discoveries
+        .iter()
+        .find(|d| d.server_id == server_id && d.is_arc())?;
+    let addresses = d
+        .arc_host
+        .as_ref()
+        .map(|h| h.candidates.join(", "))
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| d.server_fqdn.clone());
+    Some(crate::localization::format(
+        "explorer.azure_arc_instance_tooltip",
+        &[
+            ("server_name", &sanitize_display(&d.server_name)),
+            ("location", &d.location),
+            ("addresses", &sanitize_display(&addresses)),
+        ],
+    ))
+}
+
 pub(crate) fn object_tooltip(
     kind: &NodeKind,
     title: &str,
@@ -1167,7 +1193,10 @@ impl Render for SchemaTree {
                             .and_then(|sid| self.profiles.iter().find(|p| p.id.0 == sid))
                         {
                             Some(p) => server_tooltip(p, conn_state),
-                            None => object_tooltip(&kind, &title, detail.as_deref(), &node_id),
+                            None => arc_instance_tooltip(&self.azure_discoveries, &node_id)
+                                .unwrap_or_else(|| {
+                                    object_tooltip(&kind, &title, detail.as_deref(), &node_id)
+                                }),
                         };
                         let row_tooltip = with_load_state(base_tooltip, &load_state);
 
@@ -2092,10 +2121,16 @@ impl Render for SchemaTree {
             ))
             .with_priority(1);
 
+            // This wrapper must lay out exactly like the bare tree: without
+            // `min_h_0` it grows to the full content height, the scroll range
+            // collapses to zero and the offset snaps to the top, scrolling the
+            // right-clicked row out of view.
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
+                .w_full()
+                .min_h_0()
                 .child(tree)
                 .child(overlay)
                 .into_any_element()
@@ -2198,9 +2233,12 @@ pub(crate) mod render_tests {
                         service_tier: Some("GeneralPurpose".into()),
                         status: Some("Online".into()),
                         linked_profile_id: None,
+                        kind: Default::default(),
+                        arc_host: None,
                     }],
                     cx,
                 );
+                tree.expand_all_for_test(cx);
             });
             wrapper
         });
@@ -2652,9 +2690,12 @@ pub(crate) mod render_tests {
                     service_tier: Some("GeneralPurpose".into()),
                     status: Some("Online".into()),
                     linked_profile_id: None,
+                    kind: Default::default(),
+                    arc_host: None,
                 })
                 .collect();
             tree.set_azure_discoveries(discoveries, cx);
+            tree.expand_all_for_test(cx);
         });
         cx.run_until_parked();
         tree.read_with(cx, |tree, _| {
@@ -2795,6 +2836,94 @@ pub(crate) mod render_tests {
                 .map(|r| r.title.to_string())
                 .collect();
             assert_eq!(titles, vec!["redis-299"]);
+        });
+    }
+
+    /// A short window around a tall tree, so the rows overflow and scroll.
+    struct ShortTreeWrapper {
+        tree: gpui::Entity<SchemaTree>,
+    }
+
+    impl Render for ShortTreeWrapper {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(px(300.0))
+                .h(px(200.0))
+                .child(self.tree.clone())
+        }
+    }
+
+    /// Regression: opening the context menu wrapped the tree in a flex column
+    /// without `min_h_0`, so the wrapper grew to the full content height, the
+    /// scroll range collapsed to zero and the offset snapped to the top —
+    /// scrolling the right-clicked row out of view.
+    #[gpui::test]
+    fn right_click_keeps_scroll_offset(cx: &mut gpui::TestAppContext) {
+        ensure_components_initialized(cx);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            let services = Services::new();
+            let log =
+                crate::log_console::DiagnosticLog::new(crate::log_console::DiagnosticLogLevel::Off);
+            let tree = cx.new(|cx| SchemaTree::new(services, log, cx));
+            let discoveries = (0..60)
+                .map(|i| AzureSqlDiscovery {
+                    account_id: "acct-1".into(),
+                    username: "user@example.com".into(),
+                    tenant_id: "tenant-1".into(),
+                    subscription_id: "sub-1".into(),
+                    subscription_name: Some("My Sub".into()),
+                    resource_group: "rg-1".into(),
+                    server_id: "server-1".into(),
+                    server_name: "my-server".into(),
+                    server_fqdn: "my-server.database.windows.net".into(),
+                    location: "eastus".into(),
+                    database_id: format!("db-{i}"),
+                    database_name: format!("db-{i:02}"),
+                    service_tier: None,
+                    status: Some("Online".into()),
+                    linked_profile_id: None,
+                    kind: Default::default(),
+                    arc_host: None,
+                })
+                .collect();
+            tree.update(cx, |tree, cx| {
+                tree.set_azure_discoveries(discoveries, cx);
+                tree.expand_all_for_test(cx);
+            });
+            ShortTreeWrapper { tree }
+        });
+        cx.run_until_parked();
+        let tree = view.read_with(cx, |v, _| v.tree.clone());
+        let max = tree.read_with(cx, |t, _| f32::from(t.scroll.max_offset().y));
+        assert!(max > 100.0, "fixture must overflow (max offset {max})");
+
+        let scrolled = px(-100.0);
+        tree.update(cx, |t, cx| {
+            t.scroll.set_offset(point(px(0.0), scrolled));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        cx.simulate_mouse_down(
+            point(px(100.0), px(100.0)),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        // A second frame with the menu mounted, where the layout change bit.
+        tree.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        tree.read_with(cx, |t, _| {
+            assert!(t.context_menu.is_some(), "right-click should open the menu");
+            assert_eq!(
+                t.scroll.offset().y,
+                scrolled,
+                "opening the context menu must not scroll the tree"
+            );
+            assert!(f32::from(t.scroll.max_offset().y) > 100.0);
         });
     }
 }

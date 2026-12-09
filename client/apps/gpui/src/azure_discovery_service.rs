@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use chrono::{Duration, Utc};
 use sqlly_core::{AuthenticationType, AzureSqlDiscovery};
 use sqlly_services::security::azure::AzureSqlDiscoverySnapshot;
+use sqlly_services::security::azure_arc::{ArcDiscoveryClient, merge_discoveries};
 use sqlly_services::security::azure_discovery::AzureDiscoveryClient;
 use sqlly_services::security::token_cache::TokenCacheError;
 
@@ -24,6 +25,9 @@ pub struct AzureDiscoveryOutcome {
     pub discoveries: Vec<AzureSqlDiscovery>,
     pub attempted_accounts: usize,
     pub failed_accounts: usize,
+    /// Accounts whose Azure SQL listing worked but which could not list SQL
+    /// Server instances enabled by Azure Arc in at least one subscription.
+    pub arc_denied_accounts: usize,
 }
 
 impl AzureDiscoveryOutcome {
@@ -77,6 +81,7 @@ pub async fn discover_azure_sql_resources(
     let linked_keys = build_linked_keys();
     let mut all_discoveries = Vec::new();
     let mut failed_accounts = 0;
+    let mut arc_denied_accounts = 0;
     let now = Utc::now();
     let ttl = Duration::seconds(3600);
 
@@ -111,12 +116,28 @@ pub async fn discover_azure_sql_resources(
             .await
         {
             Ok(cache) => {
+                // Arc listing is best effort: its failures never drop the
+                // Azure SQL results.
+                let arc = ArcDiscoveryClient::new(transport.clone())
+                    .discover(&account, &cache.subscriptions, &token.access_token)
+                    .await;
+                if arc.denied_subscriptions > 0 {
+                    arc_denied_accounts += 1;
+                }
+                if arc.failed_subscriptions > 0 {
+                    tracing::warn!(
+                        account = %account.username,
+                        failed = arc.failed_subscriptions,
+                        "Azure Arc SQL discovery failed for some subscriptions"
+                    );
+                }
                 let snapshot = AzureSqlDiscoverySnapshot {
                     account: account.clone(),
                     cache,
                 };
                 let empty: BTreeSet<String> = BTreeSet::new();
-                let mut discoveries = snapshot.to_connection_discoveries(&empty);
+                let mut discoveries =
+                    merge_discoveries(snapshot.to_connection_discoveries(&empty), arc.discoveries);
                 let mut linked_count = 0;
                 for d in &mut discoveries {
                     let key = format_linked_key(&d.server_fqdn, &d.database_name);
@@ -148,6 +169,7 @@ pub async fn discover_azure_sql_resources(
         discoveries: all_discoveries,
         attempted_accounts,
         failed_accounts,
+        arc_denied_accounts,
     }
 }
 
@@ -162,6 +184,7 @@ mod tests {
                 discoveries: Vec::new(),
                 attempted_accounts: 2,
                 failed_accounts: 2,
+                arc_denied_accounts: 0,
             }
             .failed_completely()
         );
@@ -170,6 +193,7 @@ mod tests {
                 discoveries: Vec::new(),
                 attempted_accounts: 2,
                 failed_accounts: 1,
+                arc_denied_accounts: 0,
             }
             .failed_completely()
         );

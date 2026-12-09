@@ -66,6 +66,9 @@ pub(crate) fn azure_database_badges(discovery: &AzureSqlDiscovery) -> Vec<String
     } else {
         vec!["Discovered".to_string()]
     };
+    if discovery.is_arc() {
+        badges.push("Azure Arc".to_string());
+    }
     if let Some(tier) = discovery.service_tier.as_ref().filter(|t| !t.is_empty()) {
         badges.push(tier.clone());
     }

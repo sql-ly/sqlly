@@ -2839,15 +2839,6 @@ dependencies = [
 
 [[package]]
 name = "dirs"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
-dependencies = [
- "dirs-sys 0.5.0",
-]
-
-[[package]]
-name = "dirs"
 version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
@@ -9645,7 +9636,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 6.0.0",
+ "dirs 5.0.1",
 ]
 
 [[package]]
@@ -9942,7 +9933,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.49.5"
+version = "1.50.1"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -10009,7 +10000,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.29.0"
+version = "1.30.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -10034,8 +10025,8 @@ dependencies = [
 
 [[package]]
 name = "sqlly-datatable"
-version = "13.1.0"
-source = "git+https://github.com/sql-ly/sqlly-datatable.git?tag=v13.1.0#22df2da76e5f5d391b323b9cf0d7ee78a4a735f3"
+version = "13.2.0"
+source = "git+https://github.com/sql-ly/sqlly-datatable.git?tag=v13.2.0#a740528f93b64a1ab7842151aa046cc1d2a114a1"
 dependencies = [
  "gpui-component",
  "gpui-kit-assets",
@@ -10096,7 +10087,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.49.5"
+version = "1.50.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -10176,7 +10167,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.27.0"
+version = "1.28.0"
 dependencies = [
  "criterion",
  "serde",
@@ -10284,7 +10275,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.49.0"
+version = "1.50.0"
 dependencies = [
  "async-trait",
  "aws-config",

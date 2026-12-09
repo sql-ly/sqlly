@@ -486,6 +486,14 @@ pub enum NodeKind {
     AzureAccount,
     /// Discovered Azure subscription. Children are server nodes.
     AzureSubscription,
+    /// Folder under an Azure account holding the SQL Server instances enabled
+    /// by Azure Arc that were discovered through that account. Children are
+    /// server nodes, or subscription nodes when several subscriptions
+    /// contribute Arc servers.
+    AzureArcFolder,
+    /// One Arc-enabled machine inside an [`NodeKind::AzureArcFolder`]. Children
+    /// are its SQL Server instances (`AzureSqlServer` nodes).
+    AzureArcMachine,
     /// Discovered Azure SQL server. Children are database nodes.
     AzureSqlServer,
     /// Discovered Azure SQL database. Carries the full discovery record so a
@@ -658,6 +666,8 @@ impl NodeKind {
             NodeKind::Error => "!",
             NodeKind::AzureAccount => "AZ",
             NodeKind::AzureSubscription => "SUB",
+            NodeKind::AzureArcFolder => "ARC",
+            NodeKind::AzureArcMachine => "HOST",
             NodeKind::AzureSqlServer => "SRV",
             NodeKind::AzureDatabase(_) => "DB",
             NodeKind::RedisKeyFolder { .. } => "KF",
@@ -779,6 +789,8 @@ impl NodeKind {
                 | NodeKind::Function { .. }
                 | NodeKind::AzureAccount
                 | NodeKind::AzureSubscription
+                | NodeKind::AzureArcFolder
+                | NodeKind::AzureArcMachine
                 | NodeKind::AzureSqlServer
                 | NodeKind::RedisKeyFolder { .. }
                 | NodeKind::RedisIndexesFolder
@@ -1161,26 +1173,32 @@ pub(crate) fn make_server_node(
     }
 }
 
-/// Build the Azure discovery tree (account → subscription → server → database)
-/// from a flat list of discoveries. Nodes are pre-populated (no async loading);
-/// `load_state` is set to `Loaded` so `toggle_expand` does not try to fetch
-/// children.
+/// Build the Azure discovery tree from a flat list of discoveries:
+/// account → subscription → Azure SQL server → database, plus — only when the
+/// account found any — an account-level "SQL Server (Azure Arc)" folder holding
+/// one node per Arc machine with its SQL Server instances below it (grouped by
+/// subscription inside the folder when more than one subscription contributes). Nodes are pre-populated (no async
+/// loading); `load_state` is `Loaded` so `toggle_expand` does not try to fetch
+/// children. Every level starts collapsed; the caller re-applies whatever the
+/// user had expanded before the rebuild.
 pub(crate) fn make_azure_tree(
     discoveries: &[AzureSqlDiscovery],
     base_depth: usize,
 ) -> Vec<TreeNode> {
     use std::collections::BTreeMap;
 
-    // Group: account_id → subscription_id → server_id → discoveries
-    let mut by_account: BTreeMap<
-        String,
-        BTreeMap<String, BTreeMap<String, Vec<&AzureSqlDiscovery>>>,
-    > = BTreeMap::new();
+    // subscription_id → server_id → discoveries
+    type Subs<'a> = BTreeMap<String, BTreeMap<String, Vec<&'a AzureSqlDiscovery>>>;
+    // account_id → (Azure SQL subs, Arc subs)
+    let mut by_account: BTreeMap<String, (Subs, Subs)> = BTreeMap::new();
     for d in discoveries {
-        by_account
-            .entry(d.account_id.clone())
-            .or_default()
-            .entry(d.subscription_id.clone())
+        let entry = by_account.entry(d.account_id.clone()).or_default();
+        let subs = if d.is_arc() {
+            &mut entry.1
+        } else {
+            &mut entry.0
+        };
+        subs.entry(d.subscription_id.clone())
             .or_default()
             .entry(d.server_id.clone())
             .or_default()
@@ -1188,98 +1206,235 @@ pub(crate) fn make_azure_tree(
     }
 
     let mut account_nodes = Vec::new();
-    for (account_id, subs) in by_account {
-        // Use the first discovery for this account to get the label fields.
-        let first = subs
+    for (account_id, (sql_subs, arc_subs)) in by_account {
+        let Some(first) = sql_subs
             .values()
+            .chain(arc_subs.values())
             .flat_map(|s| s.values())
             .flat_map(|v| v.iter())
             .copied()
-            .next();
-        let (username, tenant_id) = match first {
-            Some(d) => (d.username.clone(), d.tenant_id.clone()),
-            None => continue,
+            .next()
+        else {
+            continue;
         };
-
-        let account_label = format!("{} ({})", username, tenant_id);
-        let mut account_node = TreeNode::new(
+        let account_label = format!("{} ({})", first.username, first.tenant_id);
+        let mut account_node = collapsed_loaded(
             format!("azure-account:{}", account_id),
             account_label,
             NodeKind::AzureAccount,
             base_depth,
         );
-        account_node.expanded = true;
-        account_node.load_state = LoadState::Loaded;
 
-        let mut sub_nodes = Vec::new();
-        for (subscription_id, servers) in subs {
-            let sub_label = first
-                .and_then(|d| {
-                    if d.subscription_id == subscription_id {
-                        d.subscription_name.clone()
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    servers
-                        .values()
-                        .flat_map(|v| v.iter())
-                        .copied()
-                        .find(|d| d.subscription_id == subscription_id)
-                        .and_then(|d| d.subscription_name.clone())
-                });
-            let sub_label = sub_label
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("{} ({})", name, subscription_id))
-                .unwrap_or_else(|| subscription_id.clone());
+        let mut children: Vec<TreeNode> = sql_subs
+            .iter()
+            .map(|(subscription_id, servers)| {
+                let mut sub_node = azure_subscription_node(
+                    format!("azure-subscription:{}:{}", account_id, subscription_id),
+                    subscription_id,
+                    servers,
+                    base_depth + 1,
+                );
+                sub_node.children = azure_server_nodes(servers, base_depth + 2);
+                sub_node
+            })
+            .collect();
 
-            let mut sub_node = TreeNode::new(
-                format!("azure-subscription:{}:{}", account_id, subscription_id),
-                sub_label,
-                NodeKind::AzureSubscription,
+        if !arc_subs.is_empty() {
+            let mut folder = collapsed_loaded(
+                format!("azure-arc-folder:{}", account_id),
+                crate::localization::text("explorer.azure_arc_folder"),
+                NodeKind::AzureArcFolder,
                 base_depth + 1,
             );
-            sub_node.expanded = true;
-            sub_node.load_state = LoadState::Loaded;
-
-            let mut server_nodes = Vec::new();
-            for (server_id, db_discoveries) in servers {
-                let first_db = db_discoveries.first().copied();
-                let (server_name, location) = match first_db {
-                    Some(d) => (d.server_name.clone(), d.location.clone()),
-                    None => continue,
-                };
-                let server_label = format!("{} ({})", server_name, location);
-                let mut server_node = TreeNode::new(
-                    format!("azure-server:{}", server_id),
-                    server_label,
-                    NodeKind::AzureSqlServer,
-                    base_depth + 2,
-                );
-                server_node.expanded = true;
-                server_node.load_state = LoadState::Loaded;
-
-                let mut db_nodes = Vec::new();
-                for d in db_discoveries {
-                    let db_node = TreeNode::new(
-                        format!("azure-database:{}", d.database_id),
-                        d.database_name.clone(),
-                        NodeKind::AzureDatabase(Box::new((*d).clone())),
-                        base_depth + 3,
-                    );
-                    db_nodes.push(db_node);
-                }
-                server_node.children = db_nodes;
-                server_nodes.push(server_node);
-            }
-            sub_node.children = server_nodes;
-            sub_nodes.push(sub_node);
+            folder.children = if arc_subs.len() == 1 {
+                arc_subs
+                    .iter()
+                    .flat_map(|(subscription_id, servers)| {
+                        arc_machine_nodes(&account_id, subscription_id, servers, base_depth + 2)
+                    })
+                    .collect()
+            } else {
+                arc_subs
+                    .iter()
+                    .map(|(subscription_id, servers)| {
+                        let mut sub_node = azure_subscription_node(
+                            format!("azure-arc-subscription:{}:{}", account_id, subscription_id),
+                            subscription_id,
+                            servers,
+                            base_depth + 2,
+                        );
+                        sub_node.children = arc_machine_nodes(
+                            &account_id,
+                            subscription_id,
+                            servers,
+                            base_depth + 3,
+                        );
+                        sub_node
+                    })
+                    .collect()
+            };
+            children.push(folder);
         }
-        account_node.children = sub_nodes;
+
+        account_node.children = children;
         account_nodes.push(account_node);
     }
     account_nodes
+}
+
+/// A pre-loaded, collapsed Azure tree node.
+fn collapsed_loaded(id: String, label: String, kind: NodeKind, depth: usize) -> TreeNode {
+    let mut node = TreeNode::new(id, label, kind, depth);
+    node.expanded = false;
+    node.load_state = LoadState::Loaded;
+    node
+}
+
+/// Subscription node labelled "Name (id)", or just the id when ARM gave no name.
+fn azure_subscription_node(
+    id: String,
+    subscription_id: &str,
+    servers: &std::collections::BTreeMap<String, Vec<&AzureSqlDiscovery>>,
+    depth: usize,
+) -> TreeNode {
+    let label = servers
+        .values()
+        .flat_map(|v| v.iter())
+        .find_map(|d| d.subscription_name.clone())
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{} ({})", name, subscription_id))
+        .unwrap_or_else(|| subscription_id.to_string());
+    collapsed_loaded(id, label, NodeKind::AzureSubscription, depth)
+}
+
+/// Arc machine nodes for one subscription, each holding its SQL Server
+/// instances. The machine row shows the region as its detail; an instance is
+/// labelled by its instance name ("Default instance" for MSSQLSERVER).
+fn arc_machine_nodes(
+    account_id: &str,
+    subscription_id: &str,
+    servers: &std::collections::BTreeMap<String, Vec<&AzureSqlDiscovery>>,
+    depth: usize,
+) -> Vec<TreeNode> {
+    use std::collections::BTreeMap;
+    // machine (case-insensitive key) → (display name, region, instances)
+    type Machine<'a> = (
+        String,
+        String,
+        Vec<(&'a String, &'a Vec<&'a AzureSqlDiscovery>)>,
+    );
+    let mut machines: BTreeMap<String, Machine> = BTreeMap::new();
+    for (server_id, dbs) in servers {
+        let Some(first) = dbs.first() else { continue };
+        let machine = arc_machine_name(first);
+        machines
+            .entry(machine.to_lowercase())
+            .or_insert_with(|| (machine.clone(), first.location.clone(), Vec::new()))
+            .2
+            .push((server_id, dbs));
+    }
+    machines
+        .into_iter()
+        .map(|(key, (machine, location, mut instances))| {
+            let mut node = collapsed_loaded(
+                format!("azure-arc-machine:{account_id}:{subscription_id}:{key}"),
+                machine,
+                NodeKind::AzureArcMachine,
+                depth,
+            );
+            node.detail = Some(location).filter(|l| !l.is_empty());
+            // Default instance first, then named instances by name.
+            instances.sort_by_key(|(_, dbs)| {
+                let name = arc_instance_name(dbs[0]);
+                (!is_default_instance(&name), name.to_lowercase())
+            });
+            node.children = instances
+                .into_iter()
+                .map(|(server_id, dbs)| {
+                    let name = arc_instance_name(dbs[0]);
+                    let title = if is_default_instance(&name) {
+                        crate::localization::text("explorer.azure_arc_default_instance")
+                    } else {
+                        name
+                    };
+                    let mut server = collapsed_loaded(
+                        format!("azure-server:{}", server_id),
+                        title,
+                        NodeKind::AzureSqlServer,
+                        depth + 1,
+                    );
+                    server.children = azure_database_nodes(dbs, depth + 2);
+                    server
+                })
+                .collect();
+            node
+        })
+        .collect()
+}
+
+/// The Arc machine an instance runs on.
+fn arc_machine_name(d: &AzureSqlDiscovery) -> String {
+    d.arc_host
+        .as_ref()
+        .map(|h| h.machine_name.clone())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| {
+            d.server_name
+                .split('\\')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
+/// The SQL Server instance name of an Arc row (`MSSQLSERVER` when default).
+fn arc_instance_name(d: &AzureSqlDiscovery) -> String {
+    d.arc_host
+        .as_ref()
+        .map(|h| h.instance_name.clone())
+        .filter(|i| !i.is_empty())
+        .or_else(|| d.server_name.split_once('\\').map(|(_, i)| i.to_string()))
+        .unwrap_or_else(|| "MSSQLSERVER".to_string())
+}
+
+fn is_default_instance(name: &str) -> bool {
+    name.eq_ignore_ascii_case("MSSQLSERVER")
+}
+
+fn azure_database_nodes(dbs: &[&AzureSqlDiscovery], depth: usize) -> Vec<TreeNode> {
+    dbs.iter()
+        .map(|d| {
+            TreeNode::new(
+                format!("azure-database:{}", d.database_id),
+                d.database_name.clone(),
+                NodeKind::AzureDatabase(Box::new((*d).clone())),
+                depth,
+            )
+        })
+        .collect()
+}
+
+/// Server nodes (with their database children) for one subscription's
+/// Azure SQL discoveries, labelled "name (region)".
+fn azure_server_nodes(
+    servers: &std::collections::BTreeMap<String, Vec<&AzureSqlDiscovery>>,
+    depth: usize,
+) -> Vec<TreeNode> {
+    let mut server_nodes = Vec::new();
+    for (server_id, db_discoveries) in servers {
+        let Some(first_db) = db_discoveries.first() else {
+            continue;
+        };
+        let mut server_node = collapsed_loaded(
+            format!("azure-server:{}", server_id),
+            format!("{} ({})", first_db.server_name, first_db.location),
+            NodeKind::AzureSqlServer,
+            depth,
+        );
+        server_node.children = azure_database_nodes(db_discoveries, depth + 1);
+        server_nodes.push(server_node);
+    }
+    server_nodes
 }
 
 /// Recompute a subtree's depths so `node` sits at `depth` and each descendant

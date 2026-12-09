@@ -1,4 +1,7 @@
 use super::*;
+use sqlly_services::security::azure_arc_reach::{
+    ArcEndpoint, PROBE_TIMEOUT, SystemProber, resolve_arc_endpoint,
+};
 
 impl AppView {
     /// Populate `azure_discoveries` (and the sidebar / connection-management
@@ -77,6 +80,7 @@ impl AppView {
             )
             .await;
             let discovery_failed = outcome.failed_completely();
+            let arc_denied = outcome.arc_denied_accounts > 0;
             let discoveries = outcome.discoveries;
 
             let mut cx = async_cx.clone();
@@ -126,6 +130,14 @@ impl AppView {
                         )
                     };
                     this.set_status(level, message);
+                } else if arc_denied {
+                    this.set_status(
+                        StatusLevel::Warning,
+                        crate::localization::format(
+                            "shell.azure.arc_permission_warning",
+                            &[("count", &discoveries.len().to_string())],
+                        ),
+                    );
                 } else {
                     this.set_status(
                         StatusLevel::Success,
@@ -357,14 +369,26 @@ impl AppView {
         discovery: &AzureSqlDiscovery,
         cx: &mut Context<Self>,
     ) -> ConnectionProfile {
+        self.adopt_azure_database_at(discovery, None, cx)
+    }
+
+    /// [`Self::adopt_azure_database`], with the address a reachability probe
+    /// picked for an Arc instance (used only when a new profile is created).
+    fn adopt_azure_database_at(
+        &mut self,
+        discovery: &AzureSqlDiscovery,
+        endpoint: Option<&ArcEndpoint>,
+        cx: &mut Context<Self>,
+    ) -> ConnectionProfile {
         let name = format!("{}/{}", discovery.server_name, discovery.database_name);
 
         // Check for an existing profile that matches this discovered database
         // (same server FQDN + database name + Entra Browser auth). If one
         // exists, reuse it instead of creating a duplicate.
         let store = ConnectionStore::global();
+        let (match_server, _) = split_discovered_server(discovery);
         let existing = store.list().into_iter().find(|p| {
-            p.server == discovery.server_fqdn
+            (p.server == match_server || arc_profile_matches(p, discovery))
                 && p.database.as_deref() == Some(&discovery.database_name)
                 && matches!(
                     p.authentication,
@@ -375,11 +399,15 @@ impl AppView {
         match existing {
             Some(p) => p,
             None => {
-                let mut p = ConnectionProfile::azure_sql_entra_browser(
-                    &name,
-                    &discovery.server_fqdn,
-                    &discovery.database_name,
-                );
+                let mut p = if discovery.is_arc() {
+                    arc_sql_server_profile(&name, discovery, endpoint)
+                } else {
+                    ConnectionProfile::azure_sql_entra_browser(
+                        &name,
+                        &discovery.server_fqdn,
+                        &discovery.database_name,
+                    )
+                };
                 p.entra_account = Some(EntraAccountBinding {
                     account_id: discovery.account_id.clone(),
                     tenant_id: discovery.tenant_id.clone(),
@@ -398,8 +426,54 @@ impl AppView {
         discovery: &AzureSqlDiscovery,
         cx: &mut Context<Self>,
     ) {
+        // An Arc instance with no saved profile yet: find an address that
+        // answers from this network first (the reported FQDN often does not
+        // resolve off the server's domain), then adopt with it.
+        if discovery.is_arc()
+            && let Some(info) = discovery.arc_host.clone()
+            && !self.has_saved_profile_for(discovery)
+        {
+            self.set_status(
+                StatusLevel::Busy,
+                crate::localization::format(
+                    "shell.azure.arc_probing",
+                    &[("name", &discovery.server_name)],
+                ),
+            );
+            let discovery = discovery.clone();
+            let probe = cx.background_spawn(async move {
+                resolve_arc_endpoint(&info, &SystemProber, PROBE_TIMEOUT)
+            });
+            cx.spawn(async move |this, cx| {
+                let endpoint = probe.await;
+                let _ = this.update(cx, |app, cx| {
+                    app.link_azure_database_at(&discovery, endpoint.as_ref(), cx);
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        self.link_azure_database_at(discovery, None, cx);
+    }
+
+    /// True when a saved profile already covers this discovered database.
+    fn has_saved_profile_for(&self, discovery: &AzureSqlDiscovery) -> bool {
+        let (match_server, _) = split_discovered_server(discovery);
+        ConnectionStore::global().list().iter().any(|p| {
+            (p.server == match_server || arc_profile_matches(p, discovery))
+                && p.database.as_deref() == Some(&discovery.database_name)
+        })
+    }
+
+    fn link_azure_database_at(
+        &mut self,
+        discovery: &AzureSqlDiscovery,
+        endpoint: Option<&ArcEndpoint>,
+        cx: &mut Context<Self>,
+    ) {
         let name = format!("{}/{}", discovery.server_name, discovery.database_name);
-        let profile = self.adopt_azure_database(discovery, cx);
+        let profile = self.adopt_azure_database_at(discovery, endpoint, cx);
 
         self.set_status(
             StatusLevel::Busy,
@@ -650,7 +724,7 @@ impl AppView {
         };
         // 40615 is an Azure SQL gateway error; anything else carrying that
         // text is not something an ARM firewall rule can fix.
-        if !profile.is_azure_endpoint() {
+        if !profile.is_azure_endpoint() || is_arc_profile(&profile) {
             return;
         }
         let plan = self.firewall_prompt_plan(&profile);
@@ -999,5 +1073,147 @@ impl AppView {
                 })
                 .detach();
         }
+    }
+}
+
+/// Splits a discovered server string into the profile's `server` and port.
+/// Arc rows carry `host[\\instance][,port]`; the port belongs in the profile's
+/// port field, not the server string. Azure SQL rows pass through unchanged.
+pub(crate) fn split_discovered_server(discovery: &AzureSqlDiscovery) -> (String, Option<u16>) {
+    if discovery.is_arc()
+        && let Some((host, port)) = discovery.server_fqdn.rsplit_once(',')
+        && let Ok(port) = port.trim().parse::<u16>()
+    {
+        return (host.trim().to_string(), Some(port));
+    }
+    (discovery.server_fqdn.clone(), None)
+}
+
+/// A SQL Server profile for an Arc-registered instance: Entra browser sign-in,
+/// on-prem SQL Server engine (no Azure firewall flow).
+///
+/// With a probed `endpoint` the profile dials that address and port directly
+/// (no `\\instance`: the port already identifies it). The profile name keeps
+/// the machine/instance name, so an IP address in `server` still reads well.
+///
+/// Trust Server Certificate is on: on-prem SQL Servers mostly run with the
+/// self-signed certificate SQL Server generates, and when the reachable
+/// address is an IP or short name it would not match a CA-issued certificate's
+/// FQDN either. Traffic stays encrypted; turn the setting off in the
+/// connection editor for a server with a trusted certificate.
+pub(crate) fn arc_sql_server_profile(
+    name: &str,
+    discovery: &AzureSqlDiscovery,
+    endpoint: Option<&ArcEndpoint>,
+) -> ConnectionProfile {
+    let (server, port) = match endpoint {
+        Some(ep) => (ep.host.clone(), Some(ep.port)),
+        None => split_discovered_server(discovery),
+    };
+    let mut p = ConnectionProfile::azure_sql_entra_browser(name, server, &discovery.database_name);
+    p.database_type = sqlly_core::DatabaseType::SqlServer;
+    p.trust_server_certificate = true;
+    if let Some(port) = port {
+        p.port = port;
+    }
+    p
+}
+
+/// True when `profile` was adopted from this Arc discovery under one of its
+/// other candidate addresses (a probe may have picked an IP last time).
+fn arc_profile_matches(profile: &ConnectionProfile, discovery: &AzureSqlDiscovery) -> bool {
+    let Some(info) = discovery.arc_host.as_ref() else {
+        return false;
+    };
+    if !is_arc_profile(profile) {
+        return false;
+    }
+    let host = profile.server.split('\\').next().unwrap_or_default();
+    let instance_ok = match profile.server.split_once('\\') {
+        Some((_, inst)) => inst.eq_ignore_ascii_case(&info.instance_name),
+        // No instance in the string: a probed host + port, or a default
+        // instance. Match on the port then.
+        None => info.is_default_instance() || info.static_port.is_none_or(|p| p == profile.port),
+    };
+    instance_ok && info.candidates.iter().any(|c| c.eq_ignore_ascii_case(host))
+}
+
+/// True for profiles adopted from an Azure Arc discovery. Arc servers live on
+/// customer machines, so an Azure firewall rule can never help them.
+pub(crate) fn is_arc_profile(profile: &ConnectionProfile) -> bool {
+    profile.provenance == ConnectionProvenance::AzureDiscovered
+        && profile.database_type == sqlly_core::DatabaseType::SqlServer
+}
+
+#[cfg(test)]
+mod arc_profile_tests {
+    use super::*;
+    use sqlly_core::{AuthenticationType, AzureDiscoveryKind, DatabaseType};
+
+    fn arc_discovery(server_fqdn: &str) -> AzureSqlDiscovery {
+        AzureSqlDiscovery {
+            account_id: "acct".into(),
+            username: "me@contoso.com".into(),
+            tenant_id: "tenant".into(),
+            subscription_id: "sub".into(),
+            subscription_name: None,
+            resource_group: "rg".into(),
+            server_id: "/x/sqlServerInstances/BOX_SALES".into(),
+            server_name: "BOX\\SALES".into(),
+            server_fqdn: server_fqdn.into(),
+            location: "eastus".into(),
+            database_id: "/x/sqlServerInstances/BOX_SALES/databases/master".into(),
+            database_name: "master".into(),
+            service_tier: None,
+            status: None,
+            linked_profile_id: None,
+            kind: AzureDiscoveryKind::ArcSqlServer,
+            arc_host: None,
+        }
+    }
+
+    #[test]
+    fn arc_profile_is_sql_server_with_entra_and_split_port() {
+        let mut p = arc_sql_server_profile("n", &arc_discovery("box.corp\\SALES,50001"), None);
+        assert_eq!(p.server, "box.corp\\SALES");
+        assert_eq!(p.port, 50001);
+        assert_eq!(p.database_type, DatabaseType::SqlServer);
+        assert!(matches!(p.authentication, AuthenticationType::EntraBrowser));
+        assert!(!p.is_azure_endpoint());
+        p.provenance = ConnectionProvenance::AzureDiscovered;
+        assert!(is_arc_profile(&p));
+
+        let default = arc_sql_server_profile("n", &arc_discovery("box.corp"), None);
+        assert_eq!(default.server, "box.corp");
+        assert_eq!(default.port, 1433);
+        assert!(default.trust_server_certificate);
+    }
+
+    #[test]
+    fn probed_endpoint_replaces_the_discovered_host_and_still_matches() {
+        let mut d = arc_discovery("box.corp\\SALES");
+        d.arc_host = Some(sqlly_core::ArcHostInfo {
+            machine_name: "BOX".into(),
+            instance_name: "SALES".into(),
+            static_port: None,
+            candidates: vec!["box.corp".into(), "BOX".into(), "10.0.0.5".into()],
+        });
+        let ep = ArcEndpoint {
+            host: "10.0.0.5".into(),
+            port: 49731,
+        };
+        let mut p = arc_sql_server_profile("BOX\\SALES/master", &d, Some(&ep));
+        assert_eq!((p.server.as_str(), p.port), ("10.0.0.5", 49731));
+        p.provenance = ConnectionProvenance::AzureDiscovered;
+        assert!(arc_profile_matches(&p, &d));
+        p.server = "10.9.9.9".into();
+        assert!(!arc_profile_matches(&p, &d));
+    }
+
+    #[test]
+    fn azure_sql_profiles_are_not_arc() {
+        let mut p = ConnectionProfile::azure_sql_entra_browser("n", "s.database.windows.net", "db");
+        p.provenance = ConnectionProvenance::AzureDiscovered;
+        assert!(!is_arc_profile(&p));
     }
 }

@@ -5265,12 +5265,39 @@ impl ConnectionEditor {
             }
             servers
                 .entry(discovery.server_fqdn.clone())
-                .or_insert_with(|| discovery.server_name.clone());
+                .or_insert_with(|| {
+                    if discovery.is_arc() {
+                        crate::localization::format(
+                            "connections.editor.azure_arc_server_option",
+                            &[("server_name", &discovery.server_name)],
+                        )
+                    } else {
+                        discovery.server_name.clone()
+                    }
+                });
         }
         servers.into_iter().collect()
     }
 
     fn select_azure_server(&mut self, server: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Arc rows carry `host[\\instance][,port]`; the port has its own field.
+        let arc = self
+            .azure_discoveries
+            .iter()
+            .find(|d| d.server_fqdn == server && d.is_arc())
+            .map(crate::app::split_discovered_server);
+        let server = match arc {
+            Some((host, port)) => {
+                let port = port.unwrap_or(1433).to_string();
+                if port != self.port {
+                    self.port = port.clone();
+                    self.port_input
+                        .update(cx, |s, cx| s.set_value(port, window, cx));
+                }
+                host
+            }
+            None => server,
+        };
         self.server = server.clone();
         self.host_validation = validate_host(&server);
         self.server_input

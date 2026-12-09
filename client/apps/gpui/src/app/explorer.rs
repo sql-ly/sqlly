@@ -1385,6 +1385,8 @@ impl AppView {
                     &context.kind,
                     NodeKind::AzureAccount
                         | NodeKind::AzureSubscription
+                        | NodeKind::AzureArcFolder
+                        | NodeKind::AzureArcMachine
                         | NodeKind::AzureSqlServer
                         | NodeKind::AzureDatabase(_)
                 ) {

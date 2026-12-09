@@ -274,6 +274,8 @@ impl AzureSqlDiscoverySnapshot {
                 service_tier: database.tier.clone(),
                 status: database.status.clone(),
                 linked_profile_id: None,
+                kind: Default::default(),
+                arc_host: None,
             })
             .map(|mut discovery| {
                 if linked_database_ids.contains(&discovery.database_id) {
@@ -472,7 +474,7 @@ fn str_field(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> 
         .unwrap_or_default()
 }
 
-fn resource_group_from_id(id: &str) -> String {
+pub(crate) fn resource_group_from_id(id: &str) -> String {
     let parts = id.split('/').collect::<Vec<_>>();
     parts
         .windows(2)

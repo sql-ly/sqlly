@@ -80,6 +80,57 @@ pub struct AzureSqlDiscovery {
     pub service_tier: Option<String>,
     pub status: Option<String>,
     pub linked_profile_id: Option<Uuid>,
+    /// Which Azure surface produced this row. Defaults to Azure SQL so caches
+    /// written before Arc discovery existed still decode.
+    #[serde(default)]
+    pub kind: AzureDiscoveryKind,
+    /// Host details for an Azure Arc row (machine, instance, and the
+    /// addresses worth trying from this network). `None` for Azure SQL rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_host: Option<ArcHostInfo>,
+}
+
+/// Where an Arc-enabled SQL Server instance lives, as reported by Azure.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ArcHostInfo {
+    /// Arc machine resource name (usually the computer name).
+    pub machine_name: String,
+    /// SQL Server instance name; `MSSQLSERVER` for the default instance.
+    pub instance_name: String,
+    /// Static TCP port reported by the Arc extension, if any.
+    #[serde(default)]
+    pub static_port: Option<u16>,
+    /// Addresses to try, best first: DNS FQDN, short host name, then the
+    /// machine's usable IP addresses. On-prem names often do not resolve from
+    /// a laptop, so a connect probes these in order.
+    #[serde(default)]
+    pub candidates: Vec<String>,
+}
+
+impl ArcHostInfo {
+    /// True for SQL Server's default instance.
+    pub fn is_default_instance(&self) -> bool {
+        self.instance_name.is_empty() || self.instance_name.eq_ignore_ascii_case("MSSQLSERVER")
+    }
+}
+
+/// The ARM resource family behind an [`AzureSqlDiscovery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AzureDiscoveryKind {
+    /// An Azure SQL logical server (`Microsoft.Sql/servers`) database.
+    #[default]
+    AzureSql,
+    /// A SQL Server instance enabled by Azure Arc
+    /// (`Microsoft.AzureArcData/sqlServerInstances`). It runs on a customer
+    /// machine, so it has no Azure firewall and connects as plain SQL Server.
+    ArcSqlServer,
+}
+
+impl AzureSqlDiscovery {
+    pub fn is_arc(&self) -> bool {
+        self.kind == AzureDiscoveryKind::ArcSqlServer
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,6 +735,8 @@ mod tests {
                 service_tier: Some("Standard".to_string()),
                 status: Some("Online".to_string()),
                 linked_profile_id: None,
+                kind: Default::default(),
+                arc_host: None,
             },
             AzureSqlDiscovery {
                 account_id: "acct-tenant-b".to_string(),
@@ -701,6 +754,8 @@ mod tests {
                 service_tier: None,
                 status: None,
                 linked_profile_id: Some(Uuid::nil()),
+                kind: Default::default(),
+                arc_host: None,
             },
         ];
 
@@ -879,6 +934,8 @@ mod tests {
             service_tier: Some("Standard".to_string()),
             status: Some("Online".to_string()),
             linked_profile_id: Some(linked),
+            kind: Default::default(),
+            arc_host: None,
         }];
 
         let tree = ConnectionManagementTree::from_azure_discoveries(&discoveries);

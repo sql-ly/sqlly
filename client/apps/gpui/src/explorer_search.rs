@@ -307,6 +307,8 @@ pub(crate) fn is_structural_kind(kind: &NodeKind) -> bool {
             | NodeKind::Error
             | NodeKind::AzureAccount
             | NodeKind::AzureSubscription
+            | NodeKind::AzureArcFolder
+            | NodeKind::AzureArcMachine
             | NodeKind::AzureSqlServer
             | NodeKind::AzureDatabase(_)
     )

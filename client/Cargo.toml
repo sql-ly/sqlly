@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.49.5"
+version = "1.50.1"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -109,13 +109,13 @@ miniz_oxide = "0.9"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
-sqlly-core = { path = "crates/sqlly-core", version = "1.29.0" }
+sqlly-core = { path = "crates/sqlly-core", version = "1.30.0" }
 sqlly-ai = { path = "crates/sqlly-ai", version = "1.12.0" }
 sqlly-engines = { path = "crates/sqlly-engines", version = "1.40.0" }
 sqlly-intel = { path = "crates/sqlly-intel", version = "1.38.0" }
 sqlly-lang = { path = "crates/sqlly-lang", version = "1.27.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.1.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.49.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.50.0" }
 sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.12.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.1.0" }
 sqlly-remote = { path = "crates/sqlly-remote", version = "1.9.0" }
@@ -251,4 +251,4 @@ tokio-postgres = { path = "vendor/tokio-postgres" }
 # v11.2.0 embeds a grid, pivot or chart with no chrome (hidden sidebars, locked views);
 # v12.0.0 moves it to gpui-pre 0.3.14 + gpui-component 0.11.0.
 # v13.1.0: faster filter/search/sort, half the memory, lazy pivot/chart rows.
-sqlly-datatable = { git = "https://github.com/sql-ly/sqlly-datatable.git", tag = "v13.1.0" }
+sqlly-datatable = { git = "https://github.com/sql-ly/sqlly-datatable.git", tag = "v13.2.0" }

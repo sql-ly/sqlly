@@ -12526,6 +12526,10 @@
       }
     },
     "editor": {
+      "azure_arc_server_option": {
+        "location": "New/Edit Connection dialog → Server field → Azure server dropdown: entry for an on-premises SQL Server instance enabled by Azure Arc; {server_name} is the machine or machine\\instance name.",
+        "value": "{server_name}(SQL Server, Azure Arc)"
+      },
       "allow_unbounded_label": {
         "value": "WHERE 없이 UPDATE/DELETE 시 확인 생략",
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes below the encryption options; when ticked, UPDATE or DELETE statements with no WHERE clause run without the usual confirmation prompt."
@@ -18287,6 +18291,18 @@
     }
   },
   "explorer": {
+    "azure_arc_default_instance": {
+      "location": "Explorer sidebar → Azure accounts tree → SQL Server (Azure Arc) folder → machine: label of the machine's default SQL Server instance (MSSQLSERVER); named instances show their own name.",
+      "value": "기본 인스턴스"
+    },
+    "azure_arc_instance_tooltip": {
+      "location": "Explorer sidebar → Azure accounts tree: hover tooltip of a SQL Server instance enabled by Azure Arc. {server_name} is MACHINE or MACHINE\\INSTANCE, {location} the Azure region, {addresses} a comma-separated list of host names and IP addresses SQLly tries, in order, when connecting. Keep the line breaks.",
+      "value": "{server_name}\n지역: {location}\n연결 시 시도하는 주소: {addresses}"
+    },
+    "azure_arc_folder": {
+      "location": "Explorer sidebar → Azure accounts tree: folder under an Entra account grouping the SQL Server instances enabled by Azure Arc that were found through that account (Azure SQL servers stay under their subscriptions). Product names; usually left as is.",
+      "value": "SQL Server (Azure Arc)"
+    },
     "activity_monitor": {
       "attention_enable_button": {
         "value": "주의 순으로 정렬",
@@ -59654,6 +59670,14 @@
       }
     },
     "azure": {
+      "arc_probing": {
+        "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
+        "value": "{name}에 연결 가능한 주소를 찾는 중…"
+      },
+      "arc_permission_warning": {
+        "location": "Status bar → Azure discovery: warning shown after Azure SQL servers were listed but SQL Server instances enabled by Azure Arc could not be listed because the signed-in account lacks read permission; {count} is the number of Azure SQL databases found.",
+        "value": "Azure SQL 데이터베이스 {count}개를 찾았지만 Azure Arc에서 사용하도록 설정된 SQL Server 인스턴스를 나열하지 못했습니다. 나열하려면 구독에 대한 읽기 권한자 역할(Microsoft.AzureArcData/sqlServerInstances/read)이 필요합니다."
+      },
       "account_not_signed_in": {
         "value": "{name}은(는) 이 장치에 로그인되어 있지 않은 Azure 계정을 사용합니다 — 도구 → Azure SQL 연결…을 열고 Microsoft Entra 사용자 대화 상자에서 사용자 추가를 클릭하세요.",
         "location": "Workbench → Status bar → Azure SQL connect: error shown when the Microsoft Entra account linked to a connection is not registered in SQLLY; {name} is the connection name."

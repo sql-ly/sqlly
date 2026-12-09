@@ -12526,6 +12526,10 @@
       }
     },
     "editor": {
+      "azure_arc_server_option": {
+        "location": "New/Edit Connection dialog → Server field → Azure server dropdown: entry for an on-premises SQL Server instance enabled by Azure Arc; {server_name} is the machine or machine\\instance name.",
+        "value": "{server_name} (SQL Server, Azure Arc)"
+      },
       "allow_unbounded_label": {
         "value": "Ignorar confirmação para UPDATE/DELETE sem WHERE",
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes below the encryption options; when ticked, UPDATE or DELETE statements with no WHERE clause run without the usual confirmation prompt."
@@ -18287,6 +18291,18 @@
     }
   },
   "explorer": {
+    "azure_arc_default_instance": {
+      "location": "Explorer sidebar → Azure accounts tree → SQL Server (Azure Arc) folder → machine: label of the machine's default SQL Server instance (MSSQLSERVER); named instances show their own name.",
+      "value": "Instância padrão"
+    },
+    "azure_arc_instance_tooltip": {
+      "location": "Explorer sidebar → Azure accounts tree: hover tooltip of a SQL Server instance enabled by Azure Arc. {server_name} is MACHINE or MACHINE\\INSTANCE, {location} the Azure region, {addresses} a comma-separated list of host names and IP addresses SQLly tries, in order, when connecting. Keep the line breaks.",
+      "value": "{server_name}\nRegião: {location}\nEndereços testados ao conectar: {addresses}"
+    },
+    "azure_arc_folder": {
+      "location": "Explorer sidebar → Azure accounts tree: folder under an Entra account grouping the SQL Server instances enabled by Azure Arc that were found through that account (Azure SQL servers stay under their subscriptions). Product names; usually left as is.",
+      "value": "SQL Server (Azure Arc)"
+    },
     "activity_monitor": {
       "attention_enable_button": {
         "value": "Classificar por atenção",
@@ -59654,6 +59670,14 @@
       }
     },
     "azure": {
+      "arc_probing": {
+        "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
+        "value": "Procurando um endereço acessível para {name}…"
+      },
+      "arc_permission_warning": {
+        "location": "Status bar → Azure discovery: warning shown after Azure SQL servers were listed but SQL Server instances enabled by Azure Arc could not be listed because the signed-in account lacks read permission; {count} is the number of Azure SQL databases found.",
+        "value": "{count} bancos de dados do Azure SQL encontrados, mas não foi possível listar as instâncias do SQL Server habilitadas pelo Azure Arc. Para listá-las é necessária a função Leitor na assinatura (Microsoft.AzureArcData/sqlServerInstances/read)."
+      },
       "account_not_signed_in": {
         "value": "{name} usa uma conta do Azure que não está conectada neste dispositivo — abra Ferramentas → Conexão do Azure SQL… e clique em Adicionar usuário na caixa de diálogo Usuários do Microsoft Entra.",
         "location": "Workbench → Status bar → Azure SQL connect: error shown when the Microsoft Entra account linked to a connection is not registered in SQLLY; {name} is the connection name."

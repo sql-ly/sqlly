@@ -768,6 +768,21 @@ impl SchemaTree {
         cx.notify();
     }
 
+    /// Test fixture helper: open every node. Discovered Azure nodes start
+    /// collapsed, so render tests that need visible database rows call this.
+    #[cfg(test)]
+    pub(crate) fn expand_all_for_test(&mut self, cx: &mut Context<Self>) {
+        fn open(nodes: &mut [TreeNode]) {
+            for n in nodes {
+                n.expanded = true;
+                open(&mut n.children);
+            }
+        }
+        open(&mut self.roots);
+        self.bump_tree_revision();
+        cx.notify();
+    }
+
     /// Change the grouping dimension (headers) and rebuild the roots, again
     /// preserving per-server drill-down state.
     pub fn set_grouping(&mut self, grouping: ServerGroupingMode, cx: &mut Context<Self>) {
@@ -2133,10 +2148,11 @@ impl SchemaTree {
         let mut preserved: std::collections::HashMap<String, TreeNode> =
             std::collections::HashMap::new();
         // The Azure hierarchy is rebuilt wholesale from the discovery list
-        // rather than carried over, and `make_azure_tree` opens every level, so
-        // without this a collapsed subscription sprang back open whenever an
-        // unrelated connection was added. Server subtrees have always been
-        // preserved; this gives Azure the same courtesy.
+        // rather than carried over, and `make_azure_tree` starts every level
+        // collapsed, so without this whatever the user had opened would snap
+        // shut whenever discovery reran or an unrelated connection was added.
+        // Server subtrees have always been preserved; this gives Azure the
+        // same courtesy.
         let mut azure_expansion: std::collections::HashMap<String, bool> =
             std::collections::HashMap::new();
         collect_expansion(&self.roots, &mut azure_expansion);
@@ -2983,6 +2999,8 @@ fn collect_quick_open_candidates(
         match &node.kind {
             NodeKind::AzureAccount
             | NodeKind::AzureSubscription
+            | NodeKind::AzureArcFolder
+            | NodeKind::AzureArcMachine
             | NodeKind::AzureSqlServer
             | NodeKind::AzureDatabase(_) => continue,
             NodeKind::Server { id } => {
@@ -7416,6 +7434,8 @@ mod tests {
             service_tier: Some("GeneralPurpose".to_string()),
             status: Some("Online".to_string()),
             linked_profile_id: None,
+            kind: Default::default(),
+            arc_host: None,
         }
     }
 
@@ -7480,6 +7500,135 @@ mod tests {
     fn make_azure_tree_empty_input_returns_empty() {
         let roots = make_azure_tree(&[], 0);
         assert!(roots.is_empty());
+    }
+
+    fn arc_discovery(account: &str, sub: &str, server: &str) -> AzureSqlDiscovery {
+        let mut d = sample_discovery(account, sub, server, "master");
+        d.kind = sqlly_core::AzureDiscoveryKind::ArcSqlServer;
+        let (machine, instance) = server.split_once('\\').unwrap_or((server, "MSSQLSERVER"));
+        d.arc_host = Some(sqlly_core::ArcHostInfo {
+            machine_name: machine.to_string(),
+            instance_name: instance.to_string(),
+            static_port: None,
+            candidates: vec![format!("{machine}.corp"), "10.0.0.5".into()],
+        });
+        d
+    }
+
+    fn all_nodes(nodes: &[TreeNode]) -> Vec<&TreeNode> {
+        let mut out = Vec::new();
+        for n in nodes {
+            out.push(n);
+            out.extend(all_nodes(&n.children));
+        }
+        out
+    }
+
+    #[test]
+    fn make_azure_tree_starts_every_level_collapsed() {
+        let discoveries = vec![
+            sample_discovery("a", "s", "srv", "db"),
+            arc_discovery("a", "s", "arc1"),
+        ];
+        let roots = make_azure_tree(&discoveries, 0);
+        assert!(all_nodes(&roots).iter().all(|n| !n.expanded));
+    }
+
+    #[test]
+    fn make_azure_tree_puts_arc_machines_in_account_folder() {
+        let discoveries = vec![
+            sample_discovery("a", "s", "srv", "db"),
+            arc_discovery("a", "s", "FLA-CER-01\\MSSQLSERVER01"),
+            arc_discovery("a", "s", "FLA-CER-01"),
+            arc_discovery("a", "s", "MCE-CER-01"),
+        ];
+        let roots = make_azure_tree(&discoveries, 0);
+        let account = &roots[0];
+        assert_eq!(account.children.len(), 2);
+        // Azure SQL stays under its subscription.
+        let sub = &account.children[0];
+        assert!(matches!(sub.kind, NodeKind::AzureSubscription));
+        assert_eq!(sub.children.len(), 1);
+        assert_eq!(sub.children[0].title, "srv (eastus)");
+        // One subscription contributes Arc: machines sit directly in the folder.
+        let folder = &account.children[1];
+        assert!(matches!(folder.kind, NodeKind::AzureArcFolder));
+        assert_eq!(folder.id, "azure-arc-folder:a");
+        assert_eq!(folder.depth, 1);
+        let machines: Vec<_> = folder.children.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(machines, ["FLA-CER-01", "MCE-CER-01"]);
+        let fla = &folder.children[0];
+        assert!(matches!(fla.kind, NodeKind::AzureArcMachine));
+        assert_eq!(fla.depth, 2);
+        assert_eq!(fla.detail.as_deref(), Some("eastus"));
+        // Default instance first, named ones by their instance name only.
+        let instances: Vec<_> = fla.children.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(
+            instances,
+            [
+                crate::localization::text("explorer.azure_arc_default_instance").as_str(),
+                "MSSQLSERVER01"
+            ]
+        );
+        assert!(
+            fla.children
+                .iter()
+                .all(|n| matches!(n.kind, NodeKind::AzureSqlServer) && n.depth == 3)
+        );
+        assert_eq!(fla.children[0].children[0].depth, 4);
+        assert!(
+            all_nodes(&roots)
+                .iter()
+                .all(|n| !n.title.contains("Azure Arc")
+                    || matches!(n.kind, NodeKind::AzureArcFolder))
+        );
+    }
+
+    #[test]
+    fn make_azure_tree_groups_arc_folder_by_subscription_when_several() {
+        let discoveries = vec![
+            arc_discovery("a", "s1", "arc1"),
+            arc_discovery("a", "s2", "arc2"),
+        ];
+        let roots = make_azure_tree(&discoveries, 0);
+        // No Azure SQL servers: the account holds only the Arc folder.
+        assert_eq!(roots[0].children.len(), 1);
+        let folder = &roots[0].children[0];
+        assert!(matches!(folder.kind, NodeKind::AzureArcFolder));
+        assert_eq!(folder.children.len(), 2);
+        let sub = &folder.children[0];
+        assert!(matches!(sub.kind, NodeKind::AzureSubscription));
+        assert_eq!(sub.title, "Sub s1 (s1)");
+        assert_eq!(sub.depth, 2);
+        assert!(matches!(sub.children[0].kind, NodeKind::AzureArcMachine));
+        assert_eq!(sub.children[0].depth, 3);
+        assert_eq!(sub.children[0].children[0].depth, 4);
+    }
+
+    #[test]
+    fn arc_instance_tooltip_lists_candidate_addresses() {
+        let d = arc_discovery("a", "s", "BOX\\SALES");
+        let id = format!("azure-server:{}", d.server_id);
+        let tip = render::arc_instance_tooltip(std::slice::from_ref(&d), &id).unwrap();
+        assert!(tip.contains("BOX.corp, 10.0.0.5"), "{tip}");
+        assert!(tip.contains("eastus"));
+        assert!(
+            render::arc_instance_tooltip(
+                &[sample_discovery("a", "s", "x", "db")],
+                "azure-server:/sub/s/servers/x"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn make_azure_tree_omits_arc_folder_without_arc_servers() {
+        let roots = make_azure_tree(&[sample_discovery("a", "s", "srv", "db")], 0);
+        assert!(
+            all_nodes(&roots)
+                .iter()
+                .all(|n| !matches!(n.kind, NodeKind::AzureArcFolder))
+        );
     }
 
     #[test]

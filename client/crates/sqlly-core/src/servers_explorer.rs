@@ -686,6 +686,8 @@ mod tests {
             service_tier: Some("Standard".to_string()),
             status: Some("Online".to_string()),
             linked_profile_id: None,
+            kind: Default::default(),
+            arc_host: None,
         }
     }
 
