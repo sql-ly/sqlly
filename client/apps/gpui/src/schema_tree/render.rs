@@ -848,7 +848,7 @@ fn dragged_identifier_for(
 
 impl SchemaTree {
     /// The bulk-operations banner pinned above the rows while a multi-selection
-    /// is active: the count, the four review-first actions, and a clear
+    /// is active: the count, the actions valid for every selected kind, and a clear
     /// affordance. Every action emits through the tree's own event, gathers the
     /// selection at click time, and consumes it.
     fn render_bulk_banner(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -933,51 +933,52 @@ impl SchemaTree {
                             })),
                     ),
             )
-            .child(
-                div()
+            .child({
+                // One chip per action the matrix offers for every selected
+                // kind; anything not valid for the whole selection is absent.
+                let kinds = self.multi_kinds();
+                let can_mutate = self.multi_can_mutate();
+                let mut row = div()
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(s(4.0)))
-                    .child(
-                        chip(
-                            "bulk-create",
-                            "explorer.schema_render.bulk_script_create",
+                    .gap(px(s(4.0)));
+                for spec in super::bulk_menu::bulk_actions_for(&kinds) {
+                    use super::BulkTreeAction as B;
+                    use super::bulk_menu::ObjectActionId as Id;
+                    let (id, action, enabled): (&'static str, Option<B>, bool) = match spec.id {
+                        Id::SelectTop => ("bulk-select-top", Some(B::SelectTop), true),
+                        Id::ScriptCreate => ("bulk-create", Some(B::ScriptCreate), true),
+                        Id::ScriptDrop => ("bulk-drop", Some(B::ScriptDrop), can_mutate),
+                        Id::ExportData => ("bulk-export", Some(B::ExportData), export_ok),
+                        Id::Maintenance => ("bulk-maintenance", None, maintenance_ok),
+                        Id::CopyNames => (
+                            "bulk-copy-names",
+                            Some(B::CopyNames { qualified: false }),
                             true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.emit_bulk_action(super::BulkTreeAction::ScriptCreate, cx);
+                        ),
+                        Id::CopyQualifiedNames => (
+                            "bulk-copy-qualified",
+                            Some(B::CopyNames { qualified: true }),
+                            true,
+                        ),
+                        Id::HideSchemas => ("bulk-hide-schemas", Some(B::HideSchemas), true),
+                        _ => continue,
+                    };
+                    let button = chip(id, spec.label_key, enabled);
+                    row = row.child(match action {
+                        Some(action) => button.on_click(cx.listener(move |this, _, _, cx| {
+                            this.emit_bulk_action(action, cx);
                         })),
-                    )
-                    .child(
-                        chip("bulk-drop", "explorer.schema_render.bulk_script_drop", true)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.emit_bulk_action(super::BulkTreeAction::ScriptDrop, cx);
-                            })),
-                    )
-                    .child(
-                        chip(
-                            "bulk-export",
-                            "explorer.schema_render.bulk_export_data",
-                            export_ok,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.emit_bulk_action(super::BulkTreeAction::ExportData, cx);
-                        })),
-                    )
-                    .child(
-                        chip(
-                            "bulk-maintenance",
-                            "explorer.schema_render.bulk_maintenance",
-                            maintenance_ok,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        None => button.on_click(cx.listener(|this, _, window, cx| {
                             let position = window.mouse_position();
                             this.open_maintenance_menu(position, window, cx);
                         })),
-                    ),
-            )
+                    });
+                }
+                row
+            })
     }
 }
 

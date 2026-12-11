@@ -15,6 +15,7 @@ use crate::entra_grouping::{GroupedProfiles, ServerGroupingMode, group};
 use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 
+mod bulk_menu;
 mod load;
 #[cfg(test)]
 mod menu_layout_tests;
@@ -132,6 +133,11 @@ pub struct BulkObjectRef {
 pub enum BulkObjectKind {
     Table,
     View,
+    Procedure,
+    Function,
+    /// A schema folder; its [`BulkObjectRef`] carries an empty `schema` and
+    /// the schema's name in `name`.
+    Schema,
 }
 
 /// The selection banner's actions. Every form lands in a reviewed tab or a
@@ -148,6 +154,12 @@ pub enum BulkTreeAction {
     Maintenance {
         op: sqlly_services::maintenance::MaintenanceOp,
     },
+    /// One SELECT-top script over every selected table/view per database.
+    SelectTop,
+    /// Copy every selected name (newline-separated) to the clipboard.
+    CopyNames { qualified: bool },
+    /// Hide every selected schema from the explorer.
+    HideSchemas,
 }
 /// Events emitted by the schema tree for the parent to handle.
 #[derive(Clone)]
@@ -531,7 +543,7 @@ pub struct SchemaTree {
     /// right-click handler — a menu must visibly belong to the row it will act
     /// on.
     selected: Option<String>,
-    /// Ctrl/Shift-click multi-selection on table/view rows, driving the bulk
+    /// Ctrl/Shift-click multi-selection on table/view/routine/schema rows, driving the bulk
     /// banner. Distinct from `selected` (the single keyboard/context-menu
     /// mark): the banner acts on this set, the menu on the mark.
     multi: selection::MultiSelection,
@@ -816,6 +828,17 @@ impl SchemaTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Right-clicking inside a multi-selection keeps it and offers the
+        // bulk menu; right-clicking anywhere else replaces the selection with
+        // that row (Finder/SSMS), then opens the row's own menu.
+        if self.multi.contains(&node_id) && self.multi.len() > 1 {
+            self.selected = Some(node_id);
+            self.open_bulk_context_menu(position, window, cx);
+            return;
+        }
+        if !self.multi.is_empty() {
+            self.multi.plain_click(&node_id);
+        }
         self.selected = Some(node_id.clone());
         let server_id = match &kind {
             NodeKind::Server { id } => Some(*id),
@@ -975,7 +998,7 @@ impl SchemaTree {
         modifiers: &gpui::Modifiers,
         cx: &mut Context<Self>,
     ) -> bool {
-        let selectable = matches!(kind, NodeKind::Table { .. } | NodeKind::View { .. });
+        let selectable = bulk_menu::is_multi_selectable(kind);
         if selectable && crate::keybindings::primary_modifier(modifiers) {
             // Ctrl/Cmd toggles. The toggled row also takes the single mark, so
             // the keyboard and any following right-click know where they are.
@@ -989,7 +1012,7 @@ impl SchemaTree {
             let visible_selectable: Vec<String> = self
                 .visible_rows()
                 .iter()
-                .filter(|row| matches!(row.kind, NodeKind::Table { .. } | NodeKind::View { .. }))
+                .filter(|row| bulk_menu::is_multi_selectable(&row.kind))
                 .map(|row| row.id.to_string())
                 .collect();
             self.multi.range_to(node_id, &visible_selectable);
@@ -1010,16 +1033,20 @@ impl SchemaTree {
             .iter()
             .filter_map(|id| {
                 let node = find_node_any(&self.roots, id)?;
-                let (schema, name, kind) = match &node.kind {
-                    NodeKind::Table { schema, name } => (schema, name, BulkObjectKind::Table),
-                    NodeKind::View { schema, name } => (schema, name, BulkObjectKind::View),
+                let kind = bulk_menu::selectable_kind(&node.kind)?;
+                let (schema, name) = match &node.kind {
+                    NodeKind::Table { schema, name }
+                    | NodeKind::View { schema, name }
+                    | NodeKind::Procedure { schema, name }
+                    | NodeKind::Function { schema, name } => (schema.clone(), name.clone()),
+                    NodeKind::SchemaFolder { schema } => (String::new(), schema.clone()),
                     _ => return None,
                 };
                 Some(BulkObjectRef {
                     server_id: server_uuid_from_id(id),
                     database: Some(extract_db_from_id(id)).filter(|d| !d.is_empty()),
-                    schema: schema.clone(),
-                    name: name.clone(),
+                    schema,
+                    name,
                     kind,
                 })
             })
@@ -1037,8 +1064,144 @@ impl SchemaTree {
         // Every member stale (nothing left to act on): the set is still
         // cleared above, so the banner can never get stuck.
         if !objects.is_empty() {
-            cx.emit(SchemaTreeEvent::BulkActionRequested { action, objects });
+            self.run_bulk_action(action, objects, cx);
         }
+        cx.notify();
+    }
+
+    /// The bulk actions the tree completes itself (pure SQL, clipboard,
+    /// hiding schemas through the per-schema action); the rest go to the app.
+    fn run_bulk_action(
+        &mut self,
+        action: BulkTreeAction,
+        objects: Vec<BulkObjectRef>,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            BulkTreeAction::SelectTop => {
+                for group in crate::bulk_actions::group_objects(&objects) {
+                    let db = self.database_type_for(group.server_id);
+                    if let Some(sql) = crate::bulk_actions::select_top_script(db, 1000, &group) {
+                        cx.emit(SchemaTreeEvent::OpenSqlInNewTab {
+                            sql,
+                            server_id: group.server_id,
+                            database: group.database.clone(),
+                        });
+                    }
+                }
+            }
+            BulkTreeAction::CopyNames { qualified } => {
+                let db = self.database_type_for(objects.first().and_then(|o| o.server_id));
+                let text = crate::bulk_actions::names_for_clipboard(db, &objects, qualified);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            BulkTreeAction::HideSchemas => {
+                for obj in objects.iter().filter(|o| o.kind == BulkObjectKind::Schema) {
+                    let Some(server_id) = obj.server_id else {
+                        continue;
+                    };
+                    let database = obj.database.clone().unwrap_or_default();
+                    let context = ExplorerActionContext {
+                        node_id: format!("srv:{server_id}:db:{database}:sch:{}", obj.name),
+                        title: obj.name.clone(),
+                        kind: NodeKind::SchemaFolder {
+                            schema: obj.name.clone(),
+                        },
+                        server_id: Some(server_id),
+                        database: obj.database.clone(),
+                        schema: Some(obj.name.clone()),
+                        name: None,
+                        table: None,
+                        copy_name: None,
+                        copy_qualified: None,
+                        columns: Vec::new(),
+                        profile: None,
+                        position: gpui::Point::default(),
+                    };
+                    cx.emit(SchemaTreeEvent::ExplorerActionRequested {
+                        context,
+                        action: ExplorerMenuAction::HideSchema,
+                    });
+                }
+            }
+            _ => cx.emit(SchemaTreeEvent::BulkActionRequested { action, objects }),
+        }
+    }
+
+    /// The kinds of the current multi-selection, one per member.
+    pub(crate) fn multi_kinds(&self) -> Vec<BulkObjectKind> {
+        self.multi
+            .members()
+            .iter()
+            .filter_map(|id| find_node_any(&self.roots, id))
+            .filter_map(|n| bulk_menu::selectable_kind(&n.kind))
+            .collect()
+    }
+
+    /// Whether the selection's connection allows data/schema changes (gates
+    /// bulk DROP the same way the single DROP items are gated).
+    pub(crate) fn multi_can_mutate(&self) -> bool {
+        let mut servers = self
+            .multi
+            .members()
+            .iter()
+            .map(|id| server_uuid_from_id(id));
+        servers.all(|sid| {
+            sid.and_then(|sid| self.profiles.iter().find(|p| p.id.0 == sid))
+                .map(crate::mutation_review::SafetyFeatures::from_profile)
+                .is_some_and(mutations_allowed)
+        })
+    }
+
+    /// The bulk menu shown when right-clicking inside a multi-selection:
+    /// only actions valid for every selected kind, each acting on all of them.
+    fn open_bulk_context_menu(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kinds = self.multi_kinds();
+        let can_mutate = self.multi_can_mutate();
+        let db = self.database_type_for(
+            self.multi
+                .members()
+                .first()
+                .and_then(|id| server_uuid_from_id(id)),
+        );
+        let entries = menus::bulk_menu_entries(&kinds, can_mutate, db);
+        let menu_ctx = ExplorerActionContext {
+            node_id: String::new(),
+            title: String::new(),
+            kind: NodeKind::TablesFolder,
+            server_id: None,
+            database: None,
+            schema: None,
+            name: None,
+            table: None,
+            copy_name: None,
+            copy_qualified: None,
+            columns: Vec::new(),
+            profile: None,
+            position,
+        };
+        let tree = cx.entity();
+        let view = PopupMenu::build(window, cx, {
+            let menu_ctx = menu_ctx.clone();
+            move |menu, window, cx| {
+                let menu = menu.min_w(px(Theme::scaled(220.0)));
+                menus::add_menu_entries(menu, &entries, &tree, &menu_ctx, window, cx)
+            }
+        });
+        let dismiss = cx.subscribe(&view, |this, _menu, _: &DismissEvent, cx| {
+            this.close_context_menu(cx);
+        });
+        if self.context_menu.is_none() {
+            crate::tooltip::menu_opened(cx);
+        }
+        self.context_menu = Some(menu_ctx);
+        self.context_menu_view = Some(view);
+        self.context_menu_dismiss = Some(dismiss);
         cx.notify();
     }
 
@@ -1254,8 +1417,7 @@ impl SchemaTree {
         }
         let roots = &self.roots;
         self.multi.retain(|id| {
-            find_node_any(roots, id)
-                .is_some_and(|n| matches!(n.kind, NodeKind::Table { .. } | NodeKind::View { .. }))
+            find_node_any(roots, id).is_some_and(|n| bulk_menu::is_multi_selectable(&n.kind))
         });
     }
 
@@ -1893,7 +2055,7 @@ impl SchemaTree {
             return;
         };
         let selectable = find_node_any(&self.roots, &id)
-            .is_some_and(|n| matches!(n.kind, NodeKind::Table { .. } | NodeKind::View { .. }));
+            .is_some_and(|n| bulk_menu::is_multi_selectable(&n.kind));
         if selectable {
             self.multi.toggle(&id);
             cx.notify();
@@ -1914,7 +2076,7 @@ impl SchemaTree {
             .map(|row| {
                 (
                     row.id.to_string(),
-                    matches!(row.kind, NodeKind::Table { .. } | NodeKind::View { .. }),
+                    bulk_menu::is_multi_selectable(&row.kind),
                 )
             })
             .collect();

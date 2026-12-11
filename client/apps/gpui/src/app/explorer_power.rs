@@ -485,6 +485,10 @@ impl AppView {
                     self.bulk_maintenance_group(op, group, cx);
                 }
             }
+            // Completed inside the tree; they never reach the app.
+            BulkTreeAction::SelectTop
+            | BulkTreeAction::CopyNames { .. }
+            | BulkTreeAction::HideSchemas => {}
             BulkTreeAction::ExportData => {
                 // The export dialog is single-database; hand it the first
                 // group and say so when the selection spanned more.

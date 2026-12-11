@@ -1313,6 +1313,8 @@ impl AppView {
             ExplorerMenuAction::Graph(graph_action) => {
                 self.handle_graph_action(*graph_action, &context, window, cx);
             }
+            // The tree turns bulk items into `BulkActionRequested` itself.
+            ExplorerMenuAction::Bulk(_) => {}
             ExplorerMenuAction::Tool(tool) => {
                 // The node decides the target, not whatever connection happens
                 // to be active: that is the whole point of these living on the

@@ -276,7 +276,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | dwrote | 0.11.5 | MPL-2.0 | https://github.com/servo/dwrote-rs |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/dyn-clone |
 | ecb | 0.2.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek |
 | either | 1.19.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/either |
@@ -647,7 +647,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | owned_ttf_parser | 0.25.1 | Apache-2.0 | https://github.com/alexheretic/owned-ttf-parser |
 | p256 | 0.14.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves |
 | p384 | 0.14.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves |
-| p521 | 0.14.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves |
+| p521 | 0.14.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves |
 | page_size | 0.6.0 | MIT/Apache-2.0 | https://github.com/Elzair/page_size_rs |
 | pageant | 0.2.5 | Apache-2.0 | https://github.com/warp-tech/russh |
 | parking | 2.2.1 | Apache-2.0 OR MIT | https://github.com/smol-rs/parking |

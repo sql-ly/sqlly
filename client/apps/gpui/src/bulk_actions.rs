@@ -45,12 +45,17 @@ pub fn script_objects(group: &BulkObjectGroup) -> Vec<ScriptSetObject> {
     group
         .objects
         .iter()
-        .map(|o| {
+        .filter_map(|o| {
             let kind = match o.kind {
                 BulkObjectKind::Table => ObjectKind::Table,
                 BulkObjectKind::View => ObjectKind::View,
+                BulkObjectKind::Procedure => ObjectKind::StoredProcedure,
+                BulkObjectKind::Function => ObjectKind::ScalarFunction,
+                // Schemas are not scriptable objects here; the action matrix
+                // never offers CREATE/DROP for them.
+                BulkObjectKind::Schema => return None,
             };
-            ScriptSetObject::new(&o.schema, &o.name, kind)
+            Some(ScriptSetObject::new(&o.schema, &o.name, kind))
         })
         .collect()
 }
@@ -86,8 +91,81 @@ fn localized_object_kind(kind: BulkObjectKind) -> String {
     let key = match kind {
         BulkObjectKind::Table => "results.bulk_actions.object_type_table",
         BulkObjectKind::View => "results.bulk_actions.object_type_view",
+        BulkObjectKind::Procedure => "results.bulk_actions.object_type_procedure",
+        BulkObjectKind::Function => "results.bulk_actions.object_type_function",
+        BulkObjectKind::Schema => "results.bulk_actions.object_type_schema",
     };
     crate::localization::text(key)
+}
+
+/// Join statements into one script with the engine's batch convention:
+/// every statement ends in `;`, and SQL Server-family engines add `GO`
+/// after each one.
+pub fn join_statements(db: DatabaseType, statements: &[String]) -> String {
+    let separator = sqlly_services::dump_render::batch_separator(db);
+    statements
+        .iter()
+        .map(|statement| {
+            let statement = statement.trim_end();
+            let mut out = statement.to_string();
+            if !statement.ends_with(';') {
+                out.push(';');
+            }
+            if !separator.is_empty() {
+                out.push('\n');
+                out.push_str(separator);
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// One SELECT-top script over the group's tables and views, ordered by
+/// schema then name. `None` when the group holds no table or view.
+pub fn select_top_script(
+    db: DatabaseType,
+    limit: usize,
+    group: &BulkObjectGroup,
+) -> Option<String> {
+    let mut relations: Vec<&BulkObjectRef> = group
+        .objects
+        .iter()
+        .filter(|o| matches!(o.kind, BulkObjectKind::Table | BulkObjectKind::View))
+        .collect();
+    if relations.is_empty() {
+        return None;
+    }
+    relations.sort_by(|a, b| {
+        (a.schema.to_lowercase(), a.name.to_lowercase())
+            .cmp(&(b.schema.to_lowercase(), b.name.to_lowercase()))
+    });
+    let statements: Vec<String> = relations
+        .iter()
+        .map(|o| {
+            let table = crate::table_actions::QualifiedTable::new(&o.name).with_schema(&o.schema);
+            crate::table_actions::select_top_rows_sql_for(db, limit, &table)
+        })
+        .collect();
+    Some(join_statements(db, &statements))
+}
+
+/// The selection's names, one per line, for the clipboard. `qualified`
+/// quotes and schema-qualifies them in the engine's style.
+pub fn names_for_clipboard(db: DatabaseType, objects: &[BulkObjectRef], qualified: bool) -> String {
+    objects
+        .iter()
+        .map(|o| match (qualified, o.schema.is_empty()) {
+            (false, _) => o.name.clone(),
+            (true, true) => db.quote_identifier(&o.name),
+            (true, false) => format!(
+                "{}.{}",
+                db.quote_identifier(&o.schema),
+                db.quote_identifier(&o.name)
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub struct MaintenanceBulkScript {
@@ -187,6 +265,80 @@ mod tests {
         name: &str,
     ) -> BulkObjectRef {
         obj(server, database, schema, name, BulkObjectKind::View)
+    }
+
+    fn group_of(objects: Vec<BulkObjectRef>) -> BulkObjectGroup {
+        BulkObjectGroup {
+            server_id: None,
+            database: Some("shop".into()),
+            objects,
+        }
+    }
+
+    #[test]
+    fn select_top_is_one_script_with_engine_separators_in_name_order() {
+        let group = group_of(vec![
+            table(None, Some("shop"), "dbo", "orders"),
+            view(None, Some("shop"), "dbo", "v_active"),
+            table(None, Some("shop"), "dbo", "customers"),
+            obj(None, Some("shop"), "dbo", "p_x", BulkObjectKind::Procedure),
+        ]);
+        let mssql = select_top_script(DatabaseType::SqlServer, 1000, &group).unwrap();
+        assert_eq!(mssql.matches("SELECT TOP 1000").count(), 3, "{mssql}");
+        assert_eq!(mssql.matches(";\nGO").count(), 3, "{mssql}");
+        assert!(!mssql.contains("p_x"), "{mssql}");
+        let c = mssql.find("[customers]").unwrap();
+        let o = mssql.find("[orders]").unwrap();
+        let v = mssql.find("[v_active]").unwrap();
+        assert!(c < o && o < v, "{mssql}");
+
+        let pg = select_top_script(DatabaseType::Postgres, 1000, &group).unwrap();
+        assert_eq!(pg.matches("LIMIT 1000;").count(), 3, "{pg}");
+        assert!(!pg.contains("GO"), "{pg}");
+
+        let routines_only = group_of(vec![obj(None, None, "dbo", "f", BulkObjectKind::Function)]);
+        assert!(select_top_script(DatabaseType::SqlServer, 10, &routines_only).is_none());
+    }
+
+    #[test]
+    fn drop_script_for_many_tables_is_one_script_per_engine_convention() {
+        let group = group_of(vec![
+            table(None, Some("shop"), "dbo", "a"),
+            table(None, Some("shop"), "dbo", "b"),
+            obj(None, Some("shop"), "dbo", "p", BulkObjectKind::Procedure),
+            obj(None, Some("shop"), "", "sales", BulkObjectKind::Schema),
+        ]);
+        let objects = script_objects(&group);
+        assert_eq!(objects.len(), 3, "schemas are not scriptable objects");
+        let mssql =
+            sqlly_services::render_drop_script(DatabaseType::SqlServer, "shop", &objects, &[]).sql;
+        assert_eq!(mssql.matches("DROP TABLE IF EXISTS").count(), 2, "{mssql}");
+        assert_eq!(
+            mssql.matches("DROP PROCEDURE IF EXISTS").count(),
+            1,
+            "{mssql}"
+        );
+        assert_eq!(mssql.matches("\nGO\n").count(), 3, "{mssql}");
+        let pg =
+            sqlly_services::render_drop_script(DatabaseType::Postgres, "shop", &objects, &[]).sql;
+        assert_eq!(pg.matches("DROP TABLE IF EXISTS").count(), 2, "{pg}");
+        assert!(!pg.contains("GO"), "{pg}");
+    }
+
+    #[test]
+    fn clipboard_names_plain_and_qualified() {
+        let objects = vec![
+            table(None, None, "dbo", "orders"),
+            obj(None, None, "", "sales", BulkObjectKind::Schema),
+        ];
+        assert_eq!(
+            names_for_clipboard(DatabaseType::SqlServer, &objects, false),
+            "orders\nsales"
+        );
+        assert_eq!(
+            names_for_clipboard(DatabaseType::SqlServer, &objects, true),
+            "[dbo].[orders]\n[sales]"
+        );
     }
 
     #[test]

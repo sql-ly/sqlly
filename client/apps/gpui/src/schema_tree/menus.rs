@@ -266,6 +266,9 @@ pub enum ExplorerMenuAction {
     /// A property graph action (`crate::graph::schema_tree::GraphAction`),
     /// routed to `AppView`.
     Graph(crate::graph::schema_tree::GraphAction),
+
+    /// A multi-selection action: acts on every selected object.
+    Bulk(super::BulkTreeAction),
 }
 
 /// Script-first (review in a tab) or run-now (confirm, then execute) form of
@@ -2829,6 +2832,11 @@ fn menu_action_item(
                     return;
                 }
                 match &action {
+                    ExplorerMenuAction::Bulk(bulk) => {
+                        this.emit_bulk_action(*bulk, cx);
+                        this.close_context_menu(cx);
+                        return;
+                    }
                     ExplorerMenuAction::PinToGroup { group } => {
                         this.pin_to_group(&menu_ctx, *group, cx);
                         this.close_context_menu(cx);
@@ -2903,4 +2911,84 @@ pub(crate) fn expand_node_by_id(nodes: &mut [TreeNode], id: &str) -> bool {
         }
     }
     false
+}
+
+/// The menu for a right-click inside a multi-selection, built from the
+/// [`super::bulk_menu`] matrix: a count header, then every action valid for
+/// all selected kinds. DROP needs a connection that allows mutations;
+/// Maintenance lists the engine's table-scope operations as a submenu.
+pub(crate) fn bulk_menu_entries(
+    kinds: &[super::BulkObjectKind],
+    can_mutate: bool,
+    db: DatabaseType,
+) -> Vec<MenuEntry> {
+    use super::BulkTreeAction as B;
+    use super::bulk_menu::ObjectActionId as Id;
+
+    let mut entries = vec![
+        MenuEntry::ActionOwned {
+            label: crate::localization::format(
+                "explorer.schema_render.bulk_selection_count",
+                &[("count", &kinds.len().to_string())],
+            ),
+            action: ExplorerMenuAction::Bulk(B::CopyNames { qualified: false }),
+            enabled: false,
+        },
+        MenuEntry::Separator,
+    ];
+    for spec in super::bulk_menu::bulk_actions_for(kinds) {
+        let label = crate::localization::text(spec.label_key);
+        let enabled = !spec.mutates || can_mutate;
+        let action = match spec.id {
+            Id::SelectTop => B::SelectTop,
+            Id::ScriptCreate => B::ScriptCreate,
+            Id::ScriptDrop => B::ScriptDrop,
+            Id::ExportData => {
+                if cfg!(target_arch = "wasm32") {
+                    continue;
+                }
+                B::ExportData
+            }
+            Id::CopyNames => B::CopyNames { qualified: false },
+            Id::CopyQualifiedNames => B::CopyNames { qualified: true },
+            Id::HideSchemas => B::HideSchemas,
+            Id::Maintenance => {
+                let ops = maintenance_dialect(db)
+                    .map(|d| (d, ops_for(d, MaintenanceScope::Table)))
+                    .filter(|(_, ops)| !ops.is_empty());
+                let Some((dialect, ops)) = ops else {
+                    continue;
+                };
+                let children = ops
+                    .into_iter()
+                    .map(|op| MenuEntry::ActionOwned {
+                        label: op
+                            .describe(dialect, MaintenanceScope::Table)
+                            .map(|t| t.script_label.to_string())
+                            .unwrap_or_else(|| {
+                                crate::localization::text(
+                                    "explorer.schema_tree.maintenance_fallback",
+                                )
+                            }),
+                        action: ExplorerMenuAction::Bulk(B::Maintenance { op }),
+                        enabled: true,
+                    })
+                    .collect();
+                entries.push(MenuEntry::SubmenuOwned {
+                    label,
+                    entries: children,
+                    enabled: true,
+                });
+                continue;
+            }
+            // Single-only actions never reach the bulk subset.
+            _ => continue,
+        };
+        entries.push(MenuEntry::ActionOwned {
+            label,
+            action: ExplorerMenuAction::Bulk(action),
+            enabled,
+        });
+    }
+    entries
 }

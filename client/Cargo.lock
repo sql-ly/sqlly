@@ -2974,9 +2974,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -7247,9 +7247,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -9933,7 +9933,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.50.1"
+version = "1.51.2"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -10087,7 +10087,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.50.1"
+version = "1.51.2"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -10167,7 +10167,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.28.0"
+version = "1.29.0"
 dependencies = [
  "criterion",
  "serde",
@@ -10275,7 +10275,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.50.0"
+version = "1.51.0"
 dependencies = [
  "async-trait",
  "aws-config",

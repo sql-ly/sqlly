@@ -12848,7 +12848,7 @@
       },
       "environment_section": {
         "value": "環境",
-        "location": "New/Edit Connection dialog → Form body: section heading above the environment selector buttons (such as Development, Staging, Production), below the connection options checkboxes."
+        "location": "New/Edit Connection dialog → Form body: section heading above the environment selector buttons (such as Development, Staging, Production), the last of the always-visible fields above the collapsible sections."
       },
       "file_engine_credentials_note": {
         "value": "{engine_name} 直接開啟所選檔案；不需要認證資訊。",
@@ -13138,9 +13138,165 @@
         "value": "管理…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy: button under the Tunnel profile dropdown that opens the manager for reusable, named SSH/proxy tunnel profiles."
       },
+      "section_safety": {
+        "location": "New/Edit Connection dialog → Collapsible section header: title of the section holding the safety guardrail checkboxes (SELECT-only, rollback, confirm changes, allow unbounded updates) and the production-mode override, directly under the Environment selector.",
+        "value": "安全防護"
+      },
+      "section_security": {
+        "location": "New/Edit Connection dialog → Collapsible section header: title of the section holding encryption and TLS settings (TLS mode, CA file, client certificate and key).",
+        "value": "加密"
+      },
+      "section_network": {
+        "location": "New/Edit Connection dialog → Collapsible section header: title of the section holding relay routing, proxy, SSH tunnel, Kubernetes port-forward and AWS SSM settings.",
+        "value": "網路與通道"
+      },
+      "section_behavior": {
+        "location": "New/Edit Connection dialog → Collapsible section header: title of the section holding the connection timeout, startup SQL, display time zone and engine-specific options (Redis key delimiter, cluster mode, Sentinel, ClickHouse native port).",
+        "value": "連線選項"
+      },
+      "section_organization": {
+        "location": "New/Edit Connection dialog → Collapsible section header: title of the section holding the Client and Project fields and the free-text Notes.",
+        "value": "客戶、專案與備註"
+      },
+      "summary_select_only": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that blocks everything but SELECT is on.",
+        "value": "僅 SELECT"
+      },
+      "summary_rollback": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
+        "value": "回復"
+      },
+      "summary_confirm_changes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that asks before executing data changes is on.",
+        "value": "確認變更"
+      },
+      "summary_unbounded_confirmed": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: UPDATE/DELETE statements without a WHERE clause ask for confirmation (the \"skip confirmation\" box is off).",
+        "value": "確認無篩選寫入"
+      },
+      "summary_no_guardrails": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: none of the guardrails is on.",
+        "value": "無防護"
+      },
+      "summary_ca_file": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Encryption section: a CA certificate file is chosen.",
+        "value": "CA 檔案"
+      },
+      "summary_client_certificate": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Encryption section: a client certificate is chosen.",
+        "value": "用戶端憑證"
+      },
+      "summary_jump_host": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: the SSH tunnel goes through a jump host.",
+        "value": "跳板主機"
+      },
+      "summary_production_forced_on": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the production-mode override is set to always on.",
+        "value": "生產模式已開啟"
+      },
+      "summary_production_forced_off": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the production-mode override is set to always off.",
+        "value": "生產模式已關閉"
+      },
+      "summary_encrypted": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Encryption section: the connection is encrypted.",
+        "value": "已加密"
+      },
+      "summary_trusts_certificate": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Encryption section: the connection trusts the server certificate without verifying it.",
+        "value": "信任伺服器憑證"
+      },
+      "summary_not_encrypted": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Encryption section: the connection is not encrypted.",
+        "value": "未加密"
+      },
+      "summary_via_relay": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: the connection is routed through a SQLly relay device.",
+        "value": "經由中繼"
+      },
+      "summary_tunnel_profile": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: a saved tunnel profile is selected.",
+        "value": "已儲存的通道"
+      },
+      "summary_proxy": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: a proxy is used. {host} is the proxy host name.",
+        "value": "代理 {host}"
+      },
+      "summary_proxy_on": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: a proxy is switched on but has no host yet.",
+        "value": "代理"
+      },
+      "summary_ssh": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: an SSH tunnel is used. {host} is the SSH host name.",
+        "value": "SSH 經由 {host}"
+      },
+      "summary_ssh_on": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: an SSH tunnel is switched on but has no host yet.",
+        "value": "SSH 通道"
+      },
+      "summary_kube": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: a Kubernetes port-forward is used.",
+        "value": "Kubernetes 連接埠轉送"
+      },
+      "summary_ssm": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: an AWS Systems Manager session is used. {target} is the instance id.",
+        "value": "AWS SSM {target}"
+      },
+      "summary_ssm_on": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: an AWS Systems Manager session is switched on but has no target yet.",
+        "value": "AWS SSM"
+      },
+      "summary_direct": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Network section: no relay, proxy or tunnel; the app connects straight to the server.",
+        "value": "直接連線"
+      },
+      "summary_timeout": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Connection options section: the connection timeout. {seconds} is a number of seconds.",
+        "value": "逾時 {seconds} 秒"
+      },
+      "summary_startup_sql": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Connection options section: startup SQL is set.",
+        "value": "啟動 SQL"
+      },
+      "summary_time_zone": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Connection options section: a display time zone other than the default is chosen.",
+        "value": "自訂時區"
+      },
+      "summary_sentinel": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Connection options section: Redis Sentinel is switched on.",
+        "value": "Sentinel"
+      },
+      "summary_cluster": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Connection options section: Redis cluster mode or a cluster node map is set.",
+        "value": "叢集設定"
+      },
+      "summary_client_project": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Client, project & notes section: both a client and a project are set. {client} and {project} are user-entered names.",
+        "value": "{client} / {project}"
+      },
+      "summary_client": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Client, project & notes section: only a client is set. {client} is the user-entered client name.",
+        "value": "{client}"
+      },
+      "summary_project": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Client, project & notes section: only a project is set. {project} is the user-entered project name.",
+        "value": "{project}"
+      },
+      "summary_notes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Client, project & notes section: the connection has notes.",
+        "value": "備註"
+      },
+      "summary_none": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Client, project & notes section: nothing is set.",
+        "value": "無"
+      },
+      "name_blank_hint": {
+        "location": "New/Edit Connection dialog → Form body: hint under the Name field when it is empty, naming the name that Save will use instead. {suggestion} is built from the server and database, e.g. db.example.com/sales.",
+        "value": "留空將使用 {suggestion}"
+      },
       "name_label": {
         "value": "名稱",
-        "location": "New/Edit Connection dialog → Form body: label of the first input at the top of the form, holding the display name of the saved connection."
+        "location": "New/Edit Connection dialog → Form body: label of the Name input, below the sign-in fields and above the Environment selector, holding the display name of the saved connection."
       },
       "name_required": {
         "value": "名稱為必填",
@@ -25656,9 +25812,21 @@
         "value": "清除選取 (Esc)",
         "location": "Explorer → Multi-selection banner: tooltip for the clear-selection button and Escape shortcut."
       },
+      "bulk_copy_names": {
+        "value": "複製名稱",
+        "location": "Explorer → Multi-selection banner and multi-selection right-click menu: copies every selected object's name, one per line."
+      },
+      "bulk_copy_qualified_names": {
+        "value": "複製限定名稱",
+        "location": "Explorer → Multi-selection banner and multi-selection right-click menu: copies every selected object's schema-qualified, quoted name, one per line."
+      },
       "bulk_export_data": {
         "value": "匯出資料…",
         "location": "Explorer → Multi-selection banner: button exporting data for selected tables."
+      },
+      "bulk_hide_schemas": {
+        "value": "隱藏結構描述",
+        "location": "Explorer → Multi-selection banner and multi-selection right-click menu: hides every selected schema from the explorer."
       },
       "bulk_maintenance": {
         "value": "維護…",
@@ -25671,6 +25839,10 @@
       "bulk_script_drop": {
         "value": "產生 DROP 腳本",
         "location": "Explorer → Multi-selection banner: button generating DROP scripts for selected objects."
+      },
+      "bulk_select_top": {
+        "value": "選取前 1000 列",
+        "location": "Explorer → Multi-selection banner and multi-selection right-click menu: opens one query selecting the top 1000 rows of every selected table/view."
       },
       "bulk_selection_count": {
         "value": "已選取 {count} 個物件",
@@ -32541,6 +32713,18 @@
       "object_maintenance_error": {
         "value": "{object_name}: {error}",
         "location": "Object Explorer → Multi-selection banner → Maintenance: entry in the skipped-objects list when one table’s maintenance statement could not be built; {object_name} is schema.table, {error} the reason."
+      },
+      "object_type_function": {
+        "value": "函數",
+        "location": "Object Explorer → Multi-selection → Maintenance: object-kind word for a function, placed in parentheses after a skipped object’s name."
+      },
+      "object_type_procedure": {
+        "value": "預存程序",
+        "location": "Object Explorer → Multi-selection → Maintenance: object-kind word for a stored procedure, placed in parentheses after a skipped object’s name."
+      },
+      "object_type_schema": {
+        "value": "結構描述",
+        "location": "Object Explorer → Multi-selection → Maintenance: object-kind word for a schema, placed in parentheses after a skipped object’s name."
       },
       "object_type_table": {
         "value": "資料表",

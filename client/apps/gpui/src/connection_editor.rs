@@ -36,6 +36,10 @@ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 #[path = "connection_editor_sentinel.rs"]
 mod sentinel;
 
+#[path = "connection_editor_sections.rs"]
+mod sections;
+use sections::{EditorSection, SectionSignals};
+
 /// UI label for a TLS mode. `Require` is explicitly labelled as NOT
 /// verifying the server — it must never read as a verified option.
 pub(crate) fn tls_mode_label(mode: TlsMode) -> String {
@@ -433,6 +437,8 @@ pub struct ConnectionEditor {
     /// form). Divergence from it marks the dialog dirty, which suspends easy
     /// close so Escape / a stray outside click can't discard edits.
     baseline_fingerprint: Option<String>,
+    /// Open/closed state of the collapsible sections below the essentials.
+    sections: sections::SectionState,
     /// Geometry of the unified dialog chrome (position/size + in-flight drag).
     frame: DialogFrame,
     scroll: ScrollHandle,
@@ -1615,7 +1621,8 @@ impl ConnectionEditor {
             duplicate_of: None,
             host_validation: HostValidationResult::Empty,
             baseline_fingerprint: None,
-            frame: DialogFrame::new_auto(Theme::scaled(460.0)),
+            sections: sections::SectionState::default(),
+            frame: DialogFrame::new_auto(Theme::scaled(575.0)),
             scroll: ScrollHandle::new(),
             database_all: false,
             database_dropdown_open: false,
@@ -2642,7 +2649,7 @@ impl ConnectionEditor {
         let profile = assemble_profile(ProfileInputs {
             database_type: self.database_type,
             engine_auto_detect: self.engine_auto_detect,
-            name: self.name.clone(),
+            name: self.effective_name(),
             server,
             port,
             // The "all" tick saves no database, whatever the field held.
@@ -2855,16 +2862,84 @@ impl ConnectionEditor {
         self.with_sentinel(profile, false, cx)
     }
 
+    /// The typed name, or the suggestion shown under a blank Name field.
+    fn effective_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            sections::suggested_name(
+                &self.server,
+                if self.database_all {
+                    ""
+                } else {
+                    &self.database
+                },
+                crate::engine_form::is_file_engine(self.database_type),
+            )
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Plain-value view of the form for section openness and summaries.
+    fn section_signals(&self) -> SectionSignals {
+        let opt = |enabled: bool, v: &str| {
+            (enabled && !v.trim().is_empty()).then(|| v.trim().to_string())
+        };
+        SectionSignals {
+            environment: self.environment,
+            block_select: self.block_select,
+            rollback: self.rollback,
+            confirm_changes: self.confirm_changes,
+            allow_unbounded: self.allow_unbounded,
+            production_override: self.production_override,
+            tls_engine: crate::engine_form::uses_tls_modes(self.database_type),
+            tls_mode: self.tls_mode,
+            tls_ca: !self.tls_ca_file.trim().is_empty(),
+            tls_client_cert: !self.tls_client_cert_file.trim().is_empty(),
+            tls_files_set: !(self.tls_ca_file.trim().is_empty()
+                && self.tls_client_cert_file.trim().is_empty()
+                && self.tls_client_key_file.trim().is_empty()),
+            encrypt: self.encrypt
+                || self.database_type.requires_tls()
+                || matches!(
+                    self.auth_mode,
+                    AuthMode::AwsRdsIam | AuthMode::GcpCloudSqlIam
+                ),
+            trust_certificate: self.trust_certificate,
+            via_relay: self.via_relay,
+            tunnel_profile: self.selected_tunnel_profile.is_some(),
+            ssh_host: opt(self.ssh_enabled, &self.ssh_host)
+                .or_else(|| self.ssh_enabled.then(String::new)),
+            ssh_jump: self.ssh_jump_enabled,
+            proxy_host: opt(self.proxy_enabled, &self.proxy_host)
+                .or_else(|| self.proxy_enabled.then(String::new)),
+            kube: self.kube_enabled,
+            ssm_target: opt(self.ssm_enabled, &self.ssm_target)
+                .or_else(|| self.ssm_enabled.then(String::new)),
+            timeout: self.timeout.clone(),
+            startup_sql: !self.startup_sql.trim().is_empty(),
+            display_time_zone: self.display_time_zone.is_some(),
+            sentinel: self.sentinel.enabled,
+            redis_cluster: self.redis_cluster_mode
+                != sqlly_core::redis_cluster::RedisClusterMode::default(),
+            redis_node_map: !self.redis_node_map.trim().is_empty(),
+            redis_delimiter: !self.redis_key_delimiter.trim().is_empty(),
+            clickhouse_native_port: !self.clickhouse_native_port.trim().is_empty(),
+            client: self.client.clone(),
+            project: self.project.clone(),
+            notes: !self.notes.trim().is_empty(),
+        }
+    }
+
     /// Whether this editor shows a relay proxy's read-only profile.
     fn read_only_proxied(&self) -> bool {
         crate::connection::connections_are_proxied()
     }
 
-    /// Shows a Save/Test failure and scrolls the form so the error line,
-    /// which sits below every field, is in view rather than off-screen.
+    /// Shows a Save/Test failure in the footer and reopens any closed
+    /// section that holds settings, so the field at fault is reachable.
     fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error);
-        self.scroll.scroll_to_bottom();
+        self.sections.reveal_content();
         cx.notify();
     }
 
@@ -5344,6 +5419,85 @@ impl ConnectionEditor {
             .child(field)
     }
 
+    /// A collapsible section: a hairline, then a header row (chevron, title,
+    /// one-line summary of what is set inside) that toggles the body.
+    fn render_section(
+        &self,
+        section: EditorSection,
+        signals: &SectionSignals,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = Theme::scaled;
+        let open = self.sections.is_open(section, signals);
+        let summary = sections::summary_parts(section, signals)
+            .into_iter()
+            .map(|(key, args)| {
+                if key == "tls_mode" {
+                    return tls_mode_label(signals.tls_mode);
+                }
+                summary_text(key, &args)
+            })
+            .collect::<Vec<_>>()
+            .join(" \u{00b7} ");
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(s(10.0)))
+            .pt(px(s(8.0)))
+            .border_t_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .id(section.id())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(s(8.0)))
+                    .h(px(Theme::control_height()))
+                    // Pull the hover pad out into the gutter so the chevron
+                    // lines up with the field edges above and below.
+                    .mx(px(-s(6.0)))
+                    .px(px(s(6.0)))
+                    .rounded(px(s(5.0)))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .hover(|st| st.bg(Theme::row_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let signals = this.section_signals();
+                        this.sections.toggle(section, &signals);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_color(Theme::text_dim())
+                            .child(crate::icons::disclosure_chevron(open)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font(Theme::ui_font())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(px(Theme::font_size()))
+                            .text_color(Theme::text())
+                            .child(crate::localization::text(section.title_key())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font(Theme::ui_font())
+                            .text_size(px(Theme::font_size()))
+                            .text_color(Theme::text_dim())
+                            .child(summary),
+                    ),
+            )
+            .when(open, |d| d.child(body))
+            .into_any_element()
+    }
+
     fn section_label(label: &str) -> AnyElement {
         div()
             .font(Theme::ui_font())
@@ -6335,6 +6489,203 @@ impl Render for ConnectionEditor {
         // the thumb scrolls with the content and appears detached from the
         // actual scroll position). Flex-constrained so the region shrinks with
         // the card when the user drag-resizes the dialog shorter.
+        let signals = self.section_signals();
+        let name_suggestion = self.name.trim().is_empty().then(|| {
+            sections::suggested_name(
+                &self.server,
+                if database_all { "" } else { &self.database },
+                file_engine,
+            )
+        });
+        let name_suggestion = name_suggestion.filter(|n| !n.is_empty());
+        let safety_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(12.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(6.0)))
+                    .child(Self::render_checkbox(
+                        "ce-cb-block",
+                        &crate::localization::text("connections.editor.block_select_label"),
+                        block_select,
+                        false,
+                        cx,
+                        Self::toggle_block_select,
+                    ))
+                    .child(Self::render_checkbox(
+                        "ce-cb-rollback",
+                        &crate::localization::text("connections.editor.rollback_label"),
+                        rollback,
+                        false,
+                        cx,
+                        Self::toggle_rollback,
+                    ))
+                    .child(Self::render_checkbox(
+                        "ce-cb-confirm-changes",
+                        &crate::localization::text("connections.editor.confirm_changes_label"),
+                        confirm_changes,
+                        false,
+                        cx,
+                        Self::toggle_confirm_changes,
+                    ))
+                    .child(Self::render_checkbox(
+                        "ce-cb-allow-unbounded",
+                        &crate::localization::text("connections.editor.allow_unbounded_label"),
+                        allow_unbounded,
+                        false,
+                        cx,
+                        Self::toggle_allow_unbounded,
+                    ))
+                    .child(Self::labeled_field(
+                        &crate::localization::text("connections.editor.production_mode_label"),
+                        Self::render_production_override(production_override, cx),
+                        cx,
+                    )),
+            )
+            .into_any_element();
+        let safety_section = self.render_section(EditorSection::Safety, &signals, safety_body, cx);
+        let security_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(12.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(6.0)))
+                    .when(!tls_engine, |d| {
+                        d.child(Self::render_checkbox(
+                            "ce-cb-encrypt",
+                            &crate::localization::text(
+                                "connections.editor.encrypt_connection_label",
+                            ),
+                            encrypt,
+                            tls_required,
+                            cx,
+                            Self::toggle_encrypt,
+                        ))
+                        .child(Self::render_checkbox(
+                            "ce-cb-trust",
+                            &crate::localization::text(
+                                "connections.editor.trust_certificate_label",
+                            ),
+                            trust,
+                            false,
+                            cx,
+                            Self::toggle_trust,
+                        ))
+                    })
+                    .when_some(tls_section, |d, section| d.child(section))
+                    .when(iam_tls, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(Theme::font_size()))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "connections.editor.iam_tls_hint",
+                                )),
+                        )
+                    }),
+            )
+            .into_any_element();
+        // SQLite and DuckDB open a local file: there is nothing to encrypt.
+        let security_section = (!file_engine)
+            .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
+        let network_present = routing_section.is_some() || ssh_section.is_some();
+        let network_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(12.0)))
+            // Desktop only: the wasm build cannot open a relay or tunnel.
+            .children(routing_section)
+            .children(ssh_section)
+            .children(kube_section)
+            .children(ssm_section)
+            .into_any_element();
+        let network_section = network_present
+            .then(|| self.render_section(EditorSection::Network, &signals, network_body, cx));
+        let behavior_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(12.0)))
+            .child(Self::labeled_field(
+                &crate::localization::text("connections.editor.timeout_label"),
+                timeout,
+                cx,
+            ))
+            .child(Self::labeled_field(
+                &crate::localization::text("connections.editor.startup_sql_label"),
+                startup_sql,
+                cx,
+            ))
+            .when(!key_delimiter_engine, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.display_zone_label"),
+                    display_zone,
+                    cx,
+                ))
+            })
+            .when_some(sentinel_section, |d, section| d.child(section))
+            .when(key_delimiter_engine, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.redis_key_delimiter_label"),
+                    redis_delimiter,
+                    cx,
+                ))
+                .child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.redis_cluster_mode_label"),
+                    redis_cluster,
+                    cx,
+                ))
+                .child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.redis_node_map_label"),
+                    redis_node_map,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(px(Theme::font_size()))
+                        .text_color(Theme::text_dim())
+                        .child(redis_cluster_relay_note()),
+                )
+            })
+            .when(database_type == DatabaseType::ClickHouse, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.clickhouse_native_port_label"),
+                    clickhouse_native_port,
+                    cx,
+                ))
+            })
+            .into_any_element();
+        let behavior_section =
+            self.render_section(EditorSection::Behavior, &signals, behavior_body, cx);
+        let organization_body = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(12.0)))
+            // 9. Client & Project (row) — free text that
+            // completes against the names already saved.
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(s(8.0)))
+                    .child(div().flex_1().child(client_field))
+                    .child(div().flex_1().child(project_field)),
+            )
+            // 10. Notes — free text the user keeps on the connection.
+            .child(Self::labeled_field(
+                &crate::localization::text("connections.editor.notes_label"),
+                notes,
+                cx,
+            ))
+            .into_any_element();
+        let organization_section =
+            self.render_section(EditorSection::Organization, &signals, organization_body, cx);
+
         let form_body = div()
             .relative()
             .flex_1()
@@ -6350,15 +6701,12 @@ impl Render for ConnectionEditor {
                     .min_h(px(0.0))
                     .gap(px(s(12.0)))
                     .p(px(s(16.0)))
-                    .max_h(px(s(520.0)))
+                    .max_h(px(s(640.0)))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    // 1. Name
-                    .child(Self::labeled_field(
-                        &crate::localization::text("connections.editor.name_label"),
-                        name,
-                        cx,
-                    ))
+                    // Essentials: engine, server, database, sign-in, name,
+                    // environment. Everything else sits in collapsible
+                    // sections below (see connection_editor_sections.rs).
                     .when_some(notice, |d, text| {
                         d.child(
                             div()
@@ -6368,11 +6716,54 @@ impl Render for ConnectionEditor {
                                 .child(text),
                         )
                     })
-                    .child(Self::labeled_field(
-                        &crate::localization::text("connections.editor.database_engine_label"),
-                        engine,
-                        cx,
-                    ))
+                    // Engine and Name share the first row: at this width
+                    // the name costs no height, and a blank name falls back
+                    // to the suggestion shown under it.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(s(8.0)))
+                            .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
+                                &crate::localization::text(
+                                    "connections.editor.database_engine_label",
+                                ),
+                                engine,
+                                cx,
+                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(s(4.0)))
+                                    .child(Self::labeled_field(
+                                        &crate::localization::text("connections.editor.name_label"),
+                                        name,
+                                        cx,
+                                    ))
+                                    .when_some(name_suggestion, |d, suggestion| {
+                                        d.child(
+                                            div()
+                                                .px(px(s(4.0)))
+                                                .text_size(px(Theme::font_size()))
+                                                .text_color(Theme::text_dim())
+                                                .child(crate::localization::format(
+                                                    "connections.editor.name_blank_hint",
+                                                    // Non-breaking hyphens: host names wrap at "/" and ".", never
+                                                    // mid-label at a hyphen.
+                                                    &[(
+                                                        "suggestion",
+                                                        suggestion
+                                                            .replace('-', "\u{2011}")
+                                                            .as_str(),
+                                                    )],
+                                                )),
+                                        )
+                                    }),
+                            ),
+                    )
                     .when(self.engine_auto_detect, |body| {
                         body.child(
                             div()
@@ -6404,6 +6795,15 @@ impl Render for ConnectionEditor {
                             Input::new(&self.url_paste_input).cleanable(true),
                             cx,
                         ))
+                    })
+                    .when(compat_note.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("ce-compat-note")
+                                .text_size(px(Theme::font_size()))
+                                .text_color(Theme::text_dim())
+                                .child(compat_note.unwrap().to_string()),
+                        )
                     })
                     // 2. Server + Port
                     .child(
@@ -6525,18 +6925,22 @@ impl Render for ConnectionEditor {
                     ))
                     // 5/6. Username / Password (SQL Login) or auth hint
                     .when(!file_engine && auth_mode == AuthMode::SqlLogin, |d| {
-                        let d = d
-                            .child(Self::render_sql_account_picker(self, cx))
-                            .child(Self::labeled_field(
-                                &crate::localization::text("connections.editor.username_label"),
-                                sql_username,
-                                cx,
-                            ))
-                            .child(Self::labeled_field(
-                                &crate::localization::text("connections.editor.password_label"),
-                                password,
-                                cx,
-                            ));
+                        let d = d.child(Self::render_sql_account_picker(self, cx)).child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(s(8.0)))
+                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
+                                    &crate::localization::text("connections.editor.username_label"),
+                                    sql_username,
+                                    cx,
+                                )))
+                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
+                                    &crate::localization::text("connections.editor.password_label"),
+                                    password,
+                                    cx,
+                                ))),
+                        );
                         // Browser build only: credentials cannot reach an OS
                         // keychain from a tab, and users deserve to know
                         // exactly where their password goes.
@@ -6608,19 +7012,26 @@ impl Render for ConnectionEditor {
                         let iam_user = Input::new(&self.username_input)
                             .font_family(Theme::editor_font_family())
                             .disabled(account_locked);
-                        let d = d
-                            .child(Self::labeled_field(
-                                &crate::localization::text(
-                                    "connections.editor.database_user_label",
-                                ),
-                                iam_user,
-                                cx,
-                            ))
-                            .child(Self::labeled_field(
-                                &crate::localization::text("connections.editor.aws_region_label"),
-                                aws_region,
-                                cx,
-                            ));
+                        let d = d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(s(8.0)))
+                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
+                                    &crate::localization::text(
+                                        "connections.editor.database_user_label",
+                                    ),
+                                    iam_user,
+                                    cx,
+                                )))
+                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
+                                    &crate::localization::text(
+                                        "connections.editor.aws_region_label",
+                                    ),
+                                    aws_region,
+                                    cx,
+                                ))),
+                        );
                         #[cfg(not(target_arch = "wasm32"))]
                         let d = d.child(Self::labeled_field(
                             &crate::localization::text("connections.editor.aws_profile_label"),
@@ -6751,211 +7162,16 @@ impl Render for ConnectionEditor {
                                 )),
                         )
                     })
-                    // 7. Connection options (timeout + checkboxes)
-                    .child(Self::labeled_field(
-                        &crate::localization::text("connections.editor.timeout_label"),
-                        timeout,
-                        cx,
-                    ))
-                    .child(Self::labeled_field(
-                        &crate::localization::text("connections.editor.startup_sql_label"),
-                        startup_sql,
-                        cx,
-                    ))
-                    .when(!key_delimiter_engine, |d| {
-                        d.child(Self::labeled_field(
-                            &crate::localization::text("connections.editor.display_zone_label"),
-                            display_zone,
-                            cx,
-                        ))
-                    })
-                    .when_some(sentinel_section, |d, section| d.child(section))
-                    .when(key_delimiter_engine, |d| {
-                        d.child(Self::labeled_field(
-                            &crate::localization::text(
-                                "connections.editor.redis_key_delimiter_label",
-                            ),
-                            redis_delimiter,
-                            cx,
-                        ))
-                        .child(Self::labeled_field(
-                            &crate::localization::text(
-                                "connections.editor.redis_cluster_mode_label",
-                            ),
-                            redis_cluster,
-                            cx,
-                        ))
-                        .child(Self::labeled_field(
-                            &crate::localization::text("connections.editor.redis_node_map_label"),
-                            redis_node_map,
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(Theme::font_size()))
-                                .text_color(Theme::text_dim())
-                                .child(redis_cluster_relay_note()),
-                        )
-                    })
-                    .when(database_type == DatabaseType::ClickHouse, |d| {
-                        d.child(Self::labeled_field(
-                            &crate::localization::text(
-                                "connections.editor.clickhouse_native_port_label",
-                            ),
-                            clickhouse_native_port,
-                            cx,
-                        ))
-                    })
-                    .when(compat_note.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("ce-compat-note")
-                                .text_size(px(Theme::font_size()))
-                                .text_color(Theme::text_dim())
-                                .child(compat_note.unwrap().to_string()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(s(6.0)))
-                            .when(!tls_engine, |d| {
-                                d.child(Self::render_checkbox(
-                                    "ce-cb-encrypt",
-                                    &crate::localization::text(
-                                        "connections.editor.encrypt_connection_label",
-                                    ),
-                                    encrypt,
-                                    tls_required,
-                                    cx,
-                                    Self::toggle_encrypt,
-                                ))
-                                .child(Self::render_checkbox(
-                                    "ce-cb-trust",
-                                    &crate::localization::text(
-                                        "connections.editor.trust_certificate_label",
-                                    ),
-                                    trust,
-                                    false,
-                                    cx,
-                                    Self::toggle_trust,
-                                ))
-                            })
-                            .when_some(tls_section, |d, section| d.child(section))
-                            .when(iam_tls, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(Theme::font_size()))
-                                        .text_color(Theme::text_dim())
-                                        .child(crate::localization::text(
-                                            "connections.editor.iam_tls_hint",
-                                        )),
-                                )
-                            })
-                            .child(Self::render_checkbox(
-                                "ce-cb-block",
-                                &crate::localization::text("connections.editor.block_select_label"),
-                                block_select,
-                                false,
-                                cx,
-                                Self::toggle_block_select,
-                            ))
-                            .child(Self::render_checkbox(
-                                "ce-cb-rollback",
-                                &crate::localization::text("connections.editor.rollback_label"),
-                                rollback,
-                                false,
-                                cx,
-                                Self::toggle_rollback,
-                            ))
-                            .child(Self::render_checkbox(
-                                "ce-cb-confirm-changes",
-                                &crate::localization::text(
-                                    "connections.editor.confirm_changes_label",
-                                ),
-                                confirm_changes,
-                                false,
-                                cx,
-                                Self::toggle_confirm_changes,
-                            ))
-                            .child(Self::render_checkbox(
-                                "ce-cb-allow-unbounded",
-                                &crate::localization::text(
-                                    "connections.editor.allow_unbounded_label",
-                                ),
-                                allow_unbounded,
-                                false,
-                                cx,
-                                Self::toggle_allow_unbounded,
-                            ))
-                            .child(Self::labeled_field(
-                                &crate::localization::text(
-                                    "connections.editor.production_mode_label",
-                                ),
-                                Self::render_production_override(production_override, cx),
-                                cx,
-                            )),
-                    )
                     // 8. Environment (below connection options)
                     .child(Self::section_label(&crate::localization::text(
                         "connections.editor.environment_section",
                     )))
                     .child(Self::render_environment_segmented(environment, cx))
-                    // 8b. Routing (Direct vs. Via Relay) — desktop
-                    // only. The wasm demo cannot open a relay.
-                    .children(routing_section)
-                    .when(ssh_section.is_some(), |d| {
-                        d.child(
-                            div()
-                                .border_t_1()
-                                .border_color(Theme::border())
-                                .my(px(s(8.0))),
-                        )
-                    })
-                    .children(ssh_section)
-                    .when(kube_section.is_some(), |d| {
-                        d.child(
-                            div()
-                                .border_t_1()
-                                .border_color(Theme::border())
-                                .my(px(s(8.0))),
-                        )
-                    })
-                    .children(kube_section)
-                    .when(ssm_section.is_some(), |d| {
-                        d.child(
-                            div()
-                                .border_t_1()
-                                .border_color(Theme::border())
-                                .my(px(s(8.0))),
-                        )
-                    })
-                    .children(ssm_section)
-                    // 9. Client & Project (row) — free text that
-                    // completes against the names already saved.
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(s(8.0)))
-                            .child(div().flex_1().child(client_field))
-                            .child(div().flex_1().child(project_field)),
-                    )
-                    // 10. Notes — free text the user keeps on the connection.
-                    .child(Self::labeled_field(
-                        &crate::localization::text("connections.editor.notes_label"),
-                        notes,
-                        cx,
-                    ))
-                    .when_some(error.clone(), |st, err| {
-                        st.child(
-                            div()
-                                .text_size(px(Theme::font_size()))
-                                .text_color(Theme::error())
-                                .child(err),
-                        )
-                    }),
+                    .child(safety_section)
+                    .children(security_section)
+                    .children(network_section)
+                    .child(behavior_section)
+                    .child(organization_section),
             )
             // Visible scrollbar thumb on the right edge, riding inside a
             // full-height invisible hit strip: pressing the strip jumps
@@ -6992,6 +7208,16 @@ impl Render for ConnectionEditor {
             .flex()
             .flex_col()
             .gap(px(Theme::scaled(2.0)))
+            // Save errors sit in the footer beside the button that raised
+            // them, so they stay in view however far the form is scrolled.
+            .when_some(error.clone(), |st, err| {
+                st.child(
+                    div()
+                        .text_size(px(Theme::font_size()))
+                        .text_color(Theme::error())
+                        .child(err),
+                )
+            })
             .when_some(test_result.clone(), |st, result| {
                 st.child(
                     div()
@@ -7054,6 +7280,125 @@ impl Render for ConnectionEditor {
             // Keeps a scrollbar drag tracking once the pointer leaves the
             // narrow track (the form scrollbar).
             .scrollbar_drag_area()
+    }
+}
+
+/// Localizes one section-summary piece. Parameterized keys are spelled out
+/// so every format call names its key and placeholders literally.
+fn summary_text(key: &str, args: &[(&'static str, String)]) -> String {
+    let arg = |name: &str| {
+        args.iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default()
+    };
+    match key {
+        "connections.editor.summary_proxy" => crate::localization::format(
+            "connections.editor.summary_proxy",
+            &[("host", arg("host"))],
+        ),
+        "connections.editor.summary_ssh" => {
+            crate::localization::format("connections.editor.summary_ssh", &[("host", arg("host"))])
+        }
+        "connections.editor.summary_ssm" => crate::localization::format(
+            "connections.editor.summary_ssm",
+            &[("target", arg("target"))],
+        ),
+        "connections.editor.summary_timeout" => crate::localization::format(
+            "connections.editor.summary_timeout",
+            &[("seconds", arg("seconds"))],
+        ),
+        "connections.editor.summary_client_project" => crate::localization::format(
+            "connections.editor.summary_client_project",
+            &[("client", arg("client")), ("project", arg("project"))],
+        ),
+        "connections.editor.summary_client" => crate::localization::format(
+            "connections.editor.summary_client",
+            &[("client", arg("client"))],
+        ),
+        "connections.editor.summary_project" => crate::localization::format(
+            "connections.editor.summary_project",
+            &[("project", arg("project"))],
+        ),
+        "connections.editor.summary_ca_file" => {
+            crate::localization::text("connections.editor.summary_ca_file")
+        }
+        "connections.editor.summary_client_certificate" => {
+            crate::localization::text("connections.editor.summary_client_certificate")
+        }
+        "connections.editor.summary_cluster" => {
+            crate::localization::text("connections.editor.summary_cluster")
+        }
+        "connections.editor.summary_confirm_changes" => {
+            crate::localization::text("connections.editor.summary_confirm_changes")
+        }
+        "connections.editor.summary_direct" => {
+            crate::localization::text("connections.editor.summary_direct")
+        }
+        "connections.editor.summary_encrypted" => {
+            crate::localization::text("connections.editor.summary_encrypted")
+        }
+        "connections.editor.summary_jump_host" => {
+            crate::localization::text("connections.editor.summary_jump_host")
+        }
+        "connections.editor.summary_kube" => {
+            crate::localization::text("connections.editor.summary_kube")
+        }
+        "connections.editor.summary_no_guardrails" => {
+            crate::localization::text("connections.editor.summary_no_guardrails")
+        }
+        "connections.editor.summary_none" => {
+            crate::localization::text("connections.editor.summary_none")
+        }
+        "connections.editor.summary_not_encrypted" => {
+            crate::localization::text("connections.editor.summary_not_encrypted")
+        }
+        "connections.editor.summary_notes" => {
+            crate::localization::text("connections.editor.summary_notes")
+        }
+        "connections.editor.summary_production_forced_off" => {
+            crate::localization::text("connections.editor.summary_production_forced_off")
+        }
+        "connections.editor.summary_production_forced_on" => {
+            crate::localization::text("connections.editor.summary_production_forced_on")
+        }
+        "connections.editor.summary_proxy_on" => {
+            crate::localization::text("connections.editor.summary_proxy_on")
+        }
+        "connections.editor.summary_rollback" => {
+            crate::localization::text("connections.editor.summary_rollback")
+        }
+        "connections.editor.summary_select_only" => {
+            crate::localization::text("connections.editor.summary_select_only")
+        }
+        "connections.editor.summary_sentinel" => {
+            crate::localization::text("connections.editor.summary_sentinel")
+        }
+        "connections.editor.summary_ssh_on" => {
+            crate::localization::text("connections.editor.summary_ssh_on")
+        }
+        "connections.editor.summary_ssm_on" => {
+            crate::localization::text("connections.editor.summary_ssm_on")
+        }
+        "connections.editor.summary_startup_sql" => {
+            crate::localization::text("connections.editor.summary_startup_sql")
+        }
+        "connections.editor.summary_time_zone" => {
+            crate::localization::text("connections.editor.summary_time_zone")
+        }
+        "connections.editor.summary_trusts_certificate" => {
+            crate::localization::text("connections.editor.summary_trusts_certificate")
+        }
+        "connections.editor.summary_tunnel_profile" => {
+            crate::localization::text("connections.editor.summary_tunnel_profile")
+        }
+        "connections.editor.summary_unbounded_confirmed" => {
+            crate::localization::text("connections.editor.summary_unbounded_confirmed")
+        }
+        "connections.editor.summary_via_relay" => {
+            crate::localization::text("connections.editor.summary_via_relay")
+        }
+        _ => String::new(),
     }
 }
 

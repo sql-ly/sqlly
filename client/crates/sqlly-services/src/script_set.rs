@@ -706,7 +706,32 @@ pub async fn render_create_script_with(
     let deps = dependencies_from(objects, &fetched);
     let (ordered, order_warnings) = order_for_create_with_deps(objects, &fks, &deps);
     warnings.extend(order_warnings);
+    let body = assemble_create_body(
+        db,
+        objects,
+        &ordered,
+        &fetched,
+        drop_if_exists,
+        &mut warnings,
+    );
+    let mut sql = script_header("CREATE script", database, objects.len(), &warnings);
+    sql.push_str(&body);
+    Ok(ScriptSetReport { sql, warnings })
+}
 
+/// The CREATE script body: every supported object's definition in `ordered`
+/// order, each followed by the engine's batch separator (`GO` on SQL
+/// Server-family engines, a blank line elsewhere). `fetched` is indexed like
+/// `objects`. Pure, so the multi-object assembly is testable without a
+/// server.
+fn assemble_create_body(
+    db: DatabaseType,
+    objects: &[ScriptSetObject],
+    ordered: &[ScriptSetObject],
+    fetched: &[Option<Definition>],
+    drop_if_exists: bool,
+    warnings: &mut Vec<sqlly_core::DisplayMessage>,
+) -> String {
     let mut body = String::new();
     for obj in ordered.iter().filter(|o| o.is_supported()) {
         let index = objects
@@ -750,9 +775,7 @@ pub async fn render_create_script_with(
         }
         write_separator(&mut body, db);
     }
-    let mut sql = script_header("CREATE script", database, objects.len(), &warnings);
-    sql.push_str(&body);
-    Ok(ScriptSetReport { sql, warnings })
+    body
 }
 
 #[cfg(test)]
@@ -978,6 +1001,49 @@ mod tests {
             "{}",
             report.sql
         );
+    }
+
+    #[test]
+    fn create_body_puts_every_selected_table_in_one_script_per_engine_convention() {
+        let objects = vec![
+            table("dbo", "orders"),
+            table("dbo", "customers"),
+            table("dbo", "items"),
+        ];
+        let fetched: Vec<Option<Definition>> = objects
+            .iter()
+            .map(|o| Some(Ok(format!("CREATE TABLE {} (id int);", o.label()))))
+            .collect();
+        let fks = vec![fk(("dbo", "orders"), ("dbo", "customers"))];
+        let (ordered, _) = order_for_create(&objects, &fks);
+
+        let mut warnings = Vec::new();
+        let mssql = assemble_create_body(
+            DatabaseType::SqlServer,
+            &objects,
+            &ordered,
+            &fetched,
+            false,
+            &mut warnings,
+        );
+        assert_eq!(mssql.matches("CREATE TABLE").count(), 3, "{mssql}");
+        assert_eq!(mssql.matches("\nGO\n").count(), 3, "{mssql}");
+        let customers = mssql.find("dbo.customers").unwrap();
+        let orders = mssql.find("dbo.orders").unwrap();
+        assert!(customers < orders, "FK parent first: {mssql}");
+
+        let pg = assemble_create_body(
+            DatabaseType::Postgres,
+            &objects,
+            &ordered,
+            &fetched,
+            false,
+            &mut warnings,
+        );
+        assert_eq!(pg.matches("CREATE TABLE").count(), 3, "{pg}");
+        assert!(!pg.contains("GO"), "{pg}");
+        assert_eq!(pg.matches(";").count(), 3, "{pg}");
+        assert!(warnings.is_empty());
     }
 
     #[test]

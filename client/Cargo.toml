@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.50.1"
+version = "1.51.2"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -115,7 +115,7 @@ sqlly-engines = { path = "crates/sqlly-engines", version = "1.40.0" }
 sqlly-intel = { path = "crates/sqlly-intel", version = "1.38.0" }
 sqlly-lang = { path = "crates/sqlly-lang", version = "1.27.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.1.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.50.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.51.0" }
 sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.12.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.1.0" }
 sqlly-remote = { path = "crates/sqlly-remote", version = "1.9.0" }

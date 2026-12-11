@@ -2417,6 +2417,16 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "resolve",
         "a deferred message struct formats its stored key with its own with_arg list",
     ),
+    (
+        "src/schema_tree/menus.rs",
+        "bulk_menu_entries",
+        "multi-selection menu labels come from the &'static str label_key of each bulk_menu::BulkActionSpec (explorer.schema_render.bulk_*, all brace-free), read through text()",
+    ),
+    (
+        "src/schema_tree/render.rs",
+        "render_bulk_banner",
+        "the banner's chip closure reads each bulk_menu::BulkActionSpec label_key (explorer.schema_render.bulk_*, all brace-free) through text()",
+    ),
 ];
 
 /// Keys read through `text()` whose English value shows brace syntax to the
