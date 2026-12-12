@@ -1,0 +1,321 @@
+# KQL scalar and aggregation functions for completion, hover and signature help.
+# One overload per line: name|category|returns|params|summary
+# params: `;`-separated `name:type=doc`; a `?` after the type marks an optional
+# parameter and a trailing `*` on the last parameter marks it repeating.
+# A name repeated on a later line adds an overload; the first line's summary wins.
+# The category `Aggregation` marks functions only valid inside summarize,
+# make-series and friends. Never use the `|` character inside a field.
+
+# ---- String
+strlen|String|long|source:string=The string to measure.|Returns the length, in characters, of the input string.
+substring|String|string|source:string=The source string.;startingIndex:long=Zero-based index of the first character.;length:long?=How many characters to return, the rest of the string when omitted.|Extracts a substring from a source string starting at an index.
+strcat|String|string|argument:any*=Values to concatenate, each converted to string.|Concatenates between 1 and 64 arguments.
+strcat_delim|String|string|delimiter:string=Separator placed between the values.;argument:any*=Values to concatenate.|Concatenates between 2 and 64 arguments with a delimiter between them.
+strcat_array|String|string|array:dynamic=The array of values to join.;delimiter:string=Separator placed between the values.|Joins the elements of an array into a string with a delimiter.
+tolower|String|string|source:string=The string to convert.|Converts a string to lower case.
+toupper|String|string|source:string=The string to convert.|Converts a string to upper case.
+trim|String|string|regex:string=The leading and trailing pattern to remove.;source:string=The string to trim.|Removes all leading and trailing matches of a regular expression.
+trim_start|String|string|regex:string=The leading pattern to remove.;source:string=The string to trim.|Removes leading matches of a regular expression.
+trim_end|String|string|regex:string=The trailing pattern to remove.;source:string=The string to trim.|Removes trailing matches of a regular expression.
+split|String|dynamic|source:string=The string to split.;delimiter:string=The separator.;requestedIndex:int?=Zero-based index of the one substring to return.|Splits a string by a delimiter and returns an array of substrings.
+replace_string|String|string|text:string=The source string.;lookup:string=The text to find.;rewrite:string=The replacement text.|Replaces all occurrences of a string with another string.
+replace_regex|String|string|source:string=The source string.;lookup_regex:string=The regular expression to find.;rewrite_pattern:string=The replacement, where \1 refers to a capture group.|Replaces all regular-expression matches with a rewrite pattern.
+extract|String|string|regex:string=The regular expression.;captureGroup:int=0 for the whole match, 1 or more for a capture group.;source:string=The string to search.;typeLiteral:string?=An optional type to convert the result to, such as typeof(long).|Gets the first match of a regular expression from a string.
+extract_all|String|dynamic|regex:string=The regular expression with capture groups.;captureGroups:dynamic?=The capture groups to return.;source:string=The string to search.|Gets all matches of a regular expression from a string.
+extract_json|String|dynamic|jsonPath:string=The JSONPath, such as $.a.b.;dataSource:string=The JSON text.;type:string?=An optional result type such as typeof(long).|Gets a value from JSON text by JSONPath.
+indexof|String|long|source:string=The string to search.;lookup:string=The text to find.;start_index:long?=Where to start the search.;length:long?=How many characters to search.;occurrence:long?=Which occurrence to find.|Returns the zero-based index of the first occurrence of a string, or -1.
+reverse|String|string|value:string=The string to reverse.|Reverses the characters of a string.
+strrep|String|string|value:string=The value to repeat.;multiplier:long=How many times to repeat it.;delimiter:string?=An optional separator between repetitions.|Repeats a string a given number of times.
+strcmp|String|int|string1:string=The first string.;string2:string=The second string.|Compares two strings: -1, 0 or 1.
+string_size|String|long|source:string=The string to measure.|Returns the size of the string in bytes.
+countof|String|long|text:string=The string to search.;search:string=The text or pattern to count.;kind:string?=normal or regex.|Counts the occurrences of a substring or regular expression in a string.
+translate|String|string|searchList:string=Characters to replace.;replacementList:string=Their replacements, position by position.;source:string=The string to translate.|Replaces characters with the corresponding characters of a replacement list.
+parse_json|String|dynamic|json:string=The JSON text to parse.|Interprets a string as JSON and returns a dynamic value.
+todynamic|Conversion|dynamic|json:string=The JSON text to parse.|Interprets a string as JSON and returns a dynamic value; an alias of parse_json.
+parse_url|String|dynamic|url:string=The URL to parse.|Parses a URL into a property bag of scheme, host, port, path, query and fragment.
+parse_urlquery|String|dynamic|query:string=The query string to parse.|Parses a URL query string into a property bag.
+parse_path|String|dynamic|path:string=The file path to parse.|Parses a file path into its scheme, root, directory, file name and extension.
+parse_csv|String|dynamic|csv_text:string=One line of comma-separated values.|Splits a CSV line into an array of strings.
+parse_command_line|String|dynamic|command_line:string=The command line.;parser:string=The parser, such as windows.|Parses a command line into an array of arguments.
+parse_version|String|decimal|version:string=A dotted version string of up to four parts.|Converts a version string into a comparable decimal.
+url_encode|String|string|url:string=The text to encode.|Encodes a URL component.
+url_encode_component|String|string|url:string=The text to encode.|Encodes a URL component, including reserved characters.
+url_decode|String|string|encoded_url:string=The text to decode.|Decodes an encoded URL component.
+base64_encode_tostring|String|string|string:string=The text to encode.|Encodes a string as base64.
+base64_decode_tostring|String|string|base64_string:string=The base64 text to decode.|Decodes a base64 string to a UTF-8 string.
+base64_encode_fromguid|String|string|guid:guid=The guid to encode.|Encodes a guid as base64.
+isempty|String|bool|value:any=The value to test.|True when the value is null or an empty string.
+isnotempty|String|bool|value:any=The value to test.|True when the value is neither null nor an empty string.
+isnull|String|bool|value:any=The value to test.|True when the value is null.
+isnotnull|String|bool|value:any=The value to test.|True when the value is not null.
+isascii|String|bool|value:string=The string to test.|True when the string contains only ASCII characters.
+isutf8|String|bool|value:string=The string to test.|True when the string is valid UTF-8.
+format_bytes|String|string|size:long=A size in bytes.;precision:int?=Digits after the decimal point.;units:string?=Fixed units such as KB or MB.|Formats a byte count as a readable size such as 1.5 MB.
+new_guid|String|guid||Returns a new random guid.
+to_utf8|String|dynamic|source:string=The string to convert.|Returns the UTF-8 code points of a string as an array.
+make_string|String|string|code_points:dynamic*=Unicode code points or arrays of them.|Builds a string from Unicode code points.
+unicode_codepoints_from_string|String|dynamic|value:string=The string to convert.|Returns the Unicode code points of a string.
+has_any_index|String|long|source:string=The string to search.;values:dynamic=The terms to look for.|Returns the index of the first term found in the source string, or -1.
+hash|Hash|long|source:any=The value to hash.;mod:int?=An optional modulo for the hash.|Returns a hash value of the input.
+hash_sha256|Hash|string|source:any=The value to hash.|Returns the SHA-256 hash of the input.
+hash_sha1|Hash|string|source:any=The value to hash.|Returns the SHA-1 hash of the input.
+hash_md5|Hash|string|source:any=The value to hash.|Returns the MD5 hash of the input.
+hash_xxhash64|Hash|long|source:any=The value to hash.;mod:int?=An optional modulo for the hash.|Returns the XXHash64 hash of the input.
+hash_many|Hash|long|value:any*=The values to hash together.|Returns one combined hash of several values.
+
+# ---- Date and time
+now|Datetime|datetime|offset:timespan?=An optional timespan added to the current time.|Returns the current UTC time, the same for every use in one query.
+ago|Datetime|datetime|timespan:timespan=How far back from now, such as 1h or 7d.|Returns the UTC time a timespan before now.
+datetime_add|Datetime|datetime|period:string=The unit: year, quarter, month, week, day, hour, minute, second, millisecond.;amount:long=How many units to add.;datetime:datetime=The date to add to.|Adds a number of date parts to a datetime.
+datetime_diff|Datetime|long|period:string=The unit: year, quarter, month, week, day, hour, minute, second, millisecond.;datetime1:datetime=The later date.;datetime2:datetime=The earlier date.|Returns the number of period boundaries between two datetimes.
+datetime_part|Datetime|int|part:string=The part: year, quarter, month, week_of_year, day, dayofyear, hour, minute, second.;datetime:datetime=The date.|Extracts one part of a datetime as an integer.
+datetime_utc_to_local|Datetime|datetime|from:datetime=A UTC datetime.;timezone:string=An IANA time zone, such as Europe/Paris.|Converts a UTC datetime to a time zone's local time.
+datetime_local_to_utc|Datetime|datetime|from:datetime=A local datetime.;timezone:string=An IANA time zone, such as Europe/Paris.|Converts a local datetime in a time zone to UTC.
+startofday|Datetime|datetime|date:datetime=The date.;offset:int?=Days to shift by.|Returns the start of the day containing the date.
+startofweek|Datetime|datetime|date:datetime=The date.;offset:int?=Weeks to shift by.|Returns the start of the week (Sunday) containing the date.
+startofmonth|Datetime|datetime|date:datetime=The date.;offset:int?=Months to shift by.|Returns the start of the month containing the date.
+startofyear|Datetime|datetime|date:datetime=The date.;offset:int?=Years to shift by.|Returns the start of the year containing the date.
+endofday|Datetime|datetime|date:datetime=The date.;offset:int?=Days to shift by.|Returns the end of the day containing the date.
+endofweek|Datetime|datetime|date:datetime=The date.;offset:int?=Weeks to shift by.|Returns the end of the week containing the date.
+endofmonth|Datetime|datetime|date:datetime=The date.;offset:int?=Months to shift by.|Returns the end of the month containing the date.
+endofyear|Datetime|datetime|date:datetime=The date.;offset:int?=Years to shift by.|Returns the end of the year containing the date.
+dayofweek|Datetime|timespan|date:datetime=The date.|Returns the days since the preceding Sunday as a timespan.
+dayofmonth|Datetime|int|date:datetime=The date.|Returns the day of the month.
+dayofyear|Datetime|int|date:datetime=The date.|Returns the day of the year.
+getmonth|Datetime|int|date:datetime=The date.|Returns the month number, 1 to 12.
+monthofyear|Datetime|int|date:datetime=The date.|Returns the month number, 1 to 12.
+getyear|Datetime|int|date:datetime=The date.|Returns the year.
+hourofday|Datetime|int|date:datetime=The date.|Returns the hour of the day, 0 to 23.
+week_of_year|Datetime|int|date:datetime=The date.|Returns the ISO 8601 week number.
+bin|Datetime|any|value:any=The value to round down, often a datetime column.;roundTo:any=The bin size, such as 1h or 10.|Rounds values down to a multiple of a bin size; used with summarize by.
+bin_at|Datetime|any|value:any=The value to round down.;bin_size:any=The bin size.;fixed_point:any=A value the bins align to.|Rounds values down to bins aligned to a fixed point.
+bin_auto|Datetime|any|value:any=The value to bin.|Rounds values into bins sized by the query_bin_auto_size option.
+floor|Math|any|value:any=The value to round down.;roundTo:any=The bin size.|Rounds values down to a multiple of a bin size; an alias of bin.
+format_datetime|Datetime|string|datetime:datetime=The date to format.;format:string=A format such as yyyy-MM-dd HH:mm:ss.|Formats a datetime with a format string.
+format_timespan|Datetime|string|timespan:timespan=The timespan to format.;format:string=A format such as d:hh:mm:ss.|Formats a timespan with a format string.
+make_datetime|Datetime|datetime|year:int=Year.;month:int=Month.;day:int=Day.;hour:int?=Hour.;minute:int?=Minute.;second:real?=Second.|Builds a datetime from its parts.
+make_timespan|Datetime|timespan|days:int?=Days.;hours:int=Hours.;minutes:int=Minutes.;seconds:real?=Seconds.|Builds a timespan from its parts.
+unixtime_seconds_todatetime|Datetime|datetime|seconds:real=Seconds since 1970-01-01.|Converts Unix seconds to a datetime.
+unixtime_milliseconds_todatetime|Datetime|datetime|milliseconds:real=Milliseconds since 1970-01-01.|Converts Unix milliseconds to a datetime.
+unixtime_microseconds_todatetime|Datetime|datetime|microseconds:real=Microseconds since 1970-01-01.|Converts Unix microseconds to a datetime.
+unixtime_nanoseconds_todatetime|Datetime|datetime|nanoseconds:real=Nanoseconds since 1970-01-01.|Converts Unix nanoseconds to a datetime.
+ingestion_time|Datetime|datetime||Returns the time each record was ingested, when the table tracks it.
+
+# ---- Conversion
+tostring|Conversion|string|value:any=The value to convert.|Converts a value to its string representation.
+toint|Conversion|int|value:any=The value to convert.|Converts a value to a 32-bit integer, or null.
+tolong|Conversion|long|value:any=The value to convert.|Converts a value to a 64-bit integer, or null.
+toreal|Conversion|real|value:any=The value to convert.|Converts a value to a real number, or null.
+todouble|Conversion|real|value:any=The value to convert.|Converts a value to a real number; an alias of toreal.
+todecimal|Conversion|decimal|value:any=The value to convert.|Converts a value to a decimal, or null.
+tobool|Conversion|bool|value:any=The value to convert.|Converts a value to a boolean, or null.
+toboolean|Conversion|bool|value:any=The value to convert.|Converts a value to a boolean; an alias of tobool.
+toguid|Conversion|guid|value:any=The value to convert.|Converts a string to a guid, or null.
+todatetime|Conversion|datetime|value:any=The value to convert.|Converts a value to a datetime, or null.
+totimespan|Conversion|timespan|value:any=The value to convert.|Converts a value to a timespan, or null.
+tohex|Conversion|string|value:long=The number to convert.;minLength:int?=Pads the result to this many characters.|Converts an integer to a hexadecimal string.
+
+# ---- Conditional
+iff|Conditional|any|condition:bool=The condition to test.;then:any=The value when true.;else:any=The value when false.|Returns one of two values depending on a condition.
+iif|Conditional|any|condition:bool=The condition to test.;then:any=The value when true.;else:any=The value when false.|Returns one of two values depending on a condition; an alias of iff.
+case|Conditional|any|predicate:bool=A condition.;then:any=The value for that condition.;else:any*=More predicate, value pairs and the final else value.|Returns the value of the first predicate that is true, or the else value.
+coalesce|Conditional|any|value:any*=The values to try, in order.|Returns the first value that is not null or empty.
+max_of|Conditional|any|argument:any*=The values to compare.|Returns the largest of its arguments.
+min_of|Conditional|any|argument:any*=The values to compare.|Returns the smallest of its arguments.
+not|Conditional|bool|expr:bool=The condition to negate.|Reverses a boolean value.
+column_ifexists|Conditional|any|columnName:string=The column name to look up.;defaultValue:any=The value when the column does not exist.|Returns a column's value if the column exists, otherwise a default.
+toscalar|Conditional|any|expression:any=A tabular expression with one row and one column.|Evaluates a query to a single scalar value.
+
+# ---- Math
+abs|Math|any|x:real=The number.|Returns the absolute value.
+ceiling|Math|any|number:real=The number.|Returns the smallest integer not less than the number.
+round|Math|real|number:real=The number to round.;precision:int?=Digits after the decimal point.|Rounds a number to a precision.
+sqrt|Math|real|number:real=The number.|Returns the square root.
+pow|Math|real|base:real=The base.;exponent:real=The exponent.|Raises a number to a power.
+exp|Math|real|x:real=The exponent.|Returns e raised to a power.
+exp2|Math|real|x:real=The exponent.|Returns 2 raised to a power.
+exp10|Math|real|x:real=The exponent.|Returns 10 raised to a power.
+log|Math|real|number:real=The number.|Returns the natural logarithm.
+log2|Math|real|number:real=The number.|Returns the base-2 logarithm.
+log10|Math|real|number:real=The number.|Returns the base-10 logarithm.
+sign|Math|real|x:real=The number.|Returns -1, 0 or 1 by the sign of the number.
+rand|Math|real|range:long?=Return an integer from 0 up to this bound instead of a real.|Returns a random number.
+pi|Math|real||Returns the constant pi.
+sin|Math|real|x:real=An angle in radians.|Returns the sine.
+cos|Math|real|x:real=An angle in radians.|Returns the cosine.
+tan|Math|real|x:real=An angle in radians.|Returns the tangent.
+cot|Math|real|x:real=An angle in radians.|Returns the cotangent.
+asin|Math|real|x:real=A value from -1 to 1.|Returns the arc sine.
+acos|Math|real|x:real=A value from -1 to 1.|Returns the arc cosine.
+atan|Math|real|x:real=The value.|Returns the arc tangent.
+atan2|Math|real|y:real=The Y coordinate.;x:real=The X coordinate.|Returns the angle between the positive x-axis and the point.
+degrees|Math|real|radians:real=An angle in radians.|Converts radians to degrees.
+radians|Math|real|degrees:real=An angle in degrees.|Converts degrees to radians.
+isnan|Math|bool|number:real=The number.|True when the value is NaN.
+isinf|Math|bool|number:real=The number.|True when the value is infinite.
+isfinite|Math|bool|number:real=The number.|True when the value is neither infinite nor NaN.
+gamma|Math|real|number:real=The number.|Returns the gamma function.
+loggamma|Math|real|number:real=The number.|Returns the log of the absolute gamma function.
+binary_and|Math|long|value1:long=The first value.;value2:long=The second value.|Returns the bitwise AND of two values.
+binary_or|Math|long|value1:long=The first value.;value2:long=The second value.|Returns the bitwise OR of two values.
+binary_xor|Math|long|value1:long=The first value.;value2:long=The second value.|Returns the bitwise XOR of two values.
+binary_not|Math|long|value:long=The value.|Returns the bitwise negation of a value.
+binary_shift_left|Math|long|value:long=The value.;shift:int=Bits to shift.|Shifts a value left by a number of bits.
+binary_shift_right|Math|long|value:long=The value.;shift:int=Bits to shift.|Shifts a value right by a number of bits.
+bitset_count_ones|Math|long|value:long=The value.|Counts the set bits of a value.
+
+# ---- Dynamic, arrays and property bags
+array_length|Dynamic|long|array:dynamic=The array.|Returns the number of elements in an array, or null when not an array.
+array_concat|Dynamic|dynamic|array:dynamic*=The arrays to concatenate.|Concatenates arrays into one.
+array_slice|Dynamic|dynamic|array:dynamic=The array.;start:long=First index, negative counts from the end.;end:long=Last index, inclusive.|Returns a slice of an array.
+array_index_of|Dynamic|long|array:dynamic=The array.;value:any=The value to find.;start:long?=Where to start.;length:long?=How many elements to search.;occurrence:long?=Which occurrence to find.|Returns the index of a value in an array, or -1.
+array_sort_asc|Dynamic|dynamic|array:dynamic*=The arrays to sort together.|Sorts arrays in ascending order.
+array_sort_desc|Dynamic|dynamic|array:dynamic*=The arrays to sort together.|Sorts arrays in descending order.
+array_reverse|Dynamic|dynamic|array:dynamic=The array.|Reverses the order of an array.
+array_sum|Dynamic|real|array:dynamic=The array of numbers.|Returns the sum of the elements of an array.
+array_split|Dynamic|dynamic|array:dynamic=The array.;indices:any=One index or an array of indices to split at.|Splits an array into sub-arrays at indices.
+array_shift_left|Dynamic|dynamic|array:dynamic=The array.;shift_count:int=Positions to shift.;default_value:any?=Fill value.|Shifts the elements of an array left.
+array_shift_right|Dynamic|dynamic|array:dynamic=The array.;shift_count:int=Positions to shift.;default_value:any?=Fill value.|Shifts the elements of an array right.
+array_rotate_left|Dynamic|dynamic|array:dynamic=The array.;rotate_count:int=Positions to rotate.|Rotates the elements of an array left.
+array_rotate_right|Dynamic|dynamic|array:dynamic=The array.;rotate_count:int=Positions to rotate.|Rotates the elements of an array right.
+array_iff|Dynamic|dynamic|condition_array:dynamic=Booleans.;when_true:dynamic=Values when true.;when_false:dynamic=Values when false.|Chooses element-wise between two arrays.
+pack_array|Dynamic|dynamic|value:any*=The values.|Packs values into a dynamic array.
+pack|Dynamic|dynamic|key:string=A key.;value:any*=Its value, followed by more key, value pairs.|Builds a property bag from key, value pairs.
+bag_pack|Dynamic|dynamic|key:string=A key.;value:any*=Its value, followed by more key, value pairs.|Builds a property bag from key, value pairs.
+pack_all|Dynamic|dynamic|ignore_null_empty:bool?=Leave out null and empty values.|Builds a property bag from all the columns of the row.
+bag_pack_columns|Dynamic|dynamic|column:any*=The columns to pack.|Builds a property bag from the named columns.
+bag_keys|Dynamic|dynamic|object:dynamic=The property bag.|Returns the root keys of a property bag.
+bag_merge|Dynamic|dynamic|bag:dynamic*=The property bags to merge, the first winning on conflicts.|Merges property bags into one.
+bag_remove_keys|Dynamic|dynamic|bag:dynamic=The property bag.;keys:dynamic=The keys to remove.|Removes keys from a property bag.
+bag_has_key|Dynamic|bool|bag:dynamic=The property bag.;key:string=The key or JSONPath to check.|True when the property bag has the key.
+bag_set_key|Dynamic|dynamic|bag:dynamic=The property bag.;key:string=The key to set.;value:any=The value.|Sets a key of a property bag.
+set_difference|Dynamic|dynamic|set1:dynamic=The first array.;sets:dynamic*=The arrays to subtract.|Returns the distinct values of the first array that are in none of the others.
+set_intersect|Dynamic|dynamic|set1:dynamic=The first array.;sets:dynamic*=More arrays.|Returns the distinct values in every array.
+set_union|Dynamic|dynamic|set1:dynamic=The first array.;sets:dynamic*=More arrays.|Returns the distinct values of all arrays.
+set_has_element|Dynamic|bool|set:dynamic=The array.;value:any=The value to find.|True when the array contains the value.
+treepath|Dynamic|dynamic|object:dynamic=The dynamic value.|Lists every path in a dynamic value.
+zip|Dynamic|dynamic|array:dynamic*=The arrays to zip.|Combines arrays element-wise into an array of arrays.
+jaccard_index|Dynamic|real|set1:dynamic=The first set.;set2:dynamic=The second set.|Returns the Jaccard similarity of two sets.
+range|Dynamic|dynamic|start:any=The first value.;stop:any=The last value.;step:any?=The step.|Returns an array of evenly spaced values.
+gettype|Dynamic|string|value:any=The value.|Returns the runtime type of a value, such as string or dictionary.
+dynamic_to_json|Dynamic|string|value:dynamic=The dynamic value.|Converts a dynamic value to canonical JSON text.
+estimate_data_size|Dynamic|long|column:any*=The columns to measure, or *.|Estimates the size of the given columns in bytes.
+
+# ---- IP addresses
+ipv4_compare|IP|int|ip1:string=The first address.;ip2:string=The second address.;prefix:int?=The prefix length to compare.|Compares two IPv4 addresses.
+ipv4_is_in_range|IP|bool|ip:string=The address.;range:string=A CIDR range such as 10.0.0.0/8.|True when an IPv4 address is in a range.
+ipv4_is_in_any_range|IP|bool|ip:string=The address.;ranges:any*=CIDR ranges.|True when an IPv4 address is in any of the ranges.
+ipv4_is_private|IP|bool|ip:string=The address.|True when an IPv4 address is in a private range.
+ipv4_is_match|IP|bool|ip1:string=The first address.;ip2:string=The second address.;prefix:int?=The prefix length.|True when two IPv4 addresses match.
+parse_ipv4|IP|long|ip:string=The address.|Converts an IPv4 address to a long.
+parse_ipv4_mask|IP|long|ip:string=The address.;prefix:int=The mask length.|Converts an IPv4 address and mask to a long.
+format_ipv4|IP|string|ip:any=The address as a string or long.;prefix:int?=The mask length.|Formats an IPv4 address.
+ipv6_compare|IP|int|ip1:string=The first address.;ip2:string=The second address.;prefix:int?=The prefix length.|Compares two IPv6 addresses.
+ipv6_is_match|IP|bool|ip1:string=The first address.;ip2:string=The second address.;prefix:int?=The prefix length.|True when two IPv6 addresses match.
+ipv6_is_in_range|IP|bool|ip:string=The address.;range:string=An IPv6 CIDR range.|True when an IPv6 address is in a range.
+
+# ---- Window functions (serialized rows)
+row_number|Window|long|start:long?=The first row's number.;restart:bool?=Restart numbering when true.|Returns the row's position in a serialized row set.
+prev|Window|any|column:any=The column.;offset:long?=How many rows back.;default:any?=The value when there is no such row.|Returns a column's value from an earlier row.
+next|Window|any|column:any=The column.;offset:long?=How many rows ahead.;default:any?=The value when there is no such row.|Returns a column's value from a later row.
+row_cumsum|Window|any|term:any=The value to sum.;restart:bool?=Restart the sum when true.|Returns the running total over a serialized row set.
+row_window_session|Window|datetime|expr:datetime=The timestamp.;maxDistanceFromFirst:timespan=The longest session.;maxDistanceBetweenNeighbors:timespan=The longest gap.;restart:bool?=Start a new session when true.|Returns the start of each row's session.
+row_rank_dense|Window|long|term:any=The value to rank by.;restart:bool?=Restart ranking when true.|Returns the dense rank of the row.
+row_rank_min|Window|long|term:any=The value to rank by.;restart:bool?=Restart ranking when true.|Returns the minimal rank of the row.
+
+# ---- Aggregation
+count|Aggregation|long||Counts the rows in each group.
+countif|Aggregation|long|predicate:bool=Rows for which this is true are counted.|Counts the rows for which a predicate is true.
+dcount|Aggregation|long|expr:any=The value to count distinct occurrences of.;accuracy:int?=0 to 4, higher is more accurate and costlier.|Estimates the number of distinct values.
+dcountif|Aggregation|long|expr:any=The value to count.;predicate:bool=Rows for which this is true are counted.;accuracy:int?=0 to 4.|Estimates the number of distinct values among rows where a predicate is true.
+count_distinct|Aggregation|long|expr:any=The value to count.|Counts the distinct values exactly.
+count_distinctif|Aggregation|long|expr:any=The value to count.;predicate:bool=The filter.|Counts the distinct values exactly among rows where a predicate is true.
+sum|Aggregation|any|expr:real=The values to add.|Returns the sum of a numeric expression.
+sumif|Aggregation|any|expr:real=The values to add.;predicate:bool=Rows for which this is true are added.|Returns the sum over rows where a predicate is true.
+avg|Aggregation|real|expr:real=The values to average.|Returns the average of a numeric expression.
+avgif|Aggregation|real|expr:real=The values to average.;predicate:bool=The filter.|Returns the average over rows where a predicate is true.
+min|Aggregation|any|expr:any=The values to compare.|Returns the smallest value.
+max|Aggregation|any|expr:any=The values to compare.|Returns the largest value.
+minif|Aggregation|any|expr:any=The values.;predicate:bool=The filter.|Returns the smallest value among rows where a predicate is true.
+maxif|Aggregation|any|expr:any=The values.;predicate:bool=The filter.|Returns the largest value among rows where a predicate is true.
+arg_max|Aggregation|any|ExprToMaximize:any=The value to maximize, often a timestamp.;ExprToReturn:any*=Columns to return from that row, or * for all.|Finds the row that maximizes an expression and returns columns from it.
+arg_min|Aggregation|any|ExprToMinimize:any=The value to minimize.;ExprToReturn:any*=Columns to return from that row, or * for all.|Finds the row that minimizes an expression and returns columns from it.
+make_list|Aggregation|dynamic|expr:any=The values to collect.;maxSize:int?=The most elements to keep.|Returns an array of all the values in the group.
+make_list_if|Aggregation|dynamic|expr:any=The values to collect.;predicate:bool=The filter.;maxSize:int?=The most elements to keep.|Returns an array of the values where a predicate is true.
+make_list_with_nulls|Aggregation|dynamic|expr:any=The values to collect.|Returns an array of all values, nulls included.
+make_set|Aggregation|dynamic|expr:any=The values to collect.;maxSize:int?=The most elements to keep.|Returns an array of the distinct values in the group.
+make_set_if|Aggregation|dynamic|expr:any=The values to collect.;predicate:bool=The filter.;maxSize:int?=The most elements to keep.|Returns an array of the distinct values where a predicate is true.
+make_bag|Aggregation|dynamic|expr:dynamic=Property bags to merge.;maxSize:int?=The most keys to keep.|Merges the property bags of the group into one.
+make_bag_if|Aggregation|dynamic|expr:dynamic=Property bags to merge.;predicate:bool=The filter.;maxSize:int?=The most keys to keep.|Merges the property bags where a predicate is true.
+percentile|Aggregation|any|expr:real=The values.;percentile:real=The percentile, 0 to 100.|Estimates a percentile of the values.
+percentiles|Aggregation|any|expr:real=The values.;percentile:real*=The percentiles, 0 to 100.|Estimates several percentiles of the values.
+percentiles_array|Aggregation|dynamic|expr:any=The values.;percentile:real*=The percentiles, 0 to 100.|Estimates several percentiles and returns them as an array.
+percentilew|Aggregation|any|expr:any=The values.;weight:long=The weight of each value.;percentile:real=The percentile.|Estimates a weighted percentile.
+stdev|Aggregation|real|expr:real=The values.|Returns the sample standard deviation.
+stdevif|Aggregation|real|expr:any=The values.;predicate:bool=The filter.|Returns the sample standard deviation where a predicate is true.
+stdevp|Aggregation|real|expr:real=The values.|Returns the population standard deviation.
+variance|Aggregation|real|expr:real=The values.|Returns the sample variance.
+varianceif|Aggregation|real|expr:any=The values.;predicate:bool=The filter.|Returns the sample variance where a predicate is true.
+variancep|Aggregation|real|expr:real=The values.|Returns the population variance.
+take_any|Aggregation|any|expr:any*=The values, or * for all columns.|Returns any one value from the group.
+take_anyif|Aggregation|any|expr:any=The value.;predicate:bool=The filter.|Returns any one value where a predicate is true.
+any|Aggregation|any|expr:any*=The values.|Returns any one value from the group; use take_any instead.
+hll|Aggregation|dynamic|expr:any=The values.;accuracy:int?=0 to 4.|Builds a HyperLogLog of the values for a later dcount_hll.
+hll_merge|Aggregation|dynamic|hll:dynamic=HyperLogLog values to merge.|Merges HyperLogLog values.
+tdigest|Aggregation|dynamic|expr:any=The values.;weight:long?=The weight of each value.|Builds a t-digest for later percentile calculations.
+tdigest_merge|Aggregation|dynamic|tdigest:dynamic=t-digests to merge.|Merges t-digests.
+buildschema|Aggregation|dynamic|DynamicExpr:dynamic=The dynamic values.|Returns the minimal schema that admits all the dynamic values.
+binary_all_and|Aggregation|long|expr:long=The values.|Returns the bitwise AND of all values.
+binary_all_or|Aggregation|long|expr:long=The values.|Returns the bitwise OR of all values.
+binary_all_xor|Aggregation|long|expr:long=The values.|Returns the bitwise XOR of all values.
+dcount_hll|Math|long|hll:dynamic=A HyperLogLog value.|Estimates the distinct count from a HyperLogLog.
+percentile_tdigest|Math|any|tdigest:dynamic=A t-digest.;percentile:real=The percentile.|Calculates a percentile from a t-digest.
+
+# ---- Time series
+series_fir|Series|dynamic|series:dynamic=The series.;filter:dynamic=The filter coefficients.;normalize:bool?=Normalize the filter.;center:bool?=Center the window.|Applies a finite impulse response filter.
+series_iir|Series|dynamic|series:dynamic=The series.;numerators:dynamic=Numerator coefficients.;denominators:dynamic=Denominator coefficients.|Applies an infinite impulse response filter.
+series_fit_line|Series|dynamic|series:dynamic=The series.|Fits a straight line: rsquare, slope, variance, rvariance, interception, line_fit.
+series_fit_2lines|Series|dynamic|series:dynamic=The series.|Fits two straight lines with a split point.
+series_decompose|Series|dynamic|series:dynamic=The series.;seasonality:int?=The period, -1 to detect.;trend:string?=avg, linefit or none.|Splits a series into seasonal, trend and residual parts.
+series_decompose_anomalies|Series|dynamic|series:dynamic=The series.;threshold:real?=The anomaly threshold, default 1.5.;seasonality:int?=The period, -1 to detect.;trend:string?=avg, linefit or none.|Detects anomalies in a series.
+series_decompose_forecast|Series|dynamic|series:dynamic=The series.;points:int=How many points to forecast.|Forecasts a series from its decomposition.
+series_outliers|Series|dynamic|series:dynamic=The series.;kind:string?=ctukey or tukey.|Scores the outliers of a series.
+series_periods_detect|Series|dynamic|series:dynamic=The series.;min_period:real=The shortest period.;max_period:real=The longest period.;num_periods:long=How many periods to find.|Finds the most significant periods of a series.
+series_stats|Series|dynamic|series:dynamic=The series.;ignore_nonfinite:bool?=Skip non-finite values.|Returns min, max, average, standard deviation and variance of a series.
+series_stats_dynamic|Series|dynamic|series:dynamic=The series.;ignore_nonfinite:bool?=Skip non-finite values.|Returns the statistics of a series as a property bag.
+series_add|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Adds two series element-wise.
+series_subtract|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Subtracts two series element-wise.
+series_multiply|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Multiplies two series element-wise.
+series_divide|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Divides two series element-wise.
+series_greater|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Compares two series element-wise.
+series_less|Series|dynamic|series1:dynamic=The first series.;series2:dynamic=The second series.|Compares two series element-wise.
+series_abs|Series|dynamic|series:dynamic=The series.|Returns the absolute value of every element.
+series_seasonal|Series|dynamic|series:dynamic=The series.;period:int?=The period.|Returns the seasonal component of a series.
+series_fill_backward|Series|dynamic|series:dynamic=The series.;missing_value_placeholder:any?=The value treated as missing.|Fills missing values from the next known value.
+series_fill_forward|Series|dynamic|series:dynamic=The series.;missing_value_placeholder:any?=The value treated as missing.|Fills missing values from the previous known value.
+series_fill_const|Series|dynamic|series:dynamic=The series.;constant_value:any=The fill value.;missing_value_placeholder:any?=The value treated as missing.|Fills missing values with a constant.
+series_fill_linear|Series|dynamic|series:dynamic=The series.;missing_value_placeholder:any?=The value treated as missing.;fill_edges:bool?=Fill the edges too.|Fills missing values by linear interpolation.
+series_pearson_correlation|Series|real|series1:dynamic=The first series.;series2:dynamic=The second series.|Returns the Pearson correlation of two series.
+series_cosine_similarity|Series|real|series1:dynamic=The first series.;series2:dynamic=The second series.|Returns the cosine similarity of two series.
+series_sum|Series|real|series:dynamic=The series.|Returns the sum of a series.
+
+# ---- Geospatial
+geo_distance_2points|Geo|real|p1_longitude:real=First point longitude.;p1_latitude:real=First point latitude.;p2_longitude:real=Second point longitude.;p2_latitude:real=Second point latitude.|Returns the shortest distance in meters between two points.
+geo_distance_point_to_line|Geo|real|longitude:real=Point longitude.;latitude:real=Point latitude.;lineString:dynamic=A GeoJSON line.|Returns the shortest distance in meters between a point and a line.
+geo_point_in_circle|Geo|bool|p_longitude:real=Point longitude.;p_latitude:real=Point latitude.;pc_longitude:real=Center longitude.;pc_latitude:real=Center latitude.;c_radius:real=Radius in meters.|True when a point is inside a circle.
+geo_point_in_polygon|Geo|bool|longitude:real=Point longitude.;latitude:real=Point latitude.;polygon:dynamic=A GeoJSON polygon.|True when a point is inside a polygon.
+geo_point_to_s2cell|Geo|string|longitude:real=Longitude.;latitude:real=Latitude.;level:int?=The S2 level.|Returns the S2 cell token of a point.
+geo_point_to_geohash|Geo|string|longitude:real=Longitude.;latitude:real=Latitude.;accuracy:int?=The geohash length.|Returns the geohash of a point.
+geo_point_to_h3cell|Geo|string|longitude:real=Longitude.;latitude:real=Latitude.;resolution:int?=The H3 resolution.|Returns the H3 cell token of a point.
+geo_geohash_to_central_point|Geo|dynamic|geohash:string=The geohash.|Returns the center of a geohash cell as GeoJSON.
+geo_s2cell_to_central_point|Geo|dynamic|s2cell:string=The S2 cell token.|Returns the center of an S2 cell as GeoJSON.
+geo_polygon_area|Geo|real|polygon:dynamic=A GeoJSON polygon.|Returns the area of a polygon in square meters.
+geo_info_from_ip_address|Geo|dynamic|ip:string=An IPv4 or IPv6 address.|Returns country, state, city, latitude and longitude for an IP address.
+
+# ---- Environment
+current_database|Environment|string||Returns the name of the database in scope.
+current_cluster_endpoint|Environment|string||Returns the network endpoint of the cluster being queried.
+current_principal|Environment|string||Returns the name of the principal running the query.
+current_principal_details|Environment|dynamic||Returns details of the principal running the query.
+extent_id|Environment|guid||Returns the id of the data shard holding the record.
+cursor_current|Environment|string||Returns the current database cursor.

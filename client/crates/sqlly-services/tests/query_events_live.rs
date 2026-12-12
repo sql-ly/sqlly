@@ -43,6 +43,8 @@ async fn terminal_event_is_last_and_rows_precede_it() {
                 QueryEvent::SpillWindow { .. } => "SpillWindow",
                 QueryEvent::Message { .. } => "Message",
                 QueryEvent::DatabaseChanged { .. } => "DatabaseChanged",
+                QueryEvent::ServerStatistics { .. } => "ServerStatistics",
+                QueryEvent::Visualization { .. } => "Visualization",
                 QueryEvent::Error { .. } => "Error",
                 QueryEvent::Completed { .. } => "Completed",
                 QueryEvent::Cancelled => "Cancelled",

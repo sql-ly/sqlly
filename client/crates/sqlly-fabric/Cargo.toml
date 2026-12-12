@@ -1,0 +1,32 @@
+[package]
+name = "sqlly-fabric"
+version = "0.4.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Microsoft Fabric Studio core: inventory, definitions, schema drift, snapshots, lineage, job runs and Delta log table health. Pure logic plus transport-agnostic Fabric REST and OneLake clients."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+async-trait = { workspace = true }
+sha2 = { workspace = true }
+base64 = "0.23"
+bytes = { workspace = true }
+# Delta checkpoints are Parquet. Only the record reader is used (no Arrow),
+# with the pure-Rust codecs checkpoints are written with.
+parquet = { version = "60.2.0", default-features = false, features = ["snap", "lz4", "flate2-rust_backend", "brotli"] }
+
+# zstd links the C library, so it is native only, like the app's own zstd
+# codec; a zstd checkpoint in the browser build reports an unread checkpoint.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

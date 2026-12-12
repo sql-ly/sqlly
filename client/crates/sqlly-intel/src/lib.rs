@@ -24,6 +24,7 @@
 pub mod dbt;
 pub mod graph;
 pub mod intellisense;
+pub mod kql;
 pub mod matching;
 pub mod metadata;
 pub mod natural_date;

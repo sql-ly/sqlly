@@ -119,19 +119,32 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
     // blocks forever, which previously wedged the engine's query task with no
     // terminal frame (the client UI stuck on "Query Running" indefinitely).
     let attempt = async {
-        let tcp = TcpStream::connect(dial_address(&host, port))
-            .await
-            .map_err(|err| connection_error(profile.server.trim(), &err.to_string()))?;
-        tcp.set_nodelay(true)
-            .map_err(|err| StudioError::Connection(err.to_string()))?;
-        // Best effort, like the PostgreSQL and MySQL drivers: a refused
-        // socket option must not cost the connection.
-        if let Err(err) = crate::tcp_keepalive::apply(&tcp) {
-            tracing::warn!(server = %profile.server.trim(), %err, "could not enable TCP keepalive");
+        let server = profile.server.trim();
+        match dial_and_login(&host, port, config, profile).await? {
+            Ok(client) => Ok(client),
+            // A gateway (Azure SQL redirect policy, Fabric) may answer the
+            // login with "connect to this host instead". tiberius leaves
+            // following it to the caller; follow it once, and only on a
+            // direct connection between Microsoft SQL hosts.
+            Err(tiberius::error::Error::Routing {
+                host: target,
+                port: to_port,
+            }) if routing_allowed(profile, &host, port, routing_host(&target)) => {
+                // Fabric routes to `host\instance`. Like Microsoft's own
+                // drivers, dial and check the certificate against the host
+                // and send the whole target as the login's server name, so
+                // the gateway's backend knows which instance is wanted.
+                let to_host = routing_host(&target);
+                let mut config = config_from_profile(profile)?;
+                config.host(&target);
+                config.hostname_in_certificate(to_host);
+                config.port(to_port);
+                dial_and_login(to_host, to_port, config, profile)
+                    .await?
+                    .map_err(|err| login_error(to_host, err))
+            }
+            Err(err) => Err(login_error(server, err)),
         }
-        Client::connect(config, tcp.compat_write())
-            .await
-            .map_err(|err| login_error(profile.server.trim(), err))
     };
 
     match tokio::time::timeout(timeout, attempt).await {
@@ -141,6 +154,68 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
             timeout.as_secs()
         ))),
     }
+}
+
+/// Opens the socket to `host:port` and runs TLS + LOGIN7 with `config`. The
+/// outer error is a socket failure; the inner one is tiberius's login result,
+/// kept raw so a routing redirect can be told apart.
+async fn dial_and_login(
+    host: &str,
+    port: u16,
+    config: Config,
+    profile: &ConnectionProfile,
+) -> StudioResult<Result<TdsClient, tiberius::error::Error>> {
+    let tcp = TcpStream::connect(dial_address(host, port))
+        .await
+        .map_err(|err| connection_error(profile.server.trim(), &err.to_string()))?;
+    tcp.set_nodelay(true)
+        .map_err(|err| StudioError::Connection(err.to_string()))?;
+    // Best effort, like the PostgreSQL and MySQL drivers: a refused
+    // socket option must not cost the connection.
+    if let Err(err) = crate::tcp_keepalive::apply(&tcp) {
+        tracing::warn!(server = %profile.server.trim(), %err, "could not enable TCP keepalive");
+    }
+    Ok(Client::connect(config, tcp.compat_write()).await)
+}
+
+/// Host suffixes of Microsoft-run SQL gateways whose routing redirects are
+/// followed: Azure SQL (public, China, US Government clouds) and Microsoft
+/// Fabric warehouses, SQL analytics endpoints and SQL databases.
+const ROUTABLE_SQL_SUFFIXES: [&str; 5] = [
+    ".database.windows.net",
+    ".database.chinacloudapi.cn",
+    ".database.usgovcloudapi.net",
+    ".fabric.microsoft.com",
+    ".pbidedicated.windows.net",
+];
+
+/// The host part of a routing target: Fabric's gateways name
+/// `host\instance`, Azure SQL's a bare host.
+fn routing_host(target: &str) -> &str {
+    target.split_once('\\').map_or(target, |(host, _)| host)
+}
+
+fn is_routable_sql_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    !lower.is_empty()
+        && lower
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && ROUTABLE_SQL_SUFFIXES
+            .iter()
+            .any(|suffix| lower.strip_suffix(suffix).is_some_and(|p| !p.is_empty()))
+}
+
+/// Whether a routing redirect to `to_host` may be followed: the socket went
+/// straight to the profile's server (no SSH tunnel or proxy, which could not
+/// reach another host), and both the server and the target are Microsoft SQL
+/// gateway hosts, so the Entra token or password never leaves them.
+fn routing_allowed(profile: &ConnectionProfile, dialed: &str, port: u16, to_host: &str) -> bool {
+    let server = profile.server.trim();
+    dialed.trim().eq_ignore_ascii_case(server)
+        && port == profile.port
+        && is_routable_sql_host(server)
+        && is_routable_sql_host(to_host)
 }
 
 /// Where the socket goes: the transport endpoint ([`TunnelManager`]'s local
@@ -403,6 +478,70 @@ fn entra_access_token(server: &str) -> StudioResult<String> {
 mod tests {
     use super::*;
     use sqlly_core::{SecretProvider, SecretRef};
+
+    #[test]
+    fn routing_is_followed_only_between_microsoft_sql_gateways() {
+        let fabric = "abc-xyz.datawarehouse.fabric.microsoft.com";
+        let profile = ConnectionProfile::azure_sql_entra_browser("W", fabric, "W");
+        let redirect = "ring1.worker.datawarehouse.fabric.microsoft.com";
+        assert!(routing_allowed(&profile, fabric, 1433, redirect));
+        assert!(routing_allowed(
+            &ConnectionProfile::azure_sql_entra_browser("A", "srv.database.windows.net", "db"),
+            "srv.database.windows.net",
+            1433,
+            "tr1.eastus1-a.worker.database.windows.net",
+        ));
+        // Never to a host outside the Microsoft SQL gateways.
+        assert!(!routing_allowed(&profile, fabric, 1433, "evil.example"));
+        assert!(!routing_allowed(
+            &profile,
+            fabric,
+            1433,
+            "x.fabric.microsoft.com.evil.example"
+        ));
+        assert!(!routing_allowed(
+            &profile,
+            fabric,
+            1433,
+            "fabric.microsoft.com"
+        ));
+        // Not through a tunnel or proxy (the socket went elsewhere).
+        assert!(!routing_allowed(&profile, "127.0.0.1", 50123, redirect));
+        // Not from an on-premises server.
+        let onprem = ConnectionProfile::azure_sql_entra_browser("P", "sql01.corp.local", "db");
+        assert!(!routing_allowed(
+            &onprem,
+            "sql01.corp.local",
+            1433,
+            redirect
+        ));
+    }
+
+    #[test]
+    fn fabric_routing_target_names_an_instance_after_the_host() {
+        // As a real Fabric SQL analytics endpoint answered on 2026-12-11.
+        let fabric = "abc-xyz.datawarehouse.fabric.microsoft.com";
+        let profile = ConnectionProfile::azure_sql_entra_browser("W", fabric, "W");
+        let target = r"41c1e05d.pbidedicated.windows.net\ABC-XYZ-dw";
+        assert_eq!(routing_host(target), "41c1e05d.pbidedicated.windows.net");
+        assert!(routing_allowed(
+            &profile,
+            fabric,
+            1433,
+            routing_host(target)
+        ));
+        assert_eq!(
+            routing_host("tr1.eastus1-a.worker.database.windows.net"),
+            "tr1.eastus1-a.worker.database.windows.net"
+        );
+        // The instance never stands in for the host.
+        assert!(!routing_allowed(
+            &profile,
+            fabric,
+            1433,
+            routing_host(r"evil.example\x.pbidedicated.windows.net")
+        ));
+    }
 
     /// What rustls really reports when a server answers our ClientHello with
     /// a TLS 1.0 ServerHello, wrapped the way tokio-rustls hands it to

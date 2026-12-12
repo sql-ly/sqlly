@@ -561,6 +561,7 @@ impl Render for ResultsView {
                         .children(self.multi_sort_chip(cx.entity()))
                         .children(self.mask_suggestion_chips(cx.entity()))
                         .children(self.chart_suggestion_chip(cx.entity(), cx))
+                        .children(self.chart_count_chip(cx.entity(), cx))
                         .children(self.save_chart_chip(cx.entity(), cx))
                         .children(self.masked_toolbar_chip(cx.entity()))
                         .children(self.render_graph_control(cx))
@@ -600,6 +601,7 @@ impl Render for ResultsView {
                         .children(self.multi_sort_chip(entity.clone()))
                         .children(self.mask_suggestion_chips(entity.clone()))
                         .children(self.chart_suggestion_chip(entity.clone(), cx))
+                        .children(self.chart_count_chip(entity.clone(), cx))
                         .children(self.save_chart_chip(entity.clone(), cx))
                         .children(self.masked_toolbar_chip(entity.clone()))
                         .child(self.render_result_layout_control(cx))
@@ -858,6 +860,8 @@ impl Render for ResultsView {
                         // Client Statistics — the last run's metrics, shown in
                         // the content area (not squeezed into the tab strip).
                         self.render_statistics_pane(cx)
+                    } else if self.kusto_stats.active && self.has_kusto_results() {
+                        self.render_kusto_stats_pane(cx)
                     } else if self.show_result_profile && self.result_profile_grid.is_some() {
                         self.render_result_profile_view(cx)
                     } else if self.is_running && self.result_sets.is_empty() {
@@ -887,9 +891,6 @@ impl Render for ResultsView {
                             // mid-stream, zero rows just means "not yet".
                             // Mirrors `row_count_for_slot`: a spilled result stops
                             // growing `rows`, so the hint is the honest total.
-                            let empty = !self.is_running
-                                && active_rs
-                                    .is_some_and(|rs| rs.rows.len().max(rs.row_count_hint) == 0);
                             let grid = div()
                                 .id("tabbed-results")
                                 .relative()
@@ -908,26 +909,6 @@ impl Render for ResultsView {
                                     grid_view.clone(),
                                     cx,
                                 ))
-                                .when(empty, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .top(px(Theme::row_height() * 2.0))
-                                            .flex()
-                                            .items_start()
-                                            .justify_center()
-                                            .pt(px(Theme::scaled(24.0)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(Theme::font_size()))
-                                                    .text_color(Theme::text_dim())
-                                                    .child(crate::localization::text(
-                                                        "results.grid.no_rows_returned",
-                                                    )),
-                                            ),
-                                    )
-                                })
                                 // Keyed by result-set slot: the fade plays when
                                 // a grid first lands and again on each set
                                 // switch, never on the steady-state repaints
@@ -1030,6 +1011,15 @@ impl Render for ResultsView {
                                 .items_center()
                                 .gap(px(Theme::scaled(8.0)))
                                 .child(self.result_count_label(slot, &fmt))
+                                .when(self.query_changed_since_run, |row| {
+                                    row.child(
+                                        div().text_color(Theme::text_dim()).child(
+                                            crate::localization::text(
+                                                "results.status_bar.query_changed_since_run",
+                                            ),
+                                        ),
+                                    )
+                                })
                                 .when(show_link, {
                                     let this = this.clone();
                                     move |row| {
@@ -1373,6 +1363,7 @@ impl ResultsView {
             preview_sql: !self.pending.is_empty(),
             diff: self.track_difference && !self.retained_diff_runs.is_empty(),
             stats: self.statistics_opened,
+            kusto_stats: self.results_chrome_visible() && self.has_kusto_results(),
         })
     }
 
@@ -1390,6 +1381,7 @@ impl ResultsView {
             OutputPanelTab::PreviewSql => self.render_preview_sql_tab(cx),
             OutputPanelTab::Diff => self.render_diff_tab(cx),
             OutputPanelTab::Statistics => self.render_statistics_tab(cx),
+            OutputPanelTab::KustoStats => self.render_kusto_stats_tab(cx),
         }
     }
 
@@ -1555,7 +1547,11 @@ impl ResultsView {
                 .unwrap_or_else(|| "—".to_string());
             let time = format_run_clock(run.completed_at);
             let label = crate::localization::format(
-                "results.run_history.run_chip_label",
+                row_count_key(
+                    rows,
+                    "results.run_history.run_chip_label_one",
+                    "results.run_history.run_chip_label",
+                ),
                 &[
                     ("run_time", &time),
                     ("row_count", &format_count(rows)),
@@ -1715,9 +1711,11 @@ impl ResultsView {
                     .items_center()
                     .justify_center()
                     .text_color(Theme::text_dim())
-                    .child(crate::localization::text(
-                        "results.history.native_unavailable",
-                    ))
+                    .child(crate::localization::text(if self.history_off {
+                        "results.history.turned_off"
+                    } else {
+                        "results.history.native_unavailable"
+                    }))
                     .into_any_element()
             }
         }
@@ -1969,7 +1967,11 @@ impl ResultsView {
             .text_size(px(Theme::font_size()))
             .text_color(Theme::text())
             .font_family(Theme::editor_font_family());
-        if let Some(offset) = self.execution_error_offset {
+        let offset = self.execution_error_offset;
+        let headline = self.execution_error_headline.clone();
+        if offset.is_some() || headline.is_some() {
+            // A plain sentence first (sans), then Go to error; the server's
+            // raw text follows in the mono body below.
             pane = pane.child(
                 div()
                     .flex()
@@ -1982,7 +1984,11 @@ impl ResultsView {
                     .border_b_1()
                     .border_color(Theme::border())
                     .font(Theme::ui_font())
-                    .child(
+                    .children(
+                        headline
+                            .map(|text| div().flex_1().min_w_0().whitespace_normal().child(text)),
+                    )
+                    .children(offset.map(|offset| {
                         Button::new("go-to-error")
                             .ghost()
                             .small()
@@ -1991,8 +1997,8 @@ impl ResultsView {
                             ))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(ResultsViewEvent::GoToEditorOffset(offset));
-                            })),
-                    ),
+                            }))
+                    })),
             );
         }
         pane.child(
@@ -3192,20 +3198,93 @@ impl ResultsView {
         cx: &gpui::App,
     ) -> Option<gpui::AnyElement> {
         let slot = self.active_tab;
-        if !self.chart_tab_in_front(slot, cx) {
+        // Only while the chart itself is on screen: not above Stats or History.
+        if self.active_output_tab() != OutputPanelTab::Results || !self.chart_tab_in_front(slot, cx)
+        {
             return None;
         }
-        let enabled = self.query_sql.is_some() && self.result_sets.get(slot).is_some();
+        let chartable = self
+            .grid_views
+            .get(slot)
+            .and_then(|view| view.as_ref())
+            .and_then(|view| view.read(cx).chart_state().cloned())
+            .is_none_or(|chart| chart.read(cx).is_chartable());
+        let enabled = chartable && self.query_sql.is_some() && self.result_sets.get(slot).is_some();
+        let tooltip = if chartable {
+            "results.toolbar.save_chart_library_tooltip"
+        } else {
+            "results.toolbar.save_chart_library_nothing_tooltip"
+        };
         Some(result_toolbar_chip(
             "results-chart-save-library",
             SharedString::from(crate::localization::text(
                 "results.toolbar.save_chart_library",
             )),
-            crate::localization::text("results.toolbar.save_chart_library_tooltip"),
+            crate::localization::text(tooltip),
             enabled,
             entity,
             Self::request_save_active_chart,
         ))
+    }
+
+    /// A Kusto chart with nothing numeric to plot is a dead end: offer the
+    /// count KQL users reach for (`summarize count() by State`) as a stage.
+    fn chart_count_chip(
+        &self,
+        entity: Entity<ResultsView>,
+        cx: &gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        let slot = self.active_tab;
+        if !self.source_db_type.is_some_and(|db| db.is_kql())
+            || self.active_output_tab() != OutputPanelTab::Results
+            || !self.chart_tab_in_front(slot, cx)
+        {
+            return None;
+        }
+        let chartable = self
+            .grid_views
+            .get(slot)
+            .and_then(|view| view.as_ref())
+            .and_then(|view| view.read(cx).chart_state().cloned())
+            .is_none_or(|chart| chart.read(cx).is_chartable());
+        if chartable {
+            return None;
+        }
+        let column = self.chart_count_column(slot)?;
+        Some(result_toolbar_chip(
+            "results-chart-count-stage",
+            SharedString::from(crate::localization::format(
+                "results.toolbar.chart_count_by",
+                &[("column_name", column.as_str())],
+            )),
+            crate::localization::text("results.toolbar.chart_count_by_tooltip"),
+            true,
+            entity,
+            Self::request_chart_count_stage,
+        ))
+    }
+
+    /// The first text column of `slot`: what a count is grouped by.
+    fn chart_count_column(&self, slot: usize) -> Option<String> {
+        self.result_sets.get(slot)?.columns.iter().find_map(|c| {
+            c.data_type
+                .eq_ignore_ascii_case("string")
+                .then(|| c.name.clone())
+        })
+    }
+
+    fn request_chart_count_stage(&mut self, cx: &mut Context<ResultsView>) {
+        let Some(column) = self.chart_count_column(self.active_tab) else {
+            return;
+        };
+        if let Some(stage) = crate::kql_productivity::grid_stage(
+            crate::kql_productivity::GridStage::GroupBy,
+            &column,
+            "string",
+            &sqlly_core::CellValue::Null,
+        ) {
+            cx.emit(ResultsViewEvent::KqlStageRequested(stage));
+        }
     }
 
     fn masked_toolbar_chip(&self, entity: Entity<ResultsView>) -> Option<gpui::AnyElement> {
@@ -3359,12 +3438,9 @@ pub(crate) fn format_count(n: usize) -> String {
 /// in a row it was not possible to tell at a glance which run was on screen.
 /// The active chip is filled; the rest stay quiet.
 fn run_history_chip(button: Button, selected: bool) -> Button {
-    let button = button.small();
-    if selected {
-        button.primary().selected(true)
-    } else {
-        button.ghost()
-    }
+    // Every run gets the same outline shell so past runs read as runs, not
+    // captions; filled amber stays reserved for the Run button.
+    button.small().outline().selected(selected)
 }
 
 pub(crate) fn format_run_clock(at: SystemTime) -> String {
@@ -3405,11 +3481,17 @@ fn retained_run_chip_tooltip(run: &RetainedRun) -> String {
 }
 
 /// Format a duration in milliseconds as a compact human-readable string:
-/// `< 1s` shows `Nms`, `≥ 1s` shows `N.NNs`.
+/// `< 1 s` shows `N ms`, `≥ 1 s` shows `N.NN s` (a space before the unit,
+/// like every other duration in the app).
 pub(crate) fn format_duration_ms(ms: u64) -> String {
     if ms < 1000 {
-        format!("{}ms", ms)
+        format!("{} ms", ms)
     } else {
-        format!("{:.2}s", ms as f64 / 1000.0)
+        format!("{:.2} s", ms as f64 / 1000.0)
     }
+}
+
+/// The singular catalog key when exactly one row, else the plural one.
+pub(crate) fn row_count_key(rows: usize, one: &'static str, other: &'static str) -> &'static str {
+    if rows == 1 { one } else { other }
 }

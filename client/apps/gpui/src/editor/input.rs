@@ -114,6 +114,13 @@ impl EntityInputHandler for SqlEditor {
         {
             return;
         }
+        if range.is_none()
+            && self.marked_range.is_none()
+            && self.extra_cursors.is_empty()
+            && self.kql_auto_pipe_overtypes(text)
+        {
+            return;
+        }
 
         // Explicit range > active composition span > current selection. An
         // IME commit arrives with `range = None` and expects to replace the

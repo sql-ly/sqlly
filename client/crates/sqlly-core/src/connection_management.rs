@@ -4,6 +4,7 @@ use crate::connection_display::{
 };
 use crate::registered_servers::RegisteredServerStore;
 use serde::{Deserialize, Serialize};
+use sqlly_lang::sqlmodel::DatabaseType;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -18,6 +19,9 @@ pub enum ConnectionManagementNodeKind {
     AzureSqlServer,
     AzureDatabase,
     SqlServersRoot,
+    /// Top-level section for Azure Data Explorer (Kusto) connections, kept
+    /// apart from the SQL servers because Kusto is not a SQL engine.
+    KustoRoot,
     Client,
     Project,
     Environment,
@@ -191,9 +195,31 @@ impl ConnectionManagementTree {
             sql_sort_key(&a.profile, &a.display_name)
                 .cmp(&sql_sort_key(&b.profile, &b.display_name))
         });
+        let mut kusto_root: Option<ConnectionManagementNodeId> = None;
 
         for registered in servers {
             let profile = &registered.profile;
+            let is_kusto = profile.database_type == DatabaseType::Kusto;
+            // Kusto connections get their own section, created on first use;
+            // their group keys carry a prefix so an "Unassigned Client" under
+            // Kusto never merges with the one under SQL Servers.
+            let (parent_root, key_prefix) = if is_kusto {
+                let id = kusto_root
+                    .get_or_insert_with(|| {
+                        let id = ConnectionManagementNodeId("kusto-root".to_string());
+                        tree.nodes.push(ConnectionManagementNode::section(
+                            id.clone(),
+                            "Azure Data Explorer",
+                            ConnectionManagementNodeKind::KustoRoot,
+                        ));
+                        id
+                    })
+                    .clone();
+                (id, "kusto-")
+            } else {
+                (root_id.clone(), "")
+            };
+            let root_id = &parent_root;
             let client = normalized_label(profile.client.as_deref(), "Unassigned Client");
             let project = normalized_label(profile.project.as_deref(), "Unassigned Project");
             let environment = environment_label(profile.environment);
@@ -212,37 +238,49 @@ impl ConnectionManagementTree {
 
             let client_id = tree.group_node(
                 &mut group_ids,
-                &root_id,
-                format!("client:{client}"),
+                root_id,
+                format!("{key_prefix}client:{client}"),
                 client.clone(),
                 ConnectionManagementNodeKind::Client,
             );
             let project_id = tree.group_node(
                 &mut group_ids,
                 &client_id,
-                format!("project:{client}:{project}"),
+                format!("{key_prefix}project:{client}:{project}"),
                 project.clone(),
                 ConnectionManagementNodeKind::Project,
             );
             let environment_id = tree.group_node(
                 &mut group_ids,
                 &project_id,
-                format!("environment:{client}:{project}:{environment}"),
+                format!("{key_prefix}environment:{client}:{project}:{environment}"),
                 environment,
                 ConnectionManagementNodeKind::Environment,
             );
             let server_id = tree.group_node(
                 &mut group_ids,
                 &environment_id,
-                format!("server:{server_key}"),
+                format!("{key_prefix}server:{server_key}"),
                 server_label.clone(),
                 ConnectionManagementNodeKind::SqlServer,
             );
-            let database_label = profile.database.as_deref().unwrap_or("master").to_string();
+            // A Kusto cluster has no `master`; a profile without a default
+            // database files under its cluster host instead.
+            let default_database = if is_kusto {
+                profile.server.as_str()
+            } else {
+                "master"
+            };
+            let database_label = profile
+                .database
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or(default_database)
+                .to_string();
             let database_id = tree.group_node(
                 &mut group_ids,
                 &server_id,
-                format!("database:{server_key}:{database_label}"),
+                format!("{key_prefix}database:{server_key}:{database_label}"),
                 database_label,
                 ConnectionManagementNodeKind::SqlDatabase,
             );
@@ -690,6 +728,78 @@ mod tests {
                 .filter(|node| node.kind == ConnectionManagementNodeKind::SavedProfile)
                 .count(),
             2
+        );
+    }
+
+    // Regression (KC re-critique): a Kusto connection was filed under
+    // "SQL Servers". It belongs in its own Azure Data Explorer section, with
+    // its own unassigned-client chain, and its profile leaf stays selectable.
+    #[test]
+    fn kusto_profiles_sit_under_their_own_section() {
+        let mut store = RegisteredServerStore::new();
+        let mut sql = profile("sql", "localhost", "app", ConnectionEnvironment::Dev);
+        sql.client = None;
+        sql.project = None;
+        store.add_server(RegisteredServer::new("sql", sql)).unwrap();
+        let mut kusto = profile(
+            "help",
+            "help.kusto.windows.net",
+            "Samples",
+            ConnectionEnvironment::Dev,
+        );
+        kusto.database_type = DatabaseType::Kusto;
+        kusto.client = None;
+        kusto.project = None;
+        store
+            .add_server(RegisteredServer::new("help", kusto))
+            .unwrap();
+
+        let tree = ConnectionManagementTree::from_registered_servers(&store);
+        let roots = tree.children_of(None);
+        let kusto_root = roots
+            .iter()
+            .find(|n| n.kind == ConnectionManagementNodeKind::KustoRoot)
+            .expect("Kusto section");
+        assert_eq!(kusto_root.label, "Azure Data Explorer");
+
+        let root_of = |label: &str| {
+            let mut node = tree
+                .nodes
+                .iter()
+                .find(|n| n.kind == ConnectionManagementNodeKind::SavedProfile && n.label == label)
+                .unwrap();
+            while let Some(parent) = &node.parent {
+                node = tree.nodes.iter().find(|n| &n.id == parent).unwrap();
+            }
+            node.kind
+        };
+        assert_eq!(root_of("help"), ConnectionManagementNodeKind::KustoRoot);
+        assert_eq!(root_of("sql"), ConnectionManagementNodeKind::SqlServersRoot);
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|n| n.kind == ConnectionManagementNodeKind::Client)
+                .count(),
+            2,
+            "each section keeps its own Unassigned Client node"
+        );
+    }
+
+    #[test]
+    fn kusto_tree_has_no_section_without_kusto_profiles() {
+        let mut store = RegisteredServerStore::new();
+        store
+            .add_server(RegisteredServer::new(
+                "sql",
+                profile("sql", "localhost", "app", ConnectionEnvironment::Dev),
+            ))
+            .unwrap();
+        let tree = ConnectionManagementTree::from_registered_servers(&store);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.kind == ConnectionManagementNodeKind::KustoRoot)
         );
     }
 

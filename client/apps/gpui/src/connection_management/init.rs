@@ -68,12 +68,20 @@ impl ConnectionManagement {
                 "connections.management.connection_name_placeholder",
             ))
         });
-        let server_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("server.example.com"));
+        let server_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::engine_form::server_placeholder(
+                DatabaseType::SqlServer,
+            ))
+        });
         let port_input = cx.new(|cx| InputState::new(window, cx).default_value("1433"));
+        let engine_committed = crate::committed_select::Committed::default();
+        engine_committed.set(DatabaseType::SqlServer.display_name());
         let engine_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(crate::engine_form::picker_labels()),
+                SearchableVec::new(crate::committed_select::CommittedItem::list(
+                    crate::engine_form::picker_labels(),
+                    &engine_committed,
+                )),
                 None,
                 window,
                 cx,
@@ -169,8 +177,7 @@ impl ConnectionManagement {
                 ))
         });
         let url_paste_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("postgres://user@host:5432/db  ·  Server=…;Database=…  ·  jdbc:…")
+            InputState::new(window, cx).placeholder(crate::engine_form::GENERIC_PASTE_PLACEHOLDER)
         });
         let entity_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
@@ -240,10 +247,14 @@ impl ConnectionManagement {
                                         HostValidationResult::Valid
                                     }
                                 } else {
-                                    validate_host(&text)
+                                    crate::connection_editor::validate_server_text(
+                                        this.database_type,
+                                        &text,
+                                    )
                                 };
                             this.server = text;
                             this.mark_dirty();
+                            this.clear_test_outcome();
                             this.maybe_prefill_aws_region_from_server(window, cx);
                             if this.engine_auto_detect {
                                 let engine = crate::engine_form::auto_detect_engine(
@@ -293,12 +304,14 @@ impl ConnectionManagement {
                 if this.database != text {
                     this.database = text;
                     this.mark_dirty();
+                    this.clear_test_outcome();
                 }
             }),
             Self::text_sync(&username_input, window, cx, |this, text| {
                 if this.username != text {
                     this.username = text;
                     this.mark_dirty();
+                    this.clear_test_outcome();
                 }
             }),
             #[cfg(not(target_arch = "wasm32"))]
@@ -455,10 +468,17 @@ impl ConnectionManagement {
         subscriptions.push(cx.subscribe_in(
             &engine_select,
             window,
-            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this: &mut Self,
+             _,
+             ev: &SelectEvent<SearchableVec<crate::committed_select::CommittedItem>>,
+             window,
+             cx| {
                 // Typing in the picker filters the list, so the confirmed row
                 // no longer indexes the engine table; resolve by label instead.
                 let SelectEvent::Confirm(value) = ev;
+                if let Some(label) = value {
+                    this.engine_committed.set(label.clone());
+                }
                 match value
                     .as_deref()
                     .and_then(crate::engine_form::choice_from_label)
@@ -603,11 +623,14 @@ impl ConnectionManagement {
             is_split_resizing: false,
             split_resize_start_pos: Point::default(),
             split_resize_start_width: 0.0,
+            focus_handle: cx.focus_handle(),
+            focus_requested: false,
             search_input,
             name_input,
             server_input,
             port_input,
             engine_select,
+            engine_committed,
             database_input,
             username_input,
             aws_region_input,

@@ -319,3 +319,110 @@ fn tableplus_plist_binary_round_trip() {
     assert_eq!(preview.connections.len(), 3);
     assert_eq!(preview.skipped.len(), 1);
 }
+
+#[test]
+fn kusto_explorer_user_connections_fixture() {
+    let bytes = std::fs::read(format!(
+        "{}/tests/fixtures/tool_import/UserConnections.xml",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    assert!(bytes.starts_with(b"\xEF\xBB\xBF"), "fixture keeps its BOM");
+    let text = sqlly_core::tool_file_text(&bytes);
+    assert_eq!(
+        detect_kind("UserConnections.xml", &text),
+        Some(ToolFileKind::KustoExplorerUserConnectionsXml)
+    );
+    let preview =
+        parse_tool_file_bytes(ToolFileKind::KustoExplorerUserConnectionsXml, &bytes).unwrap();
+    let rows: Vec<_> = preview
+        .connections
+        .iter()
+        .map(|c| {
+            assert_eq!(c.parsed.engine, DatabaseType::Kusto);
+            assert_eq!(c.parsed.password, None);
+            (
+                c.name.as_str(),
+                c.parsed.server.as_str(),
+                c.parsed.database.as_deref(),
+                c.group.as_deref(),
+                c.had_password,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "Contoso help",
+                "https://contoso-help.kusto.windows.net",
+                None,
+                None,
+                false
+            ),
+            (
+                "Telemetry",
+                "https://fabrikam.westeurope.kusto.windows.net",
+                Some("Telemetry"),
+                None,
+                false
+            ),
+            (
+                "Platform logs",
+                "https://platform-prod.eastus2.kusto.windows.net",
+                Some("Logs"),
+                Some("Platform/Prod"),
+                false
+            ),
+            (
+                "Ingest service",
+                "https://ingest-svc.kusto.windows.net",
+                Some("Events"),
+                Some("Platform"),
+                true
+            ),
+        ]
+    );
+    let skipped: Vec<(&str, Option<&str>)> = preview
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.key()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                "Lookalike",
+                Some("services.tool_import.skip_reasons.kusto_cluster_invalid")
+            ),
+            (
+                "No cluster",
+                Some("services.tool_import.skip_reasons.kusto_cluster_missing")
+            ),
+        ]
+    );
+
+    let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());
+    let json = serde_json::to_string(&bundle).unwrap();
+    assert!(
+        !json.contains("FAKE-NOT-A-REAL-APP-KEY"),
+        "the application key is never imported"
+    );
+    for profile in &bundle.profiles {
+        assert_eq!(profile.port, 443);
+        assert!(matches!(
+            profile.authentication,
+            sqlly_core::profile_store::ExportedAuthentication::EntraBrowser
+        ));
+    }
+    assert!(bundle.projects.iter().any(|p| p.name == "Platform/Prod"));
+
+    // The same file saved as UTF-16 (BOM) by a .NET writer reads the same.
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in text.trim_start_matches('\u{feff}').encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let again =
+        parse_tool_file_bytes(ToolFileKind::KustoExplorerUserConnectionsXml, &utf16).unwrap();
+    assert_eq!(again.connections.len(), 4);
+}

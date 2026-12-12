@@ -655,6 +655,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | parking_lot | 0.13.0 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | parking_lot_core | 0.10.0 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
+| parquet | 60.2.0 | Apache-2.0 | https://github.com/apache/arrow-rs |
 | password-hash | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | paste | 1.0.15 | MIT OR Apache-2.0 | https://github.com/dtolnay/paste |
 | pastey | 0.1.1 | MIT OR Apache-2.0 | https://github.com/as1100k/pastey |
@@ -836,6 +837,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 | https://github.com/kornelski/rust-security-framework |
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only | https://github.com/Voultapher/self_cell |
 | semver | 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
+| seq-macro | 0.3.6 | MIT OR Apache-2.0 | https://github.com/dtolnay/seq-macro |
 | serde | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde-saphyr | 1.3.0 | MIT OR Apache-2.0 | https://github.com/bourumir-wyngs/serde-saphyr |
 | serde-saphyr | 2.2.0 | MIT OR Apache-2.0 | https://github.com/bourumir-wyngs/serde-saphyr |
@@ -878,6 +880,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | smallvec | 1.16.6 | MIT OR Apache-2.0 | https://github.com/smallvec/smallvec |
 | smol | 2.0.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/smol |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str |
+| snap | 1.1.2 | BSD-3-Clause | https://github.com/BurntSushi/rust-snappy |
 | snow | 0.10.3 | Apache-2.0 OR MIT | https://github.com/mcginty/snow |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2 |
 | spin | 0.10.1 | MIT | https://github.com/mvdnes/spin-rs.git |
@@ -887,7 +890,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | spki | 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | sqlite-wasm-rs | 0.6.3 | MIT | https://github.com/Spxg/sqlite-wasm-rs |
-| sqlly-datatable | 13.2.0 | MIT | https://github.com/mattvanhorn/sqlly-datatable |
+| sqlly-datatable | 13.3.0 | MIT | https://github.com/mattvanhorn/sqlly-datatable |
 | ssh-cipher | 0.3.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |
 | ssh-encoding | 0.3.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |
 | ssh-key | 0.7.0-rc.12 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |

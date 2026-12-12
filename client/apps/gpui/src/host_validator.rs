@@ -15,6 +15,8 @@ pub enum HostValidationResult {
     InvalidHost,
     /// The instance portion (after `\`) is not a valid instance name.
     InvalidInstance,
+    /// An Azure Data Explorer cluster URI that does not parse.
+    InvalidClusterUri,
 }
 
 /// Splits `host\instance` (or `host/instance`) into `(host, instance)`.

@@ -234,6 +234,128 @@ fn startup_restore_leaves_pinned_connections_idle(cx: &mut TestAppContext) {
     );
 }
 
+/// A restored Kusto tab speaks KQL even while it is idle and a SQL Server
+/// connection is the active one: formatting it must never run the T-SQL
+/// formatter over KQL. Unpinned tabs still follow the active connection.
+#[gpui::test]
+fn pinned_kusto_tab_keeps_kql_while_a_sql_server_connection_is_active(cx: &mut TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+    let secret = sqlly_core::SecretRef {
+        provider: sqlly_core::SecretProvider::InMemory,
+        key: String::new(),
+    };
+    let mut kusto = sqlly_core::ConnectionProfile::sql_login(
+        "adx",
+        "https://help.kusto.windows.net",
+        "",
+        secret,
+    );
+    kusto.database_type = DatabaseType::Kusto;
+    kusto.database = Some("Samples".into());
+    let kusto_id = kusto.id.0;
+    let sql = silent_profile(1);
+    crate::connection::ConnectionStore::global().add_provisioned(vec![kusto, sql.clone()]);
+
+    let mut session = WorkspaceSession::new();
+    session.tabs = vec![
+        TabState {
+            content: Some("StormEvents\n| where State == \"TEXAS\"\n| count".into()),
+            connection_id: Some(kusto_id.to_string()),
+            database: Some("Samples".into()),
+            ..tab("Storms")
+        },
+        TabState {
+            content: Some("SELECT 1;".into()),
+            ..tab("Scratch")
+        },
+    ];
+    session.selected_tab = 1;
+    let _guard = SessionFileGuard::with(&session);
+    let (app, cx) = open_app(cx);
+    // Making a connection active starts its background probes; port 1 refuses.
+    let _runtime = crate::tokio_handle().enter();
+    cx.run_until_parked();
+
+    let kinds = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            app.read(cx)
+                .tabs
+                .iter()
+                .map(|t| t.editor.read(cx).database_type())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(kinds(cx)[0], DatabaseType::Kusto, "restored, still idle");
+
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(sql.clone());
+            this.push_completion_state_to_editors(cx);
+        })
+    });
+    cx.run_until_parked();
+    let after = kinds(cx);
+    assert_eq!(
+        after[0],
+        DatabaseType::Kusto,
+        "the Kusto tab keeps its language"
+    );
+    assert_eq!(
+        after[1], sql.database_type,
+        "an unpinned tab follows the active connection"
+    );
+}
+
+/// "Open in New Query Tab" from the SQL to KQL translator must not put KQL
+/// on the active SQL Server connection: the tab is pinned (idle) to a saved
+/// Kusto connection and speaks KQL.
+#[gpui::test]
+fn translated_kql_opens_on_a_kusto_connection_not_the_active_one(cx: &mut TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+    let secret = sqlly_core::SecretRef {
+        provider: sqlly_core::SecretProvider::InMemory,
+        key: String::new(),
+    };
+    let mut kusto = sqlly_core::ConnectionProfile::sql_login(
+        "adx2",
+        "https://help.kusto.windows.net",
+        "",
+        secret,
+    );
+    kusto.database_type = DatabaseType::Kusto;
+    // The most recently connected Kusto connection wins, so this one is
+    // picked whatever other tests left in the shared store.
+    kusto.status.last_connected_at = Some(chrono::Utc::now() + chrono::Duration::days(1));
+    let sql = silent_profile(1);
+    crate::connection::ConnectionStore::global().add_provisioned(vec![kusto, sql.clone()]);
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let _runtime = crate::tokio_handle().enter();
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.active_profile = Some(sql.clone());
+            this.new_tab(cx, Some("StormEvents\n| take 10".into()));
+            this.bind_translated_tab_to_kusto(cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let this = app.read(cx);
+        let tab = &this.tabs[this.active_tab];
+        let target = tab
+            .connection_target
+            .as_ref()
+            .expect("pinned to a connection");
+        let pinned = crate::connection::ConnectionStore::global()
+            .get(target.profile_id)
+            .expect("a saved profile");
+        assert_eq!(pinned.database_type, DatabaseType::Kusto);
+        assert!(tab.restored_connection_inert, "idle until Run");
+        assert_eq!(tab.editor.read(cx).database_type(), DatabaseType::Kusto);
+    });
+}
+
 // https://github.com/HeidiSQL/HeidiSQL/issues/2282 — Ctrl+S on an already
 // saved, unmodified file reopened Save As. A file-backed tab saves in place.
 #[gpui::test]
@@ -1052,4 +1174,177 @@ fn stopping_a_notebook_cancels_relay_queries_through_the_relay(cx: &mut TestAppC
             .is_none(),
         "the route is used once"
     );
+}
+
+/// The title bar's bottom edge. On Windows one hairline spans the whole bar
+/// (left edge to under the close button), the caption buttons stop on it,
+/// and the query card floats one shell gap below it instead of stacking its
+/// own top border on the rule. macOS and Linux keep the rule-less bar; there
+/// only the bar and caption geometry is checked.
+#[gpui::test]
+fn title_bar_rule_spans_the_window_and_the_card_clears_it(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.sidebar_visible = true;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+
+    let window_w = cx.update(|window, _| window.viewport_size().width);
+    let bar = cx
+        .debug_bounds("window-menu-bar")
+        .expect("title bar painted");
+    assert_eq!(bar.left(), gpui::px(0.0), "bar starts at the window edge");
+    assert_eq!(bar.right(), window_w, "bar reaches the window edge");
+
+    let ruled = crate::window_menu_bar::title_bar_has_bottom_rule();
+    let rule = if ruled { gpui::px(1.0) } else { gpui::px(0.0) };
+    if cfg!(not(target_os = "macos")) {
+        let close = cx.debug_bounds("win-close").expect("close button painted");
+        assert_eq!(close.right(), window_w, "close button sits on the edge");
+        assert_eq!(close.top(), bar.top(), "close button fills the bar");
+        assert_eq!(
+            close.bottom(),
+            bar.bottom() - rule,
+            "close button stops exactly on the rule"
+        );
+    }
+
+    let cards = cx
+        .debug_bounds("workbench-cards")
+        .expect("workbench cards painted");
+    assert_eq!(
+        cards.top(),
+        bar.bottom(),
+        "the workbench starts under the bar"
+    );
+    let tab = cx.debug_bounds("query-tab-0").expect("query tab painted");
+    let gap = gpui::px(crate::pane_divider::PaneDivider::gap_px());
+    if ruled {
+        assert!(
+            tab.top() >= bar.bottom() + gap,
+            "card top border must sit a gap below the rule: tab {tab:?}, bar {bar:?}"
+        );
+    }
+}
+
+/// One tab's failed run must not follow the user to another tab: switching
+/// tabs drops an error status back to Ready (other statuses stay).
+#[gpui::test]
+fn switching_tabs_clears_the_previous_tabs_error_status(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    let (level, message) = cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.new_tab(cx, None);
+            this.new_tab(cx, None);
+            let last = this.tabs.len() - 1;
+            this.select_tab(last, cx);
+            let failure = String::from("boom");
+            this.set_status(super::StatusLevel::Error, failure);
+            this.select_tab(last - 1, cx);
+            (this.status_level, this.status_message.clone())
+        })
+    });
+    assert_ne!(level, super::StatusLevel::Error);
+    assert!(!message.contains("boom"), "{message}");
+    let kept = cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            let info = String::from("copied");
+            this.set_status(super::StatusLevel::Info, info);
+            let last = this.tabs.len() - 1;
+            this.select_tab(last, cx);
+            this.status_message.clone()
+        })
+    });
+    assert_eq!(kept, "copied", "a non-error status is not cleared");
+}
+
+/// A run summary belongs to the tab that ran: a never-run tab shows Ready,
+/// and returning to the tab that ran brings its own summary back.
+#[gpui::test]
+fn run_summary_shows_only_on_the_tab_that_ran(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.new_tab(cx, None);
+            let ran = this.active_tab;
+            let ran_id = this.tabs[ran].id.clone();
+            this.set_run_status(
+                &ran_id,
+                super::StatusLevel::Success,
+                "1 statement · 50 rows · 0.50 s",
+            );
+            this.new_tab(cx, None);
+            let fresh = this.active_tab;
+            assert_ne!(fresh, ran);
+            let ready = crate::localization::text("shell.status.ready");
+            let (message, level) = this.status_line_for_active_tab();
+            assert_eq!(message, ready, "a never-run tab shows Ready");
+            assert_eq!(level, super::StatusLevel::Info);
+            this.select_tab(ran, cx);
+            assert_eq!(
+                this.status_line_for_active_tab().0,
+                "1 statement · 50 rows · 0.50 s"
+            );
+            // A second tab's own run shows there, and the first keeps its own.
+            this.select_tab(fresh, cx);
+            let fresh_id = this.tabs[fresh].id.clone();
+            this.set_run_status(&fresh_id, super::StatusLevel::Success, "2 rows");
+            assert_eq!(this.status_line_for_active_tab().0, "2 rows");
+            this.select_tab(ran, cx);
+            assert_eq!(
+                this.status_line_for_active_tab().0,
+                "1 statement · 50 rows · 0.50 s"
+            );
+            // A window-level status is not a run summary and shows anywhere.
+            let info = String::from("copied");
+            this.set_status(super::StatusLevel::Info, info);
+            this.select_tab(fresh, cx);
+            assert_eq!(this.status_line_for_active_tab().0, "copied");
+        })
+    });
+}
+
+/// A failed run stays its tab's status: leaving the tab hides it, coming
+/// back shows it again, also after a failure no run owns was cleared by a
+/// tab switch.
+#[gpui::test]
+fn run_failure_survives_leaving_and_returning_to_its_tab(cx: &mut TestAppContext) {
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.new_tab(cx, None);
+            let failed = this.active_tab;
+            let failed_id = this.tabs[failed].id.clone();
+            this.set_run_status(&failed_id, super::StatusLevel::Error, "syntax error");
+            this.new_tab(cx, None);
+            let other = this.active_tab;
+            let ready = crate::localization::text("shell.status.ready");
+            assert_eq!(this.status_line_for_active_tab().0, ready);
+            this.select_tab(failed, cx);
+            let (message, level) = this.status_line_for_active_tab();
+            assert_eq!(message, "syntax error");
+            assert_eq!(level, super::StatusLevel::Error);
+            let export_failed = String::from("export failed");
+            this.set_status(super::StatusLevel::Error, export_failed.clone());
+            this.select_tab(other, cx);
+            assert_ne!(this.status_line_for_active_tab().0, export_failed);
+            this.set_run_status(&failed_id, super::StatusLevel::Error, "syntax error");
+            this.select_tab(other, cx);
+            this.select_tab(failed, cx);
+            let (message, level) = this.status_line_for_active_tab();
+            assert_eq!(message, "syntax error");
+            assert_eq!(level, super::StatusLevel::Error);
+        })
+    });
 }

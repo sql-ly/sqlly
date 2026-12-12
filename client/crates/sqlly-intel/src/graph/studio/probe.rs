@@ -51,7 +51,7 @@ pub fn probe_queries(db: DatabaseType) -> Vec<CatalogQuery> {
         Snowflake => "SELECT CURRENT_VERSION() AS server_version",
         Db2 => "SELECT service_level AS server_version FROM sysibmadm.env_inst_info",
         Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => "MODULE LIST",
-        Access | Spanner | Teradata | Informix | Databricks | SapHana => return Vec::new(),
+        Access | Spanner | Teradata | Informix | Databricks | SapHana | Kusto => return Vec::new(),
     };
     vec![CatalogQuery::new(PROBE_ID, text)]
 }

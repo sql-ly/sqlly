@@ -162,6 +162,60 @@ pub struct ToolQuerySet {
     pub rows: Vec<Vec<CellValue>>,
 }
 
+/// What a masked cell shows in a tool grid: a fixed-width run of bullets,
+/// so neither the value nor its length is disclosed.
+pub(crate) const MASKED_CELL: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+
+/// Indices of the columns the masking rules hide for this connection: the
+/// global patterns (`*password*`, `*token*`, …) and the profile's own
+/// include / exclude overrides, with the same precedence as the results
+/// grid. Tool grids have no single source table, so table-scoped rules do
+/// not apply.
+pub(crate) fn masked_column_indices(
+    columns: &[ResultColumn],
+    rules: &crate::masking_rules::MaskingRules,
+    overrides: &sqlly_core::MaskingOverrides,
+) -> Vec<usize> {
+    columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| crate::masking_rules::should_mask(rules, overrides, &c.name, None))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+impl ToolQuerySet {
+    /// A copy for display with every non-null cell of `masked` columns
+    /// replaced by [`MASKED_CELL`]. Grids that show data outside the results
+    /// pane (the KQL debugger's previews, join samples and what-if diffs)
+    /// build from this so a column masked in the results grid is never
+    /// readable there.
+    pub(crate) fn masked_for_display(&self, masked: &[usize]) -> ToolQuerySet {
+        if masked.is_empty() {
+            return self.clone();
+        }
+        ToolQuerySet {
+            columns: self.columns.clone(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .enumerate()
+                        .map(|(i, cell)| {
+                            if masked.contains(&i) && !matches!(cell, CellValue::Null) {
+                                CellValue::String(MASKED_CELL.to_string())
+                            } else {
+                                cell.clone()
+                            }
+                        })
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Everything an admin query produced. `error` carries the first error event
 /// (permission failures land here as honest text, not empty grids).
 #[derive(Clone, Debug, Default)]
@@ -546,6 +600,33 @@ pub(crate) fn build_result_grid_with_column_limit(
     Some(cx.new(|_cx| view))
 }
 
+/// [`build_result_grid`] with a right-click menu provider.
+pub(crate) fn build_result_grid_with_menu(
+    set: &ToolQuerySet,
+    provider: impl sqlly_datatable::ContextMenuProvider + 'static,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    if set.columns.is_empty() {
+        return None;
+    }
+    let display_rows: Vec<Vec<CellValue>> = set
+        .rows
+        .iter()
+        .map(|row| row.iter().map(single_line_cell).collect())
+        .collect();
+    let mut data = crate::grid_bridge::build_grid_data(None, &set.columns, &display_rows).ok()?;
+    let config = tool_grid_config(&set.columns);
+    crate::grid_bridge::size_preview_columns(&mut data, &config, 48);
+    let theme = crate::grid_bridge::build_grid_theme();
+    let view = SqllyDataTable::builder(data)
+        .config(config)
+        .context_menu_provider(provider)
+        .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy)
+        .theme(theme)
+        .build(cx);
+    Some(cx.new(|_cx| view))
+}
+
 /// First DISPLAY row of a grid selection (cell or whole-row selections), if
 /// any. Display rows follow the grid's current sort/filter — never index a
 /// pane's own row vector with this; use [`selected_source_row`].
@@ -779,6 +860,57 @@ mod tests {
             CellValue::String("plain".into())
         );
         assert_eq!(single_line_cell(&CellValue::I64(7)), CellValue::I64(7));
+    }
+
+    /// A column the results grid masks must not be readable in a tool grid
+    /// built from the same rows (the KQL debugger's Rows tab).
+    #[test]
+    fn masked_columns_are_hidden_in_a_display_copy() {
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            data_type: "string".into(),
+            nullable: true,
+        };
+        let set = ToolQuerySet {
+            columns: vec![column("User"), column("api_token"), column("Notes")],
+            rows: vec![
+                vec![
+                    CellValue::String("ada".into()),
+                    CellValue::String("s3cr3t".into()),
+                    CellValue::String("n".into()),
+                ],
+                vec![
+                    CellValue::String("bob".into()),
+                    CellValue::Null,
+                    CellValue::String("m".into()),
+                ],
+            ],
+        };
+        let rules = crate::masking_rules::MaskingRules::default();
+        let mut overrides = sqlly_core::MaskingOverrides::default();
+        let masked = masked_column_indices(&set.columns, &rules, &overrides);
+        assert_eq!(masked, [1], "the default `*token*` pattern");
+        let shown = set.masked_for_display(&masked);
+        assert_eq!(shown.rows[0][1], CellValue::String(MASKED_CELL.into()));
+        assert_eq!(shown.rows[1][1], CellValue::Null, "a null stays a null");
+        assert_eq!(shown.rows[0][0], set.rows[0][0]);
+        assert!(!format!("{shown:?}").contains("s3cr3t"));
+        // The connection's own include override masks too; exclude wins.
+        overrides.include.push(sqlly_core::MaskRule {
+            pattern: "notes".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+        overrides.exclude.push(sqlly_core::MaskRule {
+            pattern: "api_token".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+        assert_eq!(masked_column_indices(&set.columns, &rules, &overrides), [2]);
+        // Masking switched off masks nothing.
+        let off = crate::masking_rules::MaskingRules {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(masked_column_indices(&set.columns, &off, &overrides).is_empty());
     }
 
     #[test]

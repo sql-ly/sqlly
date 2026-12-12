@@ -32,6 +32,7 @@ pub struct DefaultConnectionManager {
     clickhouse: sqlly_engines::clickhouse::ClickHouseTransport,
     oracle: sqlly_engines::oracle::OracleTransport,
     redis: sqlly_engines::redis::RedisTransport,
+    kusto: sqlly_engines::kusto::KustoTransport,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +55,7 @@ impl DefaultConnectionManager {
             ConnectionKind::ClickHouseHttp => Ok(&self.clickhouse),
             ConnectionKind::OracleNet => Ok(&self.oracle),
             ConnectionKind::Resp => Ok(&self.redis),
+            ConnectionKind::KustoHttp => Ok(&self.kusto),
             other => Err(StudioError::CapabilityNotSupported(format!(
                 "no driver yet for {} ({other:?} connections)",
                 profile.database_type.display_name()

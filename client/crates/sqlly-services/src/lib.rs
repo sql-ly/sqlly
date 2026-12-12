@@ -327,7 +327,9 @@ pub use script_set::{
     order_for_create_live, order_for_create_with_deps, order_for_drop, order_for_drop_with_deps,
     render_create_script, render_create_script_with, render_drop_script, render_drop_script_live,
 };
-pub use server_info::{IdentifierCase, ServerInfo, collect_server_info};
+pub use server_info::{
+    CapabilityCheck, CapabilityCheckState, IdentifierCase, ServerInfo, collect_server_info,
+};
 pub use services::Services;
 pub use sqlly_ai::agent::jobs::{JobDefinition, JobStepDefinition, StepFlow};
 pub use sqlly_ai::agent::operator::{AlertDefinition, AlertInfo, OperatorDefinition};

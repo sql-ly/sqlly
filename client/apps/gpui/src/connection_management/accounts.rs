@@ -56,7 +56,11 @@ impl ConnectionManagement {
         };
         let label = entra_display_label(account);
         let id = account.id.clone();
-        self.entra_registry.remove(&id);
+        if let Some(profile) = self.entra_registry.remove(&id) {
+            cx.emit(ConnectionManagementEvent::EntraAccountRemoved(
+                profile.token_cache_ref,
+            ));
+        }
         self.entra_status = crate::localization::format(
             "connections.management.entra_removed",
             &[("account_label", &label)],

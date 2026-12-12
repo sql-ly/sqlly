@@ -149,6 +149,17 @@ pub(super) fn scenarios() -> Vec<(&'static str, Vec<ContextMenuItem>)> {
             row(),
         )),
     ));
+    // Kusto results: the KQL Add to Query submenu replaces the SQL WHERE
+    // items (no `where_*` action may appear here).
+    out.push((
+        "cell / kusto text",
+        provider(DatabaseType::Kusto, &[("id", "long"), ("name", "string")]).menu_items(&request(
+            cell_target(1),
+            None,
+            &int_text_kinds,
+            row(),
+        )),
+    ));
     out.push((
         "cell / integer",
         provider(DatabaseType::SqlServer, &int_text).menu_items(&request(
@@ -376,6 +387,42 @@ pub(super) fn scenarios() -> Vec<(&'static str, Vec<ContextMenuItem>)> {
             .menu_items(&request(cell_target(0), None, &int_text_kinds, row())),
     ));
     out
+}
+
+/// On Kusto results the SQL WHERE builders (and Active Filters to WHERE)
+/// are gone; the KQL Add to Query actions take their place.
+#[test]
+fn kusto_cells_offer_kql_stages_not_sql_where() {
+    let (_, items) = scenarios()
+        .into_iter()
+        .find(|(name, _)| *name == "cell / kusto text")
+        .expect("kusto scenario");
+    let mut lines = Vec::new();
+    flatten(&items, &mut lines);
+    assert!(
+        !lines.iter().any(|l| l.starts_with("where_")),
+        "SQL WHERE items on Kusto results: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("kql_filter_to_value ::"))
+    );
+    assert!(lines.iter().any(|l| l.starts_with("kql_exclude_value ::")));
+    // SQL-shaped copies, foreign-key navigation and cell edits have nothing
+    // to act on in Kusto.
+    for gone in [
+        "copy_sql_in_list",
+        "copy_sql_update",
+        "fk_open_referenced",
+        "cell_set_null",
+    ] {
+        assert!(
+            !lines.iter().any(|l| l.starts_with(gone)),
+            "{gone} offered on Kusto results: {lines:?}"
+        );
+    }
+    assert!(lines.iter().any(|l| l.starts_with("cell_details ::")));
 }
 
 /// Every choosable action in `items`, depth first, as `id :: label`.

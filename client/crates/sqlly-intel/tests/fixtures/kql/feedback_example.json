@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "engine": "kusto",
+  "cluster": "help.kusto.windows.net",
+  "database": "Samples",
+  "statement": "StormEvents\n| where StartTime > ago(7d)\n| where State == \"TE",
+  "cursor": 60,
+  "stageIndex": 2,
+  "stageOperator": "where",
+  "exactScope": true,
+  "schema": [
+    {
+      "name": "StormEvents",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "StartTime",
+          "type": "datetime"
+        },
+        {
+          "name": "State",
+          "type": "string"
+        },
+        {
+          "name": "EventType",
+          "type": "string"
+        },
+        {
+          "name": "DamageProperty",
+          "type": "long"
+        }
+      ],
+      "rowCount": 59066
+    }
+  ],
+  "valuesSampled": true,
+  "valueQuery": "StormEvents\n| where StartTime > ago(7d)\n| where tostring(State) contains \"TE\"\n| take 10000\n| summarize n = count() by State\n| top 50 by n desc",
+  "offered": [
+    {
+      "label": "TEXAS",
+      "kind": "value",
+      "detail": "sampled · 4701 of up to 10000 rows",
+      "score": 1000
+    },
+    {
+      "label": "TENNESSEE",
+      "kind": "value",
+      "detail": "sampled · 1125 of up to 10000 rows",
+      "score": 999
+    }
+  ],
+  "chosen": 0,
+  "diagnostics": [],
+  "reason": "value of State (sampled)"
+}

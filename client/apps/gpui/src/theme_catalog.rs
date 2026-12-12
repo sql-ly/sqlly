@@ -797,6 +797,11 @@ fn graphite_dark() -> Palette {
         hx("#A0A0A4"),
         hx("#5C5C60"),
     );
+    // Pipeline operators and keywords carry a query's structure, so they
+    // must not be the dimmest ink on the line: a light steel blue near the
+    // identifiers' brightness (about 10:1, was 6.3:1) yet its own color.
+    p.syntax.keyword = hx("#90D0FF");
+    p.syntax.kind_keyword = hx("#90D0FF");
     select(p, accent, true)
 }
 

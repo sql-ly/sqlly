@@ -1219,7 +1219,7 @@ fn bridged_grid_theme() -> GridTheme {
         filter_bg: Theme::panel_bg(),
         filter_active_bg: Theme::selection_fill(),
         row_header_bg: Theme::panel_bg(),
-        selection_bg: Theme::selection_fill(),
+        selection_bg: Theme::grid_selection_fill(),
         alt_row_bg: Theme::row_alt(),
         grid_line: Theme::border(),
         header_fg: Theme::text(),
@@ -2586,7 +2586,7 @@ mod tests {
             assert_eq!(theme.text_fg, Theme::text());
             assert_eq!(theme.muted_text, Theme::text_dim());
             assert_eq!(theme.null_fg, Theme::text_dim());
-            assert_eq!(theme.selection_bg, Theme::selection_fill());
+            assert_eq!(theme.selection_bg, Theme::grid_selection_fill());
             assert_eq!(theme.alt_row_bg, Theme::row_alt());
             assert_eq!(theme.grid_line, Theme::border());
             assert_eq!(theme.sort_indicator, Theme::accent());

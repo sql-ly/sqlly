@@ -285,6 +285,18 @@ pub use sqlly_core::redact_sql;
 #[serde(rename_all = "camelCase")]
 pub struct FeedbackSnapshot {
     pub version: u32,
+    /// The tab's query language. SQL reports leave it out (servers that
+    /// predate v8 read its absence as SQL).
+    #[serde(skip_serializing_if = "is_sql_language")]
+    pub language: sqlly_intel::kql::FeedbackLanguage,
+    /// A Kusto tab's KQL context (stage, schema names and types, what was
+    /// offered); never row data or credentials. `None` on SQL tabs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kql: Option<sqlly_intel::kql::KqlFeedbackContext>,
+    /// The same KQL context with string literals as typed: in memory only,
+    /// swapped in by [`Self::reveal_literals`] when the user unmasks.
+    #[serde(skip)]
+    pub kql_revealed: Option<sqlly_intel::kql::KqlFeedbackContext>,
     pub captured_at: chrono::DateTime<chrono::Utc>,
     pub app_version: String,
     pub platform: String,
@@ -363,7 +375,34 @@ impl FeedbackSnapshot {
     pub fn reveal_literals(&mut self) {
         self.sql_before_cursor = self.unredacted_sql.before_cursor.clone();
         self.sql_after_cursor = self.unredacted_sql.after_cursor.clone();
+        if let Some(revealed) = self.kql_revealed.clone() {
+            self.kql = Some(revealed);
+        }
     }
+
+    /// Marks the report as coming from a Kusto tab: the KQL block (masked
+    /// and revealed) rides along, and the text around the caret is masked
+    /// with KQL's string rules instead of SQL's.
+    pub fn set_kql(
+        &mut self,
+        masked: sqlly_intel::kql::KqlFeedbackContext,
+        revealed: sqlly_intel::kql::KqlFeedbackContext,
+    ) {
+        self.language = sqlly_intel::kql::FeedbackLanguage::Kql;
+        self.kql = Some(masked);
+        self.kql_revealed = Some(revealed);
+        // Redacted as one text: the caret is often inside a string, and the
+        // tail redacted on its own would read the rest of that string as code.
+        (self.sql_before_cursor, self.sql_after_cursor) =
+            sqlly_intel::kql::feedback::redact_kql_split(
+                &self.unredacted_sql.before_cursor,
+                &self.unredacted_sql.after_cursor,
+            );
+    }
+}
+
+fn is_sql_language(language: &sqlly_intel::kql::FeedbackLanguage) -> bool {
+    *language == sqlly_intel::kql::FeedbackLanguage::Sql
 }
 
 pub(crate) fn sql_identifier_tokens(sql: &str) -> std::collections::HashSet<String> {
@@ -937,7 +976,11 @@ pub fn capture_with_full_catalog(
         // report); both additive and optional for the server.
         // v6: settings (the user's scrubbed app configuration).
         // v7: procedures (schema + typed parameter lists).
-        version: 7,
+        // v8: language + kql (reports from Kusto tabs).
+        version: 8,
+        language: sqlly_intel::kql::FeedbackLanguage::Sql,
+        kql: None,
+        kql_revealed: None,
         captured_at: chrono::Utc::now(),
         app_version: APP_VERSION.to_string(),
         platform: platform_name().to_string(),
@@ -1576,7 +1619,7 @@ mod tests {
         assert!(json.get("sqlAfterCursor").is_some());
         assert!(json.get("appVersion").is_some());
         assert!(json.get("replaceStart").is_some());
-        assert_eq!(json["version"], 7);
+        assert_eq!(json["version"], 8);
         assert!(json.get("settings").is_none(), "unset settings are omitted");
 
         let mut snapshot = snapshot;
@@ -1604,7 +1647,7 @@ mod tests {
         );
         assert!(!snapshot.sql_before_cursor.contains("hunter2"));
         assert!(!snapshot.sql_after_cursor.contains("hunter2"));
-        assert_eq!(snapshot.version, 7);
+        assert_eq!(snapshot.version, 8);
     }
 
     #[test]
@@ -2265,7 +2308,7 @@ mod tests {
             false,
         );
         let json: serde_json::Value = serde_json::from_slice(&snapshot.to_json_bytes()).unwrap();
-        assert_eq!(json["version"], 7);
+        assert_eq!(json["version"], 8);
         assert_eq!(json["procedureNames"], serde_json::json!(["GetOrder"]));
         assert_eq!(
             json["procedures"],

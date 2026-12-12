@@ -399,3 +399,84 @@ pub fn assert_excludes(c: &Completions, forbidden: &[&str]) {
         );
     }
 }
+
+// ===========================================================================
+// KQL (Kusto) scripts
+// ===========================================================================
+//
+// KQL is its own provider (`crate::kql`): a pipeline of stages over a schema
+// of tables, views and functions. These helpers build that schema inline and
+// drive completion, hover, signature help and the lint at a `{cursor}`
+// marker, and replay the `kql` block of an IntelliSense report.
+
+/// A KQL column. `ty` is written as Kusto writes it (`string`, `long`,
+/// `datetime`, `dynamic`, `System.String`, …).
+pub fn kql_col(name: &str, ty: &str) -> crate::kql::KqlColumn {
+    crate::kql::KqlColumn::new(name, crate::kql::KqlType::parse(ty))
+}
+
+/// A KQL table with `columns` as `(name, type)` pairs.
+pub fn kql_table(name: &str, columns: &[(&str, &str)]) -> crate::kql::KqlTable {
+    crate::kql::KqlTable::new(name, columns.iter().map(|(n, t)| kql_col(n, t)).collect())
+}
+
+/// A KQL schema for database `database`.
+pub fn kql_schema(database: &str, tables: Vec<crate::kql::KqlTable>) -> crate::kql::KqlSchema {
+    crate::kql::KqlSchema::new(database, tables)
+}
+
+/// Trigger KQL completion where `{cursor}` appears.
+pub fn kql_complete_at(
+    text_with_marker: &str,
+    schema: &crate::kql::KqlSchema,
+) -> crate::kql::KqlCompletion {
+    let (text, cursor) = redis_marker(text_with_marker);
+    crate::kql::complete(&text, cursor, crate::kql::KqlCompletionOptions::new(schema))
+}
+
+/// All labels of a KQL completion, in rank order.
+pub fn kql_labels(c: &crate::kql::KqlCompletion) -> Vec<String> {
+    c.items.iter().map(|i| i.label.clone()).collect()
+}
+
+/// The hover under `{cursor}`, if any.
+pub fn kql_hover(
+    text_with_marker: &str,
+    schema: &crate::kql::KqlSchema,
+) -> Option<crate::kql::KqlHover> {
+    let (text, offset) = redis_marker(text_with_marker);
+    crate::kql::hover_at(&text, offset, schema).map(|(h, _)| h)
+}
+
+/// The signature help with the caret at `{cursor}`.
+pub fn kql_signature(
+    text_with_marker: &str,
+    schema: &crate::kql::KqlSchema,
+) -> crate::intellisense::SignatureHelp {
+    let (text, cursor) = redis_marker(text_with_marker);
+    crate::kql::signature_help_at(&text, cursor, schema).expect("expected signature help")
+}
+
+/// The lint codes for `text`, in order (`KQL001`, …).
+pub fn kql_diagnostic_codes(text: &str, schema: &crate::kql::KqlSchema) -> Vec<&'static str> {
+    crate::kql::diagnostics(text, schema)
+        .into_iter()
+        .map(|d| d.code)
+        .collect()
+}
+
+/// Parses the `kql` block of a feedback report (the JSON `fetch-feedback`
+/// prints), panicking with the serde error when it does not parse.
+pub fn kql_report(context_json: &str) -> crate::kql::KqlFeedbackContext {
+    serde_json::from_str(context_json).expect("a KQL feedback context")
+}
+
+/// Replays a KQL report: completion at the reported caret, against the
+/// reported schema. `sampled` stands in for the values the user saw when the
+/// report says values were sampled (reports never carry row data).
+pub fn kql_replay(
+    report: &crate::kql::KqlFeedbackContext,
+    sampled: &[(&str, u64)],
+) -> crate::kql::KqlCompletion {
+    report.replay(sampled)
+}

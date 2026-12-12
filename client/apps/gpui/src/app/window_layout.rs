@@ -232,7 +232,9 @@ impl AppView {
             || self.is_resizing_ddl_panel
             || self.is_resizing_history_panel
             || self.is_resizing_split
-            || self.is_resizing_cell_detail;
+            || self.is_resizing_cell_detail
+            || self.kql_debugger_drag.is_some();
+        self.kql_debugger_drag = None;
         self.is_resizing_sidebar = false;
         self.is_resizing_ai = false;
         self.is_resizing_results = false;
@@ -442,7 +444,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
+        if tab.is_tool_tab() {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.editor.ddl_split_unavailable"),
@@ -482,7 +484,7 @@ impl AppView {
             self.close_split(cx);
             return;
         };
-        if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
+        if tab.is_tool_tab() {
             self.close_split(cx);
             return;
         }

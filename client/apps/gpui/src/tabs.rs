@@ -71,6 +71,7 @@ impl MidRegionTab {
             | OutputPanelTab::Messages
             | OutputPanelTab::Diff
             | OutputPanelTab::Statistics
+            | OutputPanelTab::KustoStats
             | OutputPanelTab::PreviewSql => None,
         }
     }
@@ -299,7 +300,7 @@ pub fn disconnect_tab_action(
 }
 
 pub fn tab_targets_connection(tab: &QueryTab, profile_id: Option<&uuid::Uuid>) -> bool {
-    if tab.snapshot_only || tab.ddl_view.is_some() || tab.security_simulator.is_some() {
+    if tab.snapshot_only || tab.is_tool_tab() {
         return false;
     }
     match &tab.connection_target {
@@ -374,6 +375,20 @@ pub fn all_tabs_matches(query: &str, label: &str) -> bool {
     label.to_lowercase().contains(&q.to_lowercase())
 }
 
+/// The states a sighted user hovers a tab for: unsaved, changed on disk,
+/// connected or not, running. Not the title (the tooltip leads with it) and
+/// not "selected" (the strip shows that); see [`tab_status_announcement`]
+/// for the screen-reader copy.
+pub fn tab_status_words(
+    dirty: bool,
+    connected: bool,
+    running: bool,
+    on_disk: crate::file_watch::DiskState,
+) -> String {
+    let full = tab_status_announcement("", false, dirty, connected, running, on_disk);
+    full.trim_start_matches(", ").to_string()
+}
+
 /// Screen-reader / status copy for a query tab.
 pub fn tab_status_announcement(
     name: &str,
@@ -417,7 +432,11 @@ pub fn tab_status_announcement(
 pub struct TabBarLabels {
     pub title: SharedString,
     pub close_label: SharedString,
+    /// Hover text: the title and [`tab_status_words`]; the strip adds the
+    /// tab's connection when it has one.
     pub tooltip: SharedString,
+    /// [`tab_status_words`], for a tooltip that also names the connection.
+    pub status: SharedString,
     /// A query is executing on this tab; the strip paints a static accent dot
     /// (motion is banned by the design system) so the running tab stays
     /// findable after switching away.
@@ -436,10 +455,12 @@ struct TabBarLabelsKey {
     on_disk: crate::file_watch::DiskState,
 }
 
+/// `_active` is part of the cache key only: the hover text leaves out
+/// "selected", which the strip already shows.
 pub fn build_tab_bar_labels(
     name: &str,
     index: usize,
-    active: bool,
+    _active: bool,
     dirty: bool,
     connected: bool,
     running: bool,
@@ -454,19 +475,19 @@ pub fn build_tab_bar_labels(
     } else {
         name.to_string().into()
     };
-    let announcement =
-        tab_status_announcement(title.as_ref(), active, dirty, connected, running, on_disk);
+    let status: SharedString = tab_status_words(dirty, connected, running, on_disk).into();
     let close_label: SharedString =
         crate::localization::format("tabs.strip.close_label", &[("title", title.as_ref())]).into();
     let tooltip: SharedString = crate::localization::format(
         "tabs.strip.tooltip",
-        &[("title", title.as_ref()), ("status", &announcement)],
+        &[("title", title.as_ref()), ("status", status.as_ref())],
     )
     .into();
     TabBarLabels {
         title,
         close_label,
         tooltip,
+        status,
         running,
     }
 }
@@ -809,6 +830,18 @@ pub struct QueryTab {
     pub ddl_view: Option<Entity<DdlViewerView>>,
     /// Session-only Security Simulator workbench tab.
     pub security_simulator: Option<Entity<crate::security_simulator::SecuritySimulatorView>>,
+    /// Session-only Fabric Studio workbench tab.
+    pub fabric_studio: Option<Entity<crate::fabric_studio::FabricStudioView>>,
+    /// Session-only SQL to KQL translator tab.
+    pub sql_to_kql: Option<Entity<crate::sql_to_kql::SqlToKqlView>>,
+    /// The language this tab's text is written in whatever its connection
+    /// speaks: set on a tab opened from the SQL to KQL translator, so its
+    /// KQL neither highlights as T-SQL nor runs against a SQL database.
+    /// Session-only. `None` follows the tab's connection.
+    pub language_override: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// Session-only Extent X-ray tab (one Kusto table's extents).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub extent_xray: Option<Entity<crate::extent_xray::ExtentXrayView>>,
     /// When `Some`, this tab is a SQL notebook: the cell list replaces the
     /// editor+results stack. `editor`/`results` stay allocated (hidden) so
     /// every existing per-tab call site keeps working.
@@ -868,6 +901,12 @@ pub struct QueryTab {
     /// Width of the history side panel in logical pixels.
     #[cfg(not(target_arch = "wasm32"))]
     pub history_panel_width: f32,
+    /// Per-tab KQL pipeline debugger panel (right of the editor).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub kql_debugger: Option<Entity<crate::kql_debugger::KqlDebuggerPanel>>,
+    /// Width of the pipeline debugger panel in logical pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub kql_debugger_width: f32,
     /// Debounce token for the idle edit-seal timer: each keystroke bumps it,
     /// and a stale timer no-ops when its captured token no longer matches.
     pub history_seal_token: u64,
@@ -946,6 +985,11 @@ impl QueryTab {
             detached_results: None,
             ddl_view: None,
             security_simulator: None,
+            fabric_studio: None,
+            sql_to_kql: None,
+            language_override: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            extent_xray: None,
             notebook: None,
             notebook_path: None,
             ddl_panel: None,
@@ -971,6 +1015,10 @@ impl QueryTab {
             history_panel: None,
             #[cfg(not(target_arch = "wasm32"))]
             history_panel_width: 300.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            kql_debugger: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            kql_debugger_width: crate::kql_debugger::DEFAULT_PANEL_WIDTH,
             history_seal_token: 0,
             transaction_mode: TransactionMode::default(),
             manual_tx: None,
@@ -1064,6 +1112,27 @@ impl QueryTab {
         ))
     }
 
+    /// This tab is an Extent X-ray tool tab (never on the browser build).
+    pub fn is_extent_xray(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.extent_xray.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// A tab that hosts a tool surface (the DDL view, the security
+    /// simulator, the SQL to KQL translator, Extent X-ray) instead of a
+    /// query editor: it is not run, pinned to a connection, split, moved to
+    /// another window or saved with the session. The one place that lists
+    /// the tool kinds; add a new kind here, not at each call site.
+    pub fn is_tool_tab(&self) -> bool {
+        self.ddl_view.is_some()
+            || self.security_simulator.is_some()
+            || self.fabric_studio.is_some()
+            || self.sql_to_kql.is_some()
+            || self.is_extent_xray()
+    }
+
     pub fn is_notebook(&self) -> bool {
         self.notebook.is_some()
     }
@@ -1080,10 +1149,7 @@ impl QueryTab {
     /// Snapshot-only and DDL viewer tabs are never watched.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn is_watchable(&self) -> bool {
-        self.is_file_backed()
-            && !self.snapshot_only
-            && self.ddl_view.is_none()
-            && self.security_simulator.is_none()
+        self.is_file_backed() && !self.snapshot_only && !self.is_tool_tab()
     }
 
     /// Record the current on-disk bytes as the clean baseline (open, save, reload).
@@ -1812,20 +1878,16 @@ mod tests {
         );
         assert_eq!(labels.title.as_ref(), "Orders");
         assert_eq!(labels.close_label.as_ref(), "Close Orders");
+        // The title once, and no screen-reader words such as "selected".
         assert_eq!(
             labels.tooltip.as_ref(),
             format!(
                 "Orders — {}",
-                tab_status_announcement(
-                    "Orders",
-                    true,
-                    true,
-                    false,
-                    true,
-                    crate::file_watch::DiskState::Clean
-                )
+                tab_status_words(true, false, true, crate::file_watch::DiskState::Clean)
             )
         );
+        assert_eq!(labels.tooltip.as_ref().matches("Orders").count(), 1);
+        assert!(!labels.tooltip.as_ref().contains("selected"));
         let empty = build_tab_bar_labels(
             "  ",
             2,

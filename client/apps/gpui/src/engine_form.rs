@@ -3,7 +3,7 @@ use sqlly_core::{AuthenticationType, DatabaseType};
 /// Engines the desktop app can connect to with its bundled native drivers. The
 /// first eleven are first-party; the rest are wire-compatible labels grouped
 /// by family (see `DatabaseType::compatible_with`).
-pub const SELECTABLE_ENGINES: [DatabaseType; 31] = [
+pub const SELECTABLE_ENGINES: [DatabaseType; 32] = [
     DatabaseType::SqlServer,
     DatabaseType::AzureSqlDatabase,
     DatabaseType::Postgres,
@@ -14,6 +14,7 @@ pub const SELECTABLE_ENGINES: [DatabaseType; 31] = [
     DatabaseType::DuckDb,
     DatabaseType::ClickHouse,
     DatabaseType::Oracle,
+    DatabaseType::Kusto,
     DatabaseType::Redis,
     DatabaseType::CockroachDb,
     DatabaseType::YugabyteDb,
@@ -161,6 +162,8 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         // sqld's port; a pasted libsql:// or https:// URL sets 443 itself.
         DatabaseType::LibSql => 8080,
         DatabaseType::Sqlite | DatabaseType::DuckDb => 0,
+        // The cluster URI carries the address; HTTPS is implied.
+        DatabaseType::Kusto => 443,
         other => match other.compatible_with().unwrap_or(other) {
             DatabaseType::Postgres => 5432,
             DatabaseType::MySql | DatabaseType::MariaDb => 3306,
@@ -174,6 +177,39 @@ pub fn default_port(engine: DatabaseType) -> u16 {
 /// server: no port, no credentials, the Server field holds the path.
 pub fn is_file_engine(engine: DatabaseType) -> bool {
     matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb)
+}
+
+/// Engines addressed by a cluster URI (Azure Data Explorer): the Server
+/// field holds `https://<cluster>` and there is no separate port.
+pub fn uses_cluster_uri(engine: DatabaseType) -> bool {
+    engine.is_kql()
+}
+
+/// The shape of an Azure Data Explorer cluster URI, quoted in the invalid
+/// Cluster URI message.
+pub const CLUSTER_URI_SHAPE: &str = "https://<cluster>.<region>.kusto.windows.net";
+
+/// Example text in the Server / Cluster URI field.
+pub fn server_placeholder(engine: DatabaseType) -> &'static str {
+    if uses_cluster_uri(engine) {
+        "https://mycluster.westeurope.kusto.windows.net"
+    } else {
+        "server.example.com"
+    }
+}
+
+/// Whether the editor lists the SSH tunnel, Kubernetes and AWS Session
+/// Manager sections for `engine`. Azure Data Explorer speaks HTTPS to a
+/// cluster URI and none of them apply, so the sections are left out rather
+/// than shown as "not available".
+pub fn shows_transport_sections(engine: DatabaseType) -> bool {
+    !uses_cluster_uri(engine)
+}
+
+/// Whether the Database field offers the "all databases" tick. Azure Data
+/// Explorer queries one database at a time, so it does not.
+pub fn offers_all_databases(engine: DatabaseType) -> bool {
+    !uses_cluster_uri(engine)
 }
 
 /// Engines whose SQL Login may leave the user name blank, because the server
@@ -211,8 +247,35 @@ pub fn file_engine_credentials_note(engine: DatabaseType) -> String {
 pub fn database_placeholder(engine: DatabaseType) -> String {
     crate::localization::text(match engine {
         DatabaseType::Oracle => "connections.editor.oracle_database_placeholder",
+        DatabaseType::Kusto => "connections.editor.kusto_database_placeholder",
         _ => "connections.editor.optional_database_placeholder",
     })
+}
+
+/// Catalog key of the masked secret field's placeholder: on a cluster-URI
+/// engine that field only ever holds an access token, so it does not say
+/// "password"; elsewhere it is the calling form's own `generic` wording.
+pub fn secret_placeholder_key(engine: DatabaseType, generic: &'static str) -> &'static str {
+    if uses_cluster_uri(engine) {
+        "connections.editor.kusto_token_placeholder"
+    } else {
+        generic
+    }
+}
+
+/// What the Paste field accepts, as examples (technical forms, untranslated).
+pub const GENERIC_PASTE_PLACEHOLDER: &str =
+    "postgres://user@host:5432/db  ·  Server=…;Database=…  ·  jdbc:…";
+/// [`GENERIC_PASTE_PLACEHOLDER`] for a cluster-URI engine.
+pub const KUSTO_PASTE_PLACEHOLDER: &str = "https://dataexplorer.azure.com/clusters/help/databases/Samples  ·  Data Source=https://…;Initial Catalog=…";
+
+/// Example text in the Paste field for `engine`.
+pub fn paste_placeholder(engine: DatabaseType) -> &'static str {
+    if uses_cluster_uri(engine) {
+        KUSTO_PASTE_PLACEHOLDER
+    } else {
+        GENERIC_PASTE_PLACEHOLDER
+    }
 }
 
 /// Engines whose editors offer the four-way TLS mode select (plus CA file and
@@ -234,9 +297,14 @@ pub fn uses_tls_modes(engine: DatabaseType) -> bool {
 }
 
 /// Engines that sign in with a bearer token instead of a user name and
-/// password: libSQL / Turso. The editor shows one "Auth token" field.
+/// password: libSQL / Turso, and Azure Data Explorer (a pasted Entra access
+/// token, the alternative to signing in with an account). The editor shows
+/// one "Auth token" field.
 pub fn uses_auth_token(engine: DatabaseType) -> bool {
-    engine.connection_kind() == sqlly_core::ConnectionKind::HranaHttp
+    matches!(
+        engine.connection_kind(),
+        sqlly_core::ConnectionKind::HranaHttp | sqlly_core::ConnectionKind::KustoHttp
+    )
 }
 
 /// Engines whose connection editor shows the key-browser delimiter field:
@@ -310,7 +378,10 @@ pub fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType)
         // access tokens (they are Redis-typed profiles on Azure hosts).
         AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => matches!(
             engine,
-            DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase | DatabaseType::Redis
+            DatabaseType::SqlServer
+                | DatabaseType::AzureSqlDatabase
+                | DatabaseType::Redis
+                | DatabaseType::Kusto
         ),
         // AWS IAM: RDS/Aurora (PostgreSQL, MySQL) and ElastiCache / MemoryDB
         // (Redis). Google IAM: Cloud SQL only.
@@ -352,10 +423,261 @@ pub fn port_after_engine_change(
     }
 }
 
+/// An Azure Data Explorer web UI link
+/// (`https://dataexplorer.azure.com/clusters/help/databases/Samples`) turned
+/// into the cluster URI it points at, with the database as its path
+/// (`https://help.kusto.windows.net/Samples`), so the paste parser fills
+/// Cluster URI and Database. `None` for anything else.
+pub fn adx_web_url_to_cluster_uri(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let lower = text.to_ascii_lowercase();
+    let prefix = [
+        "https://dataexplorer.azure.com/",
+        "http://dataexplorer.azure.com/",
+    ]
+    .into_iter()
+    .find(|p| lower.starts_with(p))?;
+    let rest = &text[prefix.len()..];
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    if !parts.next()?.eq_ignore_ascii_case("clusters") {
+        return None;
+    }
+    let cluster = percent_decode_uri_part(parts.next()?);
+    let database = match (parts.next(), parts.next()) {
+        (Some(word), Some(db)) if word.eq_ignore_ascii_case("databases") => {
+            Some(percent_decode_uri_part(db))
+        }
+        _ => None,
+    };
+    let host = cluster
+        .split_once("://")
+        .map_or(cluster.as_str(), |(_, after)| after)
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if host.is_empty() {
+        return None;
+    }
+    // The web UI's short names (`help`, `mycluster.westeurope`) live under
+    // the public cloud's domain.
+    let host = if sqlly_core::is_kusto_host(&host) {
+        host
+    } else {
+        format!("{host}.kusto.windows.net")
+    };
+    Some(match database.filter(|d| !d.is_empty()) {
+        Some(database) => format!("https://{host}/{database}"),
+        None => format!("https://{host}"),
+    })
+}
+
+/// The `%XX` escapes the web UI writes into a cluster segment (`https%3A%2F%2F…`).
+fn percent_decode_uri_part(part: &str) -> String {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| part.to_string())
+}
+
+/// The name a new connection gets when Name is left blank, shown as the Name
+/// field's placeholder: `Samples @ help` for a cluster, `app @ db.example.com`
+/// for a server, the file name for SQLite / DuckDB. `None` until the server
+/// (or file) is filled in.
+pub fn suggested_connection_name(
+    engine: DatabaseType,
+    server: &str,
+    database: &str,
+) -> Option<String> {
+    let server = server.trim();
+    let database = database.trim();
+    if server.is_empty() {
+        return None;
+    }
+    if is_file_engine(engine) {
+        let file = server.rsplit(['/', '\\']).next().unwrap_or(server);
+        return (!file.is_empty()).then(|| file.to_string());
+    }
+    let host = if uses_cluster_uri(engine) {
+        // `https://help.kusto.windows.net/Samples` → `help`.
+        let after_scheme = server.split_once("://").map_or(server, |(_, h)| h);
+        let host = after_scheme
+            .split(['/', ':', ';'])
+            .next()
+            .unwrap_or_default();
+        host.split('.').next().unwrap_or(host).to_string()
+    } else {
+        server.to_string()
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(if database.is_empty() {
+        host
+    } else {
+        format!("{database} @ {host}")
+    })
+}
+
+/// The engine a new connection form opens on: the active connection's,
+/// else the engine of the most recently connected saved profile. `None`
+/// keeps the form's own default.
+pub fn starting_engine(
+    active: Option<DatabaseType>,
+    profiles: &[sqlly_core::ConnectionProfile],
+) -> Option<DatabaseType> {
+    active
+        .or_else(|| {
+            profiles
+                .iter()
+                .filter(|p| p.status.last_connected_at.is_some())
+                .max_by_key(|p| p.status.last_connected_at)
+                .map(|p| p.database_type)
+        })
+        .filter(|engine| SELECTABLE_ENGINES.contains(engine))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sqlly_core::{SecretProvider, SecretRef};
+
+    #[test]
+    fn adx_web_links_become_cluster_uris_with_the_database() {
+        assert_eq!(
+            adx_web_url_to_cluster_uri(
+                "https://dataexplorer.azure.com/clusters/help/databases/Samples"
+            )
+            .as_deref(),
+            Some("https://help.kusto.windows.net/Samples")
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri(
+                "https://dataexplorer.azure.com/clusters/mycluster.westeurope/databases/Logs?query=H4sI"
+            )
+            .as_deref(),
+            Some("https://mycluster.westeurope.kusto.windows.net/Logs")
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri(
+                "https://dataexplorer.azure.com/clusters/https%3A%2F%2Fmy.eastus.kusto.windows.net/databases/Db"
+            )
+            .as_deref(),
+            Some("https://my.eastus.kusto.windows.net/Db")
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri("https://dataexplorer.azure.com/clusters/help").as_deref(),
+            Some("https://help.kusto.windows.net")
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri("https://help.kusto.windows.net"),
+            None
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri("https://dataexplorer.azure.com/"),
+            None
+        );
+        // The result is something the paste parser fills both fields from.
+        let parsed = sqlly_core::parse_connection_url(
+            &adx_web_url_to_cluster_uri(
+                "https://dataexplorer.azure.com/clusters/help/databases/Samples",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed.engine, DatabaseType::Kusto);
+        assert_eq!(parsed.database.as_deref(), Some("Samples"));
+    }
+
+    #[test]
+    fn the_suggested_name_follows_the_server_and_database() {
+        assert_eq!(
+            suggested_connection_name(
+                DatabaseType::Kusto,
+                "https://help.kusto.windows.net",
+                "Samples"
+            )
+            .as_deref(),
+            Some("Samples @ help")
+        );
+        assert_eq!(
+            suggested_connection_name(DatabaseType::Kusto, "https://help.kusto.windows.net/", "")
+                .as_deref(),
+            Some("help")
+        );
+        assert_eq!(
+            suggested_connection_name(DatabaseType::Postgres, "db.example.com", "app").as_deref(),
+            Some("app @ db.example.com")
+        );
+        assert_eq!(
+            suggested_connection_name(DatabaseType::Sqlite, "C:\\data\\shop.db", "").as_deref(),
+            Some("shop.db")
+        );
+        assert_eq!(
+            suggested_connection_name(DatabaseType::Kusto, "  ", "Samples"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_form_starts_on_the_active_or_most_recent_engine() {
+        let mut older = sqlly_core::ConnectionProfile::sql_login(
+            "pg",
+            "localhost",
+            "u",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "k".into(),
+            },
+        );
+        older.database_type = DatabaseType::Postgres;
+        older.status.last_connected_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        let mut newer = older.clone();
+        newer.database_type = DatabaseType::Kusto;
+        newer.status.last_connected_at = Some(chrono::Utc::now());
+        let mut never = older.clone();
+        never.database_type = DatabaseType::MySql;
+        never.status.last_connected_at = None;
+        let profiles = [older, never, newer];
+        assert_eq!(starting_engine(None, &profiles), Some(DatabaseType::Kusto));
+        assert_eq!(
+            starting_engine(Some(DatabaseType::DuckDb), &profiles),
+            Some(DatabaseType::DuckDb)
+        );
+        assert_eq!(starting_engine(None, &[]), None);
+    }
+
+    #[test]
+    fn kusto_form_uses_a_cluster_uri_and_drops_sql_only_rows() {
+        assert_eq!(
+            server_placeholder(DatabaseType::Kusto),
+            "https://mycluster.westeurope.kusto.windows.net"
+        );
+        assert_eq!(
+            server_placeholder(DatabaseType::Postgres),
+            "server.example.com"
+        );
+        assert!(!shows_transport_sections(DatabaseType::Kusto));
+        assert!(shows_transport_sections(DatabaseType::SqlServer));
+        assert!(!offers_all_databases(DatabaseType::Kusto));
+        assert!(offers_all_databases(DatabaseType::SqlServer));
+    }
 
     #[test]
     fn every_engine_label_resolves_back_to_its_engine() {
@@ -801,5 +1123,24 @@ mod tests {
                 username: "alice".into(),
             }
         ));
+    }
+    #[test]
+    fn cluster_uri_engines_get_their_own_field_placeholders() {
+        assert_eq!(
+            secret_placeholder_key(DatabaseType::Kusto, "x.password"),
+            "connections.editor.kusto_token_placeholder"
+        );
+        assert_eq!(
+            secret_placeholder_key(DatabaseType::Postgres, "x.password"),
+            "x.password"
+        );
+        assert_eq!(
+            paste_placeholder(DatabaseType::Kusto),
+            KUSTO_PASTE_PLACEHOLDER
+        );
+        assert_eq!(
+            paste_placeholder(DatabaseType::SqlServer),
+            GENERIC_PASTE_PLACEHOLDER
+        );
     }
 }

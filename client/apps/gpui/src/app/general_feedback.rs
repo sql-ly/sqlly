@@ -123,6 +123,12 @@ impl AppView {
                 "ddl-viewer"
             } else if tab.security_simulator.is_some() {
                 "security-simulator"
+            } else if tab.fabric_studio.is_some() {
+                "fabric-studio"
+            } else if tab.sql_to_kql.is_some() {
+                "sql-to-kql"
+            } else if tab.is_extent_xray() {
+                "extent-xray"
             } else if tab.snapshot_only {
                 "result-snapshot"
             } else {

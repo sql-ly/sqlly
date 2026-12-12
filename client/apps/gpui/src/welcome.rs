@@ -149,6 +149,9 @@ pub fn engine_label(database_type: DatabaseType) -> &'static str {
         DatabaseType::ClickHouse => return "ClickHouse",
         DatabaseType::Oracle => return "Oracle",
         DatabaseType::LibSql => return "libSQL",
+        // Kusto borrows the T-SQL family only for its SQL surface; its
+        // queries are KQL, so the badge names the engine.
+        DatabaseType::Kusto => return "Kusto",
         _ => {}
     }
     // Redis borrows a parser family only for highlighting; its badge says
@@ -858,6 +861,8 @@ mod tests {
     #[test]
     fn first_party_engines_keep_their_own_badge() {
         assert_eq!(engine_label(DatabaseType::ClickHouse), "ClickHouse");
+        // Azure Data Explorer parses as the T-SQL family but is not MSSQL.
+        assert_eq!(engine_label(DatabaseType::Kusto), "Kusto");
         assert_eq!(engine_label(DatabaseType::Oracle), "Oracle");
         assert_eq!(engine_label(DatabaseType::LibSql), "libSQL");
         assert_eq!(engine_label(DatabaseType::Redis), "Redis");

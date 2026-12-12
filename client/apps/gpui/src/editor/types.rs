@@ -8,6 +8,19 @@ pub enum DiagnosticSeverity {
     RequireConfirmation,
 }
 
+impl DiagnosticSeverity {
+    /// Higher is more severe: the hover, gutter mark and underline of
+    /// overlapping diagnostics follow the most severe one.
+    pub fn rank(self) -> u8 {
+        match self {
+            DiagnosticSeverity::Info => 0,
+            DiagnosticSeverity::Warning => 1,
+            DiagnosticSeverity::RequireConfirmation => 2,
+            DiagnosticSeverity::Error => 3,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommentMode {
     Toggle,
@@ -35,12 +48,24 @@ pub enum DiagnosticFix {
     /// Add the query's ungrouped select-list columns to its GROUP BY
     /// (writing the clause when there is none). `label` is the link text.
     AddToGroupBy { label: String },
+    /// Apply the quick fix of KQL lint `code` (recomputed from the buffer
+    /// when clicked). `label` says when the fix changes the results.
+    Kql { label: String, code: String },
+    /// A quick fix of a failed Kusto run's error: the edits, in buffer
+    /// offsets. Safe to keep because execution diagnostics are dropped by
+    /// the next edit.
+    KqlEdits {
+        label: String,
+        edits: Vec<sqlly_intel::kql::KqlEdit>,
+    },
 }
 
 impl DiagnosticFix {
     pub fn label(&self) -> &str {
         match self {
-            DiagnosticFix::AddToGroupBy { label } => label,
+            DiagnosticFix::AddToGroupBy { label }
+            | DiagnosticFix::Kql { label, .. }
+            | DiagnosticFix::KqlEdits { label, .. } => label,
         }
     }
 }

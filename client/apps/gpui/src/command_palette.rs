@@ -200,6 +200,57 @@ impl CommandRegistry {
             keywords: vec!["tenant", "scoping", "safety", "multi-tenant"],
         });
         reg.register(ShellCommand {
+            id: "tools.fabricStudio".to_string(),
+            title: "Fabric Studio".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "fabric",
+                "microsoft",
+                "onelake",
+                "lakehouse",
+                "warehouse",
+                "workspace",
+                "lineage",
+                "drift",
+                "snapshot",
+                "delta",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.extentXray".to_string(),
+            title: "Extent X-ray".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "kusto",
+                "kql",
+                "adx",
+                "extent",
+                "extents",
+                "xray",
+                "x-ray",
+                "storage",
+                "health",
+                "merge",
+                "retention",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "tools.sqlToKql".to_string(),
+            title: "SQL to KQL Translator".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "kql",
+                "kusto",
+                "sql",
+                "translate",
+                "convert",
+                "azure",
+                "data",
+                "explorer",
+                "adx",
+            ],
+        });
+        reg.register(ShellCommand {
             id: "tools.securitySimulator".to_string(),
             title: "Security Simulator…".to_string(),
             category: CommandCategory::Tools,
@@ -898,6 +949,14 @@ impl CommandRegistry {
             title: "Toggle Version History Panel".to_string(),
             category: CommandCategory::View,
             keywords: vec!["history", "versions", "timeline", "restore"],
+        });
+        reg.register(ShellCommand {
+            id: "view.toggleKqlDebugger".to_string(),
+            title: "Debug KQL Pipeline".to_string(),
+            category: CommandCategory::View,
+            keywords: vec![
+                "kql", "kusto", "pipeline", "debug", "stage", "step", "preview",
+            ],
         });
         reg.register(ShellCommand {
             id: "view.toggleSidebar".to_string(),
@@ -2518,14 +2577,23 @@ fn palette_row(i: usize, is_selected: bool, row: PaletteRow) -> gpui::Stateful<g
         // unselected rows stay transparent so it
         // shows through rather than repainting a
         // second (panel) fill over the popup.
+        // The keyboard row: the completion popup's selected fill plus a
+        // 2px accent bar on the leading edge, so it reads in every theme
+        // (a fill alone was about 1.3:1 on dark popups).
+        .border_l_2()
+        .border_color(if is_selected {
+            Theme::accent()
+        } else {
+            gpui::transparent_black()
+        })
         .bg(if is_selected {
-            Theme::selection()
+            Theme::completion_selected()
         } else {
             gpui::transparent_black()
         })
         .hover(|s| {
             s.bg(if is_selected {
-                Theme::selection()
+                Theme::completion_selected()
             } else {
                 Theme::row_hover()
             })
@@ -2697,23 +2765,31 @@ mod tests {
         }
     }
 
-    /// Perf smoke: palette search runs per keystroke; a couple thousand
-    /// scored passes over the full registry must be nowhere near a second.
-    /// Generous bound — catches accidental quadratic blowups, not regressions
-    /// of a few percent.
+    /// Perf smoke: palette search runs per keystroke; a few hundred scored
+    /// passes over the full registry must be nowhere near a second. Generous
+    /// bound — catches accidental quadratic blowups, not regressions of a few
+    /// percent.
+    ///
+    /// Judged on the fastest of several rounds: a busy build agent can stall
+    /// the whole process for seconds (release 1.52.0 failed on exactly that),
+    /// and a stall lands in one round while a real blowup slows all of them.
     #[test]
     fn palette_search_smoke() {
         let reg = CommandRegistry::default_registry();
         let queries = ["e", "ex", "exp", "expl", "backup", "toggle", "zzz", "sc"];
-        let started = std::time::Instant::now();
-        for i in 0..2_000 {
-            let q = queries[i % queries.len()];
-            let _ = CommandPaletteMatcher::search(q, reg.all());
+        let mut fastest = std::time::Duration::MAX;
+        for _round in 0..5 {
+            let started = std::time::Instant::now();
+            for i in 0..400 {
+                let q = queries[i % queries.len()];
+                let _ = CommandPaletteMatcher::search(q, reg.all());
+            }
+            fastest = fastest.min(started.elapsed());
         }
+        eprintln!("palette search: fastest round of 400 took {fastest:?}");
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(4),
-            "2000 palette searches took {:?}",
-            started.elapsed()
+            fastest < std::time::Duration::from_millis(800),
+            "400 palette searches took {fastest:?} at best"
         );
     }
 

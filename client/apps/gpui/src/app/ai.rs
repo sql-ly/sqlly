@@ -914,11 +914,7 @@ impl AppView {
     ) -> Option<ErrorFixContext> {
         let index = self.tab_index_by_id(&failure.tab_id)?;
         let tab = self.tabs.get(index)?;
-        if tab.snapshot_only
-            || tab.ddl_view.is_some()
-            || tab.security_simulator.is_some()
-            || tab.notebook.is_some()
-        {
+        if tab.snapshot_only || tab.is_tool_tab() || tab.notebook.is_some() {
             return None;
         }
         let db_type = tab.editor.read(cx).database_type();
@@ -967,11 +963,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.snapshot_only
-            || tab.ddl_view.is_some()
-            || tab.security_simulator.is_some()
-            || tab.notebook.is_some()
-        {
+        if tab.snapshot_only || tab.is_tool_tab() || tab.notebook.is_some() {
             disarm(
                 self,
                 StatusLevel::Info,

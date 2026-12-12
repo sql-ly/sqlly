@@ -22,6 +22,9 @@ pub(super) struct ShapeProbe {
     pub(super) names: usize,
     /// Markdown colouring instead of SQL.
     pub(super) markdown: bool,
+    /// KQL colouring instead of SQL (Kusto borrows the SQL Server dialect,
+    /// so the dialect alone cannot tell the two apart).
+    pub(super) kql: bool,
 }
 
 impl ShapeProbe {
@@ -52,11 +55,17 @@ impl ShapeProbe {
             bold: crate::preferences::SyntaxBoldPreferences::default(),
             names: 0,
             markdown: false,
+            kql: false,
         }
     }
 
     pub(super) fn with_markdown(mut self, markdown: bool) -> Self {
         self.markdown = markdown;
+        self
+    }
+
+    pub(super) fn with_kql(mut self, kql: bool) -> Self {
+        self.kql = kql;
         self
     }
 

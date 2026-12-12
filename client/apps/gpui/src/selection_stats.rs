@@ -2,7 +2,7 @@
 //!
 //! Port of `ResultSelectionStatsFormatter.swift`. Builds the
 //! "Count / Sum / Avg / Min / Max / Distinct" (numeric), "Count / Min / Max /
-//! Distinct" (date), or "Count / Lengths / Distinct" (text-length) footer using
+//! Distinct" (date), or "Count / Length / Distinct" (text-length) footer using
 //! the same integer and decimal formatting options the result grid applies to
 //! its cells. Pure and unit-tested (per AGENTS.md test mandate).
 
@@ -176,7 +176,7 @@ pub fn date_footer(
     Some(parts.join("   "))
 }
 
-/// Text-length footer: "Count: N   Lengths: min/avg/max   Distinct: N".
+/// Text-length footer: "Count: N   Length min · avg · max   Distinct: N".
 /// Falls back here for non-numeric selections. Returns `None` when there are
 /// no non-null cells.
 pub fn text_length_footer(values: &[CellValue], int_fmt: &IntegerFormat) -> Option<String> {
@@ -215,14 +215,22 @@ pub fn text_length_footer(values: &[CellValue], int_fmt: &IntegerFormat) -> Opti
         "results.selection_stats.text_count",
         &[("value", &count)],
     )];
-    parts.push(metric(
-        "results.selection_stats.text_lengths",
-        &[
-            ("minimum", &format_int(min_len as i64, int_fmt)),
-            ("average", &avg_display),
-            ("maximum", &format_int(max_len as i64, int_fmt)),
-        ],
-    ));
+    // "7/7/7" was cryptic: one length when they all match, else labelled.
+    parts.push(if min_len == max_len {
+        crate::localization::format(
+            "results.selection_stats.text_length_uniform",
+            &[("value", format_int(min_len as i64, int_fmt))],
+        )
+    } else {
+        metric(
+            "results.selection_stats.text_lengths",
+            &[
+                ("minimum", &format_int(min_len as i64, int_fmt)),
+                ("average", &avg_display),
+                ("maximum", &format_int(max_len as i64, int_fmt)),
+            ],
+        )
+    });
     let distinct = format_int(distinct.len() as i64, int_fmt);
     parts.push(metric(
         "results.selection_stats.text_distinct",
@@ -528,12 +536,21 @@ mod tests {
     }
 
     #[test]
+    fn equal_lengths_show_one_length() {
+        let int_fmt = IntegerFormat::default();
+        let vals = vec![v_s("FLORIDA"), v_s("FLORIDA"), v_s("ALABAMA")];
+        let out = text_length_footer(&vals, &int_fmt).unwrap();
+        assert!(out.contains("Length: 7"), "{out}");
+        assert!(!out.contains("min"), "{out}");
+    }
+
+    #[test]
     fn text_length_footer_basic() {
         let int_fmt = IntegerFormat::default();
         let vals = vec![v_s("ab"), v_s("abcde"), v_s("xyz")];
         let out = text_length_footer(&vals, &int_fmt).unwrap();
         assert!(out.contains("Count: 3"));
-        assert!(out.contains("Lengths: 2/3.333333/5"));
+        assert!(out.contains("Length min 2 · avg 3.333333 · max 5"));
         assert!(out.contains("Distinct: 3"));
     }
 
@@ -542,7 +559,7 @@ mod tests {
         let int_fmt = IntegerFormat::default();
         let vals = vec![v_s("ab"), v_s("abcd"), v_s("xyz")];
         let out = text_length_footer(&vals, &int_fmt).unwrap();
-        assert!(out.contains("Lengths: 2/3/4"));
+        assert!(out.contains("Length min 2 · avg 3 · max 4"));
     }
 
     #[test]
@@ -595,7 +612,7 @@ mod tests {
         let prefs = ResultFormattingPreferences::default();
         let vals = vec![v_s("hello"), v_s("hi")];
         let out = footer(&vals, ResultKind::Text, &prefs).unwrap();
-        assert!(out.contains("Lengths:"));
+        assert!(out.contains("Length"));
         assert!(!out.contains("Sum:"));
     }
 

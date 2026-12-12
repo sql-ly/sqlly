@@ -70,6 +70,48 @@ impl StandardContextItem {
     }
 }
 
+/// The localized text of a standard context-menu entry. `id` is the
+/// entry's stable English name (what `standard_context_items` and its tests
+/// use); the menu shows the catalog text for it.
+pub(super) fn standard_context_label(id: &'static str) -> String {
+    catalog_context_label(id).unwrap_or_else(|| id.to_string())
+}
+
+/// The catalog text for a standard context-menu id, `None` for an id the
+/// catalog does not know (a test keeps that from happening).
+pub(super) fn catalog_context_label(id: &str) -> Option<String> {
+    Some(match id {
+        "Go to Definition" => crate::localization::text("editor.context_menu.go_to_definition"),
+        "Run Statement" => crate::localization::text("editor.context_menu.run_statement"),
+        "Change All Occurrences" => {
+            crate::localization::text("editor.context_menu.change_all_occurrences")
+        }
+        "Cut" => crate::localization::text("editor.context_menu.cut"),
+        "Copy" => crate::localization::text("editor.context_menu.copy"),
+        "Cut Line" => crate::localization::text("editor.context_menu.cut_line"),
+        "Copy Line" => crate::localization::text("editor.context_menu.copy_line"),
+        "Paste" => crate::localization::text("editor.context_menu.paste"),
+        "Edit" => crate::localization::text("editor.context_menu.edit_submenu"),
+        "Undo" => crate::localization::text("editor.context_menu.undo"),
+        "Redo" => crate::localization::text("editor.context_menu.redo"),
+        "Select All" => crate::localization::text("editor.context_menu.select_all"),
+        "Toggle Line Comment" => {
+            crate::localization::text("editor.context_menu.toggle_line_comment")
+        }
+        "Trigger Suggest" => crate::localization::text("editor.context_menu.trigger_suggest"),
+        "Find" => crate::localization::text("editor.context_menu.find"),
+        "Replace" => crate::localization::text("editor.context_menu.replace"),
+        "Go to Line…" => crate::localization::text("editor.context_menu.go_to_line"),
+        "Format" => crate::localization::text("editor.context_menu.format_submenu"),
+        "Format Document" => crate::localization::text("editor.context_menu.format_document"),
+        "Format Selection" => crate::localization::text("editor.context_menu.format_selection"),
+        "Folding" => crate::localization::text("editor.context_menu.folding_submenu"),
+        "Fold All" => crate::localization::text("editor.context_menu.fold_all"),
+        "Unfold All" => crate::localization::text("editor.context_menu.unfold_all"),
+        _ => return None,
+    })
+}
+
 /// Whether an action belongs in the Automagic submenu (the per-query comma
 /// and connector toggles) rather than among the contextual fixes.
 pub(super) fn is_automagic_action(action: &EditorContextAction) -> bool {
@@ -138,6 +180,13 @@ pub(super) enum EditorContextAction {
     GraphConvertNewTab {
         label: String,
         sql: String,
+    },
+    /// A quick fix of the failed Kusto run's error under the caret;
+    /// `sql` is the whole document after it.
+    KqlErrorFix {
+        label: String,
+        sql: String,
+        cursor: usize,
     },
 }
 
@@ -209,7 +258,8 @@ pub(super) fn editor_context_action_label(action: &EditorContextAction) -> Strin
             text("editor.context_menu.automagic_commas_reset")
         }
         EditorContextAction::GraphConvert { label, .. }
-        | EditorContextAction::GraphConvertNewTab { label, .. } => label.clone(),
+        | EditorContextAction::GraphConvertNewTab { label, .. }
+        | EditorContextAction::KqlErrorFix { label, .. } => label.clone(),
     }
 }
 

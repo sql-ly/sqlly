@@ -578,6 +578,53 @@ fn palette() -> &'static Palette {
     }
 }
 
+/// Colours derived from a palette by contrast search (up to a few dozen
+/// mix-and-measure steps each). They are read from paint paths, once per
+/// source mark and per segmented control, so each palette's set is worked
+/// out once and kept.
+#[derive(Clone, Copy)]
+struct DerivedColors {
+    source_mark_fill: Hsla,
+    source_mark_ink: Hsla,
+    grid_selection_alpha: f32,
+    control_border: Hsla,
+    segmented_track: Hsla,
+    segment_active_fill: Hsla,
+}
+
+impl DerivedColors {
+    fn of(p: &Palette) -> Self {
+        Self {
+            source_mark_fill: source_mark_fill_for(p),
+            source_mark_ink: source_mark_ink_for(p),
+            grid_selection_alpha: grid_selection_alpha(p),
+            control_border: control_border_for(p),
+            segmented_track: segmented_track_for(p),
+            segment_active_fill: segment_active_fill_for(p),
+        }
+    }
+}
+
+/// [`DerivedColors`] of a named palette, computed on first use. Named
+/// palettes are immutable statics (`ColorTheme::palette`), so the address
+/// identifies one for the life of the process.
+fn derived_colors(p: &'static Palette) -> DerivedColors {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(usize, DerivedColors)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = std::ptr::from_ref(p) as usize;
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, colors)) = cache.iter().find(|(k, _)| *k == key) {
+            return *colors;
+        }
+        let colors = DerivedColors::of(p);
+        cache.push((key, colors));
+        colors
+    })
+}
+
 pub struct Theme;
 
 impl Theme {
@@ -781,9 +828,65 @@ impl Theme {
         Self::accent().opacity(Self::selection_tint())
     }
 
-    /// Fill for a selected row while hovered.
+    /// Fill behind a source range another view points at (the translator's
+    /// caveat and mapping marks, both panes): the accent over the canvas,
+    /// raised until the fill alone stands 3:1 off the canvas (the old 22%
+    /// tint was about 1.6:1 on Graphite Dark). Opaque; text on it uses
+    /// [`Self::source_mark_ink`].
+    pub fn source_mark_fill() -> Hsla {
+        derived_colors(palette()).source_mark_fill
+    }
+
+    /// Text on [`Self::source_mark_fill`]: whichever of the body ink, the
+    /// canvas, white or black reads best on it (syntax inks would not).
+    pub fn source_mark_ink() -> Hsla {
+        derived_colors(palette()).source_mark_ink
+    }
+
+    /// Fill for the result grid's selected cells: the selection tint, raised
+    /// where it would sit under 1.5:1 against the canvas (Graphite Dark's
+    /// steel accent at 14% was about 1.25:1), never past what keeps body
+    /// text on it at AA.
+    pub fn grid_selection_fill() -> Hsla {
+        let p = palette();
+        p.accent.opacity(derived_colors(p).grid_selection_alpha)
+    }
+
+    /// Border of text inputs, selects and other form controls: the hairline
+    /// [`Self::border`], lifted toward the text color until it reaches 3:1
+    /// (WCAG 1.4.11) against the canvas, the input fill and the popover a
+    /// dialog paints them on.
+    pub fn control_border() -> Hsla {
+        derived_colors(palette()).control_border
+    }
+
+    /// Fill for a selected row while hovered: [`Self::SELECTION_HOVER_TINT`],
+    /// or a step over the resting tint where a palette's resting tint was
+    /// lifted past it.
     pub fn selection_hover_fill() -> Hsla {
-        Self::accent().opacity(Self::SELECTION_HOVER_TINT)
+        Self::accent().opacity(Self::selection_hover_tint())
+    }
+
+    /// Alpha of [`Self::selection_hover_fill`].
+    pub fn selection_hover_tint() -> f32 {
+        selection_hover_tint_for(palette())
+    }
+
+    /// Fill of a selected kit segment's track (gpui-component's segmented
+    /// `TabBar`). The selected segment paints the canvas, so the track must
+    /// sit darker than it in every theme for the selection to read raised:
+    /// the hover wash on light canvases, a recessed well under a dark one.
+    pub fn segmented_track() -> Hsla {
+        derived_colors(palette()).segmented_track
+    }
+
+    /// Fill of the selected segment in the app's segmented controls
+    /// ([`crate::segmented`]): the canvas on light themes (a white pill on
+    /// the grey track), and on dark ones a lifted surface lighter than both
+    /// the track and the panel the control sits on. The dark canvas is
+    /// darker than the panel, so a canvas pill there read as sunken.
+    pub fn segment_active_fill() -> Hsla {
+        derived_colors(palette()).segment_active_fill
     }
 
     pub fn bg() -> Hsla {
@@ -818,15 +921,17 @@ impl Theme {
     pub fn text_dim() -> Hsla {
         palette().text_dim
     }
-    /// Highlighter-pen fill behind the characters a completion filter
-    /// matched. Deliberately the same fluorescent yellow in every theme so
-    /// matches stand out whatever the popup's palette.
+    /// Search-match ring in the execution plan diagram.
     pub fn match_highlight() -> Hsla {
         gpui::rgb(0xF5FF1F).into()
     }
-    /// Ink drawn on [`Self::match_highlight`]: near-black for contrast.
-    pub fn match_highlight_text() -> Hsla {
-        gpui::rgb(0x111111).into()
+    /// Alpha of [`Self::completion_match_fill`] over the popup.
+    pub const COMPLETION_MATCH_TINT: f32 = 0.16;
+    /// Fill behind the characters a completion filter matched: a quiet
+    /// accent tint from the palette (drawn with bold [`Self::text`] ink), so
+    /// matches read without outshouting everything else on screen.
+    pub fn completion_match_fill() -> Hsla {
+        palette().accent.opacity(Self::COMPLETION_MATCH_TINT)
     }
     /// Muted ink for disabled controls.
     pub fn text_disabled() -> Hsla {
@@ -891,6 +996,7 @@ impl Theme {
             ConnectionKind::Drda => 0.62,           // Db2 deep blue
             ConnectionKind::Odbc => 0.83,           // Access magenta
             ConnectionKind::HttpApi => 0.52,        // cloud cyan
+            ConnectionKind::KustoHttp => 0.55,      // Azure Data Explorer azure
             ConnectionKind::Proprietary => 0.45,    // teal-green
         };
         let sat = if dark { 0.62 } else { 0.66 };
@@ -961,6 +1067,33 @@ impl Theme {
     }
     pub fn success() -> Hsla {
         palette().success
+    }
+    /// Row tint under an added or removed diff line (Compare Cells and the
+    /// Fabric Studio snapshot diff); the line keeps normal ink.
+    pub const DIFF_LINE_TINT: f32 = 0.14;
+    /// Stronger tint under the span that changed inside a replaced line.
+    pub const DIFF_SPAN_TINT: f32 = 0.26;
+    /// Fill under an added diff line.
+    pub fn diff_added_bg() -> Hsla {
+        Self::success().opacity(Self::DIFF_LINE_TINT)
+    }
+    /// Fill under a removed diff line.
+    pub fn diff_removed_bg() -> Hsla {
+        Self::error().opacity(Self::DIFF_LINE_TINT)
+    }
+    /// Fill under the changed span of an added line (over its row tint).
+    pub fn diff_added_span_bg() -> Hsla {
+        Self::success().opacity(Self::DIFF_SPAN_TINT)
+    }
+    /// Fill under the changed span of a removed line (over its row tint).
+    pub fn diff_removed_span_bg() -> Hsla {
+        Self::error().opacity(Self::DIFF_SPAN_TINT)
+    }
+    /// Ink of a control that cannot be used right now: the same muted ink at
+    /// half strength gpui-component paints disabled buttons with, so a
+    /// hand-drawn chip and a stock button read as one disabled state.
+    pub fn control_disabled_text() -> Hsla {
+        Self::text_dim().opacity(0.5)
     }
     pub fn popup_bg() -> Hsla {
         palette().popover_bg
@@ -1194,6 +1327,117 @@ fn mix(fg: Hsla, bg: Hsla, alpha: f32) -> Hsla {
     .into()
 }
 
+/// See [`Theme::selection_hover_tint`].
+pub(crate) fn selection_hover_tint_for(p: &Palette) -> f32 {
+    Theme::SELECTION_HOVER_TINT.max(p.selection.a + 0.04)
+}
+
+/// See [`Theme::segmented_track`]. A pure-black canvas has no darker well,
+/// so it keeps the hover wash (the kit's raised shadow marks the segment).
+pub(crate) fn segmented_track_for(p: &Palette) -> Hsla {
+    let dark = relative_luminance(p.bg) < 0.2;
+    if !dark || p.bg.l <= 0.0 {
+        return p.row_hover;
+    }
+    h(p.bg.h, p.bg.s, p.bg.l * 0.62, 1.0)
+}
+
+/// See [`Theme::segment_active_fill`].
+pub(crate) fn segment_active_fill_for(p: &Palette) -> Hsla {
+    if relative_luminance(p.bg) >= 0.2 {
+        return p.bg;
+    }
+    let base = if relative_luminance(p.panel_bg) > relative_luminance(p.bg) {
+        p.panel_bg
+    } else {
+        p.bg
+    };
+    let lifted = mix(p.text, base, 0.12);
+    // A pure-black canvas keeps the hover wash as its track (see
+    // `segmented_track_for`); lift the pill above that wash instead.
+    let track = segmented_track_for(p);
+    if relative_luminance(lifted) > relative_luminance(track) {
+        lifted
+    } else {
+        mix(p.text, track, 0.12)
+    }
+}
+
+/// Starting alpha of [`Theme::source_mark_fill`].
+pub(crate) const SOURCE_MARK_TINT: f32 = 0.22;
+
+/// Minimum contrast of the source mark fill against the canvas (WCAG
+/// 1.4.11 non-text contrast).
+pub(crate) const SOURCE_MARK_MIN_CONTRAST: f32 = 3.0;
+
+/// See [`Theme::source_mark_fill`].
+pub(crate) fn source_mark_fill_for(p: &Palette) -> Hsla {
+    let mut alpha = SOURCE_MARK_TINT;
+    while alpha <= 1.0 {
+        let fill = mix(p.accent, p.bg, alpha);
+        if contrast_ratio(fill, p.bg) >= SOURCE_MARK_MIN_CONTRAST {
+            return fill;
+        }
+        alpha += 0.02;
+    }
+    // An accent too close to the canvas even at full strength: lean it
+    // toward the body ink, which is far from the canvas in every theme.
+    let mut weight = 0.05;
+    while weight <= 1.0 {
+        let fill = mix(p.text, p.accent, weight);
+        if contrast_ratio(fill, p.bg) >= SOURCE_MARK_MIN_CONTRAST {
+            return fill;
+        }
+        weight += 0.05;
+    }
+    p.text
+}
+
+/// See [`Theme::source_mark_ink`].
+pub(crate) fn source_mark_ink_for(p: &Palette) -> Hsla {
+    let fill = source_mark_fill_for(p);
+    [p.text, p.bg, h(0.0, 0.0, 1.0, 1.0), h(0.0, 0.0, 0.0, 1.0)]
+        .into_iter()
+        .max_by(|a, b| contrast_ratio(*a, fill).total_cmp(&contrast_ratio(*b, fill)))
+        .unwrap_or(p.text)
+}
+
+/// Minimum contrast of the grid's selected-cell fill against the canvas.
+pub(crate) const GRID_SELECTION_MIN_CONTRAST: f32 = 1.5;
+
+/// Alpha of the accent over the canvas for the grid's selected cells; see
+/// [`Theme::grid_selection_fill`].
+pub(crate) fn grid_selection_alpha(p: &Palette) -> f32 {
+    let mut alpha = p.selection.a;
+    while alpha < 0.6 {
+        let fill = mix(p.accent, p.bg, alpha);
+        if contrast_ratio(fill, p.bg) >= GRID_SELECTION_MIN_CONTRAST {
+            break;
+        }
+        let next = alpha + 0.02;
+        if contrast_ratio(p.text, mix(p.accent, p.bg, next)) < 4.5 {
+            break;
+        }
+        alpha = next;
+    }
+    alpha
+}
+
+/// See [`Theme::control_border`].
+pub(crate) fn control_border_for(p: &Palette) -> Hsla {
+    let surfaces = [p.bg, p.input_bg, p.popover_bg, p.panel_bg];
+    let passes = |c: Hsla| surfaces.iter().all(|s| contrast_ratio(c, *s) >= 3.0);
+    let mut weight = 0.0;
+    while weight <= 1.0 {
+        let c = mix(p.text, p.border, weight);
+        if passes(c) {
+            return c;
+        }
+        weight += 0.05;
+    }
+    p.text
+}
+
 /// sRGB relative luminance, per WCAG 2.x. Alpha is ignored — every color this
 /// is asked about has already been composited to opacity.
 pub fn relative_luminance(c: Hsla) -> f32 {
@@ -1246,6 +1490,16 @@ pub(crate) fn color_distance(a: Hsla, b: Hsla) -> f32 {
 
 /// How far apart (OKLab ΔE) every pair of editor token inks should sit.
 pub(crate) const INK_SEPARATION: f32 = 0.10;
+
+/// Minimum hue distance (turns; 0.11 is about 40°) between string literals
+/// and the error red, so a string never reads as a flagged error.
+pub(crate) const STRING_ERROR_HUE_GAP: f32 = 0.11;
+
+/// Distance around the hue circle, in turns (max 0.5).
+pub(crate) fn hue_gap(a: Hsla, b: Hsla) -> f32 {
+    let raw = (a.h - b.h).abs();
+    raw.min(1.0 - raw)
+}
 /// The floor the fitted inks are tested against — a pair can land between
 /// this and [`INK_SEPARATION`] only when a theme's authored colors leave no
 /// room for better.
@@ -1289,13 +1543,132 @@ fn fitted_ink(
     h(hue.rem_euclid(1.0), sat, light, 1.0)
 }
 
+/// Minimum contrast of a dark palette's zebra stripe against the canvas: a
+/// stripe nobody can see is not a stripe (Graphite Dark's was 1.05:1).
+pub(crate) const ZEBRA_MIN_CONTRAST: f32 = 1.10;
+
+/// Minimum contrast of a dark palette's popup hairline against both the
+/// canvas and the popup fill: with no shadows, it is the only edge between a
+/// completion popup and the code under it (Graphite Dark's was 1.35:1).
+pub(crate) const POPUP_BORDER_MIN_CONTRAST: f32 = 2.0;
+
+/// Minimum contrast of a dark palette's selected-row fill against the panel
+/// it sits on (Graphite Dark's selected debugger stage was 1.26:1).
+pub(crate) const SELECTION_MIN_CONTRAST: f32 = 1.35;
+
+/// Step `c`'s lightness by `step` while `done` is false and the next step
+/// still passes `allowed`; at most 60 steps.
+fn step_lightness(
+    mut c: Hsla,
+    step: f32,
+    done: impl Fn(Hsla) -> bool,
+    allowed: impl Fn(Hsla) -> bool,
+) -> Hsla {
+    for _ in 0..60 {
+        if done(c) {
+            break;
+        }
+        let next = h(c.h, c.s, (c.l + step).clamp(0.0, 1.0), c.a);
+        if next.l == c.l || !allowed(next) {
+            break;
+        }
+        c = next;
+    }
+    c
+}
+
+/// Lift the faint surface roles of a dark palette until they read: the zebra
+/// stripe, the popup hairline and the selected-row fill. Body text keeps its
+/// 7:1 on the stripe and on the selection. Light palettes pass through.
+pub(crate) fn with_fitted_surfaces(mut p: Palette) -> Palette {
+    if relative_luminance(p.bg) >= 0.2 {
+        return p;
+    }
+    let (bg, text, popover, panel) = (p.bg, p.text, p.popover_bg, p.panel_bg);
+    p.row_alt = step_lightness(
+        p.row_alt,
+        0.004,
+        |c| contrast_ratio(c, bg) >= ZEBRA_MIN_CONTRAST,
+        |c| contrast_ratio(text, c) >= 7.0,
+    );
+    p.popup_border = step_lightness(
+        p.popup_border,
+        0.01,
+        |c| {
+            contrast_ratio(c, bg) >= POPUP_BORDER_MIN_CONTRAST
+                && contrast_ratio(c, popover) >= POPUP_BORDER_MIN_CONTRAST
+        },
+        |_| true,
+    );
+    let mut alpha = p.selection.a;
+    while alpha < 0.30 {
+        if contrast_ratio(mix(p.accent, panel, alpha), panel) >= SELECTION_MIN_CONTRAST {
+            break;
+        }
+        let next = alpha + 0.02;
+        if contrast_ratio(text, mix(p.accent, panel, next)) < 7.0 {
+            break;
+        }
+        alpha = next;
+    }
+    p.selection.a = alpha;
+    p
+}
+
+/// In a dark palette, whether the keyword ink is the dimmest syntax ink on
+/// the canvas. Pipeline operators and keywords carry a query's structure,
+/// so they must never be the quietest tokens on the line.
+pub(crate) fn keyword_is_dimmest(p: &Palette) -> bool {
+    let dark = relative_luminance(p.bg) < 0.2;
+    let s = &p.syntax;
+    dark && contrast_ratio(s.keyword, p.bg) <= dimmest_other_ink(p)
+}
+
+/// The lowest canvas contrast among the non-keyword, non-comment syntax inks.
+fn dimmest_other_ink(p: &Palette) -> f32 {
+    let s = &p.syntax;
+    [
+        s.string,
+        s.number,
+        s.function,
+        s.constant,
+        s.type_name,
+        s.variable,
+    ]
+    .iter()
+    .map(|c| contrast_ratio(*c, p.bg))
+    .fold(f32::MAX, f32::min)
+}
+
+/// Fit a palette for painting: [`with_fitted_surfaces`], then the editor's
+/// derived syntax inks. When a dark palette's keyword would come out as the
+/// dimmest ink, its lightness is lifted past the others and the inks are
+/// fitted again around it.
+pub(crate) fn with_editor_inks(p: Palette) -> Palette {
+    let p = with_fitted_surfaces(p);
+    let fitted = fit_editor_inks(p);
+    if !keyword_is_dimmest(&fitted) {
+        return fitted;
+    }
+    let target = dimmest_other_ink(&fitted) * 1.1;
+    let bg = p.bg;
+    let mut authored = p;
+    authored.syntax.keyword = step_lightness(
+        p.syntax.keyword,
+        0.01,
+        |c| contrast_ratio(c, bg) >= target,
+        |_| true,
+    );
+    fit_editor_inks(authored)
+}
+
 /// Fit the editor's derived syntax inks — number, function, constant, type,
 /// variable — around a palette's authored keyword, string, comment, and text
 /// colors, so every token kind reads as its own color. Each role tries its
 /// conventional hues first (functions gold, constants violet, types teal,
 /// variables sky, numbers the theme's authored number ink) and falls back to
 /// the hue farthest from everything already on the page.
-pub(crate) fn with_editor_inks(mut p: Palette) -> Palette {
+fn fit_editor_inks(mut p: Palette) -> Palette {
     let dark = relative_luminance(p.bg) < 0.2;
     let high_contrast = contrast_ratio(p.text, p.bg) >= 15.0 && p.accent.s > 0.95;
     let surfaces = [p.bg, p.panel_bg];
@@ -1306,13 +1679,32 @@ pub(crate) fn with_editor_inks(mut p: Palette) -> Palette {
             .all(|s| contrast_ratio(c, *s) >= min_contrast)
     };
 
-    let mut taken = vec![p.syntax.keyword, p.syntax.string, p.syntax.comment, p.text];
     let nearest = |c: Hsla, taken: &[Hsla]| {
         taken
             .iter()
             .map(|t| color_distance(c, *t))
             .fold(f32::MAX, f32::min)
     };
+    // A string literal must never look like a flagged error: strings that
+    // share the error red's hue move to a green (or the next free hue) far
+    // from it and from the comments.
+    if p.syntax.string.s > 0.2 && hue_gap(p.syntax.string, p.error) < STRING_ERROR_HUE_GAP {
+        let base = [p.syntax.keyword, p.syntax.comment, p.text];
+        let error = p.error;
+        let comment = p.syntax.comment;
+        if let Some(ink) = [0.40, 0.47, 0.36, 0.12, 0.83]
+            .iter()
+            .map(|&hue| fitted_ink(hue, dark, high_contrast, &surfaces, min_contrast))
+            .find(|c| {
+                hue_gap(*c, error) >= STRING_ERROR_HUE_GAP
+                    && hue_gap(*c, comment) >= 0.08
+                    && nearest(*c, &base) >= INK_SEPARATION
+            })
+        {
+            p.syntax.string = ink;
+        }
+    }
+    let mut taken = vec![p.syntax.keyword, p.syntax.string, p.syntax.comment, p.text];
     let pick = |authored: Option<Hsla>, preferred: &[f32], taken: &mut Vec<Hsla>| -> Hsla {
         if let Some(c) = authored
             && readable(c)
@@ -1514,8 +1906,10 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     // gpui-component uses `colors.input` as the form-control **border** (Select,
     // Input, Checkbox, Radio), not the fill. Map it to the same hairline as
     // outline buttons so dropdowns read as controls. Input **fill** is
-    // `colors.background` / `Theme::bg()` inside the widget.
-    colors.input = Theme::border();
+    // `colors.background` / `Theme::bg()` inside the widget. The hairline
+    // is lifted to 3:1 where it is fainter (dark dialogs were 1.35:1), so
+    // an empty field is still findable.
+    colors.input = Theme::control_border();
     colors.ring = Theme::accent();
     colors.caret = Theme::cursor();
     colors.selection = Theme::selection();
@@ -1584,7 +1978,13 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     colors.tab_active = Theme::bg();
     colors.tab_foreground = Theme::text_dim();
     colors.tab_active_foreground = Theme::text();
-    colors.tab_bar_segmented = Theme::panel_bg();
+    // The segmented-control track must read against the canvas and panel
+    // (both white on Light), like `segmented::segmented_track`; the active
+    // segment is the raised canvas fill on top of it.
+    // On dark canvases the track is a recessed well under the canvas fill
+    // (the hover wash there sat lighter than the selected segment, so the
+    // selection read as sunken).
+    colors.tab_bar_segmented = Theme::segmented_track();
 
     colors.table = Theme::bg();
     colors.table_active = Theme::selection_fill();
@@ -1788,7 +2188,7 @@ mod tests {
             assert_eq!(colors.button_warning, Theme::warning());
             assert_eq!(colors.button_info, Theme::info());
             assert_eq!(colors.button_success, Theme::success());
-            assert_eq!(colors.input, Theme::border());
+            assert_eq!(colors.input, Theme::control_border());
             assert_eq!(colors.border, Theme::border());
 
             set_kind(ThemeKind::Light);
@@ -1796,7 +2196,7 @@ mod tests {
             let colors = &gpui_component::Theme::global(cx).colors;
             assert_eq!(colors.button_foreground, Theme::text());
             assert_eq!(colors.button_primary, Theme::accent());
-            assert_eq!(colors.input, Theme::border());
+            assert_eq!(colors.input, Theme::control_border());
             assert_eq!(colors.border, Theme::border());
 
             set_kind(ThemeKind::Dark);
@@ -2046,7 +2446,7 @@ mod wcag {
 
     fn requirements(t: &Palette) -> Vec<(Hsla, Hsla, f32, &'static str)> {
         let sel_tint = t.selection.a;
-        let sel_hover = super::Theme::SELECTION_HOVER_TINT;
+        let sel_hover = super::selection_hover_tint_for(t);
         let mut reqs = vec![
             (t.text, t.bg, 7.0, "body text on bg"),
             (t.text, t.panel_bg, 4.5, "body text on panel"),
@@ -2239,11 +2639,111 @@ mod wcag {
             4.5,
             "body text over selected completion row",
         ));
+        // Diff lines (Compare Cells, Fabric Studio snapshot diff): normal ink
+        // on the row tint, and on the changed-span tint painted over it.
+        for (hue, line, span) in [
+            (
+                t.success,
+                "body text on added diff line",
+                "body text on added diff span",
+            ),
+            (
+                t.error,
+                "body text on removed diff line",
+                "body text on removed diff span",
+            ),
+        ] {
+            let row = blend(hue, super::Theme::DIFF_LINE_TINT, t.bg);
+            reqs.push((t.text, row, 4.5, line));
+            reqs.push((
+                t.text,
+                blend(hue, super::Theme::DIFF_SPAN_TINT, row),
+                4.5,
+                span,
+            ));
+        }
+        // Schema drift table tabs: a difference glyph on the segmented
+        // track, and on the raised active segment (canvas).
+        reqs.push((
+            t.warning,
+            t.row_hover,
+            3.0,
+            "drift tab warning glyph on track",
+        ));
+        reqs.push((
+            t.success,
+            t.row_hover,
+            3.0,
+            "drift tab clean glyph on track",
+        ));
         reqs.push((t.warning, t.sidebar_bg, 3.0, "warning gutter dot"));
         reqs.push((t.info, t.sidebar_bg, 3.0, "info gutter dot"));
         reqs.push((t.warning, t.popover_bg, 3.0, "warning tooltip border"));
         reqs.push((t.info, t.popover_bg, 3.0, "info tooltip border"));
         reqs.push((t.cursor, t.bg, 3.0, "caret on canvas"));
+        // Completion filter matches: bold body ink on the accent tint, on a
+        // plain row and on the selected row.
+        let match_tint = super::Theme::COMPLETION_MATCH_TINT;
+        reqs.push((
+            t.text,
+            blend(t.accent, match_tint, t.popover_bg),
+            4.5,
+            "completion match on popup",
+        ));
+        reqs.push((
+            t.text,
+            blend(
+                t.accent,
+                match_tint,
+                blend(t.completion_selected, t.completion_selected.a, t.popover_bg),
+            ),
+            4.5,
+            "completion match on selected completion row",
+        ));
+        // The command palette's keyboard row carries a 2px accent bar.
+        reqs.push((t.accent, t.popover_bg, 3.0, "palette selected-row bar"));
+        // Form-control borders (kit inputs and selects) on every surface a
+        // dialog or toolbar paints them on (WCAG 1.4.11).
+        let control = super::control_border_for(t);
+        for (surface, what) in [
+            (t.bg, "input border on canvas"),
+            (t.input_bg, "input border on input fill"),
+            (t.popover_bg, "input border on dialog"),
+            (t.panel_bg, "input border on panel"),
+        ] {
+            reqs.push((control, surface, 3.0, what));
+        }
+        // The result grid's selected cells: text on the fill.
+        let grid_alpha = super::grid_selection_alpha(t);
+        reqs.push((
+            t.text,
+            blend(t.accent, grid_alpha, t.bg),
+            4.5,
+            "body text on selected grid cell",
+        ));
+        // The status bar's warning-tinted chip (a management command that
+        // changes the database): body ink on the tint over the bar.
+        reqs.push((
+            t.text,
+            blend(t.warning, crate::status_bar::TINTED_CHIP_ALPHA, t.panel_bg),
+            4.5,
+            "body text on warning-tinted status chip",
+        ));
+        // The translator's source mark: code ink on the tint (the accent
+        // underline carries the 3:1 indicator, asserted as accent on bg).
+        reqs.push((
+            t.text,
+            blend(t.accent, super::SOURCE_MARK_TINT, t.bg),
+            4.5,
+            "body text on source mark",
+        ));
+        // A selected segment's label on the accent fill.
+        reqs.push((
+            super::Theme::ink_on(t.accent),
+            t.accent,
+            4.5,
+            "selected segment label",
+        ));
         reqs.push((t.accent, t.bg, 4.5, "DDL link-hover text on canvas"));
         let s = &t.syntax;
         // Completion-kind colors are rendered on the completion popup, which is
@@ -2325,6 +2825,219 @@ mod wcag {
     /// commented-out literal was indistinguishable from a live one. Guard the
     /// separation rather than the specific hues: any future palette is free to
     /// pick its own two colors as long as they read apart.
+    #[test]
+    fn string_literals_never_share_the_error_hue() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let string = p.syntax.string;
+            if string.s > 0.2 && super::hue_gap(string, p.error) < super::STRING_ERROR_HUE_GAP {
+                failures.push(format!("{name}: string {string:?} vs error {:?}", p.error));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn grid_selection_is_visible_on_the_canvas() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let fill = blend(p.accent, super::grid_selection_alpha(p), p.bg);
+            let ratio = contrast(fill, p.bg);
+            // Either the fill clears 1.5:1, or raising it further would have
+            // cost body text its 4.5:1 (then the text bar wins).
+            let capped = contrast(
+                p.text,
+                blend(p.accent, super::grid_selection_alpha(p) + 0.02, p.bg),
+            ) < 4.5;
+            if ratio < super::GRID_SELECTION_MIN_CONTRAST && !capped {
+                failures.push(format!("{name}: selected cell {ratio:.2}:1"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let graphite = super::ColorTheme::GraphiteDark.palette();
+        let fill = blend(
+            graphite.accent,
+            super::grid_selection_alpha(graphite),
+            graphite.bg,
+        );
+        assert!(contrast(fill, graphite.bg) >= super::GRID_SELECTION_MIN_CONTRAST);
+    }
+
+    #[test]
+    fn graphite_dark_keywords_are_not_the_dimmest_ink() {
+        let p = super::ColorTheme::GraphiteDark.palette();
+        assert!(
+            contrast(p.syntax.keyword, p.bg) >= 0.85 * contrast(p.text, p.bg),
+            "keyword {:.2} vs text {:.2}",
+            contrast(p.syntax.keyword, p.bg),
+            contrast(p.text, p.bg)
+        );
+    }
+
+    fn dark_palettes() -> Vec<(String, &'static Palette)> {
+        all_palettes()
+            .into_iter()
+            .filter(|(_, p)| super::relative_luminance(p.bg) < 0.2)
+            .collect()
+    }
+
+    /// In every dark palette the keyword ink is brighter on the canvas than
+    /// at least one other syntax ink: a pipeline's operators carry its
+    /// structure and must never be the quietest tokens on the line.
+    #[test]
+    fn dark_palette_keywords_are_never_the_dimmest_ink() {
+        let mut failures = Vec::new();
+        for (name, p) in dark_palettes() {
+            if super::keyword_is_dimmest(p) {
+                failures.push(format!(
+                    "{name}: keyword {:.2}:1 is the dimmest syntax ink",
+                    contrast(p.syntax.keyword, p.bg)
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Dark zebra stripes, popup hairlines and selected-row fills are fitted
+    /// to readable steps (each was near 1.05–1.35:1 in Graphite Dark), never
+    /// at the cost of body text on the stripe or the selection.
+    #[test]
+    fn dark_palette_stripes_popup_edges_and_selections_are_visible() {
+        let mut failures = Vec::new();
+        for (name, p) in dark_palettes() {
+            let zebra = contrast(p.row_alt, p.bg);
+            let zebra_capped = contrast(
+                p.text,
+                super::h(p.row_alt.h, p.row_alt.s, p.row_alt.l + 0.004, 1.0),
+            ) < 7.0;
+            if zebra < super::ZEBRA_MIN_CONTRAST && !zebra_capped {
+                failures.push(format!("{name}: zebra {zebra:.3}:1"));
+            }
+            if contrast(p.text, p.row_alt) < 7.0 {
+                failures.push(format!("{name}: text on zebra under 7:1"));
+            }
+            for (surface, what) in [(p.bg, "canvas"), (p.popover_bg, "popup")] {
+                let ratio = contrast(p.popup_border, surface);
+                if ratio < super::POPUP_BORDER_MIN_CONTRAST {
+                    failures.push(format!("{name}: popup border on {what} {ratio:.2}:1"));
+                }
+            }
+            let fill = blend(p.accent, p.selection.a, p.panel_bg);
+            let ratio = contrast(fill, p.panel_bg);
+            let capped = p.selection.a >= 0.30
+                || contrast(p.text, blend(p.accent, p.selection.a + 0.02, p.panel_bg)) < 7.0;
+            if ratio < super::SELECTION_MIN_CONTRAST && !capped {
+                failures.push(format!("{name}: selected row on panel {ratio:.2}:1"));
+            }
+            if super::selection_hover_tint_for(p) <= p.selection.a {
+                failures.push(format!(
+                    "{name}: hovered selection is not above the resting one"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let graphite = super::ColorTheme::GraphiteDark.palette();
+        assert!(contrast(graphite.row_alt, graphite.bg) >= super::ZEBRA_MIN_CONTRAST);
+        assert!(
+            contrast(
+                blend(graphite.accent, graphite.selection.a, graphite.panel_bg),
+                graphite.panel_bg
+            ) >= super::SELECTION_MIN_CONTRAST
+        );
+    }
+
+    /// The kit's segmented control paints the selected segment in the canvas
+    /// fill over `tab_bar_segmented`; the track must be the darker of the two
+    /// in every theme, or the selection reads as recessed on dark.
+    #[test]
+    fn segmented_selection_sits_above_its_track_in_every_theme() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            if p.bg.l <= 0.0 {
+                continue;
+            }
+            let track = super::segmented_track_for(p);
+            if super::relative_luminance(track) >= super::relative_luminance(p.bg) {
+                failures.push(format!(
+                    "{name}: track {track:?} not darker than {:?}",
+                    p.bg
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The app's segmented controls (JSON viewer modes, Cell Details
+    /// Value/Row, the translator's lists): the selected segment must sit
+    /// lighter than its track and, on dark themes, than the panel around it,
+    /// or it reads as pressed in (the dark canvas pill did). Its label keeps
+    /// AA contrast.
+    #[test]
+    fn selected_segment_reads_raised_in_every_theme() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let active = super::segment_active_fill_for(p);
+            let lum = super::relative_luminance;
+            if lum(active) <= lum(super::segmented_track_for(p)) {
+                failures.push(format!("{name}: selected segment not above its track"));
+            }
+            let dark = lum(p.bg) < 0.2;
+            if dark && lum(active) <= lum(p.panel_bg) {
+                failures.push(format!("{name}: selected segment not above the panel"));
+            }
+            if super::contrast_ratio(p.text, active) < 4.5 {
+                failures.push(format!("{name}: label under AA on the selected segment"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The per-palette cache hands back exactly what the searches compute,
+    /// for every theme, on the first read and on repeats.
+    #[test]
+    fn derived_colors_match_their_searches_in_every_theme() {
+        for (name, p) in all_palettes() {
+            for _ in 0..2 {
+                let d = super::derived_colors(p);
+                assert_eq!(d.source_mark_fill, super::source_mark_fill_for(p), "{name}");
+                assert_eq!(d.source_mark_ink, super::source_mark_ink_for(p), "{name}");
+                assert_eq!(
+                    d.grid_selection_alpha,
+                    super::grid_selection_alpha(p),
+                    "{name}"
+                );
+                assert_eq!(d.control_border, super::control_border_for(p), "{name}");
+                assert_eq!(d.segmented_track, super::segmented_track_for(p), "{name}");
+                assert_eq!(
+                    d.segment_active_fill,
+                    super::segment_active_fill_for(p),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// The translator's cross-highlight (a caveat or mapping marks its SQL
+    /// and KQL): the fill alone stands 3:1 off the canvas both panes sit on,
+    /// and the text painted on it keeps AA.
+    #[test]
+    fn source_mark_fill_reads_at_three_to_one_in_every_theme() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let fill = super::source_mark_fill_for(p);
+            let ink = super::source_mark_ink_for(p);
+            let against_bg = contrast(fill, p.bg);
+            if against_bg < super::SOURCE_MARK_MIN_CONTRAST {
+                failures.push(format!("{name}: mark fill {against_bg:.2}:1 on the canvas"));
+            }
+            let text = contrast(ink, fill);
+            if text < 4.5 {
+                failures.push(format!("{name}: marked text {text:.2}:1 on the fill"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     #[test]
     fn string_and_comment_inks_stay_distinct() {
         /// Distance around the hue circle, in turns (max 0.5).

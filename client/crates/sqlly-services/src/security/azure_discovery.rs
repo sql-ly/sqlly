@@ -18,6 +18,28 @@ use sqlly_core::{StudioError, StudioResult};
 pub const ARM_BASE: &str = "https://management.azure.com";
 pub const SUBSCRIPTIONS_API_VERSION: &str = "2022-12-01";
 pub const SQL_API_VERSION: &str = "2023-05-01-preview";
+/// ARM API version for the Azure Data Explorer resource provider.
+pub const KUSTO_API_VERSION: &str = "2023-08-15";
+/// Most pages of one ARM list followed through `nextLink`. A subscription
+/// with more clusters than this many pages hold is not a real one; the cap
+/// keeps a reply that always names a next page from looping forever.
+const MAX_ARM_PAGES: usize = 50;
+
+/// The next page of an ARM list reply, when it names one SQLLY will follow.
+/// The bearer token is re-sent with the request, so only a link back to
+/// Azure Resource Manager itself is accepted; anything else ends the list.
+fn arm_next_link(body: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let link = parsed.get("nextLink")?.as_str()?.trim();
+    let url = url::Url::parse(link).ok()?;
+    let arm = url::Url::parse(ARM_BASE).ok()?;
+    (url.scheme() == "https"
+        && url.host_str() == arm.host_str()
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| link.to_string())
+}
 
 /// A reachability/firewall hint produced when a discovered server cannot be
 /// reached. Surfaced to the UI so users get actionable next steps instead of a
@@ -95,6 +117,33 @@ impl<T: HttpTransport> AzureDiscoveryClient<T> {
         );
         let body = self.get_json(&url, access_token).await?;
         azure::parse_sql_servers(account_id, subscription, &body)
+    }
+
+    /// Lists Azure Data Explorer clusters within a subscription. Only
+    /// clusters whose query URI is a Kusto endpoint are returned.
+    pub async fn list_kusto_clusters(
+        &self,
+        account_id: &EntraAccountId,
+        subscription: &AzureSubscription,
+        access_token: &str,
+    ) -> StudioResult<Vec<azure::AzureKustoClusterResource>> {
+        let url = format!(
+            "{ARM_BASE}/subscriptions/{}/providers/Microsoft.Kusto/clusters?api-version={KUSTO_API_VERSION}",
+            subscription.subscription_id
+        );
+        let mut clusters = Vec::new();
+        let mut next = Some(url);
+        for _ in 0..MAX_ARM_PAGES {
+            let Some(url) = next.take() else { break };
+            let body = self.get_json(&url, access_token).await?;
+            clusters.extend(azure::parse_kusto_clusters(
+                account_id,
+                subscription,
+                &body,
+            )?);
+            next = arm_next_link(&body);
+        }
+        Ok(clusters)
     }
 
     /// Lists databases on an Azure SQL server.
@@ -427,6 +476,103 @@ mod tests {
     use crate::security::token_flow::HttpResponse;
     use async_trait::async_trait;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn lists_kusto_clusters_and_drops_foreign_uris() {
+        let body = r#"{"value":[
+            {"id":"/subscriptions/sub-1/resourceGroups/rg1/providers/Microsoft.Kusto/clusters/adx1","name":"adx1","location":"westeurope","properties":{"uri":"https://adx1.westeurope.kusto.windows.net","state":"Running"}},
+            {"id":"/subscriptions/sub-1/resourceGroups/rg1/providers/Microsoft.Kusto/clusters/odd","name":"odd","location":"westeurope","properties":{"uri":"https://attacker.example.com","state":"Running"}},
+            {"id":"/subscriptions/sub-1/resourceGroups/rg1/providers/Microsoft.Kusto/clusters/none","name":"none","location":"westeurope","properties":{}}
+        ]}"#;
+        let mock = ArmMock {
+            state: std::sync::Arc::new(MockState::new(
+                vec![(
+                    "/providers/Microsoft.Kusto/clusters?api-version".to_string(),
+                    Ok(HttpResponse::new(200, body)),
+                )],
+                vec![],
+            )),
+        };
+        let client = AzureDiscoveryClient::new(mock);
+        let account = EntraAccountId("acct".into());
+        let subscription = AzureSubscription {
+            account_id: account.clone(),
+            subscription_id: "sub-1".into(),
+            display_name: "Dev".into(),
+            tenant_id: None,
+            state: None,
+        };
+        let clusters = client
+            .list_kusto_clusters(&account, &subscription, "arm-token")
+            .await
+            .unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].cluster_name, "adx1");
+        assert_eq!(clusters[0].uri, "https://adx1.westeurope.kusto.windows.net");
+        assert_eq!(clusters[0].resource_group, "rg1");
+        assert_eq!(clusters[0].state.as_deref(), Some("Running"));
+    }
+
+    // Regression: only the first ARM page was read, so a subscription with
+    // more clusters than one page holds listed a subset. `nextLink` is now
+    // followed, and only back to Azure Resource Manager.
+    #[tokio::test]
+    async fn kusto_clusters_follow_next_link_only_to_arm() {
+        let cluster = |name: &str| {
+            format!(
+                r#"{{"id":"/subscriptions/sub-1/resourceGroups/rg1/providers/Microsoft.Kusto/clusters/{name}","name":"{name}","properties":{{"uri":"https://{name}.westeurope.kusto.windows.net"}}}}"#
+            )
+        };
+        let page1 = format!(
+            r#"{{"value":[{}],"nextLink":"https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Kusto/clusters?api-version=x&$skiptoken=page2"}}"#,
+            cluster("adx1")
+        );
+        let page2 = format!(
+            r#"{{"value":[{}],"nextLink":"https://management.azure.com.evil.example/next?$skiptoken=page3"}}"#,
+            cluster("adx2")
+        );
+        let state = std::sync::Arc::new(MockState::new(
+            vec![
+                (
+                    "skiptoken=page3".to_string(),
+                    Ok(HttpResponse::new(200, r#"{"value":[]}"#)),
+                ),
+                (
+                    "skiptoken=page2".to_string(),
+                    Ok(HttpResponse::new(200, page2.as_str())),
+                ),
+                (
+                    "/providers/Microsoft.Kusto/clusters?api-version".to_string(),
+                    Ok(HttpResponse::new(200, page1.as_str())),
+                ),
+            ],
+            vec![],
+        ));
+        let client = AzureDiscoveryClient::new(ArmMock {
+            state: state.clone(),
+        });
+        let account = EntraAccountId("acct".into());
+        let subscription = AzureSubscription {
+            account_id: account.clone(),
+            subscription_id: "sub-1".into(),
+            display_name: "Dev".into(),
+            tenant_id: None,
+            state: None,
+        };
+        let clusters = client
+            .list_kusto_clusters(&account, &subscription, "arm-token")
+            .await
+            .unwrap();
+        let names: Vec<&str> = clusters.iter().map(|c| c.cluster_name.as_str()).collect();
+        assert_eq!(names, ["adx1", "adx2"]);
+        // Two requests: the foreign third link never received the token.
+        assert_eq!(state.seen_tokens.lock().unwrap().len(), 2);
+
+        assert!(arm_next_link(r#"{"nextLink":"http://management.azure.com/x"}"#).is_none());
+        assert!(arm_next_link(r#"{"nextLink":"https://user@management.azure.com/x"}"#).is_none());
+        assert!(arm_next_link(r#"{"nextLink":"https://management.azure.com:8443/x"}"#).is_none());
+        assert!(arm_next_link(r#"{"value":[]}"#).is_none());
+    }
 
     /// State shared between a recording transport and the test that wants to
     /// observe it. We hold the routes inside an `Arc` so the test can keep a

@@ -1,4 +1,5 @@
 use super::*;
+use sqlly_core::ConnectionManagementNodeKind;
 
 impl ConnectionManagement {
     /// Expand the section roots so the tree is usable on first open.
@@ -77,13 +78,49 @@ impl ConnectionManagement {
             return;
         }
 
-        let profile = node
-            .and_then(|n| n.profile_id)
-            .and_then(|pid| ConnectionStore::global().get(pid));
+        let profile =
+            profile_for_node(&self.tree, &id).and_then(|pid| ConnectionStore::global().get(pid));
         if let Some(profile) = profile {
             self.load_profile(profile, window, cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Keys that reach the dialog itself (no text field focused). Enter on
+    /// the selected tree row opens that connection in the form (or expands a
+    /// grouping row). Handled keys stop here so they never travel on to the
+    /// workbench behind the modal.
+    pub(super) fn handle_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        let m = &event.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function || m.shift {
+            return;
+        }
+        if event.keystroke.key.as_str() != "enter" || self.pane != WorkspacePane::Connections {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if profile_for_node(&self.tree, &id).is_some() {
+            self.select_node(id, window, cx);
+        } else if self
+            .tree
+            .nodes
+            .iter()
+            .any(|n| n.parent.as_ref().is_some_and(|p| p.0 == id))
+        {
+            self.toggle_expand(id.clone(), cx);
+            self.select_node(id, window, cx);
         }
     }
 
@@ -183,6 +220,10 @@ impl ConnectionManagement {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
+                    // Rows are not inputs: keep keyboard focus on the dialog so
+                    // Enter and Ctrl+Z after a click act here, not in the query
+                    // editor behind the modal.
+                    window.focus(&this.focus_handle, cx);
                     if has_children {
                         this.toggle_expand(id.clone(), cx);
                     }
@@ -420,6 +461,10 @@ impl ConnectionManagement {
             )),
             HostValidationResult::InvalidInstance => Some(crate::localization::text(
                 "connections.management.invalid_instance",
+            )),
+            HostValidationResult::InvalidClusterUri => Some(crate::localization::format(
+                "connections.management.invalid_cluster_uri",
+                &[("example", crate::engine_form::CLUSTER_URI_SHAPE)],
             )),
         };
 
@@ -704,7 +749,8 @@ impl ConnectionManagement {
             );
         }
 
-        let server_control = if auth_mode == AuthMode::EntraBrowser {
+        let cluster_uri = crate::engine_form::uses_cluster_uri(self.database_type);
+        let server_control = if auth_mode == AuthMode::EntraBrowser && !cluster_uri {
             self.render_azure_server_control(server, cx)
         } else {
             Self::field_control(server)
@@ -736,6 +782,8 @@ impl ConnectionManagement {
         server_rows.push(Self::card_row(
             &crate::localization::text(if file_engine {
                 "connections.management.database_file_label"
+            } else if cluster_uri {
+                "connections.editor.cluster_uri_label"
             } else {
                 "connections.management.host_label"
             }),
@@ -752,10 +800,12 @@ impl ConnectionManagement {
                     .into_any_element(),
             );
         }
-        server_rows.push(Self::card_row(
-            &crate::localization::text("connections.management.port_label"),
-            div().w(px(s(90.0))).child(port).into_any_element(),
-        ));
+        if !cluster_uri {
+            server_rows.push(Self::card_row(
+                &crate::localization::text("connections.management.port_label"),
+                div().w(px(s(90.0))).child(port).into_any_element(),
+            ));
+        }
         server_rows.push(Self::card_row(
             &crate::localization::text("connections.management.database_label"),
             database_control,
@@ -888,9 +938,13 @@ impl ConnectionManagement {
             });
 
         // ----- Button bar -----
+        // Wraps onto a second line on a narrow dialog instead of pushing
+        // Save and Close past its right edge.
         let button_bar = div()
+            .debug_selector(|| "cm-footer".to_string())
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(s(8.0)))
@@ -901,21 +955,25 @@ impl ConnectionManagement {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(s(8.0)))
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::Test,
                         crate::localization::text("connections.management.test_button"),
                         can_save,
                         cx,
                         Self::handle_test,
                     ))
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::TestAll,
                         crate::localization::text("connections.management.test_all_button"),
                         !self.testing_all,
                         cx,
                         Self::handle_test_all,
                     ))
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::Favorite,
                         crate::localization::text(
                             if self
                                 .editing_id
@@ -934,29 +992,36 @@ impl ConnectionManagement {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(px(s(8.0)))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(Theme::font_size()))
                             .text_color(Theme::text_dim())
                             .child(status_message),
                     )
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::Connect,
                         crate::localization::text("connections.management.connect_button"),
                         can_save,
                         cx,
                         Self::handle_connect,
                     ))
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::Save,
                         crate::localization::text("connections.management.save_button"),
                         can_save,
                         cx,
                         Self::handle_save,
                     ))
-                    .child(Self::button(
+                    .child(Self::footer_button(
+                        FooterAction::Close,
                         crate::localization::text("connections.management.close_button"),
                         true,
                         cx,
@@ -964,8 +1029,13 @@ impl ConnectionManagement {
                     )),
             );
 
+        // `min_w_0` on this pane and the row holding it: without it a flex
+        // item can't get narrower than its widest unwrapped text (a long
+        // hint), so the form and its footer ran past the dialog's right edge.
         let right_pane = div()
+            .debug_selector(|| "cm-form-pane".to_string())
             .flex_1()
+            .min_w_0()
             .h_full()
             .min_h_0()
             .flex()
@@ -975,6 +1045,7 @@ impl ConnectionManagement {
 
         div()
             .flex_1()
+            .min_w_0()
             .h_full()
             .min_h_0()
             .flex()
@@ -986,8 +1057,44 @@ impl ConnectionManagement {
     }
 }
 
+/// The saved profile a tree row stands for. A profile leaf names its own; a
+/// server or database row names the one connection filed beneath it, so a
+/// click on `help` or `Samples` opens the `help` connection rather than only
+/// expanding the row. A row holding several connections (or a client,
+/// project or environment row) names none.
+pub(super) fn profile_for_node(tree: &ConnectionManagementTree, id: &str) -> Option<Uuid> {
+    let node = tree.nodes.iter().find(|n| n.id.0 == id)?;
+    if node.profile_id.is_some() {
+        return node.profile_id;
+    }
+    if !matches!(
+        node.kind,
+        ConnectionManagementNodeKind::SqlServer | ConnectionManagementNodeKind::SqlDatabase
+    ) {
+        return None;
+    }
+    let mut found = None;
+    let mut stack = vec![node.id.clone()];
+    while let Some(parent) = stack.pop() {
+        for child in tree.children_of(Some(&parent)) {
+            if child.kind == ConnectionManagementNodeKind::SavedProfile {
+                if found.is_some() {
+                    return None;
+                }
+                found = child.profile_id;
+            }
+            stack.push(child.id.clone());
+        }
+    }
+    found
+}
+
 fn localize_tree_labels(tree: &mut ConnectionManagementTree) {
     for node in &mut tree.nodes {
+        if node.kind == ConnectionManagementNodeKind::KustoRoot {
+            node.label = crate::localization::text("connections.management.kusto_root");
+            continue;
+        }
         let key = match node.label.as_str() {
             "SQL Servers" => "connections.management.sql_servers_root",
             "Unassigned Client" => "connections.management.unassigned_client",
@@ -1029,7 +1136,6 @@ pub(super) const RELAY_BADGE: &str = "via relay";
 /// here from the profiles that seeded it. Node ids for saved profiles are
 /// `profile:{uuid}`, matching how the tree builder labels them.
 fn tag_relay_routes(tree: &mut ConnectionManagementTree, profiles: &[ConnectionProfile]) {
-    use sqlly_core::ConnectionManagementNodeKind;
     use sqlly_core::connection::ConnectionRoute;
     let relay_node_ids: HashSet<String> = profiles
         .iter()
@@ -1055,7 +1161,6 @@ fn connection_health_badge(profile: &ConnectionProfile) -> &'static str {
 }
 
 fn tag_connection_health(tree: &mut ConnectionManagementTree, profiles: &[ConnectionProfile]) {
-    use sqlly_core::ConnectionManagementNodeKind;
     let health_by_node: std::collections::HashMap<String, &'static str> = profiles
         .iter()
         .map(|profile| {

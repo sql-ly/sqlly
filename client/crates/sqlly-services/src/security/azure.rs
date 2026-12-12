@@ -334,6 +334,63 @@ pub fn parse_sql_servers(
         .collect())
 }
 
+/// An Azure Data Explorer cluster found through ARM
+/// (`Microsoft.Kusto/clusters`). `uri` is the cluster's query endpoint
+/// (`properties.uri`), ready for a Kusto connection's Cluster URI field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AzureKustoClusterResource {
+    pub account_id: EntraAccountId,
+    pub subscription_id: String,
+    pub subscription_name: Option<String>,
+    pub resource_group: String,
+    pub cluster_id: String,
+    pub cluster_name: String,
+    pub uri: String,
+    pub location: String,
+    pub state: Option<String>,
+}
+
+/// Parse an ARM `Microsoft.Kusto/clusters` list. Clusters whose `uri` is not
+/// a recognised Kusto endpoint are dropped, so a discovered entry can never
+/// point a token at another host.
+pub fn parse_kusto_clusters(
+    account_id: &EntraAccountId,
+    subscription: &AzureSubscription,
+    body: &str,
+) -> StudioResult<Vec<AzureKustoClusterResource>> {
+    let parsed: serde_json::Value = parse_json(body, "Azure Data Explorer clusters")?;
+    let items = parsed
+        .get("value")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let text =
+                |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_string);
+            let id = text(item.get("id"))?;
+            let properties = item.get("properties");
+            let uri = text(properties.and_then(|p| p.get("uri")))?;
+            let endpoint = sqlly_core::KustoEndpoint::parse(&uri).ok()?;
+            if !endpoint.accepts_token() {
+                return None;
+            }
+            Some(AzureKustoClusterResource {
+                account_id: account_id.clone(),
+                subscription_id: subscription.subscription_id.clone(),
+                subscription_name: Some(subscription.display_name.clone()),
+                resource_group: resource_group_from_id(&id),
+                cluster_name: text(item.get("name")).unwrap_or_else(|| endpoint.host.clone()),
+                cluster_id: id,
+                uri: endpoint.base_url,
+                location: text(item.get("location")).unwrap_or_default(),
+                state: text(properties.and_then(|p| p.get("state"))),
+            })
+        })
+        .collect())
+}
+
 pub fn parse_sql_databases(
     server: &AzureSqlServerResource,
     body: &str,

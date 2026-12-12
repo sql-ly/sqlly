@@ -42,6 +42,9 @@ pub enum MetadataDialect {
     /// Oracle's `ALL_*` data-dictionary views (plus `DBMS_METADATA` for
     /// definitions).
     Oracle,
+    /// Azure Data Explorer / Fabric KQL: `.show` management commands and
+    /// `getschema` (see [`crate::metadata::kusto_dialect`]).
+    Kusto,
 }
 
 impl MetadataDialect {
@@ -59,6 +62,7 @@ impl MetadataDialect {
             ConnectionKind::DuckDbFile => Some(MetadataDialect::DuckDb),
             ConnectionKind::ClickHouseHttp => Some(MetadataDialect::ClickHouse),
             ConnectionKind::OracleNet => Some(MetadataDialect::Oracle),
+            ConnectionKind::KustoHttp => Some(MetadataDialect::Kusto),
             _ => None,
         }
     }
@@ -84,6 +88,7 @@ impl std::fmt::Display for MetadataUnsupported {
                 MetadataDialect::DuckDb => "DuckDB",
                 MetadataDialect::ClickHouse => "ClickHouse",
                 MetadataDialect::Oracle => "Oracle",
+                MetadataDialect::Kusto => "Azure Data Explorer",
             },
             self.query
         )
@@ -109,6 +114,7 @@ pub fn sql_for_dialect(
         MetadataDialect::DuckDb => Ok(duckdb_sql(query)),
         MetadataDialect::ClickHouse => Ok(clickhouse_sql(query)),
         MetadataDialect::Oracle => Ok(oracle_sql(query)),
+        MetadataDialect::Kusto => Ok(crate::metadata::kusto_dialect::kusto_sql(query)),
     }
 }
 

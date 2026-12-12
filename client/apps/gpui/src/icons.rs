@@ -52,6 +52,40 @@ pub fn entra_id_icon() -> Option<Arc<RenderImage>> {
     ICON.get_or_init(load).clone()
 }
 
+/// The Entra mark as a single-ink silhouette (the artwork's alpha filled with
+/// `ink`), for chrome such as the sign-in segments, where a full-colour brand
+/// mark would be the loudest thing in the form. Cached per ink.
+pub fn entra_id_icon_mono(ink: gpui::Hsla) -> Option<Arc<RenderImage>> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type ByInk = Mutex<HashMap<[u8; 4], Option<Arc<RenderImage>>>>;
+    static CACHE: OnceLock<ByInk> = OnceLock::new();
+    let rgba = gpui::Rgba::from(ink);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let key = [
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b),
+        channel(rgba.a),
+    ];
+    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    cache
+        .entry(key)
+        .or_insert_with(|| tinted_silhouette(ENTRA_ID_PNG, key))
+        .clone()
+}
+
+/// `bytes`' alpha channel filled with one colour (`[r, g, b, a]`), stored BGRA
+/// as GPUI's `RenderImage` expects.
+fn tinted_silhouette(bytes: &[u8], [r, g, b, a]: [u8; 4]) -> Option<Arc<RenderImage>> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    for px in rgba.pixels_mut() {
+        let alpha = (u16::from(px.0[3]) * u16::from(a) / 255) as u8;
+        px.0 = [b, g, r, alpha];
+    }
+    Some(Arc::new(RenderImage::new([image::Frame::new(rgba)])))
+}
+
 fn load_brand_png(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let dynamic = image::load_from_memory(bytes).ok()?;
     // GPUI's RenderImage samples the buffer as BGRA — swap the red/blue
@@ -113,5 +147,26 @@ mod tests {
                 .unwrap_or(false),
             "sqlly_icon should return the same Arc on repeated calls"
         );
+    }
+}
+
+#[cfg(test)]
+mod mono_tests {
+    use super::*;
+
+    #[test]
+    fn the_mono_entra_mark_is_one_ink_with_the_artworks_shape() {
+        let image = tinted_silhouette(ENTRA_ID_PNG, [10, 20, 30, 255]).expect("decodes");
+        let bytes = image.as_bytes(0).expect("one frame");
+        let original = image::load_from_memory(ENTRA_ID_PNG).unwrap().to_rgba8();
+        assert_eq!(bytes.len(), original.as_raw().len());
+        let mut opaque = 0;
+        for (tinted, source) in bytes.as_chunks::<4>().0.iter().zip(original.pixels()) {
+            // Stored BGRA: blue, green, red, alpha.
+            assert_eq!(&tinted[..3], &[30, 20, 10]);
+            assert_eq!(tinted[3], source.0[3]);
+            opaque += usize::from(source.0[3] > 0);
+        }
+        assert!(opaque > 0, "the mark has a shape");
     }
 }

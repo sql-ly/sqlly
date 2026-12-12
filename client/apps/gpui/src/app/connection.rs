@@ -128,6 +128,7 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let azure = self.azure_discoveries.clone();
+            let active_engine = self.active_profile.as_ref().map(|p| p.database_type);
             let editor = cx.new(|cx| {
                 let mut editor = ConnectionEditor::new(
                     self.service_router.clone(),
@@ -138,6 +139,7 @@ impl AppView {
                 );
                 editor.set_azure_discoveries(azure, cx);
                 editor.set_entra_sql_token_provider(self.entra_sql_token_provider.clone());
+                editor.start_on_recent_engine(active_engine, window, cx);
                 editor
             });
             cx.subscribe(&editor, Self::handle_editor_modal_event)
@@ -292,6 +294,13 @@ impl AppView {
                     cx.notify();
                 }
             }
+            ConnectionEditorEvent::ManageAccounts => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.overlays.pending_manage_accounts = true;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -394,8 +403,20 @@ impl AppView {
                 cx.notify();
             }
             ConnectionManagementEvent::Cancelled => {
-                self.restore_editor_focus(cx);
                 self.overlays.connection_management = None;
+                if let Some(editor) = self.overlays.connection_editor.clone() {
+                    // The connection editor is still up underneath ("Add
+                    // account" opened this on top of it): focus goes back
+                    // to that modal, never to the query editor behind it.
+                    // An account added meanwhile shows in its picker.
+                    editor.update(cx, |editor, cx| {
+                        editor.reload_entra_accounts();
+                        editor.request_dialog_focus();
+                        cx.notify();
+                    });
+                } else {
+                    self.restore_editor_focus(cx);
+                }
                 cx.notify();
             }
             ConnectionManagementEvent::PoppedOut => {
@@ -414,6 +435,9 @@ impl AppView {
                 if let Some(cm) = self.overlays.connection_management.clone() {
                     self.spawn_entra_signin_for_management(cm, cx);
                 }
+            }
+            ConnectionManagementEvent::EntraAccountRemoved(cache_ref) => {
+                self.delete_removed_entra_token(cache_ref.clone(), cx);
             }
             ConnectionManagementEvent::RefreshAzureServersRequested => {
                 self.trigger_azure_discovery(cx);
@@ -529,8 +553,43 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         tracing::debug!("action: ShowConnectionManagement -> open connection management");
-        if self.overlays.connection_management.is_some() {
-            return;
+        self.open_connection_management(false, window, cx);
+    }
+
+    /// Open Connections & Settings, unless it is already open. It never
+    /// stacks on top of the connection editor (KC-N8: two connection modals,
+    /// the editor's Test band peeking out under the second): a clean editor
+    /// closes first, and one with unsaved edits stays up and keeps focus.
+    /// `for_editor` is the editor's own "Add account" link, which opens the
+    /// Accounts pane over it on purpose and returns to it afterwards.
+    pub(super) fn open_connection_management(
+        &mut self,
+        for_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.overlays.connection_editor.clone();
+        let editor_dirty = editor
+            .as_ref()
+            .map(|editor| editor.read(cx).has_unsaved_changes());
+        match management_opening(
+            self.overlays.connection_management.is_some(),
+            editor_dirty,
+            for_editor,
+        ) {
+            ManagementOpening::AlreadyOpen => return,
+            ManagementOpening::KeepEditor => {
+                if let Some(editor) = editor {
+                    let focus = editor.read(cx).dialog_focus_handle();
+                    window.focus(&focus, cx);
+                }
+                cx.notify();
+                return;
+            }
+            ManagementOpening::ReplaceEditor => {
+                self.overlays.connection_editor = None;
+            }
+            ManagementOpening::Open => {}
         }
         let azure = self.azure_discoveries.clone();
         let view = cx.new(|cx| {
@@ -573,25 +632,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlays.connection_management.is_some() {
-            return;
-        }
-        let azure = self.azure_discoveries.clone();
-        let view = cx.new(|cx| {
-            let mut cm = ConnectionManagement::new(
-                self.service_router.clone(),
-                self.log.clone(),
-                self.entra_accounts_registry.clone(),
-                window,
-                cx,
-            );
-            cm.set_azure_discoveries(azure, cx);
-            cm.set_entra_sql_token_provider(self.entra_sql_token_provider.clone());
-            cm
-        });
-        cx.subscribe(&view, Self::handle_management_event).detach();
-        self.overlays.connection_management = Some(view);
-        cx.notify();
+        self.open_connection_management(false, window, cx);
     }
 
     /// Measure baseline round-trip latency by running `SELECT 1` against the
@@ -917,8 +958,7 @@ impl AppView {
                 crate::tabs::tab_targets_connection(tab, Some(&profile_id))
             } else {
                 !tab.snapshot_only
-                    && tab.ddl_view.is_none()
-                    && tab.security_simulator.is_none()
+                    && !tab.is_tool_tab()
                     && tab
                         .connection_target
                         .as_ref()
@@ -1373,5 +1413,81 @@ impl AppView {
             .detach();
         self.overlays.connection_editor = Some(editor);
         cx.notify();
+    }
+}
+
+/// How a request to open Connections & Settings is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ManagementOpening {
+    /// Open it.
+    Open,
+    /// Close the (clean) connection editor, then open it.
+    ReplaceEditor,
+    /// The connection editor holds unsaved edits: leave it up and focused.
+    KeepEditor,
+    /// It is already open.
+    AlreadyOpen,
+}
+
+/// See [`AppView::open_connection_management`]. `editor_dirty` is `None`
+/// when no connection editor is open.
+pub(super) fn management_opening(
+    management_open: bool,
+    editor_dirty: Option<bool>,
+    for_editor: bool,
+) -> ManagementOpening {
+    if management_open {
+        return ManagementOpening::AlreadyOpen;
+    }
+    match editor_dirty {
+        None => ManagementOpening::Open,
+        Some(_) if for_editor => ManagementOpening::Open,
+        Some(false) => ManagementOpening::ReplaceEditor,
+        Some(true) => ManagementOpening::KeepEditor,
+    }
+}
+
+#[cfg(test)]
+mod management_opening_tests {
+    use super::{ManagementOpening, management_opening};
+
+    // Regression (KC-N8): opening Connections & Settings from the palette
+    // while the New Connection dialog was up stacked a second modal on top.
+    #[test]
+    fn connections_and_settings_never_stacks_on_the_connection_editor() {
+        assert_eq!(
+            management_opening(false, None, false),
+            ManagementOpening::Open
+        );
+        assert_eq!(
+            management_opening(false, Some(false), false),
+            ManagementOpening::ReplaceEditor,
+            "a clean editor gives way"
+        );
+        assert_eq!(
+            management_opening(false, Some(true), false),
+            ManagementOpening::KeepEditor,
+            "unsaved edits are never thrown away by opening another dialog"
+        );
+        assert_eq!(
+            management_opening(true, Some(true), false),
+            ManagementOpening::AlreadyOpen
+        );
+        assert_eq!(
+            management_opening(true, None, true),
+            ManagementOpening::AlreadyOpen
+        );
+    }
+
+    #[test]
+    fn the_editors_add_account_link_still_opens_accounts_over_it() {
+        assert_eq!(
+            management_opening(false, Some(true), true),
+            ManagementOpening::Open
+        );
+        assert_eq!(
+            management_opening(false, Some(false), true),
+            ManagementOpening::Open
+        );
     }
 }

@@ -516,6 +516,13 @@ impl AppView {
                     self.toggle_history_panel(active, cx);
                 }
             }
+            "view.toggleKqlDebugger" => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let active = self.active_tab;
+                    self.toggle_kql_debugger(active, window, cx);
+                }
+            }
             "view.toggleSidebar" => {
                 self.handle_toggle_sidebar(&ToggleSidebar, window, cx);
             }
@@ -536,6 +543,7 @@ impl AppView {
                     return;
                 }
                 let azure = self.azure_discoveries.clone();
+                let active_engine = self.active_profile.as_ref().map(|p| p.database_type);
                 let editor = cx.new(|cx| {
                     let mut editor = ConnectionEditor::new(
                         self.service_router.clone(),
@@ -546,6 +554,7 @@ impl AppView {
                     );
                     editor.set_azure_discoveries(azure, cx);
                     editor.set_entra_sql_token_provider(self.entra_sql_token_provider.clone());
+                    editor.start_on_recent_engine(active_engine, window, cx);
                     editor
                 });
                 cx.subscribe(&editor, Self::handle_editor_modal_event)
@@ -778,6 +787,10 @@ impl AppView {
             "tools.securitySimulator" => {
                 self.handle_security_simulator(&SecuritySimulator, window, cx)
             }
+            "tools.fabricStudio" => self.handle_fabric_studio(&FabricStudio, window, cx),
+            "tools.sqlToKql" => self.open_sql_to_kql_tab(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.extentXray" => self.open_extent_xray_from_selection(cx),
             "query.explainAccess" => {
                 self.handle_explain_query_access(&ExplainQueryAccess, window, cx)
             }
@@ -1086,6 +1099,7 @@ impl AppView {
         "view.splitSameBufferHorizontal",
         "view.closeSplit",
         "view.toggleHistoryPanel",
+        "view.toggleKqlDebugger",
         "view.toggleSidebar",
         "view.toggleAiPanel",
         "view.toggleAiVisibility",
@@ -1173,6 +1187,9 @@ impl AppView {
         "tools.sqlAgent",
         "tools.security",
         "tools.securitySimulator",
+        "tools.fabricStudio",
+        "tools.sqlToKql",
+        "kusto.extentXray",
         "query.explainAccess",
         "tools.designers",
         "tools.structure_editor",
@@ -2236,7 +2253,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.is_notebook() || tab.ddl_view.is_some() || tab.security_simulator.is_some() {
+        if tab.is_notebook() || tab.is_tool_tab() {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.commands.detach_query_tabs_only"),
@@ -2526,7 +2543,18 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_output_shortcut(OutputPanelTab::Plan, cx);
+        let kusto = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|tab| self.tab_editor_database_type(tab, cx).is_kql());
+        self.select_output_shortcut(
+            if kusto {
+                OutputPanelTab::KustoStats
+            } else {
+                OutputPanelTab::Plan
+            },
+            cx,
+        );
     }
 
     pub(super) fn handle_select_output_history(
@@ -2759,6 +2787,10 @@ mod menu_gating_tests {
             // Every engine gets a verdict (Not applicable or Unknown where it has no
             // rules), and without a connection the tab still offers demo data.
             "tools.securitySimulator",
+            // Signs in with its own Entra account; never uses the active connection.
+            "tools.fabricStudio",
+            // Local translation; never connects or runs anything.
+            "tools.sqlToKql",
         ];
         // Admin tools with no gpui action and no menu item — there is
         // nothing in-window to gray. They are still capability-gated: the

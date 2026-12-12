@@ -267,11 +267,10 @@ impl AppView {
         match event {
             crate::query_builder::QueryBuilderEvent::InsertIntoEditor { sql } => {
                 let sql = sql.clone();
-                let fallback = self.tabs.get(self.active_tab).is_none_or(|tab| {
-                    tab.ddl_view.is_some()
-                        || tab.security_simulator.is_some()
-                        || tab.notebook.is_some()
-                });
+                let fallback = self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_none_or(|tab| tab.is_tool_tab() || tab.notebook.is_some());
                 if fallback {
                     self.new_tab(cx, Some(sql));
                 } else if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -1434,6 +1433,7 @@ impl AppView {
                     return;
                 }
                 let azure = self.azure_discoveries.clone();
+                let active_engine = self.active_profile.as_ref().map(|p| p.database_type);
                 let editor = cx.new(|cx| {
                     let mut editor = ConnectionEditor::new(
                         self.service_router.clone(),
@@ -1444,6 +1444,7 @@ impl AppView {
                     );
                     editor.set_azure_discoveries(azure, cx);
                     editor.set_entra_sql_token_provider(self.entra_sql_token_provider.clone());
+                    editor.start_on_recent_engine(active_engine, window, cx);
                     editor
                 });
                 cx.subscribe(&editor, Self::handle_editor_modal_event)
@@ -1452,25 +1453,7 @@ impl AppView {
                 cx.notify();
             }
             ExplorerMenuAction::ManageConnections => {
-                if self.overlays.connection_management.is_some() {
-                    return;
-                }
-                let azure = self.azure_discoveries.clone();
-                let view = cx.new(|cx| {
-                    let mut cm = ConnectionManagement::new(
-                        self.service_router.clone(),
-                        self.log.clone(),
-                        self.entra_accounts_registry.clone(),
-                        window,
-                        cx,
-                    );
-                    cm.set_azure_discoveries(azure, cx);
-                    cm.set_entra_sql_token_provider(self.entra_sql_token_provider.clone());
-                    cm
-                });
-                cx.subscribe(&view, Self::handle_management_event).detach();
-                self.overlays.connection_management = Some(view);
-                cx.notify();
+                self.open_connection_management(false, window, cx);
             }
             ExplorerMenuAction::CreateTo { destination }
                 if crate::schema_tree::create_to_uses_catalog_script(
@@ -1773,6 +1756,12 @@ impl AppView {
                     self.open_relationship_graph_focused(Some((schema, table)), window, cx);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerMenuAction::ExtentXray => {
+                self.open_extent_xray_for_context(&context, cx);
+            }
+            #[cfg(target_arch = "wasm32")]
+            ExplorerMenuAction::ExtentXray => {}
             ExplorerMenuAction::ExploreInGraphStudio => {
                 let schema = context.schema.clone().unwrap_or_default();
                 let table = context.name.clone().unwrap_or_default();

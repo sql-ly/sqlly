@@ -10,12 +10,14 @@ use gpui::{
     EventEmitter, FocusHandle, Hsla, IntoElement, ParentElement, Render, Styled, Window, div, img,
     prelude::*, px,
 };
-use sqlly_services::security::azure::{EntraAccountId, EntraAccountProfile};
+use sqlly_services::security::azure::{EntraAccountId, EntraAccountProfile, EntraTokenCacheRef};
 
 use crate::azure_registry::EntraAccountRegistryStore;
 use crate::azure_signin::SigninOutcome;
 use crate::dialog::{Dialog, DialogFrame};
 use crate::theme::{Theme, themed_row};
+use gpui_component::Disableable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 
 /// Maximum height of the status area so long OAuth error payloads scroll
 /// instead of pushing the dialog past the screen. The account list is clamped
@@ -84,6 +86,9 @@ pub enum EntraAccountsEvent {
     /// Re-run interactive sign-in for a listed account so its keychain token
     /// bundle is replaced with fresh credentials.
     RefreshCredentialsRequested(Box<EntraAccountProfile>),
+    /// An account was removed from the registry. The host deletes its token
+    /// from the OS keychain, so removing an account really signs it out.
+    Removed(EntraTokenCacheRef),
     Changed,
     /// Dialog dismissed (user pressed Close). The host clears the
     /// `AppView.entra_accounts_dialog` reference so the next invocation
@@ -316,8 +321,11 @@ impl EntraAccountsDialog {
         let id = account.id.clone();
         let label = display_label(account);
         if self.pending_removal.as_ref() == Some(&id) {
-            self.registry.remove(&id);
+            let removed = self.registry.remove(&id);
             self.pending_removal = None;
+            if let Some(profile) = removed {
+                cx.emit(EntraAccountsEvent::Removed(profile.token_cache_ref));
+            }
             self.reload(cx);
             self.set_status(
                 StatusKind::Success,
@@ -591,80 +599,37 @@ impl Render for EntraAccountsDialog {
                 .into_any_element()
         };
 
-        let add_user = div()
-            .id("entra-add-user")
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(Theme::control_height()))
-            .px(px(Theme::scaled(12.0)))
-            .rounded(px(radius))
-            .when(busy, |d| {
-                // A real disabled treatment. The old one dimmed an accent fill
-                // to 50%, which faked "disabled" by making already-failing text
-                // fail harder and conveyed the state through contrast alone.
-                d.bg(Theme::panel_bg()).text_color(Theme::text_dim())
-            })
-            .when(!busy, |d| {
-                d.bg(Theme::accent())
-                    // Dark ink on an accent fill — the pairing `ink_on` asserts.
-                    .text_color(Theme::ink_on(Theme::accent()))
-                    .cursor_pointer()
-                    // Rest and hover were the same accent: a placebo hover on
-                    // the primary action. opacity(0.9) matches the app's other
-                    // accent-filled buttons.
-                    .hover(|s| s.opacity(0.9))
-                    .on_click(cx.listener(|_this, _, _, cx| {
-                        // Ask the host to start the browser sign-in. The dialog
-                        // itself has no access to the HTTP transport / token
-                        // cache, so the orchestration is driven by `AppView`,
-                        // which flips `in_flight` via `begin_signin`.
-                        cx.emit(EntraAccountsEvent::AddUserRequested);
-                        cx.notify();
-                    }))
-            })
-            .child(crate::localization::text(if busy {
+        // Kit buttons, like every other dialog's footer: the hand-built ones
+        // had their own, tighter padding.
+        let add_user = Button::new("entra-add-user")
+            .primary()
+            .label(crate::localization::text(if busy {
                 "connections.entra.signing_in"
             } else {
                 "connections.entra.add_user"
+            }))
+            .disabled(busy)
+            .on_click(cx.listener(|_this, _, _, cx| {
+                // Ask the host to start the browser sign-in. The dialog
+                // itself has no access to the HTTP transport / token cache,
+                // so the orchestration is driven by `AppView`, which flips
+                // `in_flight` via `begin_signin`.
+                cx.emit(EntraAccountsEvent::AddUserRequested);
+                cx.notify();
             }));
 
         let armed = pending_removal.is_some();
         let can_remove = selected.is_some() && !busy;
-        let remove_btn = div()
-            .id("entra-remove-user")
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(Theme::control_height()))
-            .px(px(Theme::scaled(12.0)))
-            .rounded(px(radius))
-            .when(!can_remove, |d| {
-                d.bg(Theme::panel_bg()).text_color(Theme::text_dim())
-            })
-            .when(can_remove && !armed, |d| {
-                d.bg(Theme::panel_bg())
-                    .text_color(Theme::text())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Theme::row_hover()))
-            })
-            .when(can_remove && armed, |d| {
-                // Danger fill with canvas ink — the ("label on error fill", 4.5)
-                // pair the matrix already asserts.
-                d.bg(Theme::error())
-                    .text_color(Theme::ink_on(Theme::error()))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-            })
-            .when(can_remove, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| {
-                    this.remove_selected(cx);
-                }))
-            })
-            .child(crate::localization::text(if armed {
+        let remove_btn = Button::new("entra-remove-user")
+            .label(crate::localization::text(if armed {
                 "connections.entra.confirm_removal"
             } else {
                 "connections.entra.remove_account"
+            }))
+            .when(armed && can_remove, |b| b.danger())
+            .disabled(!can_remove)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.remove_selected(cx);
             }));
 
         let status_area = div()
@@ -952,6 +917,32 @@ mod tests {
             assert!(dlg.accounts.is_empty(), "the second call commits");
             assert_eq!(dlg.pending_removal, None);
         });
+    }
+
+    /// Remove used to drop the account from the registry only, leaving its
+    /// refresh token in the OS keychain. Confirming must hand the host the
+    /// removed account's token reference so it deletes the token; arming the
+    /// confirm must not.
+    #[gpui::test]
+    fn confirmed_removal_reports_the_token_to_delete(cx: &mut gpui::TestAppContext) {
+        let alex = profile("alex@contoso.com", "tenant-a");
+        let (view, cx, _temp) = dialog(cx, std::slice::from_ref(&alex));
+        let removed: std::rc::Rc<std::cell::RefCell<Vec<EntraTokenCacheRef>>> = Default::default();
+        let seen = removed.clone();
+        cx.update(|_window, cx| {
+            cx.subscribe(&view, move |_view, event: &EntraAccountsEvent, _cx| {
+                if let EntraAccountsEvent::Removed(cache_ref) = event {
+                    seen.borrow_mut().push(cache_ref.clone());
+                }
+            })
+            .detach();
+        });
+
+        view.update(cx, |dlg, cx| dlg.remove_selected(cx));
+        assert!(removed.borrow().is_empty(), "arming deletes nothing");
+
+        view.update(cx, |dlg, cx| dlg.remove_selected(cx));
+        assert_eq!(*removed.borrow(), vec![alex.token_cache_ref.clone()]);
     }
 
     /// Moving off an armed row disarms it: the confirm belongs to the account it

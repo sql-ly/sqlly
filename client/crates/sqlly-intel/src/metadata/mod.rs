@@ -8,6 +8,7 @@ pub mod dialect;
 pub mod dialect_ddl;
 pub mod error;
 pub mod explorer;
+pub mod kusto_dialect;
 pub mod node;
 
 pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine};
@@ -16,6 +17,12 @@ pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for
 /// in the data model. IntelliSense completes it like any table; the explorer
 /// lists it in its External Tables folder instead of Tables.
 pub const EXTERNAL_TABLE_OPTION: &str = "sqlserver.external_table";
+
+/// `TableBody::options` key holding a Kusto table's `TotalRowCount` as the
+/// cluster's `.show tables details` reported it when the data model was
+/// loaded. Absent when the cluster did not answer (no permission, older
+/// cache); the KQL large-table lint then stays quiet.
+pub const KUSTO_TOTAL_ROW_COUNT_OPTION: &str = "kusto.total_row_count";
 
 use serde::{Deserialize, Serialize};
 use sqlly_core::{ObjectKind, ObjectNode, ScriptAction, ServerCapability, ServerCapabilityProfile};

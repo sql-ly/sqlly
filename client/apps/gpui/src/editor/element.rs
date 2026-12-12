@@ -68,6 +68,39 @@ pub(crate) fn one_line(text: &str) -> String {
     }
 }
 
+/// The longest detail (in characters) a completion row shows; past it the
+/// text ends in `…`, so one long description (a KQL operator's sentence)
+/// does not stretch the popup across the editor.
+pub(crate) const COMPLETION_DETAIL_MAX_CHARS: usize = 56;
+
+/// `detail` cut to [`COMPLETION_DETAIL_MAX_CHARS`], with `…` when cut.
+pub(crate) fn capped_detail(detail: String) -> String {
+    if detail.chars().count() <= COMPLETION_DETAIL_MAX_CHARS {
+        return detail;
+    }
+    let cut: String = detail
+        .chars()
+        .take(COMPLETION_DETAIL_MAX_CHARS - 1)
+        .collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+/// The popup footer's note for sampled value completions: the sample size,
+/// said once instead of on every row. `sampled` is the provider's own flag
+/// for the popup (never read back from an item's display text); `None` when
+/// it is unset or no row is a value.
+pub(crate) fn value_sample_note(sampled: bool, items: &[CompletionItem]) -> Option<String> {
+    (sampled && items.iter().any(|i| i.kind == CompletionKind::Value)).then(|| {
+        crate::localization::format(
+            "editor.element.value_sample_note",
+            &[(
+                "rows",
+                sqlly_intel::kql::group_digits(sqlly_intel::kql::SAMPLE_ROWS),
+            )],
+        )
+    })
+}
+
 fn paint_info_popup_frame(window: &mut Window, bounds: Bounds<Pixels>) {
     window.paint_quad(gpui::fill(bounds, Theme::popup_bg()));
     window.paint_quad(gpui::quad(
@@ -169,14 +202,17 @@ fn signature_runs(help: &SignatureHelp, font: &Font, bold_font: &Font, dim: Hsla
 }
 
 impl EditorElement {
-    /// Paint the "to improve this, press F2" chip beneath (or above) the
-    /// completion popup and stamp its bounds so a click opens the feedback
-    /// dialog. Shared by the populated popup and the empty ("No suggestions")
-    /// one — the empty state is exactly when suggestions are missing and
-    /// feedback matters most, so the affordance must appear there too.
+    /// Paint the footer strip beneath (or above) the completion popup: a
+    /// muted "Wrong suggestions? F2" at its right edge, and at its left an
+    /// optional note about the rows (the value sample's size). Stamps the
+    /// strip's bounds so a click opens the feedback dialog. Shared by the
+    /// populated popup and the empty ("No suggestions") one — the empty state
+    /// is exactly when suggestions are missing and feedback matters most, so
+    /// the affordance must appear there too.
     #[allow(clippy::too_many_arguments)]
     fn paint_improve_hint(
         &self,
+        note: Option<String>,
         popup_x: Pixels,
         popup_y: Pixels,
         popup_width: Pixels,
@@ -247,22 +283,51 @@ impl EditorElement {
             Theme::popup_border().opacity(popup_alpha),
             gpui::BorderStyle::Solid,
         ));
+        // Right-aligned: the keycap at the far edge, its label before it.
+        let cap_pad_x = px(5.0);
+        let cap_width = shaped_key.width + cap_pad_x * 2.0;
+        let cap_x = popup_x + hint_width - px(6.0) - cap_width;
+        let label_x = cap_x - px(6.0) - shaped_label.width;
         let _ = shaped_label.paint(
-            Point::new(popup_x + px(6.0), hint_y),
+            Point::new(label_x, hint_y),
             hint_height,
             gpui::TextAlign::Left,
             None,
             window,
             cx,
         );
+        if let Some(note) = note {
+            let note = SharedString::from(note);
+            let note_len = note.len();
+            let shaped_note = window.text_system().shape_line(
+                note,
+                font_size * 0.85,
+                &[TextRun {
+                    len: note_len,
+                    font: font.clone(),
+                    color: Theme::text_dim().opacity(popup_alpha),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+            // Only when it fits beside the F2 label; the label wins.
+            if popup_x + px(6.0) + shaped_note.width + px(12.0) <= label_x {
+                let _ = shaped_note.paint(
+                    Point::new(popup_x + px(6.0), hint_y),
+                    hint_height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
         // The F2 keycap: a small raised, rounded, bordered box.
-        let cap_pad_x = px(5.0);
         let cap_bounds = Bounds {
-            origin: Point::new(
-                popup_x + px(6.0) + shaped_label.width + px(6.0),
-                hint_y + px(2.0),
-            ),
-            size: gpui::size(shaped_key.width + cap_pad_x * 2.0, hint_height - px(4.0)),
+            origin: Point::new(cap_x, hint_y + px(2.0)),
+            size: gpui::size(cap_width, hint_height - px(4.0)),
         };
         window.paint_quad(gpui::quad(
             cap_bounds,
@@ -548,6 +613,11 @@ impl Element for EditorElement {
             editor.reveal_cursor_folds();
         });
 
+        let source_mark_range = self
+            .editor
+            .read(cx)
+            .source_mark()
+            .filter(|r| r.start < r.end && r.end <= content.len());
         let line_index = self.editor.read(cx).line_index();
         let fold_map = self.editor.read(cx).fold_map_snapshot();
         let total_display_lines = fold_map.display_line_count(line_index.line_count());
@@ -570,9 +640,11 @@ impl Element for EditorElement {
         let semantic_names = self.editor.read(cx).semantic_names();
         let markdown = self.editor.read(cx).is_markdown();
         let redis_vocabulary = self.editor.read(cx).redis_vocabulary_for_render();
+        let kql = self.editor.read(cx).database_type().is_kql();
         let probe = ShapeProbe::current(&font, font_size, tab_width, dialect)
             .with_bold(syntax_bold, &semantic_names)
-            .with_markdown(markdown);
+            .with_markdown(markdown)
+            .with_kql(kql);
         self.editor
             .read(cx)
             .shape_cache
@@ -658,6 +730,9 @@ impl Element for EditorElement {
             let has_overlay = link_hover_range.is_some_and(|(s, e)| s < line_end && e > line_start)
                 || marked_range
                     .as_ref()
+                    .is_some_and(|m| m.start < line_end && m.end > line_start)
+                || source_mark_range
+                    .as_ref()
                     .is_some_and(|m| m.start < line_end && m.end > line_start);
 
             let cached = (!has_overlay)
@@ -679,6 +754,7 @@ impl Element for EditorElement {
                         &syntax_bold,
                         &semantic_names,
                         redis_vocabulary.as_deref(),
+                        kql,
                     )
                 };
                 if !graph_overlay.is_empty() {
@@ -693,6 +769,19 @@ impl Element for EditorElement {
                         link_start.max(line_start) - line_start,
                         link_end.min(line_end) - line_start,
                         &font,
+                    );
+                }
+                // Source mark: its text takes the mark ink, which reads on the
+                // 3:1 mark fill where syntax colors would not.
+                if let Some(mark) = &source_mark_range
+                    && mark.start < line_end
+                    && mark.end > line_start
+                {
+                    runs = recolor_span(
+                        runs,
+                        mark.start.max(line_start) - line_start,
+                        mark.end.min(line_end) - line_start,
+                        Theme::source_mark_ink(),
                     );
                 }
                 // IME preedit: underline the in-progress composition span, as
@@ -810,6 +899,7 @@ impl Element for EditorElement {
             completion_shown_at,
             completions,
             completion_selected,
+            completion_navigated,
             completion_scroll_offset,
             completion_replace_start,
             diagnostics,
@@ -837,12 +927,11 @@ impl Element for EditorElement {
                 editor.completion_visible,
                 editor.completion_shown_at,
                 editor.completions.clone(),
-                // The popup opens with no row selected — the highlight only
-                // appears once the user navigates with Up/Down, matching the
-                // Enter-inserts-a-newline-until-navigated key model.
-                editor
-                    .completion_user_navigated
-                    .then_some(editor.completion_index),
+                // The row Tab takes is always highlighted; an accent bar
+                // marks it once Up/Down has chosen it (only then does Enter
+                // accept instead of inserting a newline).
+                editor.completion_highlight(),
+                editor.completion_user_navigated,
                 editor.completion_scroll_offset,
                 editor.completion_replace_start,
                 editor.diagnostics.clone(),
@@ -927,6 +1016,18 @@ impl Element for EditorElement {
         // selected text (VS Code style). `Rc`-shared like find matches, and
         // cached on the editor so this never rescans mid-paint.
         let occurrence_matches = self.editor.read(cx).occurrence_highlights();
+        // Pipeline debugger: the selected stage's source range, drawn as a
+        // neutral hairline frame (display only).
+        let stage_highlight = self
+            .editor
+            .read(cx)
+            .stage_highlight()
+            .filter(|r| r.start < r.end && r.end <= content.len());
+        let source_mark = self
+            .editor
+            .read(cx)
+            .source_mark()
+            .filter(|r| r.start < r.end && r.end <= content.len());
         let tab_maps = self.editor.read(cx).last_tab_maps.clone();
         let inlay_tab_maps = tab_maps.clone();
         let dcol = move |rel: usize, col: usize| -> usize {
@@ -1005,6 +1106,53 @@ impl Element for EditorElement {
                             size: gpui::size(px(2.0), px(fr.height)),
                         },
                         Theme::border(),
+                    )
+                    .corner_radii(px(1.0)),
+                );
+            }
+        }
+
+        // Debugger stage: a hairline frame around the stage's lines plus a
+        // gutter bar. No fill, no accent, so it never reads as a selection,
+        // a find match or the occurrence wash.
+        if let Some(stage) = &stage_highlight {
+            let first = line_index.line_col_for_offset(stage.start).0;
+            let last = line_index
+                .line_col_for_offset(stage.end.saturating_sub(1).max(stage.start))
+                .0;
+            if !fold_map.is_hidden(first) && !fold_map.is_hidden(last) {
+                let fr = super::statements::frame_rect(
+                    fold_map.buffer_to_display(first),
+                    fold_map.buffer_to_display(last),
+                    f32::from(line_height),
+                    f32::from(line_number_width),
+                    f32::from(bounds.size.width - line_number_width),
+                );
+                let frame = Theme::text_dim().opacity(0.55);
+                window.paint_quad(
+                    gpui::outline(
+                        Bounds {
+                            origin: Point::new(
+                                bounds.origin.x + px(fr.x),
+                                bounds.origin.y + px(fr.y),
+                            ),
+                            size: gpui::size(px(fr.width), px(fr.height)),
+                        },
+                        frame,
+                        gpui::BorderStyle::Solid,
+                    )
+                    .corner_radii(px(2.0)),
+                );
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds {
+                            origin: Point::new(
+                                bounds.origin.x + px(fr.x - 5.0),
+                                bounds.origin.y + px(fr.y),
+                            ),
+                            size: gpui::size(px(2.0), px(fr.height)),
+                        },
+                        Theme::text_dim(),
                     )
                     .corner_radii(px(1.0)),
                 );
@@ -1130,11 +1278,11 @@ impl Element for EditorElement {
                 }
 
                 // Paint diagnostic gutter dot for this line
-                if let Some(top_diag) = diag_by_line
-                    .get(&line_idx)
-                    .and_then(|ids| ids.first())
-                    .and_then(|&i| diagnostics.get(i))
-                {
+                if let Some(top_diag) = diag_by_line.get(&line_idx).and_then(|ids| {
+                    ids.iter()
+                        .filter_map(|&i| diagnostics.get(i))
+                        .max_by_key(|d| d.severity.rank())
+                }) {
                     let dot_color = match top_diag.severity {
                         DiagnosticSeverity::Error => Theme::error(),
                         DiagnosticSeverity::Warning => Theme::warning(),
@@ -1215,6 +1363,35 @@ impl Element for EditorElement {
                         color,
                     ));
                     i += 1;
+                }
+            }
+
+            // A range another view points at: the source-mark fill plus a
+            // 1px accent underline, which carries the 3:1 the faint fill
+            // alone does not.
+            if let Some(mark) = &source_mark {
+                let line_start = line_index.line_start(line_idx);
+                let line_end = line_index.line_end(&content, line_idx);
+                if mark.start < line_end.max(line_start + 1) && mark.end > line_start {
+                    let col_start = mark.start.max(line_start) - line_start;
+                    let col_end = mark.end.min(line_end) - line_start;
+                    let x_start = layout.x_for_index(dcol(rel_idx, col_start));
+                    let x_end = layout.x_for_index(dcol(rel_idx, col_end));
+                    let origin_x = bounds.origin.x + line_number_width + x_start;
+                    window.paint_quad(gpui::fill(
+                        Bounds {
+                            origin: Point::new(origin_x, y),
+                            size: gpui::size(x_end - x_start, line_height),
+                        },
+                        Theme::source_mark_fill(),
+                    ));
+                    window.paint_quad(gpui::fill(
+                        Bounds {
+                            origin: Point::new(origin_x, y + line_height - px(1.0)),
+                            size: gpui::size(x_end - x_start, px(1.0)),
+                        },
+                        Theme::accent(),
+                    ));
                 }
             }
 
@@ -1465,6 +1642,13 @@ impl Element for EditorElement {
                     DiagnosticSeverity::Info => Theme::info(),
                     DiagnosticSeverity::RequireConfirmation => Theme::warning(),
                 };
+                // A continuous zigzag; errors draw it heavier than warnings
+                // so the error never reads quieter than a warning nearby.
+                let thickness = if diag.severity == DiagnosticSeverity::Error {
+                    px(1.5)
+                } else {
+                    px(1.0)
+                };
                 let base_y = y + line_height - px(2.0);
                 let mut sx = x_start;
                 let mut toggle = false;
@@ -1475,13 +1659,13 @@ impl Element for EditorElement {
                         Bounds {
                             origin: Point::new(
                                 bounds.origin.x + line_number_width + sx,
-                                base_y + y_off,
+                                base_y + y_off - (thickness - px(1.0)),
                             ),
-                            size: gpui::size(seg_w, px(1.0)),
+                            size: gpui::size(seg_w, thickness),
                         },
                         squiggle_color,
                     ));
-                    sx += px(3.0);
+                    sx += px(2.0);
                     toggle = !toggle;
                 }
             }
@@ -1826,12 +2010,12 @@ impl Element for EditorElement {
                         font.clone()
                     };
 
-                    // Matched characters read like a highlighter pen: neon
-                    // fill, dark ink, bold.
+                    // Matched characters: a quiet accent tint behind bold
+                    // body ink.
                     let mut match_font = font.clone();
                     match_font.weight = gpui::FontWeight::BOLD;
-                    let match_fill = Theme::match_highlight().opacity(popup_alpha);
-                    let match_ink = Theme::match_highlight_text().opacity(popup_alpha);
+                    let match_fill = Theme::completion_match_fill().opacity(popup_alpha);
+                    let match_ink = Theme::text().opacity(popup_alpha);
                     let (match_fill, match_ink) = if refused {
                         (None, unmatched_color)
                     } else {
@@ -1907,7 +2091,7 @@ impl Element for EditorElement {
                     } else if item.detail.is_empty() {
                         String::new()
                     } else {
-                        one_line(&item.detail)
+                        capped_detail(one_line(&item.detail))
                     };
                     if detail_text.is_empty() {
                         None
@@ -1967,8 +2151,13 @@ impl Element for EditorElement {
             let popup_x = popup_x
                 .min(viewport.origin.x + viewport.size.width - popup_width)
                 .max(viewport.origin.x);
-            let popup_y = if popup_y + popup_height > viewport.origin.y + viewport.size.height {
-                (cursor_y - sig_above - popup_height).max(viewport.origin.y)
+            // The F2 hint strip hangs off the popup's far edge, so it has
+            // to fit too, or it is clipped by the pane.
+            let hint_height = line_height * 0.9;
+            let popup_y = if popup_y + popup_height + hint_height
+                > viewport.origin.y + viewport.size.height
+            {
+                (cursor_y - sig_above - popup_height).max(viewport.origin.y + hint_height)
             } else {
                 popup_y
             };
@@ -2028,6 +2217,15 @@ impl Element for EditorElement {
                         },
                         Theme::completion_selected().opacity(popup_alpha),
                     ));
+                    if completion_navigated {
+                        window.paint_quad(gpui::fill(
+                            Bounds {
+                                origin: Point::new(popup_x, item_y),
+                                size: gpui::size(px(Theme::scaled(2.0)), line_height),
+                            },
+                            Theme::accent().opacity(popup_alpha),
+                        ));
+                    }
                 }
 
                 // Kind indicator color
@@ -2086,11 +2284,39 @@ impl Element for EditorElement {
                 }
             }
 
+            // More rows than fit: a thin thumb on the right edge says how
+            // far down the list the window is.
+            if completions.len() > max_visible {
+                let total = completions.len() as f32;
+                let thumb_height = (popup_height * (max_visible as f32 / total)).max(px(12.0));
+                let travel = popup_height - thumb_height;
+                let scrolled = completion_scroll_offset as f32
+                    / (completions.len() - max_visible).max(1) as f32;
+                window.paint_quad(gpui::quad(
+                    Bounds {
+                        origin: Point::new(
+                            popup_x + popup_width - px(5.0),
+                            popup_y + travel * scrolled.min(1.0),
+                        ),
+                        size: gpui::size(px(3.0), thumb_height),
+                    },
+                    gpui::Corners::all(px(1.5)),
+                    Theme::text_dim().opacity(0.5 * popup_alpha),
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
+
             // Out-of-band hint attached outside the popup (below it, or above
             // when the popup flipped over the caret): F2 — or a click on the
             // chip itself — opens the "improve IntelliSense" feedback dialog
             // for this very popup.
             self.paint_improve_hint(
+                value_sample_note(
+                    self.editor.read(cx).kql_popup_values_sampled(),
+                    &completions,
+                ),
                 popup_x,
                 popup_y,
                 popup_width,
@@ -2122,9 +2348,11 @@ impl Element for EditorElement {
                 .min(viewport.origin.x + viewport.size.width - popup_width)
                 .max(viewport.origin.x);
             let popup_y_below = cursor_y + line_height + sig_below;
-            let popup_y = if popup_y_below + popup_height > viewport.origin.y + viewport.size.height
+            let hint_height = line_height * 0.9;
+            let popup_y = if popup_y_below + popup_height + hint_height
+                > viewport.origin.y + viewport.size.height
             {
-                (cursor_y - sig_above - popup_height).max(viewport.origin.y)
+                (cursor_y - sig_above - popup_height).max(viewport.origin.y + hint_height)
             } else {
                 popup_y_below
             };
@@ -2179,6 +2407,7 @@ impl Element for EditorElement {
             // this is precisely when the user most wants to tell us what was
             // missing. F2 and a click on the chip both open the dialog.
             self.paint_improve_hint(
+                None,
                 popup_x,
                 popup_y,
                 popup_width,

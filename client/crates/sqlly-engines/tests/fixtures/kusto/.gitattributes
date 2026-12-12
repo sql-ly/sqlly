@@ -1,0 +1,2 @@
+# Recorded Kusto REST responses parsed by tests; keep LF on every platform.
+* text eol=lf

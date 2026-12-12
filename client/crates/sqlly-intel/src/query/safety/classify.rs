@@ -118,6 +118,16 @@ pub fn statement_kind_hint(sql: &str) -> StatementKindHint {
 
 /// First keyword of the first statement, read as `db` reads it.
 pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint {
+    if db.is_kql() {
+        return match super::kusto::first_non_read(sql) {
+            None => StatementKindHint::Select,
+            Some(_) if super::kusto::changes_schema(sql) => StatementKindHint::Ddl,
+            Some(found) if found.access == super::kusto::KustoAccess::Write => {
+                StatementKindHint::Dml
+            }
+            Some(_) => StatementKindHint::Other,
+        };
+    }
     kind_hint(sql, Destination::Engine(db))
 }
 
@@ -128,6 +138,9 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
 /// Property graph DDL counts too (`CREATE PROPERTY GRAPH`, and Apache AGE's
 /// `SELECT create_graph('g')` family), so graph IntelliSense reloads.
 pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
+    if db.is_kql() {
+        return super::kusto::changes_schema(sql);
+    }
     let age = db.connection_kind() == sqlly_core::ConnectionKind::PostgresWire;
     unit_views(sql, Destination::Engine(db)).iter().any(|u| {
         statement_words(u.views.primary())
@@ -202,6 +215,28 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             Some((line, name)) => SafetyClassification::blocked(
                 format!("line {line}: {name} is not a read-only command"),
                 None,
+            ),
+        };
+    }
+    if db.is_kql() {
+        return match super::kusto::first_non_read(sql) {
+            None if sql.trim().is_empty() => {
+                SafetyClassification::blocked("empty query".to_string(), None)
+            }
+            None => SafetyClassification {
+                select_only: true,
+                reason: None,
+                blocked_span: None,
+            },
+            Some(found) => SafetyClassification::blocked(
+                format!(
+                    "line {}: {} is not a read-only command",
+                    found.line, found.name
+                ),
+                Some(BlockedSpan {
+                    start: found.start,
+                    end: found.end,
+                }),
             ),
         };
     }
@@ -429,6 +464,11 @@ pub fn find_dangerous_artifact(sql: &str) -> Option<DangerousArtifact> {
 
 /// [`find_dangerous_artifact`] for text bound for `db`.
 pub fn find_dangerous_artifact_for(db: DatabaseType, sql: &str) -> Option<DangerousArtifact> {
+    // KQL has no server file-system or shell functions; its writes are
+    // management commands, which the read-only classifier judges.
+    if db.is_kql() {
+        return None;
+    }
     dangerous_artifact(sql, Destination::Engine(db))
 }
 

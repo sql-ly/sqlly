@@ -682,3 +682,30 @@ fn flat_layout_objects_offer_hide_their_schema() {
         &hide
     ));
 }
+
+/// Kusto tables offer the read-only Extent X-ray right after Count Rows;
+/// no other engine does.
+#[test]
+fn kusto_tables_offer_extent_xray_after_count_rows() {
+    let table = ctx(NodeKind::Table {
+        schema: s(""),
+        name: s("StormEvents"),
+    });
+    let xray = super::ExplorerMenuAction::ExtentXray;
+    let entries = menu_entries_for_context(&table, &availability(DatabaseType::Kusto));
+    let at = |want: &super::ExplorerMenuAction| {
+        entries.iter().position(|entry| {
+            matches!(entry, MenuEntry::Action { action, .. } | MenuEntry::ActionOwned { action, .. } if action == want)
+        })
+    };
+    assert_eq!(
+        at(&xray),
+        at(&super::ExplorerMenuAction::CountRows).map(|i| i + 1)
+    );
+    for db in ENGINES {
+        assert!(!has_action(
+            &menu_entries_for_context(&table, &availability(*db)),
+            &xray
+        ));
+    }
+}

@@ -1155,6 +1155,10 @@ pub struct EditorPreferences {
     /// WHERE or a JOIN's ON. Opt-in like the comma repairs.
     #[serde(default)]
     pub automagic_where_connectors: bool,
+    /// KQL: Enter at the end of a pipeline line starts the next stage with
+    /// `| `. Opt-in.
+    #[serde(default)]
+    pub kql_auto_pipe: bool,
     pub alias_generation: AliasGeneration,
     pub include_schema_in_alias: bool,
     /// Accepting a table/view completion after FROM or JOIN writes the
@@ -1363,6 +1367,7 @@ impl Default for EditorPreferences {
             automagic_order_by_commas: false,
             automagic_comma_placement: AutomagicCommaPlacement::Trailing,
             automagic_where_connectors: false,
+            kql_auto_pipe: false,
             alias_generation: AliasGeneration::CapitalLettersLowercase,
             include_schema_in_alias: false,
             auto_add_table_alias: true,

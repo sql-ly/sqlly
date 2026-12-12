@@ -73,6 +73,17 @@ fn title_bar_height() -> f32 {
     Theme::line_height() + s(4.5) + s(10.0)
 }
 
+/// Whether the workbench title bar draws its own full-width hairline along
+/// its bottom edge. On Windows the bar carries the menus and the caption
+/// buttons, so it reads as its own band: without the rule only the query
+/// card's top border showed, starting at the sidebar split and curving away
+/// under the close button. The cards then sit one shell gap below the rule
+/// (see `AppView::render`) so the two hairlines never stack. macOS and Linux
+/// keep the flat, rule-less bar.
+pub fn title_bar_has_bottom_rule() -> bool {
+    cfg!(target_os = "windows")
+}
+
 /// Window options for a secondary SQLLY window (the Graph Database Studio):
 /// the workbench window's chrome rules (transparent macOS titlebar with inset
 /// traffic lights, client-drawn decorations elsewhere) instead of the
@@ -609,6 +620,7 @@ impl WindowMenuBar {
         let s = Theme::scaled;
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .window_control_area(area)
             .w(px(s(CONTROL_WIDTH)))
             .h_full()
@@ -769,6 +781,7 @@ impl Render for WindowMenuBar {
 
         div()
             .id("window-menu-bar")
+            .debug_selector(|| "window-menu-bar".to_string())
             .flex()
             .flex_row()
             .items_center()
@@ -779,8 +792,12 @@ impl Render for WindowMenuBar {
             .h(px(bar_h))
             .flex_none()
             // Flat on the window shell: same tone as the sidebar and status
-            // bar, no rule under it.
+            // bar. On Windows one hairline spans the whole bottom edge; it is
+            // inside `bar_h`, so the full-height caption buttons stop on it.
             .bg(Theme::sidebar_bg())
+            .when(title_bar_has_bottom_rule(), |d| {
+                d.border_b_1().border_color(Theme::border())
+            })
             .text_size(px(Theme::font_size()))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_menu_key(event, window, cx);
@@ -1086,6 +1103,13 @@ mod tests {
         let pos = macos_traffic_light_position();
         assert!(f32::from(pos.x) >= 8.0);
         assert!(f32::from(pos.y) >= 8.0);
+    }
+
+    /// Only the Windows title bar draws its own bottom hairline; macOS and
+    /// Linux keep the flat bar whose edge is the query card's border.
+    #[test]
+    fn only_windows_title_bar_draws_a_bottom_rule() {
+        assert_eq!(title_bar_has_bottom_rule(), cfg!(target_os = "windows"));
     }
 
     #[test]

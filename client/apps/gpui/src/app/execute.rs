@@ -847,6 +847,13 @@ impl AppView {
         origin: ExecuteOrigin,
         cx: &mut Context<Self>,
     ) {
+        // Tool tabs (DDL view, Security Simulator, Fabric Studio, the SQL to
+        // KQL translator, Extent X-ray) have no SQL to run here: Run and
+        // Ctrl+Enter do nothing there.
+        if self.tabs.get(tab_idx).is_some_and(|tab| tab.is_tool_tab()) {
+            self.pending.run_statement_offset = None;
+            return;
+        }
         if self.tabs.get(tab_idx).is_some_and(|tab| tab.snapshot_only) {
             self.pending.run_statement_offset = None;
             self.set_status(
@@ -854,6 +861,10 @@ impl AppView {
                 crate::localization::text("shell.execute.snapshot_read_only"),
             );
             cx.notify();
+            return;
+        }
+        // Translated KQL never goes to a connection that does not speak it.
+        if self.refuse_kql_tab_on_foreign_connection(tab_idx, cx) {
             return;
         }
         // Marked natural-language dates ("yesterday") re-resolve against
@@ -989,6 +1000,10 @@ impl AppView {
         {
             self.offer_redis_live_tool(redirect, cx);
             return;
+        }
+        // A new Kusto run drops the previous run's error underline and fixes.
+        if profile.database_type.is_kql() {
+            editor_entity.update(cx, |e, cx| e.clear_kql_run_error(cx));
         }
         let run_region = crate::execution_error::RunRegion {
             start: region_start,
@@ -1314,6 +1329,9 @@ impl AppView {
         message: &str,
         cx: &mut Context<Self>,
     ) -> bool {
+        if db_type.is_kql() {
+            return self.underline_kql_error(tab_idx, run_sql, region, message, cx);
+        }
         let Some(location) = crate::execution_error::locate(&crate::execution_error::LocateInput {
             db_type,
             auto_wrap_rollback,
@@ -1527,6 +1545,9 @@ impl AppView {
         // the editor's Run All count does; its replies are not "rows
         // affected", so the summary counts commands and reply rows only.
         let command_engine = profile.database_type.is_command_engine();
+        // Kusto reports each result's row count the way SQL reports a DONE
+        // count; a KQL read changes nothing, so it is never "affected".
+        let kql_engine = profile.database_type.is_kql();
         let statement_count = if command_engine {
             crate::mutation_review::command_line_spans(&sql).len()
         } else {
@@ -1942,7 +1963,14 @@ impl AppView {
                                     cx,
                                 );
                             }
-                            this.set_status(StatusLevel::Error, message);
+                            let headline = kql_engine
+                                .then(|| crate::kql_productivity::run_error_headline(message))
+                                .flatten();
+                            this.set_run_status(
+                                &tab_id_for_pump,
+                                StatusLevel::Error,
+                                headline.unwrap_or_else(|| message.clone()),
+                            );
                         } else if saw_cancel {
                             this.refresh_explorer_after_run = false;
                             this.pending_database_rename = None;
@@ -1955,7 +1983,12 @@ impl AppView {
                                 Some(ms) if command_engine => {
                                     command_run_summary(statement_count, rows, ms)
                                 }
-                                Some(ms) => run_summary(statement_count, affected_rows, rows, ms),
+                                Some(ms) => run_summary(
+                                    statement_count,
+                                    affected_rows.filter(|_| !kql_engine),
+                                    rows,
+                                    ms,
+                                ),
                                 None => crate::localization::text("shell.execute.query_complete"),
                             };
                             // A successful run supersedes any recorded failure:
@@ -1984,7 +2017,7 @@ impl AppView {
                                     );
                                 }
                             }
-                            this.set_status(StatusLevel::Success, message);
+                            this.set_run_status(&tab_id_for_pump, StatusLevel::Success, message);
                         }
                         // MCP pending-write bookkeeping is a native-only feature
                         // (the `mcp_proposals` module is not built for wasm).
@@ -2022,6 +2055,16 @@ impl AppView {
         origin: ExecuteOrigin,
         cx: &mut Context<Self>,
     ) {
+        // The SQL to KQL translator only translates and Extent X-ray loads
+        // through its own buttons: Run and Ctrl+Enter do nothing there.
+        if self
+            .tabs
+            .get(tab_idx)
+            .is_some_and(|tab| tab.sql_to_kql.is_some() || tab.is_extent_xray())
+        {
+            self.pending.run_statement_offset = None;
+            return;
+        }
         if self.tabs.get(tab_idx).is_some_and(|tab| tab.snapshot_only) {
             self.set_status(
                 StatusLevel::Info,
@@ -2071,6 +2114,18 @@ impl AppView {
             if let Some(profile) = all_profiles.get(id) {
                 targets.push(profile.clone());
             }
+        }
+        // Translated KQL never goes to a connection that does not speak it.
+        if self.tabs.get(tab_idx).is_some_and(|tab| {
+            targets.iter().any(|p| {
+                super::sql_to_kql::kql_text_on_foreign_connection(
+                    tab.language_override,
+                    Some(p.database_type),
+                )
+            })
+        }) {
+            self.report_kql_tab_needs_kusto_connection(cx);
+            return;
         }
         let missing = target_ids.len().saturating_sub(targets.len());
         if missing > 0 {

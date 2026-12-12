@@ -1495,7 +1495,7 @@ impl AppView {
                         ],
                     )
                 })?;
-                let text = String::from_utf8_lossy(&bytes);
+                let text = sqlly_core::tool_file_text(&bytes);
                 let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 let kind = sqlly_core::detect_kind(file_name, &text).ok_or_else(|| {
                     crate::localization::text("shell.files.import_tools_unrecognized")
@@ -1681,17 +1681,27 @@ impl AppView {
                 | sqlly_core::ToolFileKind::PgServiceConf
                 | sqlly_core::ToolFileKind::DbGateEnv
         );
-        let notes = crate::localization::text(
-            match (
-                pending.has_ssh_handler,
-                from_navicat_or_tableplus && pending.had_password_in_source,
-            ) {
-                (true, true) => "shell.files.import_notes_ssh_ignored",
-                (true, false) => "shell.files.import_notes_ssh",
-                (false, true) => "shell.files.import_notes_ignored",
-                (false, false) => "shell.files.import_notes",
-            },
-        );
+        let notes = if pending.kind == sqlly_core::ToolFileKind::KustoExplorerUserConnectionsXml {
+            // Kusto.Explorer connections sign in with Microsoft Entra; any
+            // application key or token in the source was left behind.
+            crate::localization::text(if pending.had_password_in_source {
+                "shell.files.import_notes_kusto_secrets_ignored"
+            } else {
+                "shell.files.import_notes_kusto"
+            })
+        } else {
+            crate::localization::text(
+                match (
+                    pending.has_ssh_handler,
+                    from_navicat_or_tableplus && pending.had_password_in_source,
+                ) {
+                    (true, true) => "shell.files.import_notes_ssh_ignored",
+                    (true, false) => "shell.files.import_notes_ssh",
+                    (false, true) => "shell.files.import_notes_ignored",
+                    (false, false) => "shell.files.import_notes",
+                },
+            )
+        };
 
         Some(
             crate::dialog::Dialog::new("tool-import-dialog", |this: &mut Self| {

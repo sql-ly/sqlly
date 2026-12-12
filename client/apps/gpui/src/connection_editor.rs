@@ -32,6 +32,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_component::{Icon, IconName};
 
 #[path = "connection_editor_sentinel.rs"]
 mod sentinel;
@@ -115,6 +116,7 @@ fn connection_engine_note(database_type: DatabaseType) -> Option<String> {
         AmazonElastiCache => "connections.editor.compatibility_elasticache",
         AmazonMemoryDb => "connections.editor.compatibility_memorydb",
         Oracle => "connections.editor.engine_note_oracle",
+        Kusto => "connections.editor.engine_note_kusto",
         _ => return None,
     };
     Some(crate::localization::text(key))
@@ -141,6 +143,15 @@ pub(crate) fn redis_cluster_mode_from_row(
 /// Rows of the "Display time zone" select: Use app setting, UTC, Local,
 /// then every named IANA zone.
 const DISPLAY_ZONE_FIXED_ROWS: usize = 3;
+
+/// The Name field's placeholder before a server is entered.
+fn name_placeholder_text() -> String {
+    crate::localization::text("connections.editor.connection_name_placeholder")
+}
+
+/// Width of the label column in the Test Connection result band (server
+/// facts and capability rows), before `Theme::scaled`.
+const INFO_LABEL_WIDTH: f32 = 130.0;
 
 /// The choices the "Display time zone" select offers, in row order.
 pub(crate) fn display_zone_labels() -> Vec<String> {
@@ -214,10 +225,28 @@ pub(crate) fn select_row(
     select.read(cx).selected_index(cx).map(|ix| ix.row)
 }
 
+/// The inline error for a Cluster URI that does not parse, showing the shape
+/// an Azure Data Explorer endpoint takes.
+pub(crate) fn cluster_uri_error() -> String {
+    crate::localization::format(
+        "connections.editor.cluster_uri_invalid",
+        &[("example", crate::engine_form::CLUSTER_URI_SHAPE)],
+    )
+}
+
 /// Host validation for the server field: a Redis-family server may list
 /// several seed hosts (`h1:7000, h2:7001`), each validated on its own;
 /// every other engine validates the field as one host.
 pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostValidationResult {
+    if crate::engine_form::uses_cluster_uri(engine) {
+        return if text.trim().is_empty() {
+            HostValidationResult::Empty
+        } else if sqlly_core::KustoEndpoint::parse(text).is_ok() {
+            HostValidationResult::Valid
+        } else {
+            HostValidationResult::InvalidClusterUri
+        };
+    }
     if !crate::engine_form::uses_key_delimiter(engine) || !text.contains(',') {
         return validate_host(text);
     }
@@ -275,6 +304,14 @@ fn tunnel_profile_from_row(row: Option<usize>, profile_ids: &[Uuid]) -> Option<U
     }
 }
 
+gpui::actions!(connection_editor, [CloseConnectionEditor]);
+
+/// Key context on the connection editor's dialog card. A binding scoped to
+/// it maps Escape to [`CloseConnectionEditor`]; the app's context-less
+/// Escape (the tab switcher's cancel) is disabled inside it, so Escape
+/// reaches the dialog instead of being swallowed. See `crate::escape_bindings`.
+pub const CONNECTION_EDITOR_KEY_CONTEXT: &str = "ConnectionEditor";
+
 pub enum ConnectionEditorEvent {
     /// The profile as it was written to the store. Carried on the event so the
     /// app can adopt the new settings on the spot — safety flags edited here
@@ -284,6 +321,9 @@ pub enum ConnectionEditorEvent {
     Cancelled,
     RefreshAzureServersRequested,
     ManageTunnelProfiles,
+    /// Open Connections & Settings on the Accounts pane to add a Microsoft
+    /// Entra account.
+    ManageAccounts,
 }
 
 impl EventEmitter<ConnectionEditorEvent> for ConnectionEditor {}
@@ -307,7 +347,10 @@ pub struct ConnectionEditor {
     name_input: Entity<InputState>,
     server_input: Entity<InputState>,
     port_input: Entity<InputState>,
-    engine_select: Entity<SelectState<SearchableVec<String>>>,
+    engine_select: Entity<SelectState<SearchableVec<crate::committed_select::CommittedItem>>>,
+    /// What the engine trigger shows: the confirmed engine, not the row
+    /// under the cursor while the list is open (KC-18).
+    engine_committed: crate::committed_select::Committed,
     database_input: Entity<InputState>,
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
@@ -414,9 +457,26 @@ pub struct ConnectionEditor {
     confirm_changes: bool,
     allow_unbounded: bool,
     production_override: Option<bool>,
+    /// The name shown as the Name placeholder (and saved when Name is left
+    /// blank), derived from the server and database; `None` shows the
+    /// generic placeholder.
+    name_suggestion: Option<String>,
     testing: bool,
+    /// The running Test Connection; dropping it cancels the test.
+    test_task: Option<gpui::Task<()>>,
+    /// Hash of the secret field's text as last seen, to tell a real edit
+    /// from a repeated change event without keeping a copy of the secret.
+    secret_hash: u64,
     test_result: Option<String>,
+    /// Why the last Test Connection failed, shown right under the footer
+    /// status line instead of at the bottom of the scrolled form.
+    test_error: Option<String>,
     test_success: bool,
+    /// The environment variable that supplied the token for the last
+    /// successful Test Connection, when the form itself held none (Kusto).
+    /// Named in the result band so a blank token field never passes
+    /// silently. Only the variable's name is kept, never its value.
+    test_token_env: Option<String>,
     server_info: Option<ServerInfo>,
     error: Option<String>,
     /// Non-error information the form should show — today, that a duplicate
@@ -442,6 +502,20 @@ pub struct ConnectionEditor {
     /// Geometry of the unified dialog chrome (position/size + in-flight drag).
     frame: DialogFrame,
     scroll: ScrollHandle,
+    /// The dialog card's focus target. The editor takes focus when it first
+    /// renders so Escape (and every other key) reaches the dialog rather
+    /// than the query editor behind it.
+    focus_handle: gpui::FocusHandle,
+    focus_requested: bool,
+    /// Escape on a form with unsaved edits raises the Save / Discard / Keep
+    /// editing prompt in the footer instead of discarding them.
+    close_confirm: bool,
+    /// Whether the Kusto environment-token hint was showing on the last
+    /// render (`None` before the first one). The hint scrolls into view when
+    /// it appears, since it sits right at the fold of the form.
+    env_token_hint_shown: Option<bool>,
+    /// The hint's painted bounds, for that scroll.
+    env_token_hint_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     database_all: bool,
     database_dropdown_open: bool,
     database_list: Option<Vec<String>>,
@@ -680,19 +754,23 @@ impl ConnectionEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
-                window,
-                cx,
-                "connections.editor.connection_name_placeholder",
-            ))
-        });
+        let name_input =
+            cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    crate::localization::input_placeholder_with(window, cx, name_placeholder_text),
+                )
+            });
         let server_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("server.example.com"));
         let port_input = cx.new(|cx| InputState::new(window, cx).default_value("1433"));
+        let engine_committed = crate::committed_select::Committed::default();
+        engine_committed.set(DatabaseType::SqlServer.display_name());
         let engine_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(crate::engine_form::picker_labels()),
+                SearchableVec::new(crate::committed_select::CommittedItem::list(
+                    crate::engine_form::picker_labels(),
+                    &engine_committed,
+                )),
                 None,
                 window,
                 cx,
@@ -749,8 +827,7 @@ impl ConnectionEditor {
                 .masked(true)
         });
         let url_paste_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("postgres://user@host:5432/db  ·  Server=…;Database=…  ·  jdbc:…")
+            InputState::new(window, cx).placeholder(crate::engine_form::GENERIC_PASTE_PLACEHOLDER)
         });
         let client_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
@@ -834,10 +911,17 @@ impl ConnectionEditor {
         subscriptions.push(cx.subscribe_in(
             &engine_select,
             window,
-            |this: &mut Self, _, ev: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |this: &mut Self,
+             _,
+             ev: &SelectEvent<SearchableVec<crate::committed_select::CommittedItem>>,
+             window,
+             cx| {
                 // Typing in the picker filters the list, so the confirmed row
                 // no longer indexes the engine table; resolve by label instead.
                 let SelectEvent::Confirm(value) = ev;
+                if let Some(label) = value {
+                    this.engine_committed.set(label.clone());
+                }
                 match value
                     .as_deref()
                     .and_then(crate::engine_form::choice_from_label)
@@ -864,6 +948,9 @@ impl ConnectionEditor {
             |this: &mut Self, input, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
                     let text = input.read(cx).value().to_string();
+                    if text != this.server {
+                        this.clear_test_outcome();
+                    }
                     this.server = text.clone();
                     this.host_validation = if crate::engine_form::is_file_engine(this.database_type)
                     {
@@ -895,8 +982,28 @@ impl ConnectionEditor {
             window,
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
-                    this.port = input.read(cx).value().to_string();
+                    let text = input.read(cx).value().to_string();
+                    if text != this.port {
+                        this.clear_test_outcome();
+                    }
+                    this.port = text;
                     cx.notify();
+                }
+            },
+        ));
+        // The password / access-token field: a verdict from the old secret
+        // says nothing about the new one. Only a hash is kept to compare.
+        subscriptions.push(cx.subscribe_in(
+            &password_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    let hash = secret_hash(input.read(cx).value().as_ref());
+                    if hash != this.secret_hash {
+                        this.secret_hash = hash;
+                        this.clear_test_outcome();
+                        cx.notify();
+                    }
                 }
             },
         ));
@@ -905,7 +1012,11 @@ impl ConnectionEditor {
             window,
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
-                    this.database = input.read(cx).value().to_string();
+                    let text = input.read(cx).value().to_string();
+                    if text != this.database {
+                        this.clear_test_outcome();
+                    }
+                    this.database = text;
                     cx.notify();
                 }
             },
@@ -924,7 +1035,11 @@ impl ConnectionEditor {
             window,
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
-                    this.username = input.read(cx).value().to_string();
+                    let text = input.read(cx).value().to_string();
+                    if text != this.username {
+                        this.clear_test_outcome();
+                    }
+                    this.username = text;
                     cx.notify();
                 }
             },
@@ -1531,6 +1646,7 @@ impl ConnectionEditor {
             server_input,
             port_input,
             engine_select,
+            engine_committed,
             database_input,
             username_input,
             aws_region_input,
@@ -1612,9 +1728,14 @@ impl ConnectionEditor {
             // allow unconstrained UPDATE/DELETE without a confirmation stop.
             allow_unbounded: true,
             production_override: None,
+            name_suggestion: None,
             testing: false,
+            test_task: None,
+            secret_hash: secret_hash(""),
             test_result: None,
+            test_error: None,
             test_success: false,
+            test_token_env: None,
             server_info: None,
             error: None,
             notice: None,
@@ -1624,6 +1745,11 @@ impl ConnectionEditor {
             sections: sections::SectionState::default(),
             frame: DialogFrame::new_auto(Theme::scaled(575.0)),
             scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            focus_requested: false,
+            close_confirm: false,
+            env_token_hint_shown: None,
+            env_token_hint_bounds: Default::default(),
             database_all: false,
             database_dropdown_open: false,
             database_list: None,
@@ -1746,6 +1872,11 @@ impl ConnectionEditor {
         editor.editing_id = Some(id);
         editor.environment = profile.environment;
         editor.database_type = profile.database_type;
+        let server_placeholder = crate::engine_form::server_placeholder(profile.database_type);
+        editor.server_input.update(cx, |state, cx| {
+            state.set_placeholder(server_placeholder, window, cx);
+        });
+        editor.apply_engine_field_placeholders(profile.database_type, window, cx);
         editor.engine_auto_detect =
             profile.engine_auto_detect && profile.database_type.is_command_engine();
         editor.encrypt = profile.encrypt;
@@ -1800,11 +1931,12 @@ impl ConnectionEditor {
         editor.host_validation = if crate::engine_form::is_file_engine(profile.database_type) {
             HostValidationResult::Valid
         } else {
-            validate_host(&profile.server)
+            validate_server_text(profile.database_type, &profile.server)
         };
         editor.port = profile.port.to_string();
         let engine_label =
             crate::engine_form::picker_label(editor.database_type, editor.engine_auto_detect);
+        editor.engine_committed.set(engine_label.clone());
         editor.engine_select.update(cx, |state, cx| {
             state.set_selected_value(&engine_label, window, cx)
         });
@@ -2498,8 +2630,25 @@ impl ConnectionEditor {
         binding: Option<EntraAccountBinding>,
         cx: &mut Context<Self>,
     ) {
+        if binding != self.entra_account {
+            self.clear_test_outcome();
+        }
         self.entra_account = binding;
         cx.notify();
+    }
+
+    /// A Test Connection verdict speaks only for the fields it ran with: once
+    /// the server / cluster URI, database or credentials change, its result,
+    /// failure reason and server details are dropped. A test still running
+    /// against the old fields is abandoned too (dropping its task cancels
+    /// it), so its answer cannot land on the edited form.
+    fn clear_test_outcome(&mut self) {
+        self.test_task = None;
+        self.testing = false;
+        self.test_result = None;
+        self.test_error = None;
+        self.test_success = false;
+        self.server_info = None;
     }
 
     /// Renders the picker that binds an `EntraBrowser`
@@ -2519,8 +2668,9 @@ impl ConnectionEditor {
         if accounts.is_empty() {
             return div()
                 .flex()
-                .flex_col()
-                .gap(px(s(4.0)))
+                .flex_row()
+                .items_center()
+                .gap(px(s(8.0)))
                 .mt(px(s(4.0)))
                 .child(
                     div()
@@ -2529,6 +2679,20 @@ impl ConnectionEditor {
                         .child(crate::localization::text(
                             "connections.editor.no_entra_users",
                         )),
+                )
+                .child(
+                    Button::new("ce-add-entra-account")
+                        .label(crate::localization::text(
+                            "connections.editor.add_entra_account_button",
+                        ))
+                        .outline()
+                        .small()
+                        .app_tooltip_text(crate::localization::text(
+                            "connections.editor.add_entra_account_tooltip",
+                        ))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(ConnectionEditorEvent::ManageAccounts);
+                        })),
                 )
                 .into_any_element();
         }
@@ -2646,14 +2810,20 @@ impl ConnectionEditor {
         let (tunnel_profile, transport) = self.build_transport_inputs(cx, true)?;
         let sql_account = Some(self.sql_account.unwrap_or_else(Uuid::new_v4));
         let (server, port) = self.sentinel_host_fallback(cx);
+        // A blank Name saves under the suggestion its placeholder shows
+        // (engine-aware, e.g. a Kusto cluster URI), else the generic one.
+        let name = match self.name_suggestion.clone() {
+            Some(suggestion) if self.name.trim().is_empty() => suggestion,
+            _ => self.effective_name(),
+        };
         let profile = assemble_profile(ProfileInputs {
             database_type: self.database_type,
             engine_auto_detect: self.engine_auto_detect,
-            name: self.effective_name(),
+            name,
             server,
             port,
             // The "all" tick saves no database, whatever the field held.
-            database: if self.database_all {
+            database: if self.database_all_effective() {
                 String::new()
             } else {
                 self.database.clone()
@@ -3055,23 +3225,111 @@ impl ConnectionEditor {
         cx.emit(ConnectionEditorEvent::Cancelled);
     }
 
+    /// The dialog card's focus target.
+    pub(crate) fn dialog_focus_handle(&self) -> gpui::FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    /// Take focus back on the next render: a dialog opened on top of this
+    /// one (Connections & Settings from "Add account") has closed, and the
+    /// one-shot focus latch already fired when this dialog first rendered.
+    pub(crate) fn request_dialog_focus(&mut self) {
+        self.focus_requested = false;
+    }
+
+    /// Whether the form differs from what it opened with.
+    pub(crate) fn has_unsaved_changes(&self) -> bool {
+        self.frame.dirty()
+    }
+
+    /// Escape with no popup open: a clean form closes; a form with unsaved
+    /// edits raises the Save / Discard / Keep editing prompt (Escape again
+    /// answers Keep editing). An open popup (the engine list, a select)
+    /// keeps the key, so Escape closes the popup and only the popup.
+    fn handle_close_action(
+        &mut self,
+        _: &CloseConnectionEditor,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::app::escape_belongs_to_open_popup(cx) {
+            cx.propagate();
+            return;
+        }
+        if self.close_confirm {
+            self.close_confirm = false;
+            cx.notify();
+        } else {
+            self.request_close(cx);
+        }
+    }
+
+    /// Close (the title bar's ✕, the footer's Close, a scrim click) and a
+    /// first Escape: a clean form closes; unsaved edits raise the Save /
+    /// Discard / Keep editing prompt instead of being thrown away.
+    fn request_close(&mut self, cx: &mut Context<Self>) {
+        if self.has_unsaved_changes() {
+            self.close_confirm = true;
+            cx.notify();
+        } else {
+            self.handle_cancel(cx);
+        }
+    }
+
+    /// Report a Test Connection that failed before or while dialing: the
+    /// summary and its reason sit together in the footer.
+    fn fail_test(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.testing = false;
+        self.test_success = false;
+        self.server_info = None;
+        self.error = None;
+        self.test_result = Some(crate::localization::text("connections.editor.test_failed"));
+        self.test_error = Some(reason);
+        cx.notify();
+    }
+
+    /// Entra sign-in with no registered account and no environment token:
+    /// Test cannot get a token. With a token in the environment the engines
+    /// sign in with it (as Connect does), so Test goes ahead.
+    fn test_needs_entra_account(&self) -> bool {
+        self.auth_mode == AuthMode::EntraBrowser
+            && self.entra_accounts.is_empty()
+            && !entra_env_token_available(self.database_type, &self.server, |name| {
+                std::env::var(name).ok()
+            })
+    }
+
     fn handle_test(&mut self, cx: &mut Context<Self>) {
+        // The result band below the form makes the dialog taller: keep its
+        // top edge where it is so nothing moves under the pointer.
+        self.frame.hold_position();
+        // A malformed URI or other form error is reported first; the missing
+        // account only once the form itself is valid.
+        if self.test_needs_entra_account() && self.host_validation == HostValidationResult::Valid {
+            self.fail_test(
+                crate::localization::text("connections.editor.test_needs_entra_account"),
+                cx,
+            );
+            return;
+        }
         let mut profile = match self.build_connectable_profile(cx).and_then(|profile| {
             crate::sql_credentials::hydrate_profile(profile).map_err(crate::localization::message)
         }) {
             Ok(p) => p,
             Err(e) => {
-                self.show_error(e, cx);
+                self.fail_test(e, cx);
                 return;
             }
         };
         if let Err(e) = ConnectionStore::resolve_tunnel_profile(&mut profile) {
-            self.show_error(e, cx);
+            self.fail_test(e, cx);
             return;
         }
 
         self.testing = true;
         self.test_result = None;
+        self.test_error = None;
+        self.test_token_env = None;
         self.server_info = None;
         self.error = None;
         cx.notify();
@@ -3087,7 +3345,7 @@ impl ConnectionEditor {
         let profile_id = profile.id.0;
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
-        cx.spawn(async move |_this, _cx| {
+        self.test_task = Some(cx.spawn(async move |_this, _cx| {
             log.log_verbose(
                 "connection_test",
                 &format!("Testing connection \"{profile_label}\""),
@@ -3112,7 +3370,7 @@ impl ConnectionEditor {
                                     this.test_result = Some(crate::localization::text(
                                 "connections.editor.test_failed",
                             ));
-                                    this.error = Some(message);
+                                    this.test_error = Some(message);
                                     cx.notify();
                                 })
                                 .ok();
@@ -3178,7 +3436,7 @@ impl ConnectionEditor {
                                 this.test_result = Some(crate::localization::text(
                                     "connections.editor.test_failed",
                                 ));
-                                this.error = Some(message);
+                                this.test_error = Some(message);
                                 cx.notify();
                             })
                             .ok();
@@ -3193,6 +3451,15 @@ impl ConnectionEditor {
             use std::time::Instant;
             #[cfg(target_arch = "wasm32")]
             use web_time::Instant;
+            // A Kusto profile with no token of its own signs in with one from
+            // the environment; note which variable so the result says so.
+            #[cfg(not(target_arch = "wasm32"))]
+            let token_env = (profile.database_type.is_kql()
+                && profile.route == ConnectionRoute::Direct)
+                .then(|| sqlly_engines::kusto::token_env_fallback(&profile))
+                .flatten();
+            #[cfg(target_arch = "wasm32")]
+            let token_env: Option<String> = None;
             let started = Instant::now();
             let result = run_connection_test(&services, &profile, &log).await;
             let latency_ms = started.elapsed().as_millis() as u64;
@@ -3220,7 +3487,21 @@ impl ConnectionEditor {
             if let Some(report) = &sentinel_report {
                 log.log_verbose("connection_test", report);
             }
-            let info = if result.is_ok() {
+            // On Kusto a failed probe query can still leave management reads
+            // and schema discovery working (a missing database, say), so the
+            // capability checklist is collected after any failure that got
+            // past sign-in and the network: it shows what still works.
+            let probe_after_failure = matches!(
+                &result,
+                Err(e) if profile.database_type.is_kql()
+                    && !matches!(
+                        e,
+                        sqlly_core::StudioError::Authentication(_)
+                            | sqlly_core::StudioError::AuthenticationMessage(_)
+                            | sqlly_core::StudioError::Connection(_)
+                    )
+            );
+            let info = if result.is_ok() || probe_after_failure {
                 match collect_server_info(services.queries.as_ref(), &profile).await {
                     Ok(mut info) => {
                         info.latency_ms = Some(latency_ms);
@@ -3258,6 +3539,7 @@ impl ConnectionEditor {
                             ConnectionStore::global()
                                 .record_test_success(profile_id, chrono::Utc::now());
                             this.test_success = true;
+                            this.test_token_env = token_env;
                             if this.engine_auto_detect
                                 && let Some(info) = &info
                             {
@@ -3288,19 +3570,106 @@ impl ConnectionEditor {
                                 &e.message(),
                             );
                             this.test_success = false;
+                            this.server_info = info;
                             this.test_result = Some(crate::localization::text(
                                 "connections.editor.test_failed",
                             ));
                             // The failure reason (including the relay-session
-                            // guidance) belongs in the form, not just the log.
-                            this.error = Some(crate::localization::message(e.message()));
+                            // guidance) sits right under the status line.
+                            this.test_error = Some(crate::localization::message(e.message()));
                         }
                     }
                     cx.notify();
                 })
                 .ok();
-        })
-        .detach();
+        }));
+    }
+
+    /// Show the name a blank Name would save under as its placeholder.
+    fn sync_name_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let suggestion = crate::engine_form::suggested_connection_name(
+            self.database_type,
+            &self.server,
+            &self.database,
+        );
+        if suggestion == self.name_suggestion {
+            return;
+        }
+        let text = suggestion.clone().unwrap_or_else(name_placeholder_text);
+        self.name_input
+            .update(cx, |state, cx| state.set_placeholder(text, window, cx));
+        self.name_suggestion = suggestion;
+    }
+
+    /// Open a new-connection form on the engine the user is working with
+    /// (the active connection's, else the last one connected) instead of
+    /// always SQL Server.
+    pub fn start_on_recent_engine(
+        &mut self,
+        active: Option<DatabaseType>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) =
+            crate::engine_form::starting_engine(active, &ConnectionStore::global().list())
+        else {
+            return;
+        };
+        if engine == self.database_type {
+            return;
+        }
+        self.engine_auto_detect = false;
+        let label = crate::engine_form::picker_label(engine, false);
+        self.engine_committed.set(label.clone());
+        self.engine_select
+            .update(cx, |state, cx| state.set_selected_value(&label, window, cx));
+        self.apply_engine(engine, window, cx);
+    }
+
+    /// Stop a running Test Connection: dropping its task abandons the
+    /// network call, and the result band says the test was cancelled.
+    fn cancel_test(&mut self, cx: &mut Context<Self>) {
+        if !self.testing {
+            return;
+        }
+        self.test_task = None;
+        self.testing = false;
+        self.test_success = false;
+        self.test_error = None;
+        self.server_info = None;
+        self.test_result = Some(crate::localization::text(
+            "connections.editor.test_cancelled",
+        ));
+        cx.notify();
+    }
+
+    /// The Database and secret fields' placeholders for `engine`. On Kusto
+    /// the database is needed (a blank one runs against a default most
+    /// clusters lack) and the masked field only ever holds an access token,
+    /// so neither says "(optional)" or "password" there.
+    fn apply_engine_field_placeholders(
+        &mut self,
+        engine: DatabaseType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let database_placeholder = crate::engine_form::database_placeholder(engine);
+        self.database_input.update(cx, |state, cx| {
+            state.set_placeholder(database_placeholder, window, cx);
+        });
+        let secret_placeholder =
+            crate::localization::text(crate::engine_form::secret_placeholder_key(
+                engine,
+                "connections.editor.password_placeholder",
+            ));
+        self.password_input.update(cx, |state, cx| {
+            state.set_placeholder(secret_placeholder, window, cx);
+        });
+        // Examples of what Paste accepts, technical forms only.
+        let paste_placeholder = crate::engine_form::paste_placeholder(engine);
+        self.url_paste_input.update(cx, |state, cx| {
+            state.set_placeholder(paste_placeholder, window, cx);
+        });
     }
 
     /// Switch the form to `engine`: port, TLS, placeholder and sign-in
@@ -3316,32 +3685,17 @@ impl ConnectionEditor {
             self.port_input
                 .update(cx, |state, cx| state.set_value(port, window, cx));
         }
-        let database_placeholder = crate::engine_form::database_placeholder(engine);
-        self.database_input.update(cx, |state, cx| {
-            state.set_placeholder(database_placeholder, window, cx);
+        self.apply_engine_field_placeholders(engine, window, cx);
+        let server_placeholder = crate::engine_form::server_placeholder(engine);
+        self.server_input.update(cx, |state, cx| {
+            state.set_placeholder(server_placeholder, window, cx);
         });
-        if crate::engine_form::is_file_engine(engine) {
-            self.auth_mode = AuthMode::SqlLogin;
-            self.host_validation = HostValidationResult::Valid;
+        self.auth_mode = self.auth_mode.after_engine_change(old, engine);
+        self.host_validation = if crate::engine_form::is_file_engine(engine) {
+            HostValidationResult::Valid
         } else {
-            // Moving within the Redis family (Auto-detect following the
-            // host) keeps a sign-in the new flavor still accepts, e.g. IAM.
-            let same_family_keeps_auth = old.is_command_engine()
-                && engine.is_command_engine()
-                && self.auth_mode.supported_for(engine);
-            if !same_family_keeps_auth
-                && (!matches!(
-                    engine,
-                    DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
-                ) || (engine == DatabaseType::AzureSqlDatabase
-                    && self.auth_mode == AuthMode::Integrated))
-            {
-                // libSQL / Turso signs in with a token, everything
-                // else with a SQL login.
-                self.auth_mode = AuthMode::default_for(engine);
-            }
-            self.host_validation = validate_server_text(engine, &self.server);
-        }
+            validate_server_text(engine, &self.server)
+        };
         if self.auth_mode == AuthMode::SqlLogin {
             let placeholder = crate::engine_form::sql_login_user_placeholder(engine);
             self.username_input.update(cx, |state, cx| {
@@ -3356,6 +3710,7 @@ impl ConnectionEditor {
             }
         }
         self.test_result = None;
+        self.test_error = None;
         self.server_info = None;
         self.error = None;
         cx.notify();
@@ -3562,6 +3917,12 @@ impl ConnectionEditor {
         cx.notify();
     }
 
+    /// The "all databases" tick as it applies to the current engine: an
+    /// engine without the tick always names one database.
+    fn database_all_effective(&self) -> bool {
+        self.database_all && crate::engine_form::offers_all_databases(self.database_type)
+    }
+
     fn toggle_database_all(&mut self, checked: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.database_all = checked;
         self.database_dropdown_open = false;
@@ -3578,7 +3939,7 @@ impl ConnectionEditor {
     /// the popup's capture-phase `on_mouse_down_out` dismissal and a click on
     /// the caret compose to "closed" instead of fighting and re-opening.
     fn set_database_dropdown_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.database_all {
+        if self.database_all_effective() {
             return;
         }
         self.database_dropdown_open = open;
@@ -3732,6 +4093,7 @@ impl ConnectionEditor {
             self.rollback = true;
         }
         self.test_result = None;
+        self.test_error = None;
         self.server_info = None;
         cx.notify();
     }
@@ -3907,6 +4269,7 @@ impl ConnectionEditor {
             self.azure_server_dropdown_open = false;
         }
         self.test_result = None;
+        self.test_error = None;
         self.server_info = None;
         self.error = None;
         cx.notify();
@@ -3914,6 +4277,8 @@ impl ConnectionEditor {
 
     fn apply_pasted_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.url_paste_input.read(cx).value().to_string();
+        // An Azure Data Explorer web link names the cluster and database.
+        let raw = crate::engine_form::adx_web_url_to_cluster_uri(&raw).unwrap_or(raw);
         match sqlly_core::parse_connection_url(&raw) {
             Err(error) => {
                 let error = crate::localization::message(error.message());
@@ -3953,6 +4318,7 @@ impl ConnectionEditor {
         };
         let engine_label =
             crate::engine_form::picker_label(self.database_type, self.engine_auto_detect);
+        self.engine_committed.set(engine_label.clone());
         self.engine_select.update(cx, |state, cx| {
             state.set_selected_value(&engine_label, window, cx)
         });
@@ -4038,13 +4404,14 @@ impl ConnectionEditor {
                 HostValidationResult::Valid
             }
         } else {
-            validate_host(&self.server)
+            validate_server_text(parsed.engine, &self.server)
         };
         self.url_paste_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.url_paste_open = false;
         let ignored = parsed.extra_options.len();
         self.error = None;
+        self.test_token_env = None;
         self.test_result = Some(if ignored == 0 {
             crate::localization::text("connections.editor.connection_string_filled")
         } else {
@@ -4191,6 +4558,7 @@ impl ConnectionEditor {
             self.relay_select_stale = true;
         }
         self.test_result = None;
+        self.test_error = None;
         self.server_info = None;
         self.error = None;
         cx.notify();
@@ -4202,6 +4570,7 @@ impl ConnectionEditor {
         // over to the new one.
         self.pending_revoke_pair = None;
         self.test_result = None;
+        self.test_error = None;
         self.server_info = None;
         self.error = None;
         cx.notify();
@@ -5397,6 +5766,7 @@ impl ConnectionEditor {
             HostValidationResult::InvalidInstance => Some(crate::localization::text(
                 "connections.editor.host_validation_invalid_instance",
             )),
+            HostValidationResult::InvalidClusterUri => Some(cluster_uri_error()),
         }
     }
 
@@ -5600,11 +5970,11 @@ impl ConnectionEditor {
                         Theme::bg()
                     })
                     .text_color(if selected {
-                        Theme::bg()
+                        Theme::ink_on(Theme::accent())
                     } else {
                         Theme::text_dim()
                     })
-                    .hover(|st| st.bg(Theme::border()))
+                    .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                     .child(label.to_string())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -5656,27 +6026,38 @@ impl ConnectionEditor {
                         .border_color(Theme::border())
                         .rounded(px(s(5.0)))
                         .text_size(px(Theme::font_size()))
+                        // A quiet selected fill with ink, like the query tabs:
+                        // the accent stays for Save, focus and links, and a
+                        // solid accent segment outshouted the primary button.
                         .bg(if selected {
-                            Theme::accent()
+                            Theme::selection_fill()
                         } else {
                             Theme::bg()
                         })
                         .text_color(if selected {
-                            Theme::bg()
+                            Theme::text()
                         } else {
                             Theme::text_dim()
                         })
-                        .hover(|st| st.bg(Theme::border()))
+                        // Hover never repaints the selected segment.
+                        .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(s(3.0)))
+                                // A one-ink mark in the segment's own text
+                                // colour: the brand colours made it the only
+                                // coloured thing in the form.
                                 .when(mode == AuthMode::EntraBrowser, |d| {
                                     d.children(
-                                        crate::icons::entra_id_icon()
-                                            .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
+                                        crate::icons::entra_id_icon_mono(if selected {
+                                            Theme::text()
+                                        } else {
+                                            Theme::text_dim()
+                                        })
+                                        .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
                                     )
                                 })
                                 .child(mode.label().to_string()),
@@ -6203,6 +6584,62 @@ pub fn password_mask() -> String {
     "\u{2022}".repeat(PASSWORD_MASK_LEN)
 }
 
+/// The environment variables an engine reads an Entra access token from
+/// when the profile has no signed-in account, mirroring the drivers: the
+/// host-scoped `SQLLY_ENTRA_TOKEN_<HOST>` (and its legacy `OSXQL_` twin),
+/// the generic `SQLLY_ENTRA_ACCESS_TOKEN`, and `SQLLY_KUSTO_TOKEN` on Kusto.
+fn entra_env_token_names(engine: DatabaseType, server: &str) -> Vec<String> {
+    let server = server.trim();
+    let host = if engine.is_kql() {
+        sqlly_core::KustoEndpoint::parse(server)
+            .map(|endpoint| endpoint.host)
+            .unwrap_or_else(|_| server.to_string())
+    } else {
+        server.to_string()
+    };
+    let scoped: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut names = vec![
+        format!("SQLLY_ENTRA_TOKEN_{scoped}"),
+        format!("OSXQL_ENTRA_TOKEN_{scoped}"),
+        "SQLLY_ENTRA_ACCESS_TOKEN".to_string(),
+        "OSXQL_ENTRA_ACCESS_TOKEN".to_string(),
+    ];
+    if engine.is_kql() {
+        names.push("SQLLY_KUSTO_TOKEN".to_string());
+    }
+    names
+}
+
+/// Whether one of [`entra_env_token_names`] holds a non-blank value.
+/// `lookup` reads a variable, so tests need not touch the environment.
+fn entra_env_token_available(
+    engine: DatabaseType,
+    server: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> bool {
+    entra_env_token_names(engine, server)
+        .iter()
+        .any(|name| lookup(name).is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// A non-reversible stand-in for a secret field's text, for change
+/// detection and the dirty fingerprint.
+fn secret_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A server hostname that implies a local connection. Used by the editor to
 /// auto-select the `Local` environment chip when the user types one of these
 /// into the server field while no environment is chosen yet.
@@ -6228,7 +6665,9 @@ impl ConnectionEditor {
             self.database,
             self.database_all,
             self.username,
-            self.password_input.read(cx).value(),
+            // The secret's hash, never its text: this string is rebuilt on
+            // every render and a copy is kept as the baseline.
+            secret_hash(self.password_input.read(cx).value().as_ref()),
             self.client,
             self.project,
             self.timeout,
@@ -6302,12 +6741,17 @@ impl Render for ConnectionEditor {
         // Dirty tracking: the first render (after any profile load populated
         // the form) captures the baseline; any divergence marks the dialog
         // dirty, which suspends easy close.
+        self.sync_name_placeholder(window, cx);
         let fingerprint = self.editable_fingerprint(cx);
         let baseline = self
             .baseline_fingerprint
             .get_or_insert_with(|| fingerprint.clone());
         let dirty = *baseline != fingerprint;
         self.frame.set_dirty(dirty);
+        if !self.focus_requested {
+            self.focus_requested = true;
+            window.focus(&self.focus_handle, cx);
+        }
         // Lazily fetch the account's relay devices on first render so the
         // routing control can gate itself on real data.
         self.ensure_relay_devices_loaded(cx);
@@ -6360,7 +6804,15 @@ impl Render for ConnectionEditor {
         let production_override = self.production_override;
         let testing = self.testing;
         let test_result = self.test_result.clone();
+        let test_token_env = self.test_token_env.clone();
+        let test_error = self.test_error.clone();
         let test_success = self.test_success;
+        let test_needs_account = self.test_needs_entra_account();
+        let entra_tenant = self
+            .entra_account
+            .as_ref()
+            .filter(|_| auth_mode == AuthMode::EntraBrowser)
+            .map(|b| (b.username.clone(), b.tenant_id.clone()));
         let server_info = self.server_info.clone();
         let error = self.error.clone();
         let notice = if proxied {
@@ -6371,8 +6823,8 @@ impl Render for ConnectionEditor {
             self.notice.clone()
         };
 
-        let database_all = self.database_all;
-        let database_dropdown_open = self.database_dropdown_open;
+        let database_all = self.database_all_effective();
+        let offers_all_databases = crate::engine_form::offers_all_databases(self.database_type);
         let database_list = self.database_list.clone();
         let database_loading = self.database_loading;
         let database_list_error = self.database_list_error.clone();
@@ -6383,9 +6835,33 @@ impl Render for ConnectionEditor {
             .font_family(Theme::editor_font_family())
             .disabled(file_engine);
         let engine = Select::new(&self.engine_select);
+        let database_dropdown_open = self.database_dropdown_open;
+        // The database list opens from a chevron inside the field, the same
+        // shape as the engine select above it, not from a detached button.
         let database = Input::new(&self.database_input)
             .font_family(Theme::editor_font_family())
-            .disabled(database_all);
+            .disabled(database_all)
+            .when(!database_all, |input| {
+                input.suffix(
+                    Button::new("ce-db-caret")
+                        .ghost()
+                        .xsmall()
+                        .icon(if database_dropdown_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .app_tooltip_text(crate::localization::text(
+                            "connections.editor.database_list_tooltip",
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_database_dropdown_open(!database_dropdown_open, cx);
+                            }),
+                        ),
+                )
+            });
         // A saved account owns both credentials: the username is the account's
         // and the password lives in the keychain, so neither field is the
         // user's to edit here. Clicking the chosen account again releases them.
@@ -6428,7 +6904,11 @@ impl Render for ConnectionEditor {
         // The Azure server picker lists Azure SQL servers; a Redis profile
         // signing in with Entra types its cache host instead.
         let redis_entra = auth_mode == AuthMode::EntraBrowser && database_type.is_command_engine();
-        let server_control = if auth_mode == AuthMode::EntraBrowser && !redis_entra {
+        // Azure Data Explorer takes its cluster URI as typed; the picker
+        // lists Azure SQL servers only.
+        let cluster_uri = crate::engine_form::uses_cluster_uri(database_type);
+        let server_control = if auth_mode == AuthMode::EntraBrowser && !redis_entra && !cluster_uri
+        {
             self.render_azure_server_control(server, cx)
         } else {
             server.into_any_element()
@@ -6437,12 +6917,16 @@ impl Render for ConnectionEditor {
         let project_field = self.render_entity_field(EntityField::Project, project, cx);
         #[cfg(not(target_arch = "wasm32"))]
         let routing_section = Some(self.render_routing_section(cx));
+        // Azure Data Explorer has no tunnel, port-forward or Session Manager
+        // path, so those sections are left out instead of saying so.
         #[cfg(not(target_arch = "wasm32"))]
-        let ssh_section = Some(self.render_ssh_section(window, cx));
+        let transports = crate::engine_form::shows_transport_sections(database_type);
         #[cfg(not(target_arch = "wasm32"))]
-        let kube_section = Some(self.render_kube_section(window, cx));
+        let ssh_section = transports.then(|| self.render_ssh_section(window, cx));
         #[cfg(not(target_arch = "wasm32"))]
-        let ssm_section = Some(self.render_ssm_section(cx));
+        let kube_section = transports.then(|| self.render_kube_section(window, cx));
+        #[cfg(not(target_arch = "wasm32"))]
+        let ssm_section = transports.then(|| self.render_ssm_section(cx));
         #[cfg(target_arch = "wasm32")]
         let routing_section: Option<gpui::AnyElement> = None;
         #[cfg(target_arch = "wasm32")]
@@ -6471,16 +6955,59 @@ impl Render for ConnectionEditor {
                 crate::localization::text("connections.editor.integrated_auth_hint")
             }
             AuthMode::EntraBrowser if redis_entra => redis_entra_hint.unwrap_or_default(),
+            AuthMode::EntraBrowser if cluster_uri => {
+                crate::localization::text("connections.editor.kusto_entra_hint")
+            }
             AuthMode::EntraBrowser => {
                 crate::localization::text("connections.editor.entra_auth_hint")
             }
             AuthMode::SqlLogin | AuthMode::AwsRdsIam | AuthMode::GcpCloudSqlIam => String::new(),
+            AuthMode::AuthToken if cluster_uri => {
+                crate::localization::text("connections.editor.kusto_auth_token_hint")
+            }
             AuthMode::AuthToken => crate::localization::text("connections.editor.auth_token_hint"),
             AuthMode::PgOAuth => crate::localization::text("connections.editor.pg_oauth_hint"),
             AuthMode::PgOAuthToken => {
                 crate::localization::text("connections.editor.pg_oauth_token_hint")
             }
         };
+        // Kusto with a blank token field: name the environment variable that
+        // will sign in instead, so the fallback is visible before Test.
+        let env_token_hint = (cluster_uri
+            && auth_mode == AuthMode::AuthToken
+            && self.password_input.read(cx).value().trim().is_empty())
+        .then(|| kusto_env_token_variable(&self.server))
+        .flatten()
+        .map(|variable| kusto_env_token_hint(&variable));
+        // The hint lands right at the form's fold (the token field is the
+        // last thing above it), so when it appears, scroll just far enough to
+        // show all of it. Not on the first render: opening a saved
+        // connection starts at the top.
+        let hint_shown = env_token_hint.is_some();
+        if hint_shown && self.env_token_hint_shown == Some(false) {
+            self.env_token_hint_bounds.set(None);
+            let bounds = self.env_token_hint_bounds.clone();
+            let scroll = self.scroll.clone();
+            window.on_next_frame(move |window, _cx| {
+                let Some(hint) = bounds.get() else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                if let Some(offset_y) = reveal_scroll_offset(
+                    f32::from(viewport.top()),
+                    f32::from(viewport.bottom()),
+                    f32::from(hint.top()),
+                    f32::from(hint.bottom()),
+                    f32::from(scroll.offset().y),
+                    f32::from(scroll.max_offset().y),
+                ) {
+                    scroll.set_offset(gpui::point(scroll.offset().x, px(offset_y)));
+                    window.refresh();
+                }
+            });
+        }
+        self.env_token_hint_shown = Some(hint_shown);
+        let env_token_hint_bounds = self.env_token_hint_bounds.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let gcp_adc_status = self.gcp_adc_status.clone();
 
@@ -6616,6 +7143,19 @@ impl Render for ConnectionEditor {
                 timeout,
                 cx,
             ))
+            // KQL users read "timeout" as the query's servertimeout; this one
+            // only covers reaching the cluster.
+            .when(cluster_uri, |d| {
+                d.child(
+                    div()
+                        .px(px(s(4.0)))
+                        .text_size(px(Theme::font_size()))
+                        .text_color(Theme::text_dim())
+                        .child(crate::localization::text(
+                            "connections.editor.kusto_timeout_hint",
+                        )),
+                )
+            })
             .child(Self::labeled_field(
                 &crate::localization::text("connections.editor.startup_sql_label"),
                 startup_sql,
@@ -6773,14 +7313,20 @@ impl Render for ConnectionEditor {
                                 .child(crate::engine_form::auto_detect_hint(database_type)),
                         )
                     })
+                    // Left-aligned with the fields (centered, it read as a
+                    // heading), and on a cluster it names what it accepts.
                     .child(
-                        div().px(px(s(4.0))).child(
+                        div().flex().flex_row().justify_start().child(
                             Button::new("ce-paste-url")
                                 .ghost()
                                 .small()
-                                .label(crate::localization::text(
-                                    "connections.editor.paste_url_button",
-                                ))
+                                .label(if cluster_uri {
+                                    crate::localization::text(
+                                        "connections.editor.kusto_paste_url_button",
+                                    )
+                                } else {
+                                    crate::localization::text("connections.editor.paste_url_button")
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.url_paste_open = !this.url_paste_open;
                                     cx.notify();
@@ -6821,6 +7367,10 @@ impl Render for ConnectionEditor {
                                             crate::localization::text(
                                                 "connections.editor.database_file_label",
                                             )
+                                        } else if cluster_uri {
+                                            crate::localization::text(
+                                                "connections.editor.cluster_uri_label",
+                                            )
                                         } else {
                                             crate::localization::text(
                                                 "connections.editor.server_label",
@@ -6829,11 +7379,15 @@ impl Render for ConnectionEditor {
                                         server_control,
                                         cx,
                                     )))
-                                    .child(div().w(px(s(100.0))).child(Self::labeled_field(
-                                        &crate::localization::text("connections.editor.port_label"),
-                                        port,
-                                        cx,
-                                    ))),
+                                    .when(!cluster_uri, |row| {
+                                        row.child(div().w(px(s(100.0))).child(Self::labeled_field(
+                                            &crate::localization::text(
+                                                "connections.editor.port_label",
+                                            ),
+                                            port,
+                                            cx,
+                                        )))
+                                    }),
                             )
                             .when_some(self.host_validation_message(), |d, msg| {
                                 d.child(
@@ -6842,7 +7396,24 @@ impl Render for ConnectionEditor {
                                         .text_color(Theme::error())
                                         .child(msg.to_string()),
                                 )
-                            }),
+                            })
+                            // Fabric Eventhouses aren't ARM resources, so Azure
+                            // discovery can't list them: say where Fabric
+                            // shows the URI to paste.
+                            .when(
+                                cluster_uri && self.host_validation_message().is_none(),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .whitespace_normal()
+                                            .text_size(px(Theme::font_size()))
+                                            .text_color(Theme::text_dim())
+                                            .child(crate::localization::text(
+                                                "connections.editor.kusto_fabric_uri_hint",
+                                            )),
+                                    )
+                                },
+                            ),
                     )
                     // 3. Database (with "all" checkbox + lazy dropdown)
                     .child(
@@ -6866,44 +7437,18 @@ impl Render for ConnectionEditor {
                                     .gap(px(s(6.0)))
                                     .items_center()
                                     .child(div().flex_1().child(database))
-                                    .when(!database_all, |d| {
-                                        d.child(
-                                            div()
-                                                .id("ce-db-caret")
-                                                .h(px(s(30.0)))
-                                                .px(px(s(8.0)))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor(gpui::CursorStyle::PointingHand)
-                                                .border_1()
-                                                .border_color(Theme::border())
-                                                .rounded(px(s(6.0)))
-                                                .text_size(px(Theme::font_size()))
-                                                .text_color(Theme::text_dim())
-                                                .hover(|st| st.bg(Theme::border()))
-                                                .child("\u{25be}")
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.set_database_dropdown_open(
-                                                            !database_dropdown_open,
-                                                            cx,
-                                                        );
-                                                    }),
-                                                ),
-                                        )
+                                    .when(offers_all_databases, |d| {
+                                        d.child(Self::render_checkbox(
+                                            "ce-cb-dball",
+                                            &crate::localization::text(
+                                                "connections.editor.database_all_label",
+                                            ),
+                                            database_all,
+                                            false,
+                                            cx,
+                                            Self::toggle_database_all,
+                                        ))
                                     })
-                                    .child(Self::render_checkbox(
-                                        "ce-cb-dball",
-                                        &crate::localization::text(
-                                            "connections.editor.database_all_label",
-                                        ),
-                                        database_all,
-                                        false,
-                                        cx,
-                                        Self::toggle_database_all,
-                                    ))
                                     .when(database_dropdown_open && !database_all, |d| {
                                         d.child(Self::render_database_dropdown(
                                             database_list.clone(),
@@ -6966,6 +7511,25 @@ impl Render for ConnectionEditor {
                             token,
                             cx,
                         ))
+                        .children(env_token_hint.clone().map(|hint| {
+                            let bounds = env_token_hint_bounds.clone();
+                            div()
+                                .id("ce-kusto-env-token")
+                                .debug_selector(|| "ce-kusto-env-token".to_string())
+                                .relative()
+                                .whitespace_normal()
+                                .text_size(px(Theme::font_size()))
+                                .text_color(Theme::text_dim())
+                                .child(hint)
+                                .child(
+                                    gpui::canvas(
+                                        move |painted, _, _| bounds.set(Some(painted)),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                        }))
                         .child(
                             div()
                                 .text_size(px(Theme::font_size()))
@@ -7200,83 +7764,250 @@ impl Render for ConnectionEditor {
                 )
             });
 
-        // Probe feedback shown in the footer, left of the action buttons: the
-        // Test Connection outcome plus any collected server-info rows.
-        let status_block = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(Theme::scaled(2.0)))
-            // Save errors sit in the footer beside the button that raised
-            // them, so they stay in view however far the form is scrolled.
-            .when_some(error.clone(), |st, err| {
-                st.child(
+        // Test Connection feedback gets a full-width band of its own between
+        // the form and the one-row footer: the status line (glyph and words),
+        // the failure reason, the server facts as label / value rows and the
+        // capability checklist. Capped and scrolled inside, so a long report
+        // never squeezes the form away; the dialog holds its top edge while
+        // the band grows (see `handle_test`).
+        let info_row = |label: String, value: String| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(s(8.0)))
+                .text_size(px(Theme::font_size_ratio(0.9)))
+                .child(
                     div()
-                        .text_size(px(Theme::font_size()))
-                        .text_color(Theme::error())
-                        .child(err),
+                        .flex_none()
+                        .w(px(s(INFO_LABEL_WIDTH)))
+                        .text_color(Theme::text_dim())
+                        .child(label),
                 )
-            })
-            .when_some(test_result.clone(), |st, result| {
-                st.child(
+                .child(
                     div()
-                        .text_size(px(Theme::font_size()))
-                        .text_color(if test_success {
-                            Theme::success()
-                        } else {
-                            Theme::error()
-                        })
-                        .child(result),
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(Theme::text())
+                        .child(value),
                 )
-            })
-            .when_some(server_info.clone(), |st, info| {
-                st.children(server_info_rows(&info).into_iter().map(|(label, value)| {
+        };
+        let band_status = test_result.clone().or_else(|| {
+            testing.then(|| crate::localization::text("connections.editor.test_running_button"))
+        });
+        let test_band = band_status.map(|result| {
+            let (status_icon, status_color) = if testing {
+                (IconName::Info, Theme::text_dim())
+            } else if test_success {
+                (IconName::CircleCheck, Theme::success())
+            } else if test_error.is_some() {
+                (IconName::CircleX, Theme::error())
+            } else {
+                (IconName::Info, Theme::text_dim())
+            };
+            let mut rows = server_info
+                .as_ref()
+                .map(|info| server_info_rows(info, database_type))
+                .unwrap_or_default();
+            if let (Some(info), Some((username, tenant))) = (&server_info, entra_tenant.clone()) {
+                if info.current_user.is_none()
+                    && let Some(user) = username
+                {
+                    rows.push((
+                        crate::localization::text("connections.editor.server_info_user"),
+                        user,
+                    ));
+                }
+                if !tenant.is_empty() {
+                    rows.push((
+                        crate::localization::text("connections.editor.server_info_tenant"),
+                        tenant,
+                    ));
+                }
+            }
+            div()
+                .id("ce-test-band")
+                .flex_shrink_0()
+                .max_h(px(test_band_max_height(
+                    f32::from(window.viewport_size().height),
+                    Theme::SCALE,
+                )))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(s(4.0)))
+                .px(px(s(16.0)))
+                .py(px(s(10.0)))
+                .border_t_1()
+                .border_color(Theme::border())
+                .child(Self::section_label(&crate::localization::text(
+                    "connections.editor.test_result_heading",
+                )))
+                .child(
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(Theme::scaled(2.0)))
-                        .text_size(px(Theme::font_size_ratio(0.9)))
+                        .items_center()
+                        .gap(px(s(6.0)))
+                        .text_size(px(Theme::font_size()))
+                        .text_color(status_color)
                         .child(
-                            div()
-                                .text_color(Theme::text_dim())
-                                .child(format!("{label}:")),
+                            Icon::new(status_icon)
+                                .size(px(Theme::inline_icon_size()))
+                                .text_color(status_color),
                         )
-                        .child(div().text_color(Theme::text()).child(value))
+                        .child(result),
+                )
+                .children(
+                    test_token_env
+                        .clone()
+                        .filter(|_| test_success && !testing)
+                        .map(|variable| {
+                            div()
+                                .id("ce-test-token-env")
+                                .flex_shrink_0()
+                                .whitespace_normal()
+                                .text_size(px(Theme::font_size_ratio(0.9)))
+                                .text_color(Theme::text_dim())
+                                .child(test_token_env_note(&variable))
+                        }),
+                )
+                .children(test_error.clone().filter(|_| !test_success).map(|reason| {
+                    div()
+                        .id("ce-test-error")
+                        .whitespace_normal()
+                        .text_size(px(Theme::font_size_ratio(0.9)))
+                        .text_color(Theme::text())
+                        .child(reason)
                 }))
-            });
+                .children(
+                    rows.into_iter()
+                        .map(|(label, value)| info_row(label, value).flex_shrink_0()),
+                )
+                .children(
+                    server_info
+                        .as_ref()
+                        .and_then(render_capability_group)
+                        .map(|group| group.flex_shrink_0()),
+                )
+        });
 
         let host_ok = self.host_validation == HostValidationResult::Valid;
+        // Save stays available but stops looking like the safe default when
+        // the connection is known not to work: the last Test failed, or a
+        // Kusto token field was left blank (it then only works while an
+        // environment token happens to be set).
+        let blank_kusto_token = crate::engine_form::uses_cluster_uri(database_type)
+            && auth_mode == AuthMode::AuthToken
+            && self.password_input.read(cx).value().trim().is_empty();
+        let save_caution = if blank_kusto_token {
+            Some(crate::localization::text(
+                "connections.editor.save_blank_token_tooltip",
+            ))
+        } else if self.test_error.is_some() && !self.test_success {
+            Some(crate::localization::text(
+                "connections.editor.save_after_failed_test_tooltip",
+            ))
+        } else {
+            None
+        };
 
-        Dialog::new("ce-dialog", |this: &mut Self| &mut this.frame)
+        let dialog = Dialog::new("ce-dialog", |this: &mut Self| &mut this.frame)
             .title(title)
             .easy_close(true)
+            .track_focus(&self.focus_handle)
+            .key_context(CONNECTION_EDITOR_KEY_CONTEXT)
             .bare_body()
-            .on_close(|this, _window, cx| this.handle_cancel(cx))
+            .on_close(|this, _window, cx| this.request_close(cx))
             .children_body(crate::browser_preview::preview_banner(if proxied {
                 crate::localization::text("connections.editor.browser_proxy_banner")
             } else {
                 crate::localization::text("connections.editor.browser_sample_banner")
             }))
             .child(form_body)
-            .leading_button(
-                Button::new("ce-btn-test")
-                    .label(if testing {
-                        crate::localization::text("connections.editor.test_running_button")
-                    } else {
-                        crate::localization::text("connections.editor.test_button")
+            .children_body(test_band);
+        let dialog =
+            if self.close_confirm {
+                // Escape on unsaved edits: ask rather than throw them away.
+                let entity = cx.entity();
+                dialog
+                    .leading_button(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.82)))
+                            .text_color(Theme::text())
+                            .child(crate::localization::text(
+                                "connections.editor.unsaved_changes_prompt",
+                            )),
+                    )
+                    .button(
+                        Button::new("ce-discard-changes")
+                            .label(crate::localization::text(
+                                "connections.editor.discard_button",
+                            ))
+                            .danger()
+                            .on_click(move |_: &gpui::ClickEvent, _window, app| {
+                                entity.update(app, |this, cx| this.handle_cancel(cx));
+                            }),
+                    )
+                    .confirm(
+                        crate::localization::text("connections.editor.save_unsaved_button"),
+                        crate::localization::text("connections.editor.keep_editing_button"),
+                    )
+                    .on_confirm(|this, _window, cx| {
+                        this.close_confirm = false;
+                        this.handle_save(cx);
                     })
-                    .on_click(cx.listener(|this, _, _window, cx| this.handle_test(cx))),
-            )
-            .leading_button(status_block)
-            .button(
-                Button::new("ce-btn-save")
-                    .primary()
-                    .label(crate::localization::text("connections.editor.save_button"))
-                    .disabled(!host_ok || proxied)
-                    .on_click(cx.listener(|this, _, _window, cx| this.handle_save(cx))),
-            )
+                    .on_reject(|this, _window, cx| {
+                        this.close_confirm = false;
+                        cx.notify();
+                    })
+            } else {
+                dialog
+                    .leading_button(if testing {
+                        // A slow or unreachable cluster can hold the test for the
+                        // whole connect timeout; this stops it.
+                        Button::new("ce-btn-test-cancel")
+                            .label(crate::localization::text(
+                                "connections.editor.test_cancel_button",
+                            ))
+                            .on_click(cx.listener(|this, _, _window, cx| this.cancel_test(cx)))
+                    } else {
+                        Button::new("ce-btn-test")
+                            .label(crate::localization::text("connections.editor.test_button"))
+                            .when(test_needs_account, |b| {
+                                b.app_tooltip_text(crate::localization::text(
+                                    "connections.editor.test_needs_entra_account_tooltip",
+                                ))
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| this.handle_test(cx)))
+                    })
+                    // Save errors sit in the footer beside the button that raised
+                    // them, so they stay in view however far the form is scrolled.
+                    .leading_button(div().flex_1().min_w(px(0.0)).when_some(
+                        error.clone(),
+                        |d, err| {
+                            d.text_size(px(Theme::font_size()))
+                                .text_color(Theme::error())
+                                .child(err)
+                        },
+                    ))
+                    .button(
+                        Button::new("ce-btn-save")
+                            .map(|b| match save_caution {
+                                Some(why) => b.outline().app_tooltip_text(why),
+                                None => b.primary(),
+                            })
+                            .label(crate::localization::text("connections.editor.save_button"))
+                            .disabled(!host_ok || proxied)
+                            .on_click(cx.listener(|this, _, _window, cx| this.handle_save(cx))),
+                    )
+            };
+        dialog
             .build(self, window, cx)
+            // Escape goes through the action system (see
+            // `CONNECTION_EDITOR_KEY_CONTEXT`); the listener rides on the
+            // chrome's overlay, an ancestor of the focused card.
+            .on_action(cx.listener(Self::handle_close_action))
             // Keeps a scrollbar drag tracking once the pointer leaves the
             // narrow track (the form scrollbar).
             .scrollbar_drag_area()
@@ -7639,6 +8370,7 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
                     "connections.editor.host_validation_invalid_instance",
                 ));
             }
+            HostValidationResult::InvalidClusterUri => return Err(cluster_uri_error()),
         }
     }
 
@@ -8521,8 +9253,14 @@ fn store_ssh_auth_secret(auth: &SshAuth, secret: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn server_info_rows(info: &ServerInfo) -> Vec<(String, String)> {
+/// The server facts a successful probe reported, as label / value rows.
+/// Latency is left out: the status line above already says "Connected in
+/// … ms". On Azure Data Explorer the cluster version reads "Not reported"
+/// when `.show version` was not allowed, and the identifier row states the
+/// KQL rule rather than posing as a server reading.
+pub(crate) fn server_info_rows(info: &ServerInfo, engine: DatabaseType) -> Vec<(String, String)> {
     let label = |key| crate::localization::text(key);
+    let kql = engine.is_kql();
     let mut rows = Vec::new();
     if !info.product.is_empty() {
         rows.push((
@@ -8534,6 +9272,11 @@ pub(crate) fn server_info_rows(info: &ServerInfo) -> Vec<(String, String)> {
         rows.push((
             label("connections.editor.server_info_version"),
             info.version.clone(),
+        ));
+    } else if kql {
+        rows.push((
+            label("connections.editor.server_info_version"),
+            label("connections.editor.server_info_not_reported"),
         ));
     }
     if let Some(charset) = &info.server_charset {
@@ -8549,6 +9292,10 @@ pub(crate) fn server_info_rows(info: &ServerInfo) -> Vec<(String, String)> {
         ));
     }
     match info.identifier_case {
+        IdentifierCase::Sensitive if kql => rows.push((
+            label("connections.editor.server_info_identifiers"),
+            label("connections.editor.server_info_kql_case_sensitive"),
+        )),
         IdentifierCase::Sensitive => rows.push((
             label("connections.editor.server_info_identifiers"),
             label("connections.editor.server_info_case_sensitive"),
@@ -8578,17 +9325,220 @@ pub(crate) fn server_info_rows(info: &ServerInfo) -> Vec<(String, String)> {
             },
         ));
     }
-    if let Some(latency_ms) = info.latency_ms {
-        let milliseconds = latency_ms.to_string();
-        rows.push((
-            label("connections.editor.server_info_latency"),
-            crate::localization::format(
-                "connections.editor.server_info_latency_value",
-                &[("milliseconds", milliseconds.as_str())],
-            ),
-        ));
-    }
     rows
+}
+
+/// One line of the Test Connection capability checklist (Azure Data
+/// Explorer): what was checked, how it came out, and the service's own
+/// words when it was not OK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CapabilityRow {
+    pub label: String,
+    pub state: sqlly_services::CapabilityCheckState,
+    pub word: String,
+    pub detail: Option<String>,
+    /// What the check ran and which features depend on it (row tooltip).
+    pub about: String,
+}
+
+/// The capability checklist rows in probe order; unknown capability codes
+/// are skipped.
+pub(crate) fn capability_rows(info: &ServerInfo) -> Vec<CapabilityRow> {
+    use sqlly_services::CapabilityCheckState as State;
+    info.capabilities
+        .iter()
+        .filter_map(|check| {
+            let (key, about) = match check.capability.as_str() {
+                "query" => (
+                    "connections.editor.server_info_capability_query",
+                    "connections.editor.capability_query_about",
+                ),
+                "schema_discovery" => (
+                    "connections.editor.server_info_capability_schema_discovery",
+                    "connections.editor.capability_schema_discovery_about",
+                ),
+                "management_read" => (
+                    "connections.editor.server_info_capability_management_read",
+                    "connections.editor.capability_management_read_about",
+                ),
+                "statistics" => (
+                    "connections.editor.server_info_capability_statistics",
+                    "connections.editor.capability_statistics_about",
+                ),
+                _ => return None,
+            };
+            let word = crate::localization::text(match check.state {
+                State::Ok => "connections.editor.server_info_capability_ok",
+                State::Denied => "connections.editor.server_info_capability_denied",
+                State::Unsupported => "connections.editor.server_info_capability_unsupported",
+                State::Unknown => "connections.editor.server_info_capability_unknown",
+            });
+            let detail = check
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && check.state != State::Ok)
+                .map(str::to_string);
+            Some(CapabilityRow {
+                label: crate::localization::text(key),
+                state: check.state,
+                word,
+                detail,
+                about: crate::localization::text(about),
+            })
+        })
+        .collect()
+}
+
+/// A denied management read is not a blocker: queries still run.
+pub(crate) fn management_read_denied(info: &ServerInfo) -> bool {
+    info.capabilities.iter().any(|c| {
+        c.capability == "management_read" && c.state == sqlly_services::CapabilityCheckState::Denied
+    })
+}
+
+/// The set environment variable a blank Kusto token field signs in with for
+/// the cluster at `server` (native only; the browser build has no process
+/// environment to fall back to).
+fn kusto_env_token_variable(server: &str) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        sqlly_engines::kusto::token_env_variable_for(server)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = server;
+        None
+    }
+}
+
+/// Muted line under an empty Kusto token field when an environment token
+/// will be used. Names the variable, never its value.
+pub(crate) fn kusto_env_token_hint(variable: &str) -> String {
+    crate::localization::format(
+        "connections.editor.kusto_env_token_hint",
+        &[("variable", variable)],
+    )
+}
+
+/// The Test result line naming the environment variable that signed in.
+pub(crate) fn test_token_env_note(variable: &str) -> String {
+    crate::localization::format(
+        "connections.editor.test_signed_in_with_env_token",
+        &[("variable", variable)],
+    )
+}
+
+/// The vertical scroll offset (gpui's: 0 at the top, negative further down)
+/// that brings an item cut by the bottom of a scroll viewport fully into
+/// view, scrolling no further than needed and never past the item's top.
+/// `None` when the item is already in view or nothing can scroll. All
+/// positions are window coordinates as painted at `offset_y`.
+pub(crate) fn reveal_scroll_offset(
+    viewport_top: f32,
+    viewport_bottom: f32,
+    item_top: f32,
+    item_bottom: f32,
+    offset_y: f32,
+    max_offset_y: f32,
+) -> Option<f32> {
+    let below = item_bottom - viewport_bottom;
+    if below <= 0.5 {
+        return None;
+    }
+    let by = below.min((item_top - viewport_top).max(0.0));
+    let target = (offset_y - by).max(-max_offset_y.max(0.0));
+    (target < offset_y - 0.5).then_some(target)
+}
+
+/// How tall the Test Connection band may grow before it scrolls: its whole
+/// report (status, server facts, the capability checklist) on any ordinary
+/// window, capped at a little under half the window so the form keeps room.
+/// The old fixed 220 px cap cut the report off after the "Capabilities"
+/// heading on a Kusto cluster, with no visible sign that more was below.
+pub(crate) fn test_band_max_height(viewport_height: f32, scale: f32) -> f32 {
+    let floor = 220.0 * scale;
+    (viewport_height * 0.45).max(floor)
+}
+
+/// The "Capabilities" group under the server info: one row per check with
+/// a status glyph and word, the service's detail muted, and a note when a
+/// denied management read still leaves queries working.
+fn render_capability_group(info: &ServerInfo) -> Option<gpui::Div> {
+    use sqlly_services::CapabilityCheckState as State;
+    let rows = capability_rows(info);
+    if rows.is_empty() {
+        return None;
+    }
+    let s = Theme::scaled;
+    let small = px(Theme::font_size_ratio(0.9));
+    let glyph = |state: State| {
+        let (icon, color) = match state {
+            State::Ok => (IconName::CircleCheck, Theme::success()),
+            State::Denied => (IconName::Ban, Theme::warning()),
+            State::Unsupported => (IconName::Minus, Theme::text_dim()),
+            State::Unknown => (IconName::Info, Theme::text_dim()),
+        };
+        Icon::new(icon)
+            .size(px(Theme::inline_icon_size()))
+            .text_color(color)
+    };
+    let note = management_read_denied(info).then(|| {
+        div()
+            .whitespace_normal()
+            .text_size(small)
+            .text_color(Theme::text_dim())
+            .child(crate::localization::text(
+                "connections.editor.capability_management_denied_note",
+            ))
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(s(2.0)))
+            .pt(px(s(4.0)))
+            .child(div().text_size(small).text_color(Theme::text()).child(
+                crate::localization::text("connections.editor.capabilities_heading"),
+            ))
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                // Label column first, like the server facts above it, then
+                // the glyph and word; hover names the probe and what needs it.
+                div()
+                    .id(("ce-capability", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(s(8.0)))
+                    .min_w_0()
+                    .text_size(small)
+                    .app_tooltip_wrapping(row.about)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(s(INFO_LABEL_WIDTH)))
+                            .text_color(Theme::text())
+                            .child(row.label),
+                    )
+                    .child(glyph(row.state))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(Theme::text_dim())
+                            .child(row.word),
+                    )
+                    .children(row.detail.map(|d| {
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(Theme::text_dim())
+                            .child(d)
+                    }))
+            }))
+            .children(note),
+    )
 }
 
 /// The Microsoft Entra hint for a Redis profile: what the sign-in does, and
@@ -9601,6 +10551,79 @@ mod tests {
     }
 
     #[test]
+    fn invalid_cluster_uri_gets_the_kusto_message() {
+        assert_eq!(
+            validate_server_text(DatabaseType::Kusto, "not a uri"),
+            HostValidationResult::InvalidClusterUri
+        );
+        assert_eq!(
+            validate_server_text(
+                DatabaseType::Kusto,
+                "https://mycluster.westeurope.kusto.windows.net"
+            ),
+            HostValidationResult::Valid
+        );
+        assert_eq!(
+            validate_server_text(DatabaseType::Kusto, "  "),
+            HostValidationResult::Empty
+        );
+        let message = cluster_uri_error();
+        assert!(message.contains(crate::engine_form::CLUSTER_URI_SHAPE));
+        assert_ne!(
+            message,
+            crate::localization::text("connections.editor.host_validation_invalid_host")
+        );
+    }
+
+    #[test]
+    fn capability_rows_map_states_to_words_and_keep_details_muted() {
+        use sqlly_services::{CapabilityCheck, CapabilityCheckState as State};
+        let check = |capability: &str, state, detail: Option<&str>| CapabilityCheck {
+            capability: capability.into(),
+            state,
+            detail: detail.map(Into::into),
+        };
+        let info = ServerInfo {
+            product: "Azure Data Explorer".into(),
+            version: String::new(),
+            server_charset: None,
+            server_collation: None,
+            identifier_case: IdentifierCase::Unknown,
+            current_user: None,
+            database: None,
+            tls_in_use: None,
+            latency_ms: None,
+            capabilities: vec![
+                check("query", State::Ok, Some("ignored when ok")),
+                check("schema_discovery", State::Unknown, Some("  ")),
+                check("management_read", State::Denied, Some("Forbidden (403)")),
+                check("statistics", State::Unsupported, None),
+                check("future_probe", State::Ok, None),
+            ],
+        };
+        let rows = capability_rows(&info);
+        assert_eq!(rows.len(), 4, "unknown capability codes are skipped");
+        let words: Vec<_> = rows.iter().map(|r| r.word.as_str()).collect();
+        assert_eq!(words, ["OK", "Unknown", "Denied", "Unsupported"]);
+        assert_eq!(rows[0].detail, None, "an OK row carries no detail");
+        assert_eq!(rows[1].detail, None, "blank details are dropped");
+        assert_eq!(rows[2].detail.as_deref(), Some("Forbidden (403)"));
+        assert_eq!(rows[2].label, "Management read");
+        assert!(management_read_denied(&info));
+        // Capabilities live in their own group, not the server-info rows.
+        assert!(
+            server_info_rows(&info, DatabaseType::Kusto)
+                .iter()
+                .all(|(label, _)| label != "Queries" && label != "Management read")
+        );
+        let mut allowed = info.clone();
+        allowed
+            .capabilities
+            .retain(|c| c.capability != "management_read");
+        assert!(!management_read_denied(&allowed));
+    }
+
+    #[test]
     fn server_info_rows_skips_unknowns_and_formats_flags() {
         let info = ServerInfo {
             product: "SQLite".into(),
@@ -9612,8 +10635,9 @@ mod tests {
             database: Some("main".into()),
             tls_in_use: None,
             latency_ms: Some(12),
+            capabilities: Vec::new(),
         };
-        let rows = server_info_rows(&info);
+        let rows = server_info_rows(&info, DatabaseType::Sqlite);
         let labels: Vec<_> = rows.iter().map(|(label, _)| label.as_str()).collect();
         assert!(labels.contains(&"Product"));
         assert!(labels.contains(&"Identifiers"));
@@ -9625,11 +10649,63 @@ mod tests {
                 .map(|(_, value)| value.as_str()),
             Some("case-insensitive")
         );
-        assert_eq!(
+        // The status line already says "Connected in … ms".
+        assert!(!labels.contains(&"Latency"), "{labels:?}");
+    }
+
+    /// Azure Data Explorer rows only claim what the cluster reported: no
+    /// charset, a version that says "Not reported" when `.show version` was
+    /// refused, and the case rule stated as a KQL fact.
+    #[test]
+    fn kusto_server_info_rows_are_honest_about_what_was_reported() {
+        let _guard = crate::localization::test_language(crate::localization::Language::English);
+        let info = ServerInfo {
+            product: "Azure Data Explorer".into(),
+            version: String::new(),
+            server_charset: None,
+            server_collation: None,
+            identifier_case: IdentifierCase::Sensitive,
+            current_user: Some("someone".into()),
+            database: Some("Samples".into()),
+            tls_in_use: Some(true),
+            latency_ms: Some(536),
+            capabilities: Vec::new(),
+        };
+        let rows = server_info_rows(&info, DatabaseType::Kusto);
+        let value = |label: &str| {
             rows.iter()
-                .find(|(label, _)| *label == "Latency")
-                .map(|(_, value)| value.as_str()),
-            Some("12 ms")
+                .find(|(l, _)| l == label)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(value("Version").as_deref(), Some("Not reported"));
+        assert_eq!(value("Charset"), None);
+        assert_eq!(value("Latency"), None);
+        assert!(
+            value("Identifiers").is_some_and(|v| v.contains("KQL")),
+            "{rows:?}"
+        );
+        // Every capability row explains itself on hover.
+        let capability = |code: &str| sqlly_services::CapabilityCheck {
+            capability: code.into(),
+            state: sqlly_services::CapabilityCheckState::Ok,
+            detail: None,
+        };
+        let checked = ServerInfo {
+            capabilities: ["query", "schema_discovery", "management_read", "statistics"]
+                .into_iter()
+                .map(capability)
+                .collect(),
+            ..info
+        };
+        for row in capability_rows(&checked) {
+            assert!(
+                !row.about.is_empty() && !row.about.starts_with("connections."),
+                "{row:?}"
+            );
+        }
+        assert!(
+            capability_rows(&checked)[2].about.contains("Extent X-ray"),
+            "management read names what depends on it"
         );
     }
 
@@ -10182,6 +11258,273 @@ mod tests {
         (view, cx, temp)
     }
 
+    // Regression (KC-N2): the Test result band was capped at 220 px, which
+    // cut a Kusto report off right after the "Capabilities" heading. It now
+    // grows with the window (about 45% of it) and never below the old cap.
+    #[test]
+    fn test_band_grows_with_the_window_and_keeps_the_old_floor() {
+        let scale = Theme::SCALE;
+        assert_eq!(test_band_max_height(300.0, scale), 220.0 * scale);
+        assert_eq!(test_band_max_height(1080.0, scale), 1080.0 * 0.45);
+        assert!(
+            test_band_max_height(900.0, scale) > 220.0 * scale * 1.5,
+            "room for the server facts plus four capability rows"
+        );
+    }
+
+    // Regression (KC-22): an empty Kusto token signed in from an environment
+    // variable without a word. Both the field hint and the Test result name
+    // the variable (and only its name).
+    #[test]
+    fn env_token_copy_names_the_variable() {
+        let hint = kusto_env_token_hint("SQLLY_KUSTO_TOKEN");
+        assert!(hint.contains("SQLLY_KUSTO_TOKEN"), "{hint}");
+        assert!(hint.contains("environment variable"), "{hint}");
+        let note = test_token_env_note("SQLLY_ENTRA_TOKEN_HELP_KUSTO_WINDOWS_NET");
+        assert_eq!(
+            note,
+            "Signed in with the token from the SQLLY_ENTRA_TOKEN_HELP_KUSTO_WINDOWS_NET environment variable."
+        );
+    }
+
+    // Regression (KC re-critique): Escape with the engine list open left the
+    // list open. The app's context-less Escape binding (tab switcher cancel)
+    // outranks the Select/List bindings and its handler swallowed the key;
+    // it now steps aside while a popup is open, so Escape closes the list
+    // and only the list.
+    #[gpui::test]
+    fn escape_closes_the_open_engine_list_not_the_dialog(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        let (view, cx, _temp) = make_editor(cx);
+        // The app binds a context-less Escape (the tab switcher's cancel) and
+        // handles it globally; reproduce that so the test sees what the app
+        // sees.
+        bind_app_escape(cx);
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = cancelled.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &ConnectionEditorEvent, _| {
+                if matches!(event, ConnectionEditorEvent::Cancelled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let trigger = view.update(cx, |editor, cx| {
+            editor.engine_select.read(cx).focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&trigger, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let open = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |editor, cx| {
+                editor.engine_select.read(cx).focus_handle(cx) != trigger
+            })
+        };
+        assert!(open(cx), "Down opens the engine list");
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!open(cx), "Escape closes the engine list");
+        assert_eq!(cancelled.get(), 0, "the dialog stays open");
+
+        // A click on the trigger opens the list with focus on the list
+        // itself (and typing moves it into the search field): Escape from
+        // there closes the list too, still without closing the dialog.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let list = view.update(cx, |editor, cx| {
+            editor.engine_select.read(cx).focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&list, cx));
+        cx.run_until_parked();
+        cx.simulate_input("ku");
+        cx.run_until_parked();
+        assert!(open(cx), "typing a search keeps the list open");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            !open(cx),
+            "Escape from the search field closes the engine list"
+        );
+        assert_eq!(cancelled.get(), 0, "the dialog stays open");
+    }
+
+    /// The app's Escape routing: its bindings (the tab switcher's cancel and
+    /// the dialogs' scoped closes) and the global cancel handler.
+    fn bind_app_escape(cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::app::escape_key_bindings());
+            cx.on_action(crate::app::handle_global_cancel_tab_switcher);
+        });
+    }
+
+    fn count_cancels(
+        view: &gpui::Entity<ConnectionEditor>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = cancelled.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &ConnectionEditorEvent, _| {
+                if matches!(event, ConnectionEditorEvent::Cancelled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cancelled
+    }
+
+    // Regression (KC-N8): Escape did nothing in the New Connection dialog.
+    // The app's context-less Escape swallowed it; inside the dialog Escape
+    // now closes a clean form, from the dialog itself or from a field.
+    #[gpui::test]
+    fn escape_closes_a_clean_connection_editor(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        bind_app_escape(cx);
+        let cancelled = count_cancels(&view, cx);
+        cx.run_until_parked();
+        assert!(
+            view.update_in(cx, |editor, window, _| editor
+                .focus_handle
+                .is_focused(window)),
+            "the dialog takes focus when it opens, so keys stop reaching the query editor"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 1, "Escape closes the dialog");
+    }
+
+    // From inside a text field: the field's own Escape steps aside and the
+    // dialog closes.
+    #[gpui::test]
+    fn escape_in_a_field_closes_a_clean_connection_editor(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        let (view, cx, _temp) = make_editor(cx);
+        bind_app_escape(cx);
+        let cancelled = count_cancels(&view, cx);
+        cx.run_until_parked();
+        let name = view.update(cx, |editor, cx| editor.name_input.read(cx).focus_handle(cx));
+        cx.update(|window, cx| window.focus(&name, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 1, "Escape in the Name field closes it too");
+    }
+
+    // Escape never throws typed edits away: it asks first (Save / Discard /
+    // Keep editing), and a second Escape answers Keep editing.
+    #[gpui::test]
+    fn escape_on_unsaved_edits_asks_before_closing(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        bind_app_escape(cx);
+        let cancelled = count_cancels(&view, cx);
+        cx.run_until_parked();
+        view.update(cx, |editor, cx| {
+            editor.server = "db.example.com".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |editor, _| editor.has_unsaved_changes()));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 0, "the edits are not discarded");
+        assert!(
+            view.read_with(cx, |editor, _| editor.close_confirm),
+            "the unsaved-changes prompt is up"
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 0);
+        assert!(
+            !view.read_with(cx, |editor, _| editor.close_confirm),
+            "Escape again keeps editing"
+        );
+    }
+
+    // Regression (KC-N11): the dialog's Close control discarded typed edits
+    // without the Save / Discard / Keep editing prompt Escape shows; a clean
+    // form still closes straight away.
+    #[gpui::test]
+    fn close_button_on_unsaved_edits_asks_before_closing(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        let cancelled = count_cancels(&view, cx);
+        cx.run_until_parked();
+        let click_close = |cx: &mut gpui::VisualTestContext| {
+            let close = cx
+                .debug_bounds("ce-dialog-close")
+                .expect("the title bar close button is painted");
+            cx.simulate_click(close.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |editor, cx| {
+            editor.server = "db.example.com".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |editor, _| editor.has_unsaved_changes()));
+        click_close(cx);
+        assert_eq!(cancelled.get(), 0, "Close does not discard the edits");
+        assert!(
+            view.read_with(cx, |editor, _| editor.close_confirm),
+            "Close raises the unsaved-changes prompt"
+        );
+
+        // Discarding the edits (back to the opening values) lets Close go
+        // straight through.
+        view.update(cx, |editor, cx| {
+            editor.close_confirm = false;
+            editor.server = String::new();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |editor, _| editor.has_unsaved_changes()));
+        click_close(cx);
+        assert_eq!(cancelled.get(), 1, "a clean form closes on Close");
+    }
+
+    // Regression (KC-N10): the environment-token hint under an empty Kusto
+    // token field appeared right at the form's fold and was cut mid-sentence.
+    // When it appears, the form scrolls just far enough to show all of it.
+    #[test]
+    fn a_hint_cut_by_the_fold_scrolls_fully_into_view() {
+        // Viewport 100..600; hint 580..630 at offset 0: scroll down by 30.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 580.0, 630.0, 0.0, 400.0),
+            Some(-30.0)
+        );
+        // Already scrolled by 50: keeps going from there.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 580.0, 630.0, -50.0, 400.0),
+            Some(-80.0)
+        );
+        // Fully visible: nothing to do.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 500.0, 590.0, 0.0, 400.0),
+            None
+        );
+        // Never scrolls past the end of the content.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 580.0, 630.0, 0.0, 10.0),
+            Some(-10.0)
+        );
+        // Taller than the viewport: its top lands at the viewport's top.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 400.0, 1200.0, 0.0, 2000.0),
+            Some(-300.0)
+        );
+        // Nothing can scroll.
+        assert_eq!(
+            reveal_scroll_offset(100.0, 600.0, 580.0, 630.0, 0.0, 0.0),
+            None
+        );
+    }
+
     // https://github.com/TabularisDB/tabularis/issues/1281 — an all-databases
     // profile reopened unticked with an editable empty Database field: the
     // tick was editor-only state that from_profile never restored.
@@ -10210,6 +11553,86 @@ mod tests {
             let built = editor.build_profile(cx).expect("saveable");
             assert_eq!(built.database.as_deref(), Some("analytics"));
         });
+    }
+
+    /// Cancel stops a running Test (dropping its task) and says so; a blank
+    /// Name saves under the suggestion its placeholder shows.
+    #[gpui::test]
+    fn a_test_can_be_cancelled_and_a_blank_name_saves_the_suggestion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        keyring::mock::install();
+        let _guard = crate::localization::test_language(crate::localization::Language::English);
+        let profile = keychain_login_profile("Warehouse", Uuid::new_v4());
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update(cx, |editor, cx| {
+            editor.testing = true;
+            editor.test_task = Some(gpui::Task::ready(()));
+            editor.cancel_test(cx);
+            assert!(!editor.testing);
+            assert!(editor.test_task.is_none(), "the test task is dropped");
+            assert_eq!(editor.test_result.as_deref(), Some("Test cancelled."));
+            assert_eq!(editor.test_error, None);
+            assert!(!editor.test_success);
+        });
+        view.update_in(cx, |editor, window, cx| {
+            editor.name.clear();
+            editor.sync_name_placeholder(window, cx);
+            assert_eq!(
+                editor.name_suggestion.as_deref(),
+                Some("analytics @ db.example.com")
+            );
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(built.name, "analytics @ db.example.com");
+        });
+    }
+
+    /// A failed Test Connection's reason must not outlive the Cluster URI it
+    /// was about: editing the URI (or the database) clears it.
+    #[gpui::test]
+    fn editing_the_cluster_uri_clears_a_failed_test(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let mut profile = keychain_login_profile("Telemetry", Uuid::new_v4());
+        profile.database_type = DatabaseType::Kusto;
+        profile.server = "https://help.kusto.windows.net".into();
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        let fail = |editor: &mut ConnectionEditor| {
+            editor.test_result = Some("Test failed".into());
+            editor.test_error = Some("401 Unauthorized".into());
+        };
+        view.update_in(cx, |editor, window, cx| {
+            fail(editor);
+            editor.server_input.update(cx, |s, cx| {
+                s.set_value("https://help.kusto.windows.net", window, cx);
+                // set_value is silent; typing emits Change.
+                cx.emit(InputEvent::Change);
+            });
+        });
+        view.update(cx, |editor, _| {
+            assert!(
+                editor.test_error.is_some(),
+                "an unchanged value keeps the verdict"
+            );
+        });
+        view.update_in(cx, |editor, window, cx| {
+            editor.server_input.update(cx, |s, cx| {
+                s.set_value("https://mycluster.westus.kusto.windows.net", window, cx);
+                // set_value is silent; typing emits Change.
+                cx.emit(InputEvent::Change);
+            });
+        });
+        view.update(cx, |editor, _| {
+            assert_eq!(editor.test_result, None);
+            assert_eq!(editor.test_error, None);
+        });
+        view.update_in(cx, |editor, window, cx| {
+            fail(editor);
+            editor.database_input.update(cx, |s, cx| {
+                s.set_value("Samples", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        view.update(cx, |editor, _| assert_eq!(editor.test_error, None));
     }
 
     #[gpui::test]
@@ -10247,5 +11670,114 @@ mod tests {
             assert!(!editor.encrypt);
             assert!(!editor.trust_certificate);
         });
+    }
+
+    /// Editing a field the verdict depended on drops the verdict and the
+    /// test still running against the old fields, so a late answer cannot
+    /// land on the edited form.
+    #[gpui::test]
+    fn editing_a_tested_field_abandons_the_running_test(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        view.update(cx, |editor, _cx| {
+            editor.testing = true;
+            editor.test_task = Some(gpui::Task::ready(()));
+            editor.test_result = Some("Connected".into());
+            editor.test_success = true;
+            editor.clear_test_outcome();
+            assert!(!editor.testing);
+            assert!(editor.test_task.is_none(), "the stale test is dropped");
+            assert_eq!(editor.test_result, None);
+            assert!(!editor.test_success);
+        });
+    }
+
+    /// Typing a new password / access token (or port) clears a verdict
+    /// reached with the old value.
+    #[gpui::test]
+    fn a_new_secret_or_port_clears_the_last_test_verdict(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        let (view, cx, _temp) = make_editor(cx);
+        let secret = view.update(cx, |editor, cx| {
+            editor.test_result = Some("Test failed".into());
+            editor.test_error = Some("bad token".into());
+            editor.password_input.read(cx).focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&secret, cx));
+        cx.run_until_parked();
+        cx.simulate_input("new-secret");
+        cx.run_until_parked();
+        let port = view.update(cx, |editor, cx| {
+            assert_eq!(editor.test_result, None, "the secret changed");
+            assert_eq!(editor.test_error, None);
+            editor.test_result = Some("Connected".into());
+            editor.port_input.read(cx).focus_handle(cx)
+        });
+        cx.update(|window, cx| window.focus(&port, cx));
+        cx.run_until_parked();
+        cx.simulate_input("5");
+        cx.run_until_parked();
+        view.update(cx, |editor, _cx| {
+            assert_eq!(editor.test_result, None, "the port changed");
+        });
+    }
+
+    /// The dirty fingerprint holds the secret's hash, never its text.
+    #[gpui::test]
+    fn the_dirty_fingerprint_never_contains_the_secret(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            let before = editor.editable_fingerprint(cx);
+            editor.password_input.update(cx, |state, cx| {
+                state.set_value("eyJ0eXAi-bearer-token", window, cx)
+            });
+            let after = editor.editable_fingerprint(cx);
+            assert_ne!(before, after, "a new secret still marks the form dirty");
+            assert!(!after.contains("eyJ0eXAi-bearer-token"));
+        });
+    }
+
+    /// With no Entra account registered, Test is only refused when the
+    /// environment has no token either: the engines sign in with one.
+    #[test]
+    fn test_gate_steps_aside_for_an_environment_token() {
+        let none = |_: &str| None;
+        assert!(!entra_env_token_available(
+            DatabaseType::SqlServer,
+            "db.example.com",
+            none
+        ));
+        let generic = |name: &str| (name == "SQLLY_ENTRA_ACCESS_TOKEN").then(|| "t".to_string());
+        assert!(entra_env_token_available(
+            DatabaseType::SqlServer,
+            "db.example.com",
+            generic
+        ));
+        let blank = |name: &str| (name == "SQLLY_ENTRA_ACCESS_TOKEN").then(|| "  ".to_string());
+        assert!(!entra_env_token_available(
+            DatabaseType::Redis,
+            "cache.example.com",
+            blank
+        ));
+        // Kusto scopes by the cluster host, however the URI was typed, and
+        // also reads its own variable.
+        let scoped = |name: &str| {
+            (name == "SQLLY_ENTRA_TOKEN_HELP_KUSTO_WINDOWS_NET").then(|| "t".to_string())
+        };
+        assert!(entra_env_token_available(
+            DatabaseType::Kusto,
+            "https://help.kusto.windows.net/Samples",
+            scoped
+        ));
+        let kusto_only = |name: &str| (name == "SQLLY_KUSTO_TOKEN").then(|| "t".to_string());
+        assert!(entra_env_token_available(
+            DatabaseType::Kusto,
+            "https://help.kusto.windows.net",
+            kusto_only
+        ));
+        assert!(!entra_env_token_available(
+            DatabaseType::SqlServer,
+            "db.example.com",
+            kusto_only
+        ));
     }
 }

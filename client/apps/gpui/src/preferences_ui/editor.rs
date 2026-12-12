@@ -294,6 +294,13 @@ impl PreferencesWindow {
                 cx,
                 Self::toggle_automagic_where_connectors,
             ),
+            self.checkbox(
+                "kql_auto_pipe",
+                &crate::localization::text("settings.editor.checkbox.kql_auto_pipe"),
+                e.kql_auto_pipe,
+                cx,
+                Self::toggle_kql_auto_pipe,
+            ),
             self.labeled_row(
                 &crate::localization::text("settings.editor.labeled_row.comma_placement"),
                 div()
@@ -1029,6 +1036,12 @@ impl PreferencesWindow {
     pub(super) fn toggle_automagic_where_connectors(&mut self, cx: &mut Context<Self>) {
         self.set_editor_field(cx, |e| {
             e.automagic_where_connectors = !e.automagic_where_connectors;
+        });
+    }
+
+    pub(super) fn toggle_kql_auto_pipe(&mut self, cx: &mut Context<Self>) {
+        self.set_editor_field(cx, |e| {
+            e.kql_auto_pipe = !e.kql_auto_pipe;
         });
     }
 

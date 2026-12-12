@@ -9,7 +9,7 @@ use crate::app::{
     Cut, Disconnect, EstimatedPlanViewer, ExecuteActiveQuery, ExecuteActiveQueryKeepResults,
     ExecutionPlanViewer, ExportConnections, ExportCredentials, ExportForAzureDataStudio,
     ExportForDataGrip, ExportForDbGate, ExportForDbeaver, ExportForPgAdmin, ExportForPgService,
-    FormatActiveQuery, FormatDirectivesReference, GenerateSql, ImportConnections,
+    FabricStudio, FormatActiveQuery, FormatDirectivesReference, GenerateSql, ImportConnections,
     ImportConnectionsFromTools, ImportFromClipboard, ManageWorkspaces, MinifyActiveQuery,
     MinimizeWindow, NewQueryTab, NewWindow, NextEditorTab, ObjectBrowserTool, OpenFolder,
     OpenKeybindings, OpenObjectProperties, OpenPreferences, OpenProjectFile, OpenSourceLicenses,
@@ -17,11 +17,11 @@ use crate::app::{
     QuickOpen, Quit, Redo, RefreshObjectExplorer, ReopenClosedTab, ResultSnapshots, RunOnTargets,
     RunSqlFile, SaveResultsCsv, SaveSql, SaveToLibrary, SaveWorkspaceAs, SavedCharts, SearchSchema,
     SelectAll, SendFeedback, ShowConnectionManagement, ShowEntityManagement, ShowSqlLibrary,
-    SplitHorizontal, SplitSameBufferHorizontal, SplitSameBufferVertical, SplitVertical, SqllyHelp,
-    TemplateExplorer, ThemeDark, ThemeHighContrast, ThemeLight, ThemeSystem, TipOfTheDay,
-    ToggleAiPanel, ToggleCommandPalette, ToggleIntelliSenseDebug, ToggleLogConsole,
-    ToggleResultsPane, ToggleSidebar, Undo, UnlockSqlly, ValidateActiveQuery, ZoomEditorIn,
-    ZoomEditorOut, ZoomEditorReset, ZoomWindow,
+    SplitHorizontal, SplitSameBufferHorizontal, SplitSameBufferVertical, SplitVertical,
+    SqlToKqlTranslator, SqllyHelp, TemplateExplorer, ThemeDark, ThemeHighContrast, ThemeLight,
+    ThemeSystem, TipOfTheDay, ToggleAiPanel, ToggleCommandPalette, ToggleIntelliSenseDebug,
+    ToggleLogConsole, ToggleResultsPane, ToggleSidebar, Undo, UnlockSqlly, ValidateActiveQuery,
+    ZoomEditorIn, ZoomEditorOut, ZoomEditorReset, ZoomWindow,
 };
 use crate::app::{
     ConvertNotebookToScript, NewNotebook, OpenAsNotebook, OpenNotebook, RunAllNotebookCells,
@@ -370,6 +370,8 @@ fn tools_menu(connected: bool) -> Menu {
             action!("menu.tools.result_snapshots", ResultSnapshots),
             action!("menu.tools.saved_charts", SavedCharts),
             action!("menu.tools.chart_dashboard", ChartDashboardTool),
+            action!("menu.tools.fabric_studio", FabricStudio),
+            action!("menu.tools.sql_to_kql", SqlToKqlTranslator),
             MenuItem::separator(),
             action!(
                 if cfg!(target_os = "macos") {

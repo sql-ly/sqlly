@@ -243,6 +243,9 @@ pub fn row_editing(db: DatabaseType) -> Capability {
         ConnectionKind::Resp => {
             Capability::Unavailable("explorer.capabilities.reason_row_editing_redis")
         }
+        ConnectionKind::KustoHttp => {
+            Capability::Unavailable("explorer.capabilities.reason_row_editing_kusto")
+        }
         _ => Capability::Unavailable("explorer.capabilities.reason_row_editing_unsupported"),
     }
 }
@@ -1558,6 +1561,9 @@ mod tests {
                     Some(ActivityDialect::Redis),
                     ProcToolDialect::TSql,
                 ),
+                // Azure Data Explorer: no plan, index, disk or activity
+                // tooling for KQL yet.
+                DatabaseType::Kusto => (None, None, None, None, ProcToolDialect::TSql),
                 _ => unreachable!("SELECTABLE_ENGINES only lists supported engines"),
             }
         };

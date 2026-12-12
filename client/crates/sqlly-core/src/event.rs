@@ -56,6 +56,74 @@ impl From<&CellValue> for SqlParam {
     }
 }
 
+/// Server-reported execution statistics for one request, for the
+/// execution profiler. Every field the server did not report is `None` —
+/// never zero — so "unavailable" stays distinguishable from a real 0.
+/// `raw_json` keeps the provider's original diagnostic payload (Kusto's
+/// `QueryResourceConsumption`) so nothing the normalized fields leave out
+/// is lost.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServerStatistics {
+    /// The client request id the statistics belong to (Kusto
+    /// `x-ms-client-request-id`), for correlation and server-side cancel.
+    pub request_id: Option<String>,
+    /// Server execution time (Kusto `ExecutionTime`), milliseconds.
+    pub server_duration_ms: Option<f64>,
+    /// Total CPU time across nodes, milliseconds.
+    pub total_cpu_ms: Option<f64>,
+    /// Peak memory per node, bytes.
+    pub peak_memory_bytes: Option<u64>,
+    pub memory_cache_hits: Option<u64>,
+    pub memory_cache_misses: Option<u64>,
+    pub disk_cache_hits: Option<u64>,
+    pub disk_cache_misses: Option<u64>,
+    /// Hot-cache shard data served from cache / fetched, bytes.
+    pub shards_hot_hit_bytes: Option<u64>,
+    pub shards_hot_miss_bytes: Option<u64>,
+    /// Cold-storage shard data served from cache / fetched, bytes.
+    pub shards_cold_hit_bytes: Option<u64>,
+    pub shards_cold_miss_bytes: Option<u64>,
+    pub extents_scanned: Option<u64>,
+    pub extents_total: Option<u64>,
+    pub rows_scanned: Option<u64>,
+    pub rows_total: Option<u64>,
+    /// Rows and bytes of the result tables, as the server counted them.
+    pub result_rows: Option<u64>,
+    pub result_bytes: Option<u64>,
+    /// Wall time from sending the request to the end of the response, as
+    /// measured by SQLLY, milliseconds.
+    pub client_duration_ms: Option<f64>,
+    /// The provider's original statistics payload (JSON text); empty when
+    /// the server sent none.
+    pub raw_json: String,
+}
+
+impl ServerStatistics {
+    /// True when the server reported nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.raw_json.is_empty()
+            && self.server_duration_ms.is_none()
+            && self.total_cpu_ms.is_none()
+            && self.peak_memory_bytes.is_none()
+    }
+}
+
+/// How the server asked a result set to be drawn (Kusto's `render`
+/// operator, carried in the response's query properties). Only the fields
+/// SQLLY reads are normalized; `raw_json` keeps the rest.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResultVisualization {
+    /// `timechart`, `barchart`, `piechart`, `table`, … as the query named it.
+    pub kind: String,
+    pub title: Option<String>,
+    pub x_column: Option<String>,
+    pub y_columns: Vec<String>,
+    pub series: Vec<String>,
+    /// `default`, `stacked`, `stacked100`, `unstacked` when given.
+    pub mode: Option<String>,
+    pub raw_json: String,
+}
+
 /// One fully materialized result set (columns + all rows). Shared shape for
 /// small targeted reads; `sqlly-tds` re-exports it for its callers.
 #[derive(Debug, Clone, Default)]
@@ -122,6 +190,19 @@ pub enum EventPayload {
     },
     Error {
         error: String,
+    },
+    /// Server-reported execution statistics for the request (Kusto
+    /// `QueryResourceConsumption`). At most one per request; engines that
+    /// report none never publish it.
+    ServerStatistics {
+        session_id: SessionId,
+        statistics: ServerStatistics,
+    },
+    /// The query asked for a chart of result set `result_set_index`.
+    ResultVisualization {
+        session_id: SessionId,
+        result_set_index: usize,
+        visualization: ResultVisualization,
     },
 }
 

@@ -99,10 +99,14 @@ pub enum DatabaseType {
     /// EDB WarehousePG, the open-source Greenplum fork: PostgreSQL wire and
     /// catalog, with tables spread across segments by a distribution key.
     WarehousePg,
+    /// Azure Data Explorer (Kusto) and Microsoft Fabric KQL databases,
+    /// spoken over the Kusto REST API. Not SQL: queries are KQL and
+    /// management commands start with a dot.
+    Kusto,
 }
 
 impl DatabaseType {
-    pub const ALL: [DatabaseType; 39] = [
+    pub const ALL: [DatabaseType; 40] = [
         DatabaseType::SqlServer,
         DatabaseType::AzureSqlDatabase,
         DatabaseType::Postgres,
@@ -142,6 +146,7 @@ impl DatabaseType {
         DatabaseType::AmazonElastiCache,
         DatabaseType::AmazonMemoryDb,
         DatabaseType::WarehousePg,
+        DatabaseType::Kusto,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -186,6 +191,7 @@ impl DatabaseType {
             DragonflyDb => "DragonflyDB",
             AmazonElastiCache => "Amazon ElastiCache",
             AmazonMemoryDb => "Amazon MemoryDB",
+            Kusto => "Azure Data Explorer (Kusto)",
         }
     }
 
@@ -228,6 +234,10 @@ impl DatabaseType {
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 Dialect::MySql
             }
+            // Kusto is not SQL either: KQL tabs go through `sqlly_lang::kql`.
+            // SQL Server is the least-wrong fallback for code that still asks
+            // for a SQL grammar, because Kusto's own SQL surface is T-SQL.
+            Kusto => Dialect::SqlServer,
         }
     }
 
@@ -236,6 +246,14 @@ impl DatabaseType {
     /// or statement splitting applies; the editor runs one command per line.
     pub fn is_command_engine(self) -> bool {
         self.connection_kind() == ConnectionKind::Resp
+    }
+
+    /// True for engines queried in KQL (Azure Data Explorer / Fabric KQL
+    /// databases): the SQL parser, splitter, formatter and SQL IntelliSense
+    /// do not apply, and text whose first token is `.` is a management
+    /// command rather than a query.
+    pub fn is_kql(self) -> bool {
+        self.connection_kind() == ConnectionKind::KustoHttp
     }
 
     /// How the engine quotes identifiers that need quoting.
@@ -258,6 +276,13 @@ impl DatabaseType {
     /// would swallow the closing backtick.
     pub fn quote_identifier(self, identifier: &str) -> String {
         match self {
+            // KQL's bracketed string form `['name']`, with the string's
+            // backslashes and single quotes escaped.
+            // The escaping is the KQL module's, so a name with a line break
+            // or control character is quoted the same way everywhere.
+            DatabaseType::Kusto => {
+                format!("[{}]", crate::kql::json_path::string_literal(identifier))
+            }
             DatabaseType::ClickHouse => {
                 format!("`{}`", identifier.replace('\\', "\\\\").replace('`', "``"))
             }
@@ -298,6 +323,7 @@ impl DatabaseType {
             Snowflake | Databricks | Spanner => ConnectionKind::HttpApi,
             Teradata | SapHana => ConnectionKind::Proprietary,
             ClickHouse => ConnectionKind::ClickHouseHttp,
+            Kusto => ConnectionKind::KustoHttp,
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 ConnectionKind::Resp
             }
@@ -315,6 +341,7 @@ impl DatabaseType {
                 | ConnectionKind::HranaHttp
                 | ConnectionKind::DuckDbFile
                 | ConnectionKind::ClickHouseHttp
+                | ConnectionKind::KustoHttp
                 | ConnectionKind::OracleNet
                 | ConnectionKind::Resp
         )
@@ -677,7 +704,9 @@ impl DatabaseType {
             // ClickHouse has neither ON CONFLICT nor MERGE; rows are appended
             // and deduplicated by the table engine, so an upsert is a read
             // followed by an INSERT or an ALTER … UPDATE.
-            Access | ClickHouse => UpsertPattern::SelectThenInsertOrUpdate,
+            // Kusto tables are append-only: an upsert is a read followed by
+            // an ingest.
+            Access | ClickHouse | Kusto => UpsertPattern::SelectThenInsertOrUpdate,
             // Redis has no rows: every write is a key set. The closest shape
             // is a read followed by a write.
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -836,6 +865,7 @@ impl DatabaseType {
                 Sqlite => m("integer", IntegerEncoded),
                 Access => m("yesno", Native),
                 ClickHouse => m("Bool", Native),
+                Kusto => m("bool", Native),
                 _ => m("boolean", Native),
             },
             Integer => match self {
@@ -845,6 +875,7 @@ impl DatabaseType {
                 Sqlite => m("integer", Native),
                 Spanner | Databricks => m("int64", Native),
                 ClickHouse => m("Int32", Native),
+                Kusto => m("int", Native),
                 _ => m("integer", Native),
             },
             BigInt => match self {
@@ -853,6 +884,7 @@ impl DatabaseType {
                 Sqlite => m("integer", Native),
                 Spanner | Databricks => m("int64", Native),
                 ClickHouse => m("Int64", Native),
+                Kusto => m("long", Native),
                 _ => m("bigint", Native),
             },
             Decimal => match self {
@@ -860,6 +892,7 @@ impl DatabaseType {
                 Sqlite => m("real", NumericEncoded),
                 Access => m("currency", Native),
                 ClickHouse => m("Decimal(38, 10)", Native),
+                Kusto => m("decimal", Native),
                 _ => m("decimal", Native),
             },
             Float => match self {
@@ -868,6 +901,7 @@ impl DatabaseType {
                 Sqlite => m("real", Native),
                 Spanner => m("float64", Native),
                 ClickHouse => m("Float64", Native),
+                Kusto => m("real", Native),
                 _ => m("double precision", Native),
             },
             Text => match self {
@@ -882,6 +916,7 @@ impl DatabaseType {
                 Databricks => m("string", Native),
                 Teradata | Informix | SapHana => m("clob", Native),
                 ClickHouse => m("String", Native),
+                Kusto => m("string", Native),
                 _ => m("text", Native),
             },
             VarChar => match self {
@@ -892,6 +927,7 @@ impl DatabaseType {
                 Databricks => m("string", Native),
                 SapHana => m("nvarchar", Native),
                 ClickHouse => m("String", Native),
+                Kusto => m("string", Native),
                 _ => m("varchar", Native),
             },
             Binary => match self {
@@ -915,6 +951,7 @@ impl DatabaseType {
                 Snowflake | Spanner | Databricks => m("binary", Native),
                 Teradata => m("blob", Native),
                 ClickHouse => m("String", BinaryEncoded),
+                Kusto => m("string", BinaryEncoded),
                 // Redis values are binary-safe strings; every logical type
                 // below is stored as its text form in one.
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -926,6 +963,7 @@ impl DatabaseType {
                 Oracle => m("date", Native), // Oracle DATE carries time too.
                 Access => m("datetime", DateTimeEncoded),
                 ClickHouse => m("Date32", Native),
+                Kusto => m("datetime", DateTimeEncoded),
                 _ => m("date", Native),
             },
             Time => match self {
@@ -933,6 +971,7 @@ impl DatabaseType {
                 Oracle => m("timestamp", DateTimeEncoded),
                 Access => m("datetime", DateTimeEncoded),
                 Spanner | Databricks | ClickHouse => m("string", TextEncoded),
+                Kusto => m("timespan", TextEncoded),
                 _ => m("time", Native),
             },
             DateTime => match self {
@@ -960,6 +999,7 @@ impl DatabaseType {
                 Access => m("datetime", Native),
                 Spanner | Databricks => m("timestamp", Native),
                 ClickHouse => m("DateTime64(3)", Native),
+                Kusto => m("datetime", Native),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -988,6 +1028,8 @@ impl DatabaseType {
                 Spanner | Databricks => m("timestamp", Native),
                 // DateTime64 carries a fixed zone, not a per-value offset.
                 ClickHouse => m("DateTime64(3, 'UTC')", DateTimeEncoded),
+                // Kusto datetimes are always UTC; the offset is not kept.
+                Kusto => m("datetime", DateTimeEncoded),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1013,6 +1055,7 @@ impl DatabaseType {
                     m("text", TextEncoded)
                 }
                 ClickHouse => m("UUID", Native),
+                Kusto => m("guid", Native),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1034,6 +1077,7 @@ impl DatabaseType {
                 Snowflake => m("variant", Native),
                 DuckDb | Spanner => m("json", Native),
                 ClickHouse => m("JSON", Native),
+                Kusto => m("dynamic", Native),
                 Db2 | SapHana | Teradata | Informix => m("clob", TextEncoded),
                 SqlServer | AzureSqlDatabase => m("nvarchar(max)", TextEncoded),
                 Sqlite | LibSql | Access => m("text", TextEncoded),
@@ -1120,6 +1164,9 @@ pub enum ConnectionKind {
     DuckDbFile,
     /// ClickHouse over its HTTP interface (port 8123, or 8443 with TLS).
     ClickHouseHttp,
+    /// Azure Data Explorer / Fabric KQL over the Kusto REST API
+    /// (`/v2/rest/query`, `/v1/rest/mgmt`), HTTPS with an Entra bearer token.
+    KustoHttp,
     /// RESP, the Redis serialization protocol (port 6379): Redis, Valkey,
     /// KeyDB, DragonflyDB, Amazon ElastiCache and MemoryDB. Not SQL.
     Resp,
@@ -1683,7 +1730,7 @@ mod tests {
 
     #[test]
     fn all_registry_is_complete_and_unique() {
-        assert_eq!(DatabaseType::ALL.len(), 39);
+        assert_eq!(DatabaseType::ALL.len(), 40);
         let mut seen = std::collections::BTreeSet::new();
         for db in DatabaseType::ALL {
             assert!(seen.insert(db), "duplicate {db:?}");
@@ -1832,5 +1879,19 @@ mod tests {
         ] {
             assert!(!db.has_native_driver(), "{db:?} has no driver yet");
         }
+    }
+
+    #[test]
+    fn kusto_identifiers_use_the_kql_escaper() {
+        let quote = |s: &str| DatabaseType::Kusto.quote_identifier(s);
+        assert_eq!(quote("Events"), "['Events']");
+        assert_eq!(quote("it's\\x"), "['it\\'s\\\\x']");
+        // A line break or separator in a name never breaks the literal.
+        assert_eq!(quote("a\nb"), "['a\\nb']");
+        assert_eq!(quote("a\u{2028}b"), "['a\\u2028b']");
+        assert_eq!(
+            quote("we ird"),
+            crate::kql::json_path::quote_identifier("we ird")
+        );
     }
 }

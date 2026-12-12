@@ -121,6 +121,8 @@ pub enum TypeFamily {
     Oracle,
     DuckDb,
     ClickHouse,
+    /// Azure Data Explorer (Kusto): `long`, `real`, `dynamic`, `timespan`…
+    Kusto,
     /// Everything else (Snowflake, Spanner, Databricks, Db2, Redis, …):
     /// the common SQL names.
     Generic,
@@ -147,6 +149,7 @@ impl TypeFamily {
             Oracle => TypeFamily::Oracle,
             DuckDb => TypeFamily::DuckDb,
             ClickHouse => TypeFamily::ClickHouse,
+            Kusto => TypeFamily::Kusto,
             Db2 | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Redis
             | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 TypeFamily::Generic
@@ -304,6 +307,7 @@ fn family_specific(family: TypeFamily, name: &TypeName) -> Option<LocalType> {
             LocalType::Timestamp
         }
         (TypeFamily::ClickHouse, _) => return clickhouse_type(name),
+        (TypeFamily::Kusto, _) => return Some(kusto_type(name)),
         _ => return None,
     };
     Some(mapped)
@@ -348,6 +352,22 @@ fn clickhouse_type(name: &TypeName) -> Option<LocalType> {
         _ => LocalType::Varchar,
     };
     Some(mapped)
+}
+
+/// Kusto's scalar types. Decimals (up to 34 digits) and timespans
+/// (`d.hh:mm:ss.fffffff`) have no exact DuckDB spelling and stay text;
+/// datetimes are always UTC.
+fn kusto_type(name: &TypeName) -> LocalType {
+    match name.base.as_str() {
+        "bool" | "boolean" => LocalType::Boolean,
+        "int" | "int32" => LocalType::Integer,
+        "long" | "int64" => LocalType::BigInt,
+        "real" | "double" => LocalType::Double,
+        "datetime" | "date" => LocalType::TimestampTz,
+        "guid" | "uuid" => LocalType::Uuid,
+        "dynamic" => LocalType::Json,
+        _ => LocalType::Varchar,
+    }
 }
 
 /// ClickHouse's `DecimalNN(s)`.
@@ -848,6 +868,25 @@ mod tests {
             ],
         );
         check(D::Redis, &[("string", L::Varchar), ("integer", L::Integer)]);
+    }
+
+    #[test]
+    fn kusto_types() {
+        check(
+            D::Kusto,
+            &[
+                ("bool", L::Boolean),
+                ("int", L::Integer),
+                ("long", L::BigInt),
+                ("real", L::Double),
+                ("decimal", L::Varchar),
+                ("string", L::Varchar),
+                ("datetime", L::TimestampTz),
+                ("timespan", L::Varchar),
+                ("guid", L::Uuid),
+                ("dynamic", L::Json),
+            ],
+        );
     }
 
     #[test]

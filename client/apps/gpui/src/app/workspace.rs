@@ -25,8 +25,7 @@ impl AppView {
         // DDL viewer tabs are session-only: their content is a point-in-time
         // fetch, so they are excluded from persistence. The selected index is
         // re-based onto the surviving query tabs.
-        let persistable =
-            |t: &crate::tabs::QueryTab| t.ddl_view.is_none() && t.security_simulator.is_none();
+        let persistable = |t: &crate::tabs::QueryTab| !t.is_tool_tab();
         let selected_tab = self
             .tabs
             .iter()
@@ -116,6 +115,11 @@ impl AppView {
                     .as_ref()
                     .map(|p| p.to_string_lossy().to_string()),
                 sidebar_panel: Some(self.sidebar.read(cx).panel_persist_key().to_string()),
+                sql_to_kql_text: self.tabs.iter().find_map(|t| {
+                    t.sql_to_kql
+                        .as_ref()
+                        .map(|view| view.read(cx).sql_editor().read(cx).text().to_string())
+                }),
                 diagnostics_height: self.log_height,
                 // The split's unfocused-tab index is re-based onto the
                 // persisted (DDL-tab-free) list, same as `selected_tab`;
@@ -145,14 +149,14 @@ impl AppView {
                         });
                     };
                     let tab = self.tabs.get(split_other)?;
-                    if tab.ddl_view.is_some() || tab.security_simulator.is_some() {
+                    if tab.is_tool_tab() {
                         return None;
                     }
                     let other_tab = self
                         .tabs
                         .iter()
                         .take(split_other)
-                        .filter(|t| t.ddl_view.is_none() && t.security_simulator.is_none())
+                        .filter(|t| !t.is_tool_tab())
                         .count();
                     Some(crate::workspace_session::EditorSplit {
                         axis,
@@ -250,6 +254,10 @@ impl AppView {
         self.tabs.clear();
         self.active_tab = 0;
         self.tab_counter = 0;
+        // Tab ids restart from `tab-1`: a run outcome kept under an old id
+        // would otherwise show on the new workspace's tab of the same id.
+        self.tab_run_status.clear();
+        self.status_run_owner = None;
         self.split = None;
         self.same_buffer_view = None;
         self.sidebar_visible = session.layout.object_explorer_visible;
@@ -369,6 +377,7 @@ impl AppView {
             .max()
             .unwrap_or(self.tabs.len());
         self.seed_tab_navigation();
+        self.sync_pinned_editor_languages(cx);
 
         if let Some(saved) = session.layout.editor_split {
             let axis = match saved.axis {
@@ -416,6 +425,21 @@ impl AppView {
         {
             self.ai_panel
                 .update(cx, |panel, cx| panel.set_active_section(section, cx));
+        }
+        if let Some(sql) = session.layout.sql_to_kql_text.clone() {
+            // Reopen the translator with its SQL, behind the restored tabs.
+            let active = self.active_tab;
+            self.open_sql_to_kql_tab(cx);
+            if let Some(view) = self.tabs.last().and_then(|t| t.sql_to_kql.clone()) {
+                view.update(cx, |v, cx| v.set_sql(sql, cx));
+            }
+            if active < self.tabs.len() - 1 {
+                self.active_tab = active;
+                // Opening the translator recorded it as the most recent
+                // tab; the restored active tab is the real head, so
+                // "previous tab" and the close successor start from it.
+                self.record_tab_activation(active);
+            }
         }
         self.set_editor_zoom(session.layout.editor_zoom, window, cx);
         self.sync_toolbar_to_active_tab();

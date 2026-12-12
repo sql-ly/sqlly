@@ -51,6 +51,7 @@ fn dialect_display(dialect: MetadataDialect) -> &'static str {
         MetadataDialect::DuckDb => "DuckDB",
         MetadataDialect::ClickHouse => "ClickHouse",
         MetadataDialect::Oracle => "Oracle Database",
+        MetadataDialect::Kusto => "Azure Data Explorer",
     }
 }
 

@@ -14,6 +14,7 @@ pub mod deep_link;
 pub mod error;
 pub mod event;
 pub mod formula_guard;
+pub mod kusto_endpoint;
 pub mod object_model;
 pub mod operational;
 pub mod redact;
@@ -70,8 +71,9 @@ pub use deep_link::{
 pub use error::{StudioError, StudioResult};
 pub use event::{
     CellValue, Event, EventBus, EventPayload, EventSubscription, MaterializedResultSet,
-    ResultColumn, SqlParam,
+    ResultColumn, ResultVisualization, ServerStatistics, SqlParam,
 };
+pub use kusto_endpoint::{KustoEndpoint, KustoEndpointError, is_kusto_host, kusto_token_scope};
 pub use object_model::*;
 pub use operational::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,5 +110,5 @@ pub use tool_export::{ToolExport, ToolExportFormat, export_for_tool};
 pub use tool_import::{
     ImportedConnection, SkippedConnection, ToolFileKind, ToolImportPreview, dedupe_key,
     detect_kind, parse_tableplus_groups_plist, parse_tableplus_plist_with_groups, parse_tool_file,
-    parse_tool_file_bytes, preview_to_bundle,
+    parse_tool_file_bytes, preview_to_bundle, tool_file_text,
 };

@@ -620,6 +620,10 @@ pub fn default_bindings() -> HashMap<String, Vec<KeyBinding>> {
         vec![KeyBinding::new('h', Modifiers::cmd_option())],
     );
     m.insert(
+        "view.toggleKqlDebugger".into(),
+        vec![KeyBinding::new('d', Modifiers::cmd_option())],
+    );
+    m.insert(
         "view.toggleAiPanel".into(),
         vec![KeyBinding::new('i', Modifiers::cmd_shift())],
     );
@@ -1154,6 +1158,9 @@ pub fn register_app_keybindings_from(settings: &KeybindingSettings, cx: &mut App
             "view.reattachResults" => load_binding(&stroke, crate::app::ReattachResults, ctx, cx),
             "view.toggleHistoryPanel" => {
                 load_binding(&stroke, crate::app::ToggleHistoryPanel, ctx, cx)
+            }
+            "view.toggleKqlDebugger" => {
+                load_binding(&stroke, crate::app::ToggleKqlDebugger, ctx, cx)
             }
             "view.toggleAiPanel" => load_binding(&stroke, crate::app::ToggleAiPanel, ctx, cx),
             "view.toggleCellDetails" => {

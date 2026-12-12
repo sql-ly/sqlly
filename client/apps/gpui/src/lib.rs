@@ -73,6 +73,7 @@ pub mod cloud_ai;
 mod cloud_iam_token;
 mod codegen_types;
 mod command_palette;
+mod committed_select;
 mod computed_columns;
 mod conditional_directive;
 mod conditional_formatting;
@@ -94,6 +95,7 @@ mod database_dump_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod database_search_dialog;
 mod dbt_support;
+mod debug_scroll;
 pub mod decision_ai;
 #[cfg(not(target_arch = "wasm32"))]
 mod deep_link_sheet;
@@ -170,6 +172,8 @@ mod explain_options_popover;
 mod export_options;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_stream;
+#[cfg(not(target_arch = "wasm32"))]
+mod extent_xray;
 mod external_editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod feedback_annotate;
@@ -212,6 +216,10 @@ mod icloud_sync;
 mod icon_catalog;
 mod icons;
 mod index_analyzer;
+mod kql_custom_range_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+mod kql_debugger;
+mod kql_productivity;
 #[cfg(not(target_arch = "wasm32"))]
 mod library_git;
 mod list_tools;
@@ -229,6 +237,7 @@ mod mcp_preflight;
 mod mcp_settings;
 mod msgpack;
 mod notification_center;
+mod number_format;
 mod param_history;
 #[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth_dialog;
@@ -241,6 +250,7 @@ mod ssh_challenge_dialog;
 mod view_designer_model;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
+pub mod fabric_studio;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod launch_tabs;
 mod query_params;
@@ -263,6 +273,7 @@ mod redis_key_view;
 mod redis_streams;
 mod schema_documentation;
 pub mod security_simulator;
+pub mod sql_to_kql;
 mod structure_editor;
 mod tenant_scoping;
 pub mod test_data_generator;
@@ -371,6 +382,7 @@ mod data_compare;
 mod detached_results;
 mod directive_completion;
 mod json_edit_format;
+mod json_explorer;
 mod paste_rows;
 mod pending_changes;
 mod picker_dates;
@@ -867,6 +879,7 @@ pub fn init_ui(services: Services, cx: &mut App) {
         .detach();
 
         crate::notebook::present::register_keybindings(cx);
+        crate::fabric_studio::register_keybindings(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-n", crate::app::NewQueryTab, None),
             KeyBinding::new(
@@ -903,17 +916,11 @@ pub fn init_ui(services: Services, cx: &mut App) {
             KeyBinding::new("cmd--", crate::app::ZoomEditorOut, None),
             KeyBinding::new("cmd-0", crate::app::ZoomEditorReset, None),
             KeyBinding::new("cmd-q", crate::app::Quit, None),
-            KeyBinding::new("escape", crate::app::CancelTabSwitcher, None),
-            // Scoped to the Preferences dialog, so it beats the context-less
-            // `escape` above. Without a binding, Esc in Preferences is swallowed
-            // by `CancelTabSwitcher` and the dialog cannot be dismissed from the
-            // keyboard at all.
-            KeyBinding::new(
-                "escape",
-                crate::preferences_ui::ClosePreferences,
-                Some(crate::preferences_ui::PREFS_KEY_CONTEXT),
-            ),
         ]);
+        // Escape, for every platform: the tab switcher's cancel plus the
+        // dialogs' scoped closes (Preferences, Connections & Settings, the
+        // connection editor).
+        cx.bind_keys(crate::app::escape_key_bindings());
 
         #[cfg(not(target_os = "macos"))]
         cx.bind_keys([
@@ -954,14 +961,6 @@ pub fn init_ui(services: Services, cx: &mut App) {
             KeyBinding::new("ctrl--", crate::app::ZoomEditorOut, None),
             KeyBinding::new("ctrl-0", crate::app::ZoomEditorReset, None),
             KeyBinding::new("ctrl-q", crate::app::Quit, None),
-            KeyBinding::new("escape", crate::app::CancelTabSwitcher, None),
-            // Same reason as the macOS map above: without this, the global
-            // `escape` swallows the key and Preferences can't be dismissed.
-            KeyBinding::new(
-                "escape",
-                crate::preferences_ui::ClosePreferences,
-                Some(crate::preferences_ui::PREFS_KEY_CONTEXT),
-            ),
         ]);
 
         let _ = AppView::open_window(services.clone(), cx);
@@ -988,11 +987,7 @@ pub fn init_ui(services: Services, cx: &mut App) {
                 view.advance_tab_switcher(crate::tab_switcher::SwitchDirection::Backward, cx);
             });
         });
-        cx.on_action(move |_: &crate::app::CancelTabSwitcher, cx| {
-            AppView::update_active_app_view(cx, |view, _window, cx| {
-                view.cancel_tab_switcher(cx);
-            });
-        });
+        cx.on_action(crate::app::handle_global_cancel_tab_switcher);
         cx.on_action(|_: &crate::sidebar::FocusExplorerFilter, cx| {
             AppView::update_active_app_view(cx, |_view, window, cx| {
                 crate::sidebar::focus_active_filter(window, cx);

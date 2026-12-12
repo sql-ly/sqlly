@@ -276,6 +276,11 @@ pub struct LayoutState {
     /// Notebook rail and panel sizes. Backward-compatible: absent → defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notebook_layout: Option<crate::notebook::layout::NotebookLayout>,
+    /// The SQL typed into the SQL to KQL translator, when its tab was open:
+    /// local text, reopened in the translator on launch. Backward-compatible:
+    /// absent → no translator tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_to_kql_text: Option<String>,
 }
 
 impl Default for LayoutState {
@@ -303,6 +308,7 @@ impl Default for LayoutState {
             cell_detail_width: DEFAULT_CELL_DETAIL_WIDTH,
             cell_detail_height: DEFAULT_CELL_DETAIL_HEIGHT,
             notebook_layout: None,
+            sql_to_kql_text: None,
         }
     }
 }
@@ -938,6 +944,20 @@ pub fn filter_tabs_for_restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_translator_sql_round_trips_and_old_sessions_have_none() {
+        let mut session = WorkspaceSession::new();
+        session.layout.sql_to_kql_text = Some("SELECT TOP 5 * FROM StormEvents".into());
+        let json = serde_json::to_string(&session).unwrap();
+        let back: WorkspaceSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.layout.sql_to_kql_text.as_deref(),
+            Some("SELECT TOP 5 * FROM StormEvents")
+        );
+        let old: WorkspaceSession = serde_json::from_str(r#"{"version":1,"layout":{}}"#).unwrap();
+        assert_eq!(old.layout.sql_to_kql_text, None);
+    }
 
     #[test]
     fn default_version() {

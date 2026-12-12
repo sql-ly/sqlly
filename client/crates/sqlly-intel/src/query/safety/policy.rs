@@ -77,6 +77,17 @@ pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> Effectiv
         wrapped_in_rollback: false,
         sql: sql.to_string(),
     };
+    if profile.database_type.is_kql() {
+        return match super::kusto::apply_kusto_policy(profile, sql) {
+            Ok(()) => EffectiveSql {
+                allowed: true,
+                reason: None,
+                wrapped_in_rollback: false,
+                sql: sql.to_string(),
+            },
+            Err(error) => refused(error.to_string()),
+        };
+    }
     if profile.database_type.is_command_engine() {
         return match super::redis::apply_redis_policy(profile, sql) {
             Ok(_) => EffectiveSql {
@@ -220,6 +231,12 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
     // the shared allowlist, and there is never anything to wrap.
     if profile.database_type.is_command_engine() {
         return super::redis::apply_redis_policy(profile, sql).map(|_| sql.to_string());
+    }
+
+    // KQL is not SQL either: reads are queries and `.show` commands, and the
+    // driver sends the text unchanged (there is nothing to wrap).
+    if profile.database_type.is_kql() {
+        return super::kusto::apply_kusto_policy(profile, sql).map(|()| sql.to_string());
     }
 
     let db = profile.database_type;

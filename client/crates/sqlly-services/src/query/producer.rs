@@ -200,6 +200,9 @@ async fn run_query_producer_unlimited(
             run_libsql_query(profile, sql, events, rows_tx, cancel_slot).await
         }
         ConnectionKind::Resp => run_redis_query(profile, sql, events, rows_tx, cancel_slot).await,
+        ConnectionKind::KustoHttp => {
+            run_kusto_query(profile, sql, events, rows_tx, cancel_slot).await
+        }
         other => Err(sqlly_core::StudioError::CapabilityNotSupported(format!(
             "no driver yet for {} ({other:?} connections)",
             profile.database_type.display_name()
@@ -824,6 +827,56 @@ async fn run_clickhouse_query(
     let client = sqlly_engines::clickhouse::open_client(profile).await?;
     register_clickhouse_cancel(cancel_slot, &client);
     sqlly_engines::clickhouse::execute_on_client(&client, profile, sql, events, Some(rows_tx))
+        .await
+        .map(|()| None)
+}
+
+/// Azure Data Explorer arm: one HTTP request per run, no pool. Cancel
+/// releases the response at once and sends `.cancel query` for the request
+/// id; the outcome (confirmed by the cluster, or only stopped locally) is
+/// published to the run's Messages. The spawned task holds a bus sender
+/// until the cancel request settles, so the message lands before the drain
+/// reports the cancellation.
+pub fn register_kusto_cancel(
+    cancel_slot: &CancelSlot,
+    client: &sqlly_engines::kusto::KustoClient,
+    events: &EventBus,
+) {
+    let handle = sqlly_engines::kusto::cancel_handle(client);
+    let events = events.clone();
+    *cancel_slot.lock().expect("cancel slot poisoned") = Some(Box::new(move || {
+        let session = handle.running_session();
+        let cancel = handle.cancel();
+        tokio::spawn(async move {
+            let outcome = cancel.await;
+            tracing::debug!(?outcome, "kusto cancel request settled");
+            sqlly_engines::kusto::publish_cancel_outcome(&events, session, &outcome);
+        });
+    }));
+}
+
+async fn run_kusto_query(
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: &sqlly_core::RowSender,
+    cancel_slot: &CancelSlot,
+) -> StudioResult<Option<String>> {
+    /// The registered hook holds a bus sender; the drain only ends once
+    /// every sender is gone, so an unused hook is dropped with the run
+    /// (including when the run's future is dropped by an abort).
+    struct ReleaseHook<'a>(&'a CancelSlot);
+    impl Drop for ReleaseHook<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut slot) = self.0.lock() {
+                slot.take();
+            }
+        }
+    }
+    let client = sqlly_engines::kusto::open_client(profile).await?;
+    register_kusto_cancel(cancel_slot, &client, events);
+    let _release = ReleaseHook(cancel_slot);
+    sqlly_engines::kusto::execute_on_client(&client, profile, sql, events, Some(rows_tx))
         .await
         .map(|()| None)
 }

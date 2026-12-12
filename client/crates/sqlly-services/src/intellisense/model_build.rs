@@ -327,6 +327,52 @@ fn descriptions_by_table(rows: Vec<crate::metadata::ObjectCommentRow>) -> BulkDe
     map
 }
 
+/// Kusto `TotalRowCount` per table, keyed by lower-cased `(database, table)`.
+type BulkRowCountMap = std::collections::HashMap<(String, String), u64>;
+
+/// Row counts for every table of a Kusto database, from the
+/// `.show tables details` read the Object Browser already uses
+/// (`MetadataQuery::ObjectInventory`): table metadata only, never a scan.
+/// Read once per data-model load (connect, database switch, refresh), never
+/// while typing. Other engines skip it. Best effort: a principal that may not
+/// run the command, or any other failure, leaves the map empty, so the KQL
+/// large-table lint stays quiet instead of guessing.
+async fn load_bulk_row_counts(
+    metadata: &dyn MetadataService,
+    profile: &ConnectionProfile,
+    database: &str,
+) -> BulkRowCountMap {
+    if !profile.database_type.is_kql() {
+        return BulkRowCountMap::new();
+    }
+    let query = sqlly_intel::metadata::MetadataQuery::ObjectInventory { schema: None };
+    match metadata.run_metadata_query(profile, database, &query).await {
+        Ok(rows) => row_counts_by_table(rows),
+        Err(e) => {
+            tracing::debug!("table details unavailable, KQL large-table lint stays quiet: {e}");
+            BulkRowCountMap::new()
+        }
+    }
+}
+
+/// Group `ObjectInventory` rows (kind, schema_name, name, row_estimate, …)
+/// by lower-cased `(schema, name)`; rows without a count are skipped.
+fn row_counts_by_table(rows: Vec<Vec<sqlly_core::CellValue>>) -> BulkRowCountMap {
+    use crate::metadata::{cell_to_i64, cell_to_string};
+    rows.into_iter()
+        .filter_map(|row| {
+            let mut cells = row.into_iter().skip(1);
+            let schema = cell_to_string(cells.next())?;
+            let name = cell_to_string(cells.next())?;
+            let rows = u64::try_from(cell_to_i64(cells.next())?).ok()?;
+            Some((
+                (schema.to_ascii_lowercase(), name.to_ascii_lowercase()),
+                rows,
+            ))
+        })
+        .collect()
+}
+
 /// Column names for one table/view: from the bulk map when available, else
 /// one per-object `list_columns` round trip.
 async fn columns_for(
@@ -466,6 +512,10 @@ pub async fn build_model_snapshot(
     // the editor's hover cards.
     let mut bulk_descriptions = load_bulk_descriptions(metadata, profile, database).await;
 
+    // Kusto table row counts: one best-effort `.show tables details` read,
+    // feeding the KQL large-table lint.
+    let mut bulk_row_counts = load_bulk_row_counts(metadata, profile, database).await;
+
     // Tables → ObjectFragment with TableBody (columns eagerly loaded)
     for node in &tables {
         if core_to_model_kind(&node.kind).is_none() {
@@ -494,6 +544,14 @@ pub async fn build_model_snapshot(
             body.descriptions = bulk_descriptions
                 .remove(&(schema.to_ascii_lowercase(), node.name.to_ascii_lowercase()))
                 .unwrap_or_default();
+            if let Some(rows) = bulk_row_counts
+                .remove(&(schema.to_ascii_lowercase(), node.name.to_ascii_lowercase()))
+            {
+                body.options.insert(
+                    sqlly_intel::metadata::KUSTO_TOTAL_ROW_COUNT_OPTION.to_string(),
+                    rows.to_string(),
+                );
+            }
         }
         if external_keys.contains(&(node.schema.clone().unwrap_or_default(), node.name.clone())) {
             body.options.insert(
@@ -839,6 +897,12 @@ mod tests {
         /// description for dbo.Orders; when false it keeps the trait
         /// default (`NotImplemented`).
         descriptions: bool,
+        /// When true, the Kusto `ObjectInventory` read (`.show tables
+        /// details`) reports dbo.Orders at 25M rows and dbo.Customers with
+        /// no count; when false it fails like a denied management command.
+        row_counts: bool,
+        /// How many `ObjectInventory` reads were asked for.
+        inventory_calls: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -849,6 +913,33 @@ mod tests {
             _db: &str,
             query: &sqlly_intel::metadata::MetadataQuery,
         ) -> StudioResult<Vec<Vec<sqlly_core::CellValue>>> {
+            let s = |v: &str| sqlly_core::CellValue::String(v.into());
+            if matches!(
+                query,
+                sqlly_intel::metadata::MetadataQuery::ObjectInventory { .. }
+            ) {
+                self.inventory_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !self.row_counts {
+                    return Err(sqlly_core::StudioError::QueryExecution(
+                        "Forbidden (403): principal is not authorized".into(),
+                    ));
+                }
+                return Ok(vec![
+                    vec![
+                        s("TABLE"),
+                        s("dbo"),
+                        s("Orders"),
+                        sqlly_core::CellValue::I64(25_000_000),
+                    ],
+                    vec![
+                        s("TABLE"),
+                        s("dbo"),
+                        s("Customers"),
+                        sqlly_core::CellValue::Null,
+                    ],
+                ]);
+            }
             let is_comments = matches!(
                 query,
                 sqlly_intel::metadata::MetadataQuery::ObjectComments { .. }
@@ -858,7 +949,6 @@ mod tests {
                     "run_metadata_query",
                 ));
             }
-            let s = |v: &str| sqlly_core::CellValue::String(v.into());
             Ok(vec![
                 vec![
                     s("dbo"),
@@ -1110,6 +1200,53 @@ mod tests {
             bare.objects()
                 .filter_map(|e| e.table())
                 .all(|t| t.descriptions.is_empty())
+        );
+    }
+
+    /// A Kusto data-model load reads each table's TotalRowCount once from
+    /// `.show tables details` and keeps it on the table body; a denied read
+    /// leaves no count, and other engines never send the read.
+    #[tokio::test]
+    async fn build_model_snapshot_keeps_kusto_table_row_counts() {
+        let option = sqlly_intel::metadata::KUSTO_TOTAL_ROW_COUNT_OPTION;
+        let mut kusto = test_profile();
+        kusto.database_type = sqlly_core::DatabaseType::Kusto;
+        let row_count = |snap: &ModelSnapshot, table: &str| {
+            snap.objects()
+                .find(|e| e.reference.name.spelling() == table)
+                .and_then(|e| e.table().cloned())
+                .and_then(|t| t.options.get(option).cloned())
+        };
+
+        let meta = FakeMeta {
+            row_counts: true,
+            ..Default::default()
+        };
+        let snap = build_model_snapshot(&meta, &kusto, "Samples", false)
+            .await
+            .expect("build snapshot");
+        assert_eq!(row_count(&snap, "Orders").as_deref(), Some("25000000"));
+        assert_eq!(row_count(&snap, "Customers"), None);
+
+        let denied = FakeMeta::default();
+        let snap = build_model_snapshot(&denied, &kusto, "Samples", false)
+            .await
+            .expect("a denied details read does not fail the load");
+        assert_eq!(snap.len(), 5);
+        assert_eq!(row_count(&snap, "Orders"), None);
+
+        let sql = FakeMeta {
+            row_counts: true,
+            ..Default::default()
+        };
+        let snap = build_model_snapshot(&sql, &test_profile(), "appdb", false)
+            .await
+            .expect("build snapshot");
+        assert_eq!(row_count(&snap, "Orders"), None);
+        assert_eq!(
+            sql.inventory_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
         );
     }
 

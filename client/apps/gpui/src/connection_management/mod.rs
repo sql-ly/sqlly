@@ -14,7 +14,7 @@ use sqlly_core::{
     DatabaseType, EntraAccountBinding, RegisteredServer, RegisteredServerStore, SecretProvider,
     SecretRef, TlsMode,
 };
-use sqlly_services::security::azure::EntraAccountProfile;
+use sqlly_services::security::azure::{EntraAccountProfile, EntraTokenCacheRef};
 use uuid::Uuid;
 
 use crate::azure_registry::EntraAccountRegistryStore;
@@ -44,6 +44,13 @@ mod init;
 mod tree;
 mod widgets;
 
+gpui::actions!(connection_management, [CloseConnectionManagement]);
+
+/// Key context on the Connections & Settings dialog card. Escape is bound to
+/// [`CloseConnectionManagement`] inside it (see
+/// `crate::app::escape_key_bindings`).
+pub const CONNECTION_MANAGEMENT_KEY_CONTEXT: &str = "ConnectionManagement";
+
 /// Which TLS path row a Browse… button fills.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -58,6 +65,7 @@ use accounts::*;
 use entities::*;
 #[cfg(test)]
 use tree::*;
+use widgets::FooterAction;
 #[cfg(test)]
 use widgets::*;
 
@@ -187,11 +195,42 @@ impl AuthMode {
 
     /// The mode a freshly chosen engine starts in.
     pub fn default_for(engine: DatabaseType) -> AuthMode {
-        if crate::engine_form::uses_auth_token(engine) {
+        // Azure Data Explorer signs in with an Entra account first; a pasted
+        // token is the fallback.
+        if engine.is_kql() {
+            AuthMode::EntraBrowser
+        } else if crate::engine_form::uses_auth_token(engine) {
             AuthMode::AuthToken
         } else {
             AuthMode::SqlLogin
         }
+    }
+
+    /// The sign-in a form holds after its engine changes from `old` to
+    /// `engine`. Shared by the connection editor and the management form.
+    ///
+    /// A file engine has no sign-in choice. Moving within the Redis family
+    /// (Auto-detect following the host) keeps a sign-in the new flavor
+    /// still accepts, e.g. IAM. SQL Server and Azure SQL keep a sign-in the
+    /// user chose there, but not one the new engine cannot use (a pasted
+    /// token, Windows sign-in on Azure SQL) and not Kusto's Entra default,
+    /// which the user never picked for a SQL login server. Every other
+    /// engine starts on its own default.
+    pub fn after_engine_change(self, old: DatabaseType, engine: DatabaseType) -> AuthMode {
+        if crate::engine_form::is_file_engine(engine) {
+            return AuthMode::SqlLogin;
+        }
+        if old.is_command_engine() && engine.is_command_engine() && self.supported_for(engine) {
+            return self;
+        }
+        let sql_server_family = matches!(
+            engine,
+            DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
+        );
+        if sql_server_family && self.supported_for(engine) && !old.is_kql() {
+            return self;
+        }
+        AuthMode::default_for(engine)
     }
 
     pub fn supported_for(self, engine: DatabaseType) -> bool {
@@ -207,10 +246,14 @@ impl AuthMode {
                 cfg!(not(target_arch = "wasm32")) && engine == DatabaseType::Postgres
             }
             AuthMode::Integrated => engine == DatabaseType::SqlServer,
-            // Redis: Azure Cache for Redis / Azure Managed Redis.
+            // Redis: Azure Cache for Redis / Azure Managed Redis. Kusto:
+            // Azure Data Explorer and Fabric KQL, per-cluster audience.
             AuthMode::EntraBrowser => matches!(
                 engine,
-                DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase | DatabaseType::Redis
+                DatabaseType::SqlServer
+                    | DatabaseType::AzureSqlDatabase
+                    | DatabaseType::Redis
+                    | DatabaseType::Kusto
             ),
             AuthMode::AwsRdsIam => {
                 matches!(
@@ -263,6 +306,9 @@ pub enum ConnectionManagementEvent {
     /// [`ConnectionManagement::on_signin_success`] /
     /// [`ConnectionManagement::on_signin_error`].
     AddEntraAccountRequested,
+    /// The Accounts pane removed an Entra account. The host deletes its token
+    /// from the OS keychain.
+    EntraAccountRemoved(EntraTokenCacheRef),
     RefreshAzureServersRequested,
     /// An entity (client / project / environment) was added, saved, or
     /// removed — the host should refresh the sidebar grouping display.
@@ -381,7 +427,10 @@ pub struct ConnectionManagement {
     name_input: Entity<InputState>,
     server_input: Entity<InputState>,
     port_input: Entity<InputState>,
-    engine_select: Entity<SelectState<SearchableVec<String>>>,
+    engine_select: Entity<SelectState<SearchableVec<crate::committed_select::CommittedItem>>>,
+    /// What the engine trigger shows: the confirmed engine, not the row under
+    /// the cursor while the list is open.
+    engine_committed: crate::committed_select::Committed,
     database_input: Entity<InputState>,
     username_input: Entity<InputState>,
     aws_region_input: Entity<InputState>,
@@ -457,10 +506,26 @@ pub struct ConnectionManagement {
     is_split_resizing: bool,
     split_resize_start_pos: Point<Pixels>,
     split_resize_start_width: f32,
+    /// The dialog's own focus target. The dialog takes focus when it first
+    /// renders (and on any click inside it) so keystrokes stop reaching the
+    /// query editor behind it: Enter used to type a newline into the hidden
+    /// tab and Ctrl+Z undo edits there.
+    focus_handle: gpui::FocusHandle,
+    focus_requested: bool,
+}
+
+impl gpui::Focusable for ConnectionManagement {
+    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl Render for ConnectionManagement {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_requested {
+            self.focus_requested = true;
+            window.focus(&self.focus_handle, cx);
+        }
         let title = crate::localization::text(if self.dirty {
             "connections.management.dialog_title_edited"
         } else {
@@ -483,11 +548,14 @@ impl Render for ConnectionManagement {
         // window, same as the old backdrop did.
         //
         // This is a data-entry surface holding half-typed servers, ports, and
-        // credentials, so it deliberately does NOT quick-close: Escape and a
-        // click on the scrim do nothing, and every close route runs through
-        // `request_close`, which prompts when there are unsaved edits.
+        // credentials, so it deliberately does NOT quick-close: a click on the
+        // scrim does nothing, and every close route — Escape included (see
+        // `handle_close_action`) — runs through `request_close`, which prompts
+        // when there are unsaved edits.
         let mut dialog = Dialog::new("cm-dialog", |this: &mut Self| &mut this.frame)
             .title(title)
+            .track_focus(&self.focus_handle)
+            .key_context(CONNECTION_MANAGEMENT_KEY_CONTEXT)
             .easy_close(false)
             .bare_body()
             .use_default_close(false)
@@ -521,6 +589,10 @@ impl Render for ConnectionManagement {
 
         dialog
             .build(self, window, cx)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            // Escape arrives as an action (the scoped binding), on the
+            // chrome's overlay, an ancestor of the focused card.
+            .on_action(cx.listener(Self::handle_close_action))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             // Keeps a scrollbar drag tracking once the pointer leaves the
@@ -924,6 +996,62 @@ mod tests {
         assert!(saved.profile_id.is_some());
     }
 
+    // Regression (KC-N1): clicking the `help` server row or the `Samples`
+    // database row of a Kusto connection only expanded it and left the form
+    // on "Add a new connection". A server/database row holding one connection
+    // now resolves to that profile; a row holding several resolves to none.
+    #[test]
+    fn server_and_database_rows_resolve_to_their_sole_connection() {
+        let store = temp_store();
+        let mut kusto = ConnectionStore::create_sql_login(
+            "help",
+            "help.kusto.windows.net",
+            443,
+            Some("Samples".to_string()),
+            "",
+            "",
+            true,
+            false,
+        );
+        kusto.database_type = DatabaseType::Kusto;
+        store.add(kusto.clone());
+        store.add(ConnectionStore::create_sql_login(
+            "a", "shared", 1433, None, "sa", "pw", true, false,
+        ));
+        store.add(ConnectionStore::create_sql_login(
+            "a", "shared", 1433, None, "sa", "pw", true, false,
+        ));
+
+        let tree = ConnectionManagement::build_tree_from(&store);
+        let row = |kind: ConnectionManagementNodeKind, label: &str| {
+            tree.nodes
+                .iter()
+                .find(|n| n.kind == kind && n.label == label)
+                .unwrap_or_else(|| panic!("{kind:?} {label}"))
+                .id
+                .0
+                .clone()
+        };
+        let kusto_id = Some(kusto.id.0);
+        let server = row(ConnectionManagementNodeKind::SqlServer, "help");
+        let database = row(ConnectionManagementNodeKind::SqlDatabase, "Samples");
+        let leaf = format!("profile:{}", kusto.id.0);
+        assert_eq!(profile_for_node(&tree, &server), kusto_id);
+        assert_eq!(profile_for_node(&tree, &database), kusto_id);
+        assert_eq!(profile_for_node(&tree, &leaf), kusto_id);
+
+        // Two connections share the "a" server row: it names neither.
+        let shared = row(ConnectionManagementNodeKind::SqlServer, "a");
+        assert_eq!(profile_for_node(&tree, &shared), None);
+        // Grouping rows above the server never load a connection.
+        let kusto_root = tree
+            .nodes
+            .iter()
+            .find(|n| n.kind == ConnectionManagementNodeKind::KustoRoot)
+            .expect("Kusto connections get their own section");
+        assert_eq!(profile_for_node(&tree, &kusto_root.id.0), None);
+    }
+
     #[test]
     fn build_tree_from_store_deduplicates_by_stable_profile_id() {
         // Two distinct profiles (distinct ids) produce two saved-profile nodes,
@@ -1114,5 +1242,263 @@ mod tests {
         let scale = Theme::SCALE;
         let w = compute_split_width(250.0, 0.0, scale);
         assert_eq!(w, 250.0);
+    }
+
+    fn make_management(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<ConnectionManagement>,
+        &mut gpui::VisualTestContext,
+        tempfile::TempDir,
+    ) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        (view, cx, temp)
+    }
+
+    fn in_memory_secret() -> SecretRef {
+        SecretRef {
+            provider: SecretProvider::InMemory,
+            key: String::new(),
+        }
+    }
+
+    fn kusto_profile() -> ConnectionProfile {
+        let mut profile = ConnectionProfile::auth_token(
+            "help / Samples",
+            "https://help.kusto.windows.net",
+            443,
+            in_memory_secret(),
+        );
+        profile.database_type = DatabaseType::Kusto;
+        profile.database = Some("Samples".into());
+        profile.environment = ConnectionEnvironment::Dev;
+        profile
+    }
+
+    fn sql_server_profile() -> ConnectionProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            "Warehouse reporting replica (East US 2)",
+            "reporting-replica-eastus2.database.windows.net",
+            "reporting_reader",
+            in_memory_secret(),
+        );
+        profile.database_type = DatabaseType::SqlServer;
+        profile.port = 1433;
+        profile.database = Some("analytics".into());
+        profile
+    }
+
+    fn postgres_profile() -> ConnectionProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            "Analytics Postgres",
+            "analytics-postgres.internal.example.com",
+            "analyst",
+            in_memory_secret(),
+        );
+        profile.database_type = DatabaseType::Postgres;
+        profile.port = 5432;
+        profile.database = Some("analytics".into());
+        profile
+    }
+
+    fn assert_form_fits(cx: &mut gpui::VisualTestContext, what: &str, fields: &[&str]) {
+        let card = cx
+            .debug_bounds("dialog-card-cm-dialog")
+            .expect("the dialog card is laid out");
+        let edge = f32::from(card.right()) + 0.5;
+        for selector in ["cm-form-pane", "cm-footer"] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is laid out"));
+            assert!(
+                f32::from(bounds.right()) <= edge,
+                "{what}: {selector} {bounds:?} runs past the dialog's right edge {card:?}"
+            );
+        }
+        for field in fields {
+            let selector: &'static str = Box::leak(format!("cm-field-{field}").into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{what}: {selector} is laid out"));
+            assert!(
+                f32::from(bounds.right()) <= edge,
+                "{what}: the {field} field {bounds:?} runs past the dialog's right edge {card:?}"
+            );
+            assert!(
+                f32::from(bounds.size.width) >= Theme::scaled(FIELD_MIN_WIDTH) - 0.5,
+                "{what}: the {field} field {bounds:?} is squeezed below its minimum"
+            );
+        }
+    }
+
+    // Regression (KC-N7): with a Kusto connection loaded, the form ran past
+    // the dialog's right edge: Cluster URI, the inputs and the footer's Save
+    // were cut off. The form pane, every field and the footer stay inside
+    // the card at the default size and in a smaller window, for Kusto, SQL
+    // Server and PostgreSQL forms alike.
+    #[gpui::test]
+    fn connection_form_stays_inside_the_dialog(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::localization::test_language(crate::localization::Language::English);
+        keyring::mock::install();
+        let (view, cx, _temp) = make_management(cx);
+        let cases = [
+            (
+                "Kusto",
+                kusto_profile(),
+                vec!["Name", "Database engine", "Cluster URI", "Database"],
+            ),
+            (
+                "SQL Server",
+                sql_server_profile(),
+                vec!["Name", "Host", "Port", "Database", "Username", "Password"],
+            ),
+            (
+                "PostgreSQL",
+                postgres_profile(),
+                vec!["Name", "Host", "Database", "Username", "TLS"],
+            ),
+        ];
+        for (engine, profile, fields) in cases {
+            view.update_in(cx, |cm, window, cx| cm.load_profile(profile, window, cx));
+            for (w, h) in [(1920.0, 1080.0), (1100.0, 760.0)] {
+                cx.simulate_resize(gpui::size(px(w), px(h)));
+                cx.run_until_parked();
+                assert_form_fits(cx, &format!("{engine} at {w}x{h}"), &fields);
+            }
+        }
+    }
+
+    // KC-N9: the footer held five solid primary buttons. DESIGN.md allows
+    // one primary action per surface: Save.
+    #[test]
+    fn the_connections_footer_has_one_primary_action() {
+        let primaries: Vec<_> = FooterAction::ALL
+            .into_iter()
+            .filter(|action| action.is_primary())
+            .collect();
+        assert_eq!(primaries, vec![FooterAction::Save]);
+    }
+
+    // Regression (KC-N8): Escape did nothing in Connections & Settings. It
+    // now closes a clean dialog, raises the unsaved-changes prompt on edits,
+    // and answers that prompt with Keep editing.
+    #[gpui::test]
+    fn escape_closes_connections_and_settings_through_the_unsaved_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx, _temp) = make_management(cx);
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::app::escape_key_bindings());
+            cx.on_action(crate::app::handle_global_cancel_tab_switcher);
+        });
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = cancelled.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &ConnectionManagementEvent, _| {
+                if matches!(event, ConnectionManagementEvent::Cancelled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+
+        view.update(cx, |cm, _| cm.dirty = true);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 0, "unsaved edits are not thrown away");
+        assert!(
+            view.read_with(cx, |cm, _| cm.close_confirm),
+            "the prompt is up"
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            !view.read_with(cx, |cm, _| cm.close_confirm),
+            "Escape on the prompt keeps editing"
+        );
+        assert_eq!(cancelled.get(), 0);
+
+        view.update(cx, |cm, _| cm.dirty = false);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cancelled.get(), 1, "Escape closes a clean dialog");
+    }
+}
+
+#[cfg(test)]
+mod auth_mode_engine_change_tests {
+    use super::AuthMode;
+    use sqlly_core::DatabaseType;
+
+    /// A form that opened on Kusto and is switched to SQL Server does not
+    /// keep Kusto's Entra default or a pasted token: it starts on SQL login.
+    #[test]
+    fn leaving_kusto_for_sql_server_resets_the_sign_in() {
+        for held in [AuthMode::EntraBrowser, AuthMode::AuthToken] {
+            assert_eq!(
+                held.after_engine_change(DatabaseType::Kusto, DatabaseType::SqlServer),
+                AuthMode::SqlLogin,
+                "{held:?}"
+            );
+            assert_eq!(
+                held.after_engine_change(DatabaseType::Kusto, DatabaseType::AzureSqlDatabase),
+                AuthMode::SqlLogin,
+                "{held:?}"
+            );
+        }
+    }
+
+    /// A sign-in the new engine cannot use never survives the switch.
+    #[test]
+    fn an_unsupported_sign_in_falls_back_to_the_engine_default() {
+        assert_eq!(
+            AuthMode::AuthToken
+                .after_engine_change(DatabaseType::Postgres, DatabaseType::SqlServer),
+            AuthMode::SqlLogin
+        );
+        assert_eq!(
+            AuthMode::Integrated
+                .after_engine_change(DatabaseType::SqlServer, DatabaseType::AzureSqlDatabase),
+            AuthMode::SqlLogin
+        );
+        assert_eq!(
+            AuthMode::SqlLogin.after_engine_change(DatabaseType::SqlServer, DatabaseType::Kusto),
+            AuthMode::EntraBrowser
+        );
+    }
+
+    /// A choice the user made on SQL Server carries over to Azure SQL.
+    #[test]
+    fn sql_server_family_keeps_a_chosen_sign_in() {
+        assert_eq!(
+            AuthMode::EntraBrowser
+                .after_engine_change(DatabaseType::SqlServer, DatabaseType::AzureSqlDatabase),
+            AuthMode::EntraBrowser
+        );
+        assert_eq!(
+            AuthMode::Integrated
+                .after_engine_change(DatabaseType::Postgres, DatabaseType::SqlServer),
+            AuthMode::Integrated
+        );
     }
 }

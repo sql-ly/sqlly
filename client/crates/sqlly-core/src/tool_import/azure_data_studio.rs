@@ -99,6 +99,16 @@ fn push(
     };
     let (server, comma_port) = split_server(&server_field, engine);
     let port = u16_field(options, "port").or(comma_port);
+    // The Kusto extension saves the cluster as a bare host or a URI; keep
+    // the normalized https URI the Cluster URI field expects.
+    let (server, port) = if engine == DatabaseType::Kusto {
+        match crate::kusto_endpoint::KustoEndpoint::parse(&server) {
+            Ok(endpoint) => (endpoint.base_url, Some(443)),
+            Err(_) => (server, Some(443)),
+        }
+    } else {
+        (server, port)
+    };
     let database = str_field(options, "database").or_else(|| str_field(options, "dbname"));
     let auth = str_field(options, "authenticationType").unwrap_or_default();
     let integrated = auth.eq_ignore_ascii_case("Integrated");
@@ -154,6 +164,9 @@ fn provider_engine(provider: &str) -> Option<DatabaseType> {
         "MSSQL" | "" => Some(DatabaseType::SqlServer),
         "PGSQL" | "POSTGRES" | "POSTGRESQL" => Some(DatabaseType::Postgres),
         "MYSQL" => Some(DatabaseType::MySql),
+        // Azure Data Explorer (the Kusto extension). Azure Monitor Logs
+        // (`LOGANALYTICS`) is a different service and stays unsupported.
+        "KUSTO" => Some(DatabaseType::Kusto),
         _ => None,
     }
 }
@@ -284,6 +297,22 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kusto_connections_import_as_azure_data_explorer() {
+        let text = r#"{"datasource.connections":[
+            {"providerName":"KUSTO","options":{"connectionName":"help","server":"help.kusto.windows.net","database":"Samples","authenticationType":"AzureMFA"}},
+            {"providerName":"LOGANALYTICS","options":{"connectionName":"logs","server":"https://api.loganalytics.io/v1/workspaces/x"}}
+        ]}"#;
+        let preview = parse(text).unwrap();
+        assert_eq!(preview.connections.len(), 1);
+        let parsed = &preview.connections[0].parsed;
+        assert_eq!(parsed.engine, DatabaseType::Kusto);
+        assert_eq!(parsed.server, "https://help.kusto.windows.net");
+        assert_eq!(parsed.port, Some(443));
+        assert_eq!(parsed.database.as_deref(), Some("Samples"));
+        assert_eq!(preview.skipped.len(), 1);
+    }
 
     #[test]
     fn strip_jsonc_keeps_slashes_inside_strings() {

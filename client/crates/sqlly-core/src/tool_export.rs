@@ -275,6 +275,7 @@ fn ads_provider(engine: DatabaseType) -> &'static str {
     match engine.connection_kind() {
         ConnectionKind::PostgresWire => "PGSQL",
         ConnectionKind::MySqlWire => "MySQL",
+        ConnectionKind::KustoHttp => "KUSTO",
         _ => "MSSQL",
     }
 }
@@ -343,6 +344,14 @@ fn azure_data_studio(profiles: &[&ExportedProfile]) -> String {
                 "encrypt": encrypt,
                 "trustServerCertificate": p.trust_server_certificate,
             }));
+        } else if provider == "KUSTO" {
+            // The Kusto extension: the cluster URI, its database, Entra.
+            options.insert("server".into(), json!(p.server));
+            options.insert(
+                "database".into(),
+                json!(p.database.as_deref().unwrap_or("")),
+            );
+            options.insert("authenticationType".into(), json!("AzureMFA"));
         } else {
             options.insert("host".into(), json!(p.server));
             options.insert("port".into(), json!(p.port));

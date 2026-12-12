@@ -111,6 +111,19 @@ pub enum QueryEvent {
     /// The connection's current database changed (a `USE` took effect).
     /// Carries the new database name so the UI can retarget the tab's session.
     DatabaseChanged { name: String },
+    /// Server-reported execution statistics for the request (Azure Data
+    /// Explorer's `QueryResourceConsumption`, normalized). Unreported
+    /// fields are `None`, never zero. Additive: consumers that ignore it
+    /// lose nothing else.
+    ServerStatistics {
+        statistics: Box<sqlly_core::ServerStatistics>,
+    },
+    /// The query asked for result set `index` to be drawn as a chart
+    /// (Kusto's `render`). Additive like [`QueryEvent::ServerStatistics`].
+    Visualization {
+        index: usize,
+        visualization: sqlly_core::ResultVisualization,
+    },
     /// Fatal error — the stream ends after this.
     Error { message: String },
     /// Normal completion. Always the terminal event for a successful query.
@@ -747,6 +760,12 @@ async fn drain_query_stream_with(
                         }
                         EventPayload::DatabaseChanged { name, .. } => {
                             Some(QueryEvent::DatabaseChanged { name })
+                        }
+                        EventPayload::ServerStatistics { statistics, .. } => {
+                            Some(QueryEvent::ServerStatistics { statistics: Box::new(statistics) })
+                        }
+                        EventPayload::ResultVisualization { result_set_index, visualization, .. } => {
+                            Some(QueryEvent::Visualization { index: result_set_index, visualization })
                         }
                         EventPayload::Error { error } => {
                             spill.error = Some(error.clone());
@@ -1508,6 +1527,8 @@ mod tests {
             QueryEvent::SpillWindow { .. } => Some("SpillWindow"),
             QueryEvent::Message { .. } => Some("Message"),
             QueryEvent::DatabaseChanged { .. } => Some("DatabaseChanged"),
+            QueryEvent::ServerStatistics { .. } => Some("ServerStatistics"),
+            QueryEvent::Visualization { .. } => Some("Visualization"),
             QueryEvent::Error { .. } => Some("Error"),
             QueryEvent::Completed { .. } => Some("Completed"),
             QueryEvent::Cancelled => Some("Cancelled"),

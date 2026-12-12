@@ -226,7 +226,9 @@ pub fn tool_dialects(db: DatabaseType) -> ToolDialects {
             security: None,
             maintenance: None,
         },
-        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana => {
+        // Kusto: SQLLY has no KQL plan, activity or security tooling yet
+        // (the Kusto Studio surfaces arrive separately).
+        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Kusto => {
             ToolDialects {
                 plan: None,
                 index: None,

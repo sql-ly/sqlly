@@ -173,6 +173,7 @@ mod identity_lint;
 mod info_cards;
 mod input;
 mod insert_hints;
+pub(crate) mod kql;
 mod markdown;
 mod markdown_syntax;
 #[cfg(test)]
@@ -293,6 +294,15 @@ pub struct SqlEditor {
     /// state it already computed. Interior mutability because the paint
     /// path only holds `&self`. `None` when nothing is highlightable.
     occurrence_cache: std::cell::RefCell<Option<OccurrenceCacheEntry>>,
+    /// Source range of the KQL pipeline debugger's selected stage, painted
+    /// as a selection-tint wash. Display only: never moves the caret or
+    /// edits the buffer.
+    stage_highlight: Option<Range<usize>>,
+    /// A source range another view points at (the SQL to KQL translator's
+    /// selected caveat or mapping): an inline mark with an accent underline.
+    /// Display only, never a selection, so typing cannot replace it; dropped
+    /// by the next edit.
+    source_mark: Option<Range<usize>>,
     #[allow(dead_code)]
     is_focused: bool,
     is_selecting: bool,
@@ -363,6 +373,8 @@ pub struct SqlEditor {
     /// Command IntelliSense for Redis tabs: the vocabulary and scanned key
     /// names the app pushes (bundled vocabulary, no keys, until it does).
     redis_completion: std::sync::Arc<crate::app::RedisCompletionContext>,
+    /// Kusto tabs: schema, cluster and sampled values (see `kql`).
+    kql: kql::KqlEditorState,
     /// Where the last Redis completion ran, so a late lookup answer only
     /// refreshes a popup under the same caret.
     redis_completion_cursor: Option<usize>,
@@ -395,6 +407,9 @@ pub struct SqlEditor {
     /// back empty, so the user can keep typing into a live popup until they
     /// dismiss or accept it.
     completion_manual_open: bool,
+    /// No completion popup or signature help at all (set by surfaces whose
+    /// SQL is pasted and never run here, such as the SQL to KQL translator).
+    completions_suppressed: bool,
     /// When the popup last went hidden → shown; drives its ~120ms fade-in.
     /// `None` reads as fully opaque, so state set directly in tests (and any
     /// path that never transitions) paints exactly as before. Updating the
@@ -605,6 +620,13 @@ pub enum SqlEditorEvent {
         /// belongs to (the active one may have changed since).
         catalog: std::sync::Arc<sqlly_intel::redis_complete::ValueCatalog>,
     },
+    /// KQL completion is at a value position whose column has not been
+    /// sampled: the app runs the bounded sampling query and answers with
+    /// `SqlEditor::apply_kql_values` (`catalog` tells a stale answer apart).
+    KqlValuesRequested {
+        request: sqlly_intel::kql::KqlValueRequest,
+        catalog: std::sync::Arc<sqlly_intel::kql::KqlValueCatalog>,
+    },
     /// A notebook completion (a `{{…}}` reference or a slash-menu item) was
     /// accepted; `label` names it.
     NotebookCompletionAccepted {
@@ -764,6 +786,8 @@ impl SqlEditor {
             insert_hints_generation: 0,
             completion_generation: 0,
             occurrence_cache: std::cell::RefCell::new(None),
+            stage_highlight: None,
+            source_mark: None,
             is_focused: false,
             is_selecting: false,
             drag_origin: None,
@@ -797,6 +821,7 @@ impl SqlEditor {
             schema_snapshot: std::sync::Arc::new(sqlly_lang::sqlmodel::ModelSnapshot::default()),
             completion_procedures: std::sync::Arc::new(Vec::new()),
             redis_completion: std::sync::Arc::new(crate::app::RedisCompletionContext::default()),
+            kql: kql::KqlEditorState::default(),
             redis_completion_cursor: None,
             redis_lookup_dismissed: false,
             redis_lints: std::rc::Rc::new((0, Vec::new(), Vec::new())),
@@ -810,6 +835,7 @@ impl SqlEditor {
             completion_scroll_offset: 0,
             completion_visible: false,
             completion_manual_open: false,
+            completions_suppressed: false,
             completion_shown_at: None,
             completion_replace_start: 0,
             accepted_completion_at: None,
@@ -917,6 +943,7 @@ impl SqlEditor {
     /// views can never mint the same revision for different buffer states,
     /// and bumps `doc_epoch` so the peer view adopts this document state.
     fn invalidate_text_derived_caches(&mut self) {
+        self.source_mark = None;
         let next = self.revision_counter.get().wrapping_add(1);
         self.revision_counter.set(next);
         self.content_revision = next;
@@ -1639,6 +1666,9 @@ impl SqlEditor {
         if self.database_type != db {
             self.database_type = db;
             self.statement_cache.borrow_mut().0 = None;
+            // KQL and SQL keep different per-line states (Kusto borrows the
+            // SQL Server dialect, so the dialect key alone cannot tell).
+            *self.comment_state_cache.borrow_mut() = None;
             cx.notify();
         }
     }
@@ -1715,6 +1745,7 @@ impl SqlEditor {
                 .into_iter()
                 .filter(|d| d.source != DiagnosticSource::Lint),
         );
+        drop_lints_under_run_errors(&mut next);
         self.diagnostics = std::rc::Rc::new(next);
         self.rebuild_diagnostic_index();
         self.hovered_diagnostic = None;
@@ -1765,6 +1796,7 @@ impl SqlEditor {
             .cloned()
             .collect();
         next.extend(lints);
+        drop_lints_under_run_errors(&mut next);
         self.diagnostics = std::rc::Rc::new(next);
         self.rebuild_diagnostic_index();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
@@ -1773,6 +1805,13 @@ impl SqlEditor {
 
     pub fn content_revision(&self) -> u64 {
         self.content_revision
+    }
+
+    /// Left edge of the text column (the painted gutter width) and the line
+    /// height, so a host can paint placeholder text over an empty editor
+    /// exactly where typed text would appear.
+    pub fn text_metrics(&self) -> (Pixels, Pixels) {
+        (self.line_number_width, self.line_height)
     }
 
     pub fn selection_range(&self) -> Option<Range<usize>> {
@@ -1791,6 +1830,24 @@ impl SqlEditor {
         self.clear_hover_ui();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
         cx.notify();
+    }
+
+    /// The diagnostic a hover at `offset` shows when several cover it: a
+    /// failed run's error first, then the most severe, then one with a fix.
+    pub(crate) fn diagnostic_index_at(&self, offset: usize) -> Option<usize> {
+        self.diagnostics
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| offset >= d.start_byte && offset < d.end_byte)
+            .max_by_key(|(i, d)| {
+                (
+                    d.source == DiagnosticSource::Execution,
+                    d.severity.rank(),
+                    d.fix.is_some(),
+                    std::cmp::Reverse(*i),
+                )
+            })
+            .map(|(i, _)| i)
     }
 
     fn rebuild_diagnostic_index(&mut self) {
@@ -2198,6 +2255,9 @@ impl SqlEditor {
             )
             .or_else(|| self.redis_key_hover(offset));
         }
+        if self.database_type.is_kql() {
+            return self.kql_hover_at(offset);
+        }
         if self.is_markdown() {
             // Markdown cards are about notebook values only, never SQL.
             return self.markdown_hover(offset);
@@ -2235,11 +2295,23 @@ impl SqlEditor {
         self.hover_at(offset).map(|(h, _)| h)
     }
 
-    fn refresh_signature_help(&mut self, cx: &mut Context<Self>) {
+    /// Re-apply the lint for the caret after it moved: a finding held back
+    /// while its line (Redis) or token (KQL) was being typed shows once the
+    /// caret leaves it, with no new check and no edit.
+    fn reapply_caret_lints(&mut self, cx: &mut Context<Self>) {
         if self.database_type.is_command_engine() {
             self.apply_redis_lints(cx);
+        } else if self.database_type.is_kql() {
+            self.apply_kql_lints(cx);
         }
-        if !self.editor_prefs.show_signature_help || self.is_markdown() {
+    }
+
+    fn refresh_signature_help(&mut self, cx: &mut Context<Self>) {
+        self.reapply_caret_lints(cx);
+        if !self.editor_prefs.show_signature_help
+            || self.is_markdown()
+            || self.completions_suppressed
+        {
             if self.signature_help.is_some() {
                 self.signature_help = None;
                 cx.notify();
@@ -2265,6 +2337,21 @@ impl SqlEditor {
                     self.signature_dismissed_at_paren = None;
                     None
                 }
+            };
+            if next != self.signature_help {
+                self.signature_help = next;
+                cx.notify();
+            }
+            return;
+        }
+        if self.database_type.is_kql() {
+            let next = match self.kql_signature_help() {
+                Some(help) if Some(help.open_paren) == self.signature_dismissed_at_paren => None,
+                Some(help) => {
+                    self.signature_dismissed_at_paren = None;
+                    Some(help)
+                }
+                None => None,
             };
             if next != self.signature_help {
                 self.signature_help = next;
@@ -2357,6 +2444,7 @@ impl SqlEditor {
     /// shown transition so the paint path can fade the popup in. Every
     /// non-test visibility change goes through here.
     fn set_completion_visible(&mut self, visible: bool) {
+        let visible = visible && !self.completions_suppressed;
         if visible && !self.completion_visible {
             self.completion_shown_at = Some(Instant::now());
         }
@@ -2378,8 +2466,15 @@ impl SqlEditor {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.completions_suppressed {
+            return;
+        }
         if self.database_type.is_command_engine() {
             self.trigger_redis_completions(trigger, manual, cx);
+            return;
+        }
+        if self.database_type.is_kql() {
+            self.trigger_kql_completions(trigger, manual, cx);
             return;
         }
         if self.is_markdown() {
@@ -2632,6 +2727,14 @@ impl SqlEditor {
         cx.notify();
     }
 
+    /// Turn off the completion popup and signature help for this editor
+    /// for good, closing anything already open.
+    pub fn suppress_completions(&mut self, cx: &mut Context<Self>) {
+        self.completions_suppressed = true;
+        self.signature_help = None;
+        self.close_completions(cx);
+    }
+
     pub fn close_completions(&mut self, cx: &mut Context<Self>) {
         self.redis_lookup_dismissed = true;
         let changed = self.completion_visible
@@ -2656,6 +2759,12 @@ impl SqlEditor {
         }
     }
 
+    /// The popup row painted as active: the one Tab (or Enter, once the
+    /// user has navigated) would accept. `None` when the list is empty.
+    pub(crate) fn completion_highlight(&self) -> Option<usize> {
+        (self.completion_index < self.completions.len()).then_some(self.completion_index)
+    }
+
     fn accept_completion(&mut self, cx: &mut Context<Self>) {
         if self.completion_visible && self.completion_index < self.completions.len() {
             let item = self.completions[self.completion_index].clone();
@@ -2667,7 +2776,7 @@ impl SqlEditor {
             // Everything a Markdown cell offers is written as offered.
             let notebook_item = self.is_markdown() || self.notebook_completions().is_some();
             let directive = self.directive_completions().is_some() || notebook_item;
-            let insert_text = if directive {
+            let insert_text = if directive || self.database_type.is_kql() {
                 item.insert_text.clone()
             } else {
                 accepted_completion_insert_text(
@@ -2766,7 +2875,7 @@ impl SqlEditor {
                         label: item.label.clone(),
                     });
                 }
-            } else if !multi_cursor {
+            } else if !multi_cursor && !self.database_type.is_kql() {
                 self.suggest_table_alias_after_completion(
                     &item,
                     &sql_before_accept,
@@ -2786,7 +2895,10 @@ impl SqlEditor {
         replace_end: usize,
         insert: String,
     ) -> String {
-        if self.database_type.is_command_engine() || self.is_markdown() {
+        if self.database_type.is_command_engine()
+            || self.database_type.is_kql()
+            || self.is_markdown()
+        {
             return insert;
         }
         let statement_start = self
@@ -3243,6 +3355,14 @@ impl SqlEditor {
                         editor.refresh_markdown_diagnostics(cx);
                         return None;
                     }
+                    if editor.database_type.is_kql() {
+                        // The KQL lint is fast enough to run inline. The
+                        // finding under the caret is held back, and caret
+                        // moves re-apply it (`refresh_signature_help`).
+                        editor.insert_hints_revision = Some(editor.content_revision);
+                        editor.run_kql_lints(cx);
+                        return None;
+                    }
                     if editor.database_type.is_command_engine() {
                         // Every line is checked, the caret's included:
                         // `apply_redis_lints` spares the caret's line, so
@@ -3412,6 +3532,10 @@ impl SqlEditor {
         let fixed = match &diag.fix {
             Some(DiagnosticFix::AddToGroupBy { .. }) => {
                 group_by_lint::group_by_fix_at(&self.content, diag.start_byte)
+            }
+            Some(DiagnosticFix::Kql { code, .. }) => self.kql_fix_at(code, diag.start_byte),
+            Some(DiagnosticFix::KqlEdits { edits, .. }) => {
+                crate::kql_productivity::apply_edits(&self.content, edits)
             }
             None => None,
         };
@@ -3862,6 +3986,7 @@ impl SqlEditor {
                 &self.editor_prefs.syntax_bold,
                 &self.semantic_names(),
                 Self::redis_vocabulary_for(self.database_type, &self.redis_completion).as_deref(),
+                self.database_type.is_kql(),
             ));
             let display = map.display();
             let x = gutter_width + 8.0 + scroll_x;
@@ -4629,6 +4754,8 @@ impl SqlEditor {
         }
         let states = std::rc::Rc::new(if self.is_markdown() {
             self.markdown_line_states()
+        } else if self.database_type.is_kql() {
+            kql::line_states(&self.content)
         } else {
             crate::sql_syntax::comment_states(dialect, &self.content)
         });
@@ -4687,6 +4814,9 @@ impl SqlEditor {
                     .into_iter()
                     .map(|(start, end)| statements::StatementSpan { start, end })
                     .collect()
+            } else if self.database_type.is_kql() {
+                // Kusto runs blank-line separated query blocks.
+                kql::statement_spans(&self.content)
             } else {
                 statements::statement_spans_for(&self.content, self.database_type.family())
             };
@@ -4710,6 +4840,56 @@ impl SqlEditor {
                 span.end,
             ))
         })
+    }
+
+    /// Mark (or clear) a source range for the pipeline debugger without
+    /// touching the caret, selection or text.
+    pub fn set_stage_highlight(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        if self.stage_highlight != range {
+            self.stage_highlight = range;
+            cx.notify();
+        }
+    }
+
+    pub fn stage_highlight(&self) -> Option<Range<usize>> {
+        self.stage_highlight.clone()
+    }
+
+    /// Mark (or clear) a source range another view points at, without
+    /// touching the caret, selection or text; see `source_mark`.
+    /// The mark's first line is scrolled into view.
+    pub fn set_source_mark(&mut self, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        if self.source_mark != range {
+            if let Some(range) = &range {
+                self.scroll_line_into_view(self.line_col_for_offset(range.start).0);
+            }
+            self.source_mark = range;
+            cx.notify();
+        }
+    }
+
+    /// Scroll vertically (only) so buffer line `line` is visible.
+    fn scroll_line_into_view(&self, line: usize) {
+        let viewport = self.scroll_handle.bounds().size;
+        if viewport.height <= px(0.0) {
+            return;
+        }
+        let y = self.line_height * self.display_line_of(line) as f32;
+        let offset = self.scroll_handle.offset();
+        let top = -offset.y;
+        let mut next = offset;
+        if y < top {
+            next.y = -y;
+        } else if y + self.line_height > top + viewport.height {
+            next.y = -(y + self.line_height - viewport.height);
+        }
+        if next != offset {
+            self.scroll_handle.set_offset(next);
+        }
+    }
+
+    pub fn source_mark(&self) -> Option<Range<usize>> {
+        self.source_mark.clone()
     }
 
     pub fn set_result_source(&mut self, src: Option<ResultSource>, cx: &mut Context<Self>) {
@@ -5209,6 +5389,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5223,6 +5404,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5237,6 +5419,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5251,6 +5434,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5264,6 +5448,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5278,6 +5463,7 @@ impl SqlEditor {
         self.cursor = c;
         self.selection_anchor = a;
         self.scroll_cursor_into_view();
+        self.reapply_caret_lints(cx);
         cx.notify();
     }
 
@@ -5694,6 +5880,9 @@ impl SqlEditor {
             return format!("\n{indent}");
         }
         let after_indent = &before_cursor[indent.len()..];
+        if self.kql_auto_pipe_applies(after_indent, &current_line[col.min(current_line.len())..]) {
+            return format!("\n{indent}| ");
+        }
         let extra = if ends_with_indent_keyword(after_indent) {
             self.editor_prefs.indent_unit()
         } else {
@@ -5724,6 +5913,55 @@ impl SqlEditor {
         };
 
         format!("\n{}{}", final_indent, extra)
+    }
+
+    /// Opt-in KQL auto-pipe: Enter at the end of a pipeline line (a stage
+    /// line starting with `|`, or a bare source name) continues the pipeline
+    /// with `| `. Not after a line that ends mid-expression (`,`, `(`, `|`,
+    /// an operator) and not with text after the caret.
+    fn kql_auto_pipe_applies(&self, before: &str, after: &str) -> bool {
+        if !self.editor_prefs.kql_auto_pipe
+            || !self.database_type().is_kql()
+            || !after.trim().is_empty()
+        {
+            return false;
+        }
+        let line = before.trim_end();
+        let Some(last) = line.chars().last() else {
+            return false;
+        };
+        if matches!(
+            last,
+            '|' | ',' | '(' | '[' | '{' | '=' | '<' | '>' | '+' | '-' | '*' | '/' | '.' | ';'
+        ) {
+            return false;
+        }
+        if line.starts_with("//") {
+            return false;
+        }
+        let bare_source = line
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        line.starts_with('|') || bare_source
+    }
+
+    /// With KQL auto-pipe on, typing `|` right after the `| ` that Enter
+    /// inserted steps over it instead of doubling the pipe.
+    pub(crate) fn kql_auto_pipe_overtypes(&self, text: &str) -> bool {
+        if text != "|"
+            || !self.editor_prefs.kql_auto_pipe
+            || !self.database_type().is_kql()
+            || self.selection().is_some()
+        {
+            return false;
+        }
+        let at = self.cursor.min(self.content.len());
+        let line_start = self.content[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = self.content[at..]
+            .find('\n')
+            .map_or(self.content.len(), |i| at + i);
+        self.content[line_start..at].trim_start() == "| "
+            && self.content[at..line_end].trim().is_empty()
     }
 
     fn insert_tab(&mut self, cx: &mut Context<Self>) {
@@ -5855,7 +6093,8 @@ impl SqlEditor {
     /// against the data model for the opt-in object kinds.
     /// The styled runs of one line of editor text. A Redis, Valkey, or
     /// KeyDB tab colors its words by what the command's syntax says they
-    /// are; every other tab follows the SQL dialect.
+    /// are; a Kusto tab follows KQL; every other tab follows the SQL dialect.
+    #[allow(clippy::too_many_arguments)]
     fn syntax_runs(
         line: &str,
         base_font: &Font,
@@ -5864,6 +6103,7 @@ impl SqlEditor {
         bold: &crate::preferences::SyntaxBoldPreferences,
         names: &crate::sql_syntax::SemanticNames,
         redis: Option<&sqlly_intel::redis_complete::CommandVocabulary>,
+        kql: bool,
     ) -> Vec<TextRun> {
         use crate::sql_syntax::{SemanticKind, SyntaxTokenKind, classify_line, semantic_spans};
 
@@ -5884,6 +6124,9 @@ impl SqlEditor {
                 base_font,
                 Self::redis_spans(line, vocabulary, bold),
             );
+        }
+        if kql {
+            return Self::runs_from_spans(line, base_font, kql::spans(line, entry, bold));
         }
 
         // A FalkorDB `GRAPH.*` line colours its Cypher body.
@@ -6285,7 +6528,11 @@ impl SqlEditor {
         text: String,
     ) -> (String, Option<(crate::app::StatusLevel, String)>) {
         // The SQL formatter would mangle Redis command lines and Markdown.
-        if self.database_type.is_command_engine()
+        // A suppressed editor (the SQL to KQL translator's SQL pane) keeps
+        // pasted SQL exactly as written: its caveats point at those lines.
+        if self.completions_suppressed
+            || self.database_type.is_command_engine()
+            || self.database_type.is_kql()
             || self.is_markdown()
             || !looks_like_statement(&text)
         {
@@ -7130,7 +7377,7 @@ impl SqlEditor {
     /// editor's lint has flagged. The fix leads — it is the answer to a
     /// warning already underlined there.
     fn context_actions_at(&self, offset: usize) -> Vec<EditorContextAction> {
-        let mut actions = Vec::new();
+        let mut actions = self.kql_error_fix_actions(offset);
         if let Some(fix) = identity_lint::identity_insert_fix_at(
             &self.content,
             self.database_type.family(),
@@ -7313,7 +7560,9 @@ impl SqlEditor {
         use StandardContextItem::{Command, Separator, Submenu};
         let has_selection = self.has_selection();
         let has_text = !self.content.is_empty();
-        let sql_engine = !self.database_type.is_command_engine() && !self.is_markdown();
+        let sql_engine = !self.database_type.is_command_engine()
+            && !self.database_type.is_kql()
+            && !self.is_markdown();
         let runnable = !self.is_markdown();
         let cmd = |label: &'static str, enabled: bool, run: ContextCommand| Command {
             label,
@@ -7412,13 +7661,13 @@ impl SqlEditor {
                 items: vec![
                     act(
                         "Format Document",
-                        sql_engine,
+                        sql_engine || self.database_type.is_kql(),
                         Box::new(FormatDocument),
                         |e, _w, cx| e.format_sql_document(cx),
                     ),
                     act(
                         "Format Selection",
-                        sql_engine && has_selection,
+                        (sql_engine || self.database_type.is_kql()) && has_selection,
                         Box::new(FormatSql),
                         |e, _w, cx| e.format_sql_buffer(cx),
                     ),
@@ -7543,6 +7792,10 @@ impl SqlEditor {
             manual.unwrap_or(false),
         );
         snapshot.settings = Some(crate::settings_snapshot::capture());
+        if self.database_type.is_kql() {
+            let (masked, revealed) = self.kql_feedback_contexts();
+            snapshot.set_kql(masked, revealed);
+        }
         cx.emit(SqlEditorEvent::FeedbackRequested {
             snapshot: Box::new(snapshot),
             include_all_default: self.editor_prefs.feedback_include_full_data_model,
@@ -7575,7 +7828,10 @@ impl SqlEditor {
     /// Minify the selection — the statement under the caret when nothing is
     /// selected, the whole buffer otherwise — as one undoable edit.
     pub fn minify_sql_buffer(&mut self, cx: &mut Context<Self>) {
-        if self.database_type.is_command_engine() || self.is_markdown() {
+        if self.database_type.is_command_engine()
+            || self.database_type.is_kql()
+            || self.is_markdown()
+        {
             return;
         }
         let range = self
@@ -7613,6 +7869,7 @@ impl SqlEditor {
     /// re-flow.
     fn format_as_you_go(&mut self, cx: &mut Context<Self>) -> bool {
         if self.database_type.is_command_engine()
+            || self.database_type.is_kql()
             || self.is_markdown()
             || self.has_selection()
             || !self.extra_cursors.is_empty()
@@ -7718,6 +7975,10 @@ impl SqlEditor {
         trigger: FormatTrigger,
         cx: &mut Context<Self>,
     ) -> Option<crate::sql_formatter::FormatDecline> {
+        if self.database_type.is_kql() {
+            self.format_kql_range(range, trigger, cx);
+            return None;
+        }
         // The SQL formatter would mangle Redis command lines and Markdown.
         if self.database_type.is_command_engine() || self.is_markdown() {
             return None;
@@ -7765,6 +8026,11 @@ impl SqlEditor {
         // In a date comparison the shortcut reads a natural-language date
         // instead of looking up column values.
         if self.open_date_helper(cx) {
+            return;
+        }
+        if self.database_type.is_kql() {
+            // KQL samples values itself when the caret is in a value slot.
+            self.trigger_kql_completions(IntelliSenseTriggerKind::ManualValueLookup, true, cx);
             return;
         }
         let Some(services) = &self.services else {
@@ -8627,7 +8893,8 @@ impl SqlEditor {
             }
             EditorContextAction::QualifyIdentifier { sql, cursor, .. }
             | EditorContextAction::UnqualifyIdentifier { sql, cursor, .. }
-            | EditorContextAction::EnableIdentityInsert { sql, cursor, .. } => {
+            | EditorContextAction::EnableIdentityInsert { sql, cursor, .. }
+            | EditorContextAction::KqlErrorFix { sql, cursor, .. } => {
                 self.cursor = cursor;
                 self.replace_text_with_history(sql, cx);
             }
@@ -8975,13 +9242,9 @@ impl SqlEditor {
             let y = event.position.y - bounds.origin.y;
 
             if y >= px(0.0) && x >= px(0.0) {
-                let new_hovered =
-                    self.byte_offset_for_position(event.position)
-                        .and_then(|byte_offset| {
-                            self.diagnostics.iter().position(|d| {
-                                byte_offset >= d.start_byte && byte_offset < d.end_byte
-                            })
-                        });
+                let new_hovered = self
+                    .byte_offset_for_position(event.position)
+                    .and_then(|byte_offset| self.diagnostic_index_at(byte_offset));
                 // Keep the popup up while the pointer is on it, so its
                 // "Fix this" link stays reachable — even when the text it
                 // covers holds another diagnostic (the next ungrouped column
@@ -9439,14 +9702,14 @@ fn add_standard_items(
                 // The action is what the menu renders the shortcut from; the
                 // click still runs the handler directly so the menu closes and
                 // the command lands on this editor whatever has focus.
-                let mut menu_item = PopupMenuItem::new(*label).disabled(!enabled).on_click(
-                    move |_event, window, app| {
+                let mut menu_item = PopupMenuItem::new(dialogs::standard_context_label(label))
+                    .disabled(!enabled)
+                    .on_click(move |_event, window, app| {
                         entity.update(app, |editor, cx| {
                             editor.close_context_menu(cx);
                             run(editor, window, cx);
                         });
-                    },
-                );
+                    });
                 if let Some(action) = action {
                     menu_item = menu_item.action(action.boxed_clone());
                 }
@@ -9461,7 +9724,8 @@ fn add_standard_items(
                 let items = items.clone();
                 let entity = entity.clone();
                 let focus = focus.clone();
-                menu = menu.submenu(*label, window, cx, move |sub, window, cx| {
+                let title = dialogs::standard_context_label(label);
+                menu = menu.submenu(title, window, cx, move |sub, window, cx| {
                     // Submenus resolve key bindings in the editor's context too,
                     // so their shortcuts match the keyboard.
                     let sub = sub.action_context(focus.clone());
@@ -9478,4 +9742,24 @@ fn add_standard_items(
 fn diagnostics_overlap(a: &ValidationDiagnostic, b: &ValidationDiagnostic) -> bool {
     a.start_byte < b.end_byte.max(b.start_byte + 1)
         && b.start_byte < a.end_byte.max(a.start_byte + 1)
+}
+
+/// One problem gets one mark: a lint finding on the same text as a failed
+/// run's error is dropped while the run error stands (it is dropped by the
+/// next edit, and the lint comes back with it).
+fn drop_lints_under_run_errors(diagnostics: &mut Vec<ValidationDiagnostic>) {
+    let runs: Vec<(usize, usize)> = diagnostics
+        .iter()
+        .filter(|d| d.source == DiagnosticSource::Execution)
+        .map(|d| (d.start_byte, d.end_byte))
+        .collect();
+    if runs.is_empty() {
+        return;
+    }
+    diagnostics.retain(|d| {
+        d.source != DiagnosticSource::Lint
+            || !runs
+                .iter()
+                .any(|&(start, end)| d.start_byte < end.max(start + 1) && start < d.end_byte)
+    });
 }

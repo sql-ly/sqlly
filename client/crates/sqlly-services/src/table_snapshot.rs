@@ -1840,6 +1840,27 @@ async fn load_comments(
                 esc(table)
             ),
         ),
+        // Azure Data Explorer: docstrings, read with `.show` commands (the
+        // database plays the schema's part).
+        MetadataDialect::Kusto => {
+            use sqlly_intel::metadata::kusto_dialect::{
+                KUSTO_CURRENT_DATABASE_PLACEHOLDER, kql_name, kql_string,
+            };
+            let db = if schema.is_empty() {
+                KUSTO_CURRENT_DATABASE_PLACEHOLDER.to_string()
+            } else {
+                kql_name(schema)
+            };
+            let table_lit = kql_string(table);
+            (
+                format!(
+                    ".show database {db} schema | where TableName == {table_lit} and isempty(ColumnName) | project DocString | take 1"
+                ),
+                format!(
+                    ".show database {db} schema | where TableName == {table_lit} and isnotempty(ColumnName) | project ColumnName, DocString"
+                ),
+            )
+        }
         // SQLite (and libSQL over the same dialect) has no comment store.
         MetadataDialect::Sqlite => return Ok((None, BTreeMap::new())),
     };

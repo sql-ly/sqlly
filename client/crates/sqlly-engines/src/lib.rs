@@ -12,6 +12,7 @@ pub mod clickhouse;
 pub mod connect_hint;
 pub mod driver;
 pub mod duckdb;
+pub mod kusto;
 pub mod libsql;
 pub mod mysql;
 pub mod oracle;

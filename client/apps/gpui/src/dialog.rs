@@ -320,6 +320,18 @@ impl DialogFrame {
         origin
     }
 
+    /// Keep the card where it was last painted: a centered auto-height card
+    /// then grows downward instead of re-centering (and moving everything
+    /// under the pointer) when its content gets taller. Does nothing before
+    /// the first paint or once the card already has an origin.
+    pub fn hold_position(&mut self) {
+        if self.origin.is_none()
+            && let Some((x, y, _, _)) = self.measured_rect()
+        {
+            self.origin = Some((x, y));
+        }
+    }
+
     /// Begin moving; `pointer` is the mouse-down position in window coords.
     pub fn begin_move(&mut self, pointer: Point<Pixels>, window: &Window) {
         let (ox, oy) = self.seed_origin(window);
@@ -817,8 +829,10 @@ impl<V: 'static> Dialog<V> {
         }
         if self.show_close {
             let close_hover = Theme::row_hover();
+            let close_id = format!("{}-close", self.id);
             let mut close_x = div()
-                .id(SharedString::from(format!("{}-close", self.id)))
+                .id(SharedString::from(close_id.clone()))
+                .debug_selector(move || close_id)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1336,6 +1350,27 @@ mod tests {
             start_ox: ox,
             start_oy: oy,
         });
+    }
+
+    #[test]
+    fn hold_position_pins_a_centered_card_where_it_was_painted() {
+        let mut f = DialogFrame::new_auto(400.0);
+        f.hold_position();
+        assert_eq!(f.origin, None, "nothing painted yet: stays centered");
+        f.measured.set(Some(Bounds::new(
+            point(px(300.0), px(120.0)),
+            size(px(400.0), px(500.0)),
+        )));
+        f.hold_position();
+        assert_eq!(f.origin, Some((300.0, 120.0)));
+        assert_eq!(f.height, None, "the height still follows the content");
+        // A card that already has an origin keeps it.
+        f.measured.set(Some(Bounds::new(
+            point(px(10.0), px(10.0)),
+            size(px(400.0), px(500.0)),
+        )));
+        f.hold_position();
+        assert_eq!(f.origin, Some((300.0, 120.0)));
     }
 
     #[test]

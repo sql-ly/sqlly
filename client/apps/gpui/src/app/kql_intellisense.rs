@@ -1,0 +1,295 @@
+//! KQL IntelliSense on Kusto connections: the schema pushed to editor tabs
+//! (built from the explorer's data model) and the bounded value-sampling
+//! queries KQL completion asks for.
+
+use super::*;
+
+use sqlly_intel::kql::{KqlSchema, KqlValueCatalog, KqlValueRequest, SampledValues};
+
+/// The schema a Kusto tab completes against: the tables, views and
+/// functions of `database` in the explorer's data model (every database it
+/// holds when none matches, so a naming difference never empties the
+/// popup).
+pub(crate) fn kql_schema_for(
+    snapshot: &sqlly_lang::sqlmodel::ModelSnapshot,
+    database: Option<&str>,
+) -> Arc<KqlSchema> {
+    let mut schema = sqlly_intel::kql::schema_from_model(snapshot, database);
+    if schema.is_empty() && database.is_some() {
+        schema = sqlly_intel::kql::schema_from_model(snapshot, None);
+        schema.database = database.unwrap_or_default().to_string();
+    }
+    Arc::new(schema)
+}
+
+/// `(value, count)` text pairs from the first two columns of a sampling
+/// query's rows.
+fn sample_pairs(rows: Vec<Vec<sqlly_core::CellValue>>, out: &mut Vec<(String, String)>) {
+    use sqlly_core::CellValue;
+    let text = |cell: &CellValue| match cell {
+        CellValue::Null => None,
+        CellValue::Bool(b) => Some(b.to_string()),
+        CellValue::I64(n) => Some(n.to_string()),
+        CellValue::F64(n) => Some(n.to_string()),
+        CellValue::String(s) => Some(s.clone()),
+        CellValue::Bytes(_) => None,
+    };
+    for row in rows {
+        let (Some(value), Some(count)) = (row.first().and_then(text), row.get(1).and_then(text))
+        else {
+            continue;
+        };
+        if !out.iter().any(|(v, _)| *v == value) {
+            out.push((value, count));
+        }
+    }
+}
+
+/// How long past the server's own timeout the app waits before it gives up
+/// on a sampling request and cancels it.
+#[cfg(not(target_arch = "wasm32"))]
+const SAMPLE_CLIENT_GRACE_SECS: u64 = 5;
+
+/// Runs one sampling query to its end. `None` when it failed, ran past
+/// [`sqlly_intel::kql::SAMPLE_TIMEOUT_SECS`] (plus a short grace), or its
+/// flight was cancelled because the tab moved on; in the last two cases the
+/// query is cancelled on the cluster too, so nothing keeps running for an
+/// answer nobody will read. The deadline also covers connecting, which can
+/// block before any query handle exists.
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_sample(
+    queries: Arc<dyn sqlly_services::QueryExecutor>,
+    profile: ConnectionProfile,
+    query: String,
+    flight: Option<Arc<sqlly_intel::kql::SampleFlight>>,
+) -> Option<SampledValues> {
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(
+            sqlly_intel::kql::SAMPLE_TIMEOUT_SECS + SAMPLE_CLIENT_GRACE_SECS,
+        );
+    let superseded = async {
+        match &flight {
+            Some(flight) => flight.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(superseded);
+    let mut handle = tokio::select! {
+        result = queries.execute(&profile, &query, 64) => result.ok()?,
+        _ = &mut superseded => return None,
+        _ = tokio::time::sleep_until(deadline) => return None,
+    };
+    let task_id = handle.task_id.clone();
+    let mut pairs = Vec::new();
+    let finished = tokio::select! {
+        finished = collect_samples(&mut handle, &mut pairs) => finished,
+        _ = &mut superseded => None,
+        _ = tokio::time::sleep_until(deadline) => None,
+    };
+    match finished {
+        Some(true) => Some(sqlly_intel::kql::sampled_values_from_rows(
+            pairs.iter().map(|(v, n)| (v.as_str(), n.as_str())),
+        )),
+        // The query reported an error: it is over, nothing to cancel.
+        Some(false) => None,
+        None => {
+            let _ = queries.cancel(&task_id).await;
+            None
+        }
+    }
+}
+
+/// The browser build has no Kusto driver and no timers to race against: the
+/// request runs to its own end.
+#[cfg(target_arch = "wasm32")]
+async fn run_sample(
+    queries: Arc<dyn sqlly_services::QueryExecutor>,
+    profile: ConnectionProfile,
+    query: String,
+    _flight: Option<Arc<sqlly_intel::kql::SampleFlight>>,
+) -> Option<SampledValues> {
+    let mut handle = queries.execute(&profile, &query, 64).await.ok()?;
+    let mut pairs = Vec::new();
+    collect_samples(&mut handle, &mut pairs)
+        .await
+        .filter(|ok| *ok)
+        .map(|_| {
+            sqlly_intel::kql::sampled_values_from_rows(
+                pairs.iter().map(|(v, n)| (v.as_str(), n.as_str())),
+            )
+        })
+}
+
+/// Drains a sampling query's events into `pairs`. `Some(true)` when it
+/// completed, `Some(false)` when it failed.
+async fn collect_samples(
+    handle: &mut sqlly_services::QueryHandle,
+    pairs: &mut Vec<(String, String)>,
+) -> Option<bool> {
+    while let Some(event) = handle.events.recv().await {
+        match event {
+            sqlly_services::QueryEvent::Rows { rows, .. } => sample_pairs(rows, pairs),
+            sqlly_services::QueryEvent::SpillManifest { manifest } => {
+                for set in &manifest.result_sets {
+                    if let Some(rows) = sqlly_services::take_spilled_rows(set) {
+                        sample_pairs(rows, pairs);
+                    }
+                }
+            }
+            sqlly_services::QueryEvent::Error { .. } => return Some(false),
+            sqlly_services::QueryEvent::Cancelled => return Some(false),
+            sqlly_services::QueryEvent::Completed { .. } => break,
+            _ => {}
+        }
+    }
+    Some(true)
+}
+
+impl AppView {
+    /// Install the KQL schema on every Kusto tab (others ignore it).
+    pub(super) fn push_kql_schema_to_editors(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .active_profile
+            .as_ref()
+            .filter(|p| p.database_type.is_kql())
+        else {
+            return;
+        };
+        let schema = kql_schema_for(&self.completion_snapshot, profile.database.as_deref());
+        let cluster = profile.server.clone();
+        for tab in &self.tabs {
+            tab.editor.update(cx, |e, cx| {
+                e.set_kql_schema(schema.clone(), cluster.clone(), cx);
+            });
+        }
+    }
+
+    /// Run one KQL value-sampling query on the active Kusto connection and
+    /// hand the values back to the tab that asked. The query is bounded
+    /// (`take`, `summarize`, `top`) and goes through the driver like any
+    /// query, so a read-only connection's policy applies to it too. It runs
+    /// under the sampling server timeout, and stops (on the cluster as well)
+    /// as soon as the tab asks for a different sample or goes away. Whatever
+    /// the outcome, the tab is answered, so its pending key never lingers.
+    pub(super) fn run_kql_value_request(
+        &mut self,
+        tab_idx: usize,
+        request: KqlValueRequest,
+        catalog: Arc<KqlValueCatalog>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.tabs.get(tab_idx).map(|t| t.editor.clone()) else {
+            return;
+        };
+        let Some(mut profile) = self
+            .active_profile
+            .clone()
+            .filter(|p| p.database_type.is_kql())
+        else {
+            // Not connected: the popup keeps its templates.
+            editor.update(cx, |e, cx| {
+                e.apply_kql_values(&catalog, &request.key, None, cx)
+            });
+            return;
+        };
+        // The engine sends the statement timeout as Kusto's `servertimeout`:
+        // a sample never runs longer than the sampling bound, whatever the
+        // connection allows a query the user runs.
+        let bound = sqlly_intel::kql::SAMPLE_TIMEOUT_SECS;
+        profile.statement_timeout_seconds = Some(
+            profile
+                .statement_timeout_seconds
+                .map_or(bound, |seconds| seconds.clamp(1, bound)),
+        );
+        let flight = catalog.flight(&request.key);
+        let label = format!("{}.{}", request.table, request.column);
+        self.set_status(
+            StatusLevel::Busy,
+            super::validation::value_lookup_progress(&label),
+        );
+        cx.notify();
+
+        let services = self.services_for_profile(&profile);
+        let query = request.query.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<SampledValues>>();
+        let superseded = flight.clone();
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let result = run_sample(services.queries, profile, query, superseded).await;
+                    let _ = tx.send(result);
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        let key = request.key;
+        let column = request.column;
+        cx.spawn(async move |_this, _cx| {
+            let values = rx.await.ok().flatten();
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |this, cx| {
+                    let count = values.as_ref().map_or(0, |v| v.values.len());
+                    let cancelled = flight.as_ref().is_some_and(|f| f.is_cancelled());
+                    editor.update(cx, |e, cx| e.apply_kql_values(&catalog, &key, values, cx));
+                    if cancelled {
+                        // The tab already asked for something else: its
+                        // status line belongs to that request.
+                        return;
+                    }
+                    let (level, message) = if count > 0 {
+                        (
+                            StatusLevel::Success,
+                            crate::localization::format(
+                                "shell.validation.values_found",
+                                &[("count", &count.to_string()), ("label", &label)],
+                            ),
+                        )
+                    } else {
+                        (
+                            StatusLevel::Info,
+                            crate::localization::format(
+                                "shell.validation.no_values_found",
+                                &[("column", &column)],
+                            ),
+                        )
+                    };
+                    this.set_status(level, message);
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_rows_become_value_count_pairs() {
+        use sqlly_core::CellValue;
+        let mut out = Vec::new();
+        sample_pairs(
+            vec![
+                vec![CellValue::String("TEXAS".into()), CellValue::I64(120)],
+                vec![CellValue::Null, CellValue::I64(9)],
+                vec![CellValue::String("TEXAS".into()), CellValue::I64(1)],
+                vec![CellValue::I64(5), CellValue::I64(2)],
+            ],
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            [
+                ("TEXAS".to_string(), "120".to_string()),
+                ("5".to_string(), "2".to_string())
+            ]
+        );
+    }
+}

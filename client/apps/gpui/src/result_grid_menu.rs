@@ -23,6 +23,7 @@ use crate::where_actions::{
     self, WhereAction, WhereActionMode, WhereLogicalJoin, WhereOperator, WhereSelectedValue,
 };
 
+mod kql_stages;
 mod redis_keys;
 pub(crate) use redis_keys::SelectedKeysAction;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3082,8 +3083,12 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         ),
                     ));
                 }
+                // Kusto results: SQL IN lists, SQL UPDATEs, referenced rows
+                // and cell edits have nothing to act on (KQL tables are
+                // append-only and have no foreign keys).
+                let kusto = self.source_db.is_some_and(|db| db.is_kql());
                 copy_as.push(sep());
-                if single_column_from_request(request).is_some() {
+                if !kusto && single_column_from_request(request).is_some() {
                     copy_as.push(act(
                         action_id::COPY_SQL_IN_LIST,
                         crate::localization::text("results.grid_menu.copy_as.sql_in_list"),
@@ -3094,7 +3099,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     ));
                 }
                 let row_based = request.clicked_row().is_some() || request.selected_row_count() > 0;
-                if row_based {
+                if row_based && !kusto {
                     copy_as.push(act(
                         action_id::COPY_SQL_UPDATE,
                         crate::localization::text("results.grid_menu.copy_as.sql_update"),
@@ -3130,7 +3135,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
 
                 items.push(sep());
                 items.extend(view);
-                if offers_open_referenced_row(request) {
+                if !kusto && offers_open_referenced_row(request) {
                     items.push(act(
                         action_id::FK_OPEN_REFERENCED,
                         crate::localization::text("results.grid_menu.view.referenced_row"),
@@ -3140,6 +3145,8 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 // WHERE actions — comprehensive set built from the request's
                 // cell context: Equals, NotEquals, IS NULL, IS NOT NULL,
                 // LIKE, IN, NOT IN, BETWEEN, and Match Row.
+                // Kusto results: these build SQL, so the KQL Add to Query
+                // submenu below replaces them.
                 let mut where_items = Self::where_items_from_request(
                     self.source_db,
                     // The snapshot is keyed by grid column (the host shifts
@@ -3158,6 +3165,9 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     }
                     _ => true,
                 });
+                if kusto {
+                    where_items.clear();
+                }
                 // The most common WHERE item (= for one value, IN for several)
                 // is on the top level; the rest are in Filter.
                 let promoted = [action_id::WHERE_EQUALS, action_id::WHERE_IN]
@@ -3172,13 +3182,17 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 // Quick filter — seeds the grid's filter bar from this cell
                 // and applies immediately (no editor rewrite).
                 let mut filter = Self::quick_filter_items(request);
+                if !where_items.is_empty() {
+                    filter.push(sep());
+                    filter.extend(where_items);
+                }
                 filter.push(sep());
-                filter.extend(where_items);
-                filter.push(sep());
-                filter.push(act(
-                    action_id::WHERE_FILTERS_TO_WHERE,
-                    crate::localization::text("results.grid_menu.filter.active_to_where"),
-                ));
+                if !kusto {
+                    filter.push(act(
+                        action_id::WHERE_FILTERS_TO_WHERE,
+                        crate::localization::text("results.grid_menu.filter.active_to_where"),
+                    ));
+                }
                 filter.push(act(
                     action_id::FILTER_BUILDER,
                     crate::localization::text("results.grid_menu.filter.rows_builder"),
@@ -3186,11 +3200,26 @@ impl ContextMenuProvider for ResultGridMenuProvider {
 
                 items.push(sep());
                 items.extend(promoted);
+                // On Kusto, "Filter" sat beside "Add to Query" and both read as
+                // filtering the query; this one only filters the loaded rows.
                 items.push(sub(
-                    crate::localization::text("results.grid_menu.filter.submenu"),
+                    if kusto {
+                        crate::localization::text("results.grid_menu.filter.submenu_grid_only")
+                    } else {
+                        crate::localization::text("results.grid_menu.filter.submenu")
+                    },
                     filter,
                 ));
-                if matches!(request.target, ContextMenuTarget::Cell { .. }) {
+                items.extend(kql_stages::menu_items(self.source_db, request));
+                if kusto && matches!(request.target, ContextMenuTarget::Cell { .. }) {
+                    // Nothing to edit, but Cell Details (the JSON explorer
+                    // for `dynamic` values) stays one click away.
+                    items.push(act(
+                        action_id::CELL_DETAILS,
+                        crate::localization::text("results.grid_menu.view.cell_details"),
+                    ));
+                }
+                if !kusto && matches!(request.target, ContextMenuTarget::Cell { .. }) {
                     items.push(sub(
                         crate::localization::text("results.grid_menu.edit_cell.submenu"),
                         Self::cell_action_items(
@@ -3290,6 +3319,11 @@ impl ContextMenuProvider for ResultGridMenuProvider {
         match action_id {
             id if redis_keys::SelectedKeysAction::from_action_id(id).is_some() => {
                 self.redis_selected_keys_action(id, request, state, cx);
+            }
+            id if kql_stages::action(id).is_some() => {
+                if let Some(stage) = kql_stages::action(id) {
+                    self.kql_stage_action(stage, request, state, cx);
+                }
             }
             // Every arm that hands off to the host `ResultsView` goes
             // through `defer_host`: this callback runs inside the grid's own

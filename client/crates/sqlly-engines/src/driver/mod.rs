@@ -282,6 +282,36 @@ impl<'a> QueryStreamer<'a> {
         Ok(())
     }
 
+    /// Report the server's execution statistics for the request (the
+    /// profiler's numbers). Engines that report none never call it.
+    pub fn server_statistics(&self, statistics: sqlly_core::ServerStatistics) -> StudioResult<()> {
+        self.events.publish(EventPayload::ServerStatistics {
+            session_id: self.session_id.clone(),
+            statistics,
+        })?;
+        Ok(())
+    }
+
+    /// Report how the query asked result set `result_set_index` to be drawn
+    /// (Kusto's `render`).
+    pub fn result_visualization(
+        &self,
+        result_set_index: usize,
+        visualization: sqlly_core::ResultVisualization,
+    ) -> StudioResult<()> {
+        self.events.publish(EventPayload::ResultVisualization {
+            session_id: self.session_id.clone(),
+            result_set_index,
+            visualization,
+        })?;
+        Ok(())
+    }
+
+    /// The index the next [`Self::begin_result_set`] will get.
+    pub fn next_result_set_index(&self) -> usize {
+        self.result_set_index
+    }
+
     /// Surface an informational engine message (notices, warnings).
     pub fn message(&self, text: impl Into<String>) -> StudioResult<()> {
         self.events.publish(EventPayload::Message {

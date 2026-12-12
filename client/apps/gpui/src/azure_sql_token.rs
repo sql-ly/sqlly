@@ -103,7 +103,7 @@ impl EntraSqlTokenProvider {
     pub async fn ensure_token_for_scope(
         &self,
         binding: &EntraAccountBinding,
-        scope: &'static str,
+        scope: &str,
     ) -> SqlTokenOutcome {
         let cache_key = scoped_cache_key(&binding.account_id, scope);
         if let Some((access_token, expires_at)) = self.cached(&cache_key) {
@@ -132,6 +132,26 @@ impl EntraSqlTokenProvider {
         }
         outcome
     }
+
+    /// Drops the access token held for `account_id` and `scope`, so the
+    /// next [`Self::ensure_token_for_scope`] mints a new one. For a token
+    /// the service refused although it had not expired.
+    pub fn forget_token(&self, account_id: &str, scope: &str) {
+        self.cache
+            .borrow_mut()
+            .remove(&scoped_cache_key(account_id, scope));
+    }
+
+    /// Drops every access token held for `account_id`, of every audience.
+    /// Called when the account is removed, so "Remove" also ends what this
+    /// process could still do as that account: without it a cached token
+    /// kept working until it expired, up to an hour later.
+    pub fn forget_account(&self, account_id: &str) {
+        let scoped = format!("{account_id}|");
+        self.cache
+            .borrow_mut()
+            .retain(|key, _| key != account_id && !key.starts_with(&scoped));
+    }
 }
 
 /// The provider's cache key for an account's token of one audience: the
@@ -146,11 +166,12 @@ pub fn scoped_cache_key(account_id: &str, scope: &str) -> String {
 }
 
 /// The data-plane scope an Entra connection signs in with: Redis for the
-/// Redis-protocol engines, Azure SQL otherwise.
-pub fn scope_for_profile(profile: &sqlly_core::ConnectionProfile) -> &'static str {
-    sqlly_services::security::authorize_url::entra_data_scope(
-        profile.database_type.connection_kind(),
-    )
+/// Redis-protocol engines, the cluster's own audience for Azure Data
+/// Explorer, Azure SQL otherwise.
+pub fn scope_for_profile(
+    profile: &sqlly_core::ConnectionProfile,
+) -> std::borrow::Cow<'static, str> {
+    sqlly_services::security::authorize_url::entra_data_scope_for_profile(profile)
 }
 
 /// Stamp a minted token on the profile; a Redis profile's token is also
@@ -221,7 +242,7 @@ pub async fn hydrate_entra_token(
         _ => return Ok(profile),
     };
     match provider
-        .ensure_token_for_scope(&binding, scope_for_profile(&profile))
+        .ensure_token_for_scope(&binding, &scope_for_profile(&profile))
         .await
     {
         SqlTokenOutcome::Token { access_token, .. } => {
@@ -249,7 +270,7 @@ pub async fn resolve_scoped_access_token(
     keyring: crate::azure_keyring::KeyringTokenCacheStore,
     registry: crate::azure_registry::EntraAccountRegistryStore,
     account_id: &EntraAccountId,
-    scope: &'static str,
+    scope: &str,
 ) -> SqlTokenOutcome {
     let profile = match registry.find(account_id) {
         Some(p) => p,
@@ -388,6 +409,29 @@ mod tests {
             )
             .expect("registry path"),
         )
+    }
+
+    #[test]
+    fn forgetting_an_account_drops_its_tokens_of_every_audience_and_no_one_else_s() {
+        let provider = test_provider();
+        let now = Utc::now();
+        let later = now + chrono::Duration::hours(1);
+        let redis = scoped_cache_key(
+            "home:tenant",
+            sqlly_services::security::authorize_url::AZURE_REDIS_SCOPE,
+        );
+        provider.cache_insert_for_test("home:tenant", "sql", later);
+        provider.cache_insert_for_test(&redis, "redis", later);
+        // Another account whose ID starts with the removed one's.
+        provider.cache_insert_for_test("home:tenant2", "other", later);
+        provider.forget_token("home:tenant2", "https://example.invalid/.default");
+        provider.forget_account("home:tenant");
+        assert_eq!(provider.cached_at("home:tenant", now), None);
+        assert_eq!(provider.cached_at(&redis, now), None);
+        assert_eq!(
+            provider.cached_at("home:tenant2", now).map(|(t, _)| t),
+            Some("other".to_string())
+        );
     }
 
     #[test]

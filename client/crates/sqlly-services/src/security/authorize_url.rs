@@ -68,8 +68,33 @@ pub const AZURE_REDIS_SCOPE: &str =
 pub fn entra_data_scope(kind: sqlly_lang::sqlmodel::ConnectionKind) -> &'static str {
     match kind {
         sqlly_lang::sqlmodel::ConnectionKind::Resp => AZURE_REDIS_SCOPE,
+        sqlly_lang::sqlmodel::ConnectionKind::KustoHttp => AZURE_KUSTO_FALLBACK_SCOPE,
         _ => AZURE_SQL_SCOPE,
     }
+}
+
+/// The audience a Kusto connection signs in with when its Cluster URI cannot
+/// be parsed (the request fails before any token is sent).
+pub const AZURE_KUSTO_FALLBACK_SCOPE: &str =
+    "https://kusto.kusto.windows.net/.default offline_access openid profile";
+
+/// The data-plane scope for one connection. Azure Data Explorer tokens are
+/// minted per cluster (`https://<cluster host>/.default`), and only for a
+/// host that is a Kusto endpoint; every other engine uses its fixed
+/// audience from [`entra_data_scope`].
+pub fn entra_data_scope_for_profile(
+    profile: &sqlly_core::ConnectionProfile,
+) -> std::borrow::Cow<'static, str> {
+    let kind = profile.database_type.connection_kind();
+    if kind == sqlly_lang::sqlmodel::ConnectionKind::KustoHttp
+        && let Some(scope) = sqlly_core::KustoEndpoint::parse(&profile.server)
+            .ok()
+            .filter(|e| e.accepts_token())
+            .and_then(|e| e.token_scope())
+    {
+        return std::borrow::Cow::Owned(scope);
+    }
+    std::borrow::Cow::Borrowed(entra_data_scope(kind))
 }
 
 /// `tenant_id` used when the multi-tenant `common` endpoint is desired.
@@ -168,6 +193,28 @@ fn percent_encode_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kusto_profiles_sign_in_for_their_own_cluster_only() {
+        let mut profile = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+            "adx",
+            "https://help.kusto.windows.net",
+            "Samples",
+        );
+        profile.database_type = sqlly_core::DatabaseType::Kusto;
+        assert_eq!(
+            entra_data_scope_for_profile(&profile),
+            "https://help.kusto.windows.net/.default offline_access openid profile"
+        );
+        // A host outside the Kusto clouds never becomes a token audience.
+        profile.server = "https://login.example.com".into();
+        assert_eq!(
+            entra_data_scope_for_profile(&profile),
+            AZURE_KUSTO_FALLBACK_SCOPE
+        );
+        profile.database_type = sqlly_core::DatabaseType::SqlServer;
+        assert_eq!(entra_data_scope_for_profile(&profile), AZURE_SQL_SCOPE);
+    }
 
     #[test]
     fn authorize_url_targets_v2_endpoint_with_required_params() {

@@ -15,6 +15,7 @@ mod batch_lead;
 #[cfg(test)]
 mod bypass_tests;
 mod classify;
+pub mod kusto;
 mod policy;
 mod production;
 mod read_only;

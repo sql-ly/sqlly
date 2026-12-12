@@ -95,6 +95,7 @@ fn azure_data_studio_settings_fixture() {
             "Sales DW",
             r"WORKSTATION\SQLEXPRESS",
             "Analytics PG",
+            "Kusto cluster",
             "Local dev"
         ],
         "the VS Code copy of Sales DW is the same server and is imported once"
@@ -121,8 +122,10 @@ fn azure_data_studio_settings_fixture() {
     assert_eq!(pg.parsed.tls_mode, Some(TlsMode::Require));
 
     assert_eq!(conn(&preview, "Local dev").parsed.encrypt, Some(false));
-    assert_eq!(preview.skipped.len(), 1);
-    assert_eq!(preview.skipped[0].name, "Kusto cluster");
+    let kusto = conn(&preview, "Kusto cluster");
+    assert_eq!(kusto.parsed.engine, DatabaseType::Kusto);
+    assert_eq!(kusto.parsed.server, "https://help.kusto.windows.net");
+    assert!(preview.skipped.is_empty());
 }
 
 #[test]

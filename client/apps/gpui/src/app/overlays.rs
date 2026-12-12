@@ -248,6 +248,10 @@ pub(super) struct OverlayHost {
     pub(super) pending_run_sql_file_path: Option<std::path::PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_tunnel_profiles: bool,
+    /// The connection editor's "Add account": open Connections & Settings
+    /// on the Accounts pane at the next render (needs a `Window`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_manage_accounts: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_open_mcp_activity: bool,
     pub(super) xevents_pane: Option<Entity<crate::xevents::ExtendedEventsPane>>,
@@ -262,6 +266,9 @@ pub(super) struct OverlayHost {
     /// prompt, if any.
     pub(super) firewall_rule_dialog:
         Option<Entity<crate::firewall_rule_dialog::FirewallRuleDialog>>,
+    /// The Kusto time range chip's Custom… dialog, while open.
+    pub(super) kql_custom_range:
+        Option<Entity<crate::kql_custom_range_dialog::KqlCustomRangeDialog>>,
     /// SSH host-key trust prompt, when an unknown key is seen during tunnel
     /// setup.
     #[cfg(not(target_arch = "wasm32"))]

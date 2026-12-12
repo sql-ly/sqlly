@@ -682,6 +682,8 @@ async fn execute_unit(
             | Some(QueryEvent::ResultSet { .. })
             | Some(QueryEvent::RowsProgress { .. })
             | Some(QueryEvent::SpillWindow { .. })
+            | Some(QueryEvent::ServerStatistics { .. })
+            | Some(QueryEvent::Visualization { .. })
             | Some(QueryEvent::Started) => {}
             None => return Ok(()),
         }

@@ -1,0 +1,41 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<ArrayOfServerDescriptionBase xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://schemas.datacontract.org/2004/07/Kusto.Explorer.Common">
+  <ServerDescriptionBase i:type="ServerDescription">
+    <Name>Contoso help</Name>
+    <Details>Public sample cluster</Details>
+    <ConnectionString>Data Source=https://contoso-help.kusto.windows.net:443;AAD Federated Security=True</ConnectionString>
+    <LastUsed>2026-11-02T09:15:00</LastUsed>
+  </ServerDescriptionBase>
+  <ServerDescriptionBase i:type="ServerDescription">
+    <Name>Telemetry</Name>
+    <Details />
+    <ConnectionString>server=fabrikam.westeurope.kusto.windows.net;Initial Catalog='Telemetry';Fed=true</ConnectionString>
+  </ServerDescriptionBase>
+  <ServerDescriptionBase i:type="ServerGroupDescription">
+    <Name>Platform</Name>
+    <Details />
+    <ServerDescriptions>
+      <ServerDescriptionBase i:type="ServerGroupDescription">
+        <Name>Prod</Name>
+        <ServerDescriptions>
+          <ServerDescriptionBase i:type="ServerDescription">
+            <Name>Platform logs</Name>
+            <ConnectionString>Addr=https://platform-prod.eastus2.kusto.windows.net/Logs;AAD Federated Security=True</ConnectionString>
+          </ServerDescriptionBase>
+        </ServerDescriptions>
+      </ServerDescriptionBase>
+      <ServerDescriptionBase i:type="ServerDescription">
+        <Name>Ingest service</Name>
+        <ConnectionString>Data Source=https://ingest-svc.kusto.windows.net;Database=Events;AAD Federated Security=True;Application Client Id=00000000-0000-0000-0000-000000000001;Application Key=FAKE-NOT-A-REAL-APP-KEY;Authority Id=contoso.example</ConnectionString>
+      </ServerDescriptionBase>
+    </ServerDescriptions>
+  </ServerDescriptionBase>
+  <ServerDescriptionBase i:type="ServerDescription">
+    <Name>Lookalike</Name>
+    <ConnectionString>Data Source=https://kusto.contoso.example;Initial Catalog=Samples;Fed=True</ConnectionString>
+  </ServerDescriptionBase>
+  <ServerDescriptionBase i:type="ServerDescription">
+    <Name>No cluster</Name>
+    <ConnectionString>Initial Catalog=Orphan;Fed=True</ConnectionString>
+  </ServerDescriptionBase>
+</ArrayOfServerDescriptionBase>

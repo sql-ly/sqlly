@@ -5,6 +5,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::IconName;
 use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,8 +16,9 @@ use crate::cell_detail_model::{
     CellDetail, CellEditGate, DockSide, FocusedCell, PanelEdit, display_text,
 };
 use crate::structured_data::{self, ContentPreview};
-use crate::structured_data_viewer::StructuredDataViewer;
+use crate::structured_data_viewer::{StructuredDataViewer, StructuredDataViewerEvent};
 use crate::theme::Theme;
+use crate::tooltip::AppTooltip as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailView {
@@ -35,6 +37,18 @@ pub enum CellDetailEvent {
         slot: usize,
         focus: FocusedCell,
         edit: PanelEdit,
+    },
+    /// The JSON explorer's Insert at cursor: put generated KQL into the
+    /// editor of the tab that owns the result.
+    InsertText(String),
+    /// The JSON explorer asked for a schema census of result column
+    /// `column` of `slot`, over the rows already loaded.
+    CensusRequested {
+        slot: usize,
+        column: usize,
+        /// Set when the panel no longer wants this census (it moved to
+        /// another column or closed): the background pass stops reading.
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
 }
 
@@ -71,6 +85,19 @@ pub struct CellDetailPanel {
     /// A non-blocking note about the last applied edit (invalid JSON), for
     /// the cell it was applied to.
     edit_notice: Option<((usize, usize, usize), String)>,
+    /// Engine of the result shown, for the JSON explorer's KQL gate.
+    engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// The value viewer's explorer events (insert, census).
+    _viewer_events: Option<Subscription>,
+    /// The census in flight: its `(slot, column)` and the flag that stops
+    /// it.
+    census_cancel: Option<(usize, usize, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+impl Drop for CellDetailPanel {
+    fn drop(&mut self) {
+        self.cancel_census();
+    }
 }
 
 impl EventEmitter<CellDetailEvent> for CellDetailPanel {}
@@ -97,6 +124,39 @@ impl CellDetailPanel {
             edit_gate: None,
             edit: None,
             edit_notice: None,
+            engine: None,
+            _viewer_events: None,
+            census_cancel: None,
+        }
+    }
+
+    /// Stop the census in flight, if any.
+    fn cancel_census(&mut self) {
+        if let Some((_, _, cancel)) = self.census_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The engine behind the result the panel shows (the JSON explorer
+    /// offers KQL generation by engine and column type).
+    pub fn set_engine(&mut self, engine: Option<sqlly_lang::sqlmodel::DatabaseType>) {
+        self.engine = engine;
+    }
+
+    /// Hand a finished census to the value viewer, if it still shows the
+    /// column it was taken for.
+    pub fn set_census(
+        &mut self,
+        slot: usize,
+        column: usize,
+        census: crate::json_explorer::Census,
+        cx: &mut Context<Self>,
+    ) {
+        if self.slot != slot || self.focus.map(|f| f.column) != Some(column) {
+            return;
+        }
+        if let Some(viewer) = &self.value_viewer {
+            viewer.update(cx, |v, cx| v.set_census(census, cx));
         }
     }
 
@@ -365,6 +425,16 @@ impl CellDetailPanel {
             return;
         }
         self.viewer_stale = false;
+        // A census is per column: one still running for a column the panel
+        // has left is wasted work.
+        let shown = self.focus.map(|f| (self.slot, f.column));
+        if self
+            .census_cancel
+            .as_ref()
+            .is_some_and(|(slot, column, _)| Some((*slot, *column)) != shown)
+        {
+            self.cancel_census();
+        }
         let Some(detail) = self.detail.as_ref() else {
             self.value_viewer = None;
             return;
@@ -372,12 +442,21 @@ impl CellDetailPanel {
         let preview = structured_data::classify_cell(&detail.value);
         let column = detail.column_name.clone();
         let raw = raw_text_for_value(&detail.value);
+        let kql = crate::json_explorer::kql_tools_enabled(&detail.data_type, self.engine);
+        self._viewer_events = None;
         self.value_viewer = match preview {
             ContentPreview::Text => None,
-            ContentPreview::Json
-            | ContentPreview::Xml
-            | ContentPreview::Yaml
-            | ContentPreview::Markdown => {
+            ContentPreview::Json => {
+                let viewer = cx.new(|cx| {
+                    let mut viewer =
+                        StructuredDataViewer::new(&column, &raw, window, cx).embedded();
+                    viewer.enable_explorer(&raw, &column, kql, window, cx);
+                    viewer
+                });
+                self._viewer_events = Some(cx.subscribe(&viewer, Self::handle_viewer_event));
+                Some(viewer)
+            }
+            ContentPreview::Xml | ContentPreview::Yaml | ContentPreview::Markdown => {
                 Some(cx.new(|cx| StructuredDataViewer::new(&column, &raw, window, cx).embedded()))
             }
             ContentPreview::Hex => {
@@ -402,67 +481,118 @@ impl CellDetailPanel {
         };
     }
 
-    fn mode_button(
-        &self,
-        id: &'static str,
-        label: String,
-        mode: DetailView,
+    fn handle_viewer_event(
+        &mut self,
+        _viewer: Entity<StructuredDataViewer>,
+        event: &StructuredDataViewerEvent,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let s = Theme::scaled;
-        let active = self.view_mode == mode;
-        div()
-            .id(SharedString::from(format!("cell-detail-mode-{id}")))
-            .cursor_pointer()
-            .px(px(s(10.0)))
-            .py(px(s(3.0)))
-            .rounded(px(s(6.0)))
-            .text_size(px(Theme::font_size_ratio(0.92)))
-            .when(active, |d| {
-                d.bg(Theme::accent().opacity(0.2))
-                    .text_color(Theme::accent())
-            })
-            .when(!active, |d| {
-                d.text_color(Theme::text_dim())
-                    .hover(|st| st.bg(Theme::row_hover()))
-            })
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.view_mode != mode {
-                    this.view_mode = mode;
-                    cx.notify();
+    ) {
+        match event {
+            StructuredDataViewerEvent::InsertText(text) => {
+                cx.emit(CellDetailEvent::InsertText(text.clone()));
+            }
+            StructuredDataViewerEvent::CensusRequested => {
+                if let Some(focus) = self.focus {
+                    self.cancel_census();
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.census_cancel = Some((self.slot, focus.column, cancel.clone()));
+                    cx.emit(CellDetailEvent::CensusRequested {
+                        slot: self.slot,
+                        column: focus.column,
+                        cancel,
+                    });
                 }
-            }))
+            }
+        }
+    }
+
+    /// Value | Row as a segmented control: the active view raised, never
+    /// accent.
+    fn view_tabs(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let this = cx.entity();
+        crate::segmented::segmented_tabs(
+            "cell-detail-mode",
+            [
+                crate::segmented::SegmentItem::new(crate::localization::text(
+                    "results.cell_details.value_tab",
+                )),
+                crate::segmented::SegmentItem::new(crate::localization::text(
+                    "results.cell_details.row_tab",
+                )),
+            ],
+            match self.view_mode {
+                DetailView::Value => 0,
+                DetailView::Row => 1,
+            },
+            move |index, _window, app| {
+                let mode = if index == 0 {
+                    DetailView::Value
+                } else {
+                    DetailView::Row
+                };
+                this.update(app, |panel, cx| {
+                    if panel.view_mode != mode {
+                        panel.view_mode = mode;
+                        cx.notify();
+                    }
+                });
+            },
+        )
+    }
+
+    /// Edit sits with the other header actions while the Value view shows
+    /// an editable cell and no edit is open.
+    fn header_edit_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let editable = self.view_mode == DetailView::Value
+            && self.detail.is_some()
+            && self.edit.is_none()
+            && matches!(self.edit_gate, Some(CellEditGate::Editable));
+        editable.then(|| {
+            Button::new("cell-detail-edit")
+                .small()
+                .ghost()
+                .label(crate::localization::text(
+                    "results.cell_details.edit_button",
+                ))
+                .on_click(cx.listener(|this, _, window, cx| this.begin_edit(window, cx)))
+        })
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
         let s = Theme::scaled;
         let pinned = self.pinned.is_some();
-        let (title, row_label) = match &self.detail {
-            Some(d) => (
-                format!("{} · {}", d.column_name, d.data_type),
-                d.row_label.clone(),
-            ),
+        let (title, subtitle) = match &self.detail {
+            Some(d) => header_lines(d),
             None => (
                 crate::localization::text("results.cell_details.empty_title"),
                 String::new(),
             ),
         };
+        // The actions wrap under the title rather than run past the panel's
+        // edge: at the default docked width "Side", Open and Close were cut
+        // off and the column name shrank to "StormSummary · dy…".
         div()
+            .debug_selector(|| "cell-detail-header".to_string())
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .h(px(Theme::chrome_bar_height()))
+            .min_h(px(Theme::chrome_bar_height()))
             .px(px(s(8.0)))
-            .gap(px(s(8.0)))
+            .py(px(s(2.0)))
+            .gap_x(px(s(8.0)))
             .border_b_1()
             .border_color(Theme::border())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .min_w_0()
+                    // The title names the column and row the panel shows,
+                    // which matters most when pinned: it keeps room before
+                    // the actions take the rest. The type moved to the
+                    // second line so the column name reads whole.
+                    .min_w(px(s(150.0)))
                     .flex_1()
                     .child(
                         div()
@@ -473,7 +603,7 @@ impl CellDetailPanel {
                             .text_ellipsis()
                             .child(title),
                     )
-                    .when(!row_label.is_empty(), |d| {
+                    .when(!subtitle.is_empty(), |d| {
                         // One line, cut with an ellipsis: in a narrow docked
                         // panel this label otherwise wraps word by word under
                         // the toolbar buttons and spills into the body.
@@ -484,39 +614,21 @@ impl CellDetailPanel {
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(row_label),
+                                .child(subtitle),
                         )
                     }),
             )
             .child(
                 div()
+                    .debug_selector(|| "cell-detail-actions".to_string())
                     .flex()
                     .flex_row()
+                    .flex_shrink_0()
+                    .ml_auto()
                     .items_center()
                     .gap(px(s(4.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(s(2.0)))
-                            .p(px(s(2.0)))
-                            .rounded(px(s(5.0)))
-                            .border_1()
-                            .border_color(Theme::border())
-                            .child(self.mode_button(
-                                "value",
-                                crate::localization::text("results.cell_details.value_tab"),
-                                DetailView::Value,
-                                cx,
-                            ))
-                            .child(self.mode_button(
-                                "row",
-                                crate::localization::text("results.cell_details.row_tab"),
-                                DetailView::Row,
-                                cx,
-                            )),
-                    )
+                    .child(self.view_tabs(cx))
+                    .children(self.header_edit_button(cx))
                     .child(
                         Button::new("cell-detail-pin")
                             .small()
@@ -544,7 +656,8 @@ impl CellDetailPanel {
                         Button::new("cell-detail-open")
                             .small()
                             .ghost()
-                            .label(crate::localization::text(
+                            .icon(IconName::ExternalLink)
+                            .tooltip(crate::localization::text(
                                 "results.cell_details.open_window_button",
                             ))
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -555,7 +668,8 @@ impl CellDetailPanel {
                         Button::new("cell-detail-close")
                             .small()
                             .ghost()
-                            .label(crate::localization::text(
+                            .icon(IconName::Close)
+                            .tooltip(crate::localization::text(
                                 "results.cell_details.close_button",
                             ))
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -663,8 +777,8 @@ impl CellDetailPanel {
         )
     }
 
-    /// The strip under the Value view: Edit (or why editing is not
-    /// possible), and while editing Set NULL / Cancel / Apply.
+    /// The strip under the Value view: why editing is not possible (or the
+    /// last edit's notice), and while editing Set NULL / Cancel / Apply.
     fn render_edit_footer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.view_mode != DetailView::Value || self.detail.is_none() {
             return None;
@@ -733,27 +847,37 @@ impl CellDetailPanel {
             return Some(bar);
         }
         match self.edit_gate.as_ref()? {
+            // Edit itself is in the header; the strip only carries the
+            // notice of the last edit, when there is one.
             CellEditGate::Editable => {
-                bar = bar.child(note(notice.unwrap_or_default())).child(
-                    Button::new("cell-detail-edit")
-                        .small()
-                        .ghost()
-                        .label(crate::localization::text(
-                            "results.cell_details.edit_button",
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| this.begin_edit(window, cx))),
-                );
+                bar = bar.child(note(notice?));
             }
             CellEditGate::AwaitingFullValue => {
                 bar = bar.child(note(crate::localization::text(
                     "results.cell_details.loading_full_value",
                 )));
             }
+            // One line, ellipsized, the full sentence in its tooltip: the
+            // note explains, it must not take height from the value above
+            // (at the default results height it used to match the tree's).
             CellEditGate::ReadOnly(reason) => {
-                bar = bar.child(note(crate::localization::format(
+                let text = crate::localization::format(
                     "results.cell_details.read_only_reason",
                     &[("reason", reason)],
-                )));
+                );
+                let line = crate::cell_detail_model::read_only_note_short(reason)
+                    .unwrap_or_else(|| text.clone());
+                bar = bar.flex_nowrap().py(px(s(2.0))).child(
+                    div()
+                        .id("cell-detail-read-only-note")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(Theme::font_size_ratio(0.85)))
+                        .text_color(Theme::text_dim())
+                        .app_tooltip_wrapping(text)
+                        .child(line),
+                );
             }
         }
         Some(bar)
@@ -813,6 +937,17 @@ impl CellDetailPanel {
     }
 }
 
+/// The header's two lines: the column name, then its type and the row
+/// (`dynamic · Row 3 of 50`).
+fn header_lines(detail: &CellDetail) -> (String, String) {
+    let subtitle = [detail.data_type.as_str(), detail.row_label.as_str()]
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ");
+    (detail.column_name.clone(), subtitle)
+}
+
 pub fn raw_text_for_value(value: &CellValue) -> String {
     match value {
         CellValue::String(s) => s.clone(),
@@ -826,5 +961,98 @@ pub fn dock_size(side: DockSide, width: f32, height: f32) -> f32 {
     match side {
         DockSide::Right => width,
         DockSide::Bottom => height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell_detail_model::RowField;
+
+    struct Host {
+        panel: Entity<CellDetailPanel>,
+        width: f32,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(px(self.width))
+                .h(px(420.0))
+                .child(self.panel.clone())
+        }
+    }
+
+    fn detail() -> CellDetail {
+        CellDetail {
+            column_name: "StormSummary".to_string(),
+            data_type: "dynamic".to_string(),
+            value: CellValue::String(r#"{"TotalDamages":6200000}"#.to_string()),
+            fields: vec![RowField {
+                name: "StormSummary".to_string(),
+                data_type: "dynamic".to_string(),
+                value: r#"{"TotalDamages":6200000}"#.to_string(),
+                is_null: false,
+                is_focused: true,
+            }],
+            row_label: "Row 3 of 50".to_string(),
+        }
+    }
+
+    /// The column name gets a line of its own and the type moves to the
+    /// second line (`dynamic · Row 3 of 50`).
+    #[test]
+    fn header_lines_put_the_type_beside_the_row() {
+        assert_eq!(
+            header_lines(&detail()),
+            (
+                "StormSummary".to_string(),
+                "dynamic \u{00b7} Row 3 of 50".to_string()
+            )
+        );
+        let mut bare = detail();
+        bare.row_label.clear();
+        assert_eq!(header_lines(&bare).1, "dynamic");
+    }
+
+    /// At the default docked width every header action stays inside the
+    /// panel ("Side" was cut to "Sid" and Open / Close were off the edge).
+    #[gpui::test]
+    fn header_actions_fit_the_default_panel_width(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (host, cx) = cx.add_window_view(|_window, cx| {
+            let panel = cx.new(CellDetailPanel::new);
+            panel.update(cx, |p, cx| {
+                p.set_detail(
+                    0,
+                    Some(detail()),
+                    Some(FocusedCell {
+                        display_row: 2,
+                        source_row: 2,
+                        column: 0,
+                    }),
+                    cx,
+                );
+            });
+            Host {
+                panel,
+                width: crate::workspace_session::DEFAULT_CELL_DETAIL_WIDTH,
+            }
+        });
+        cx.run_until_parked();
+        let _ = host;
+        let header = cx.debug_bounds("cell-detail-header").expect("header");
+        let actions = cx.debug_bounds("cell-detail-actions").expect("actions");
+        assert!(
+            actions.right() <= header.right() + gpui::px(0.5),
+            "{actions:?} vs {header:?}"
+        );
+        assert!(actions.left() >= header.left(), "{actions:?} vs {header:?}");
     }
 }

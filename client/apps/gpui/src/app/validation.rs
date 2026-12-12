@@ -434,6 +434,11 @@ impl AppView {
             }
             return;
         };
+        // KQL is checked in the editor as you type (`sqlly_intel::kql`); the
+        // SQL validator would only report KQL as broken SQL.
+        if profile.database_type.is_kql() {
+            return;
+        }
 
         let (editor_entity, results_entity) = {
             let tab = match self.tabs.get(tab_idx) {
@@ -862,13 +867,7 @@ impl AppView {
             ),
             None => column_label.clone(),
         };
-        self.set_status(
-            StatusLevel::Busy,
-            crate::localization::format(
-                "shell.validation.lookup_progress",
-                &[("label", &status_label)],
-            ),
-        );
+        self.set_status(StatusLevel::Busy, value_lookup_progress(&status_label));
         cx.notify();
 
         let editor_entity = match self.tabs.get(tab_idx) {
@@ -990,6 +989,12 @@ async fn collect_key_label_pairs(
 /// Append each row's (key, label) pair, skipping NULL keys and keys already
 /// present (a spilled set re-delivers its prefix). A NULL label falls back to
 /// no label, so the key still shows.
+/// Busy status while a column's values are fetched for the editor's value
+/// popup; shared by the SQL and KQL value lookups.
+pub(crate) fn value_lookup_progress(label: &str) -> String {
+    crate::localization::format("shell.validation.lookup_progress", &[("label", label)])
+}
+
 fn push_key_label_rows(
     rows: Vec<Vec<sqlly_core::CellValue>>,
     out: &mut Vec<sqlly_services::ValueLookupEntry>,

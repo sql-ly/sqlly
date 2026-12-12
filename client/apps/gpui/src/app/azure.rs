@@ -283,7 +283,7 @@ impl AppView {
             self.entra_sql_token_provider
                 .cached(&crate::azure_sql_token::scoped_cache_key(
                     &binding.account_id,
-                    scope,
+                    &scope,
                 ))
         {
             let mut enriched = profile;
@@ -310,7 +310,7 @@ impl AppView {
         let async_cx = cx.to_async();
         async_cx
             .spawn(async move |async_cx: &mut gpui::AsyncApp| {
-                let outcome = provider.ensure_token_for_scope(&binding, scope).await;
+                let outcome = provider.ensure_token_for_scope(&binding, &scope).await;
                 let _ = app.update(async_cx, |app, cx| match outcome {
                     crate::azure_sql_token::SqlTokenOutcome::Token {
                         access_token,
@@ -520,6 +520,9 @@ impl AppView {
                     self.spawn_entra_credential_refresh(dlg, account.as_ref().clone(), cx);
                 }
             }
+            crate::entra_accounts_dialog::EntraAccountsEvent::Removed(cache_ref) => {
+                self.delete_removed_entra_token(cache_ref.clone(), cx);
+            }
             crate::entra_accounts_dialog::EntraAccountsEvent::Changed => {
                 if let Some(ed) = self.overlays.connection_editor.clone() {
                     ed.update(cx, |editor, cx| {
@@ -538,6 +541,7 @@ impl AppView {
                         dlg.reload(cx);
                     });
                 }
+                self.refresh_fabric_studio_accounts(cx);
                 // Re-discover Azure SQL resources for the updated account set.
                 self.trigger_azure_discovery(cx);
                 cx.notify();
@@ -620,6 +624,37 @@ impl AppView {
             dlg.begin_signin(cx);
         });
         self.spawn_entra_signin_for_tenant(dialog, None, cx);
+    }
+
+    /// Delete a removed Entra account's token from the OS keychain, and the
+    /// access tokens this process still holds for it. Removing an account
+    /// from the registry alone left its refresh token behind, so "Remove"
+    /// did not sign the account out of this computer.
+    pub(super) fn delete_removed_entra_token(
+        &mut self,
+        cache_ref: sqlly_services::security::azure::EntraTokenCacheRef,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        // The keychain entry is named by the account's ID.
+        self.entra_sql_token_provider
+            .forget_account(&cache_ref.account);
+        let cache = self.entra_token_cache.clone();
+        cx.spawn(async move |this, cx| {
+            let Err(error) = cache.delete_all(std::slice::from_ref(&cache_ref)).await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.set_status(
+                    StatusLevel::Warning,
+                    crate::localization::format(
+                        "connections.entra.account_token_delete_failed",
+                        &[("error", &error.to_string())],
+                    ),
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn spawn_entra_credential_refresh(

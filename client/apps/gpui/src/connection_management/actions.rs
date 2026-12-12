@@ -672,9 +672,30 @@ impl ConnectionManagement {
             .on_reject(|this, _window, cx| this.cancel_close(cx))
     }
 
-    /// Single close path: the chrome's ✕ and the pane's Close button both
-    /// funnel here. (Escape and scrim clicks do not close this dialog at all
-    /// — see the `easy_close(false)` note where the chrome is built.)
+    /// Escape with no popup open: answers an open unsaved-changes prompt
+    /// with Keep editing, and otherwise closes through [`Self::request_close`]
+    /// (which prompts first when there are unsaved edits). An open popup
+    /// keeps the key, so Escape closes the popup and only the popup.
+    pub(super) fn handle_close_action(
+        &mut self,
+        _: &CloseConnectionManagement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::app::escape_belongs_to_open_popup(cx) {
+            cx.propagate();
+            return;
+        }
+        if self.close_confirm {
+            self.cancel_close(cx);
+        } else {
+            self.request_close(window, cx);
+        }
+    }
+
+    /// Single close path: the chrome's ✕, the pane's Close button and Escape
+    /// all funnel here. (Scrim clicks do not close this dialog at all — see
+    /// the `easy_close(false)` note where the chrome is built.)
     ///
     /// With unsaved edits this does not close: it raises the Save / Discard /
     /// Keep-editing prompt in the footer and waits for an answer.
@@ -769,6 +790,12 @@ impl ConnectionManagement {
         cx: &mut Context<Self>,
     ) {
         self.add_server(window, cx);
+    }
+
+    /// Switch to the Accounts pane (the connection editor's "Add account").
+    pub fn show_accounts_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_pane(WorkspacePane::Accounts, window, cx);
+        cx.notify();
     }
 
     pub(super) fn set_pane(

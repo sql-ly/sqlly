@@ -417,6 +417,19 @@ fn map_event_frame(body: &[u8], current_rs: &mut usize) -> Option<Vec<QueryEvent
         EventPayload::DatabaseChanged { name, .. } => {
             vec![QueryEvent::DatabaseChanged { name }]
         }
+        EventPayload::ServerStatistics { statistics, .. } => {
+            vec![QueryEvent::ServerStatistics {
+                statistics: Box::new(statistics),
+            }]
+        }
+        EventPayload::ResultVisualization {
+            result_set_index,
+            visualization,
+            ..
+        } => vec![QueryEvent::Visualization {
+            index: result_set_index,
+            visualization,
+        }],
         EventPayload::QueryCompleted { elapsed_ms, .. } => {
             vec![QueryEvent::Completed { elapsed_ms }]
         }

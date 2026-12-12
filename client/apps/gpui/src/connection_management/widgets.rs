@@ -65,17 +65,19 @@ impl ConnectionManagement {
                     .border_color(Theme::border())
                     .rounded(px(s(5.0)))
                     .text_size(px(Theme::font_size()))
+                    // A quiet selected fill with ink, like the query tabs and the
+                    // connection editor's segments: amber is reserved for Run.
                     .bg(if selected {
-                        Theme::accent()
+                        Theme::selection_fill()
                     } else {
                         Theme::bg()
                     })
                     .text_color(if selected {
-                        Theme::bg()
+                        Theme::text()
                     } else {
                         Theme::text_dim()
                     })
-                    .hover(|st| st.bg(Theme::border()))
+                    .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                     .child(label.to_string())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -113,17 +115,19 @@ impl ConnectionManagement {
                         .border_color(Theme::border())
                         .rounded(px(s(5.0)))
                         .text_size(px(Theme::font_size()))
+                        // A quiet selected fill with ink, like the query tabs and the
+                        // connection editor's segments: amber is reserved for Run.
                         .bg(if selected {
-                            Theme::accent()
+                            Theme::selection_fill()
                         } else {
                             Theme::bg()
                         })
                         .text_color(if selected {
-                            Theme::bg()
+                            Theme::text()
                         } else {
                             Theme::text_dim()
                         })
-                        .hover(|st| st.bg(Theme::border()))
+                        .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                         .child(
                             div()
                                 .flex()
@@ -132,8 +136,12 @@ impl ConnectionManagement {
                                 .gap(px(s(3.0)))
                                 .when(mode == AuthMode::EntraBrowser, |d| {
                                     d.children(
-                                        crate::icons::entra_id_icon()
-                                            .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
+                                        crate::icons::entra_id_icon_mono(if selected {
+                                            Theme::text()
+                                        } else {
+                                            Theme::text_dim()
+                                        })
+                                        .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
                                     )
                                 })
                                 .child(mode.label().to_string()),
@@ -208,6 +216,27 @@ impl ConnectionManagement {
             .when(enabled, |st| {
                 st.on_mouse_down(MouseButton::Left, cx.listener(handler))
             })
+            .into_any_element()
+    }
+
+    /// A Connections-pane footer button. Only [`FooterAction::Save`] is the
+    /// filled primary (DESIGN.md: one primary action per surface); the rest
+    /// are the kit's default secondary buttons, like the connection editor's
+    /// Test and Close.
+    pub(super) fn footer_button(
+        action: FooterAction,
+        label: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        handler: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        Button::new(action.id())
+            .label(label)
+            .when(action.is_primary(), |button| button.primary())
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                handler(this, &MouseDownEvent::default(), window, cx)
+            }))
             .into_any_element()
     }
 
@@ -301,8 +330,9 @@ impl ConnectionManagement {
                     .px(px(s(8.0)))
                     .rounded(px(s(6.0)))
                     .cursor(gpui::CursorStyle::PointingHand)
-                    .when(selected, |d| d.bg(Theme::accent()))
-                    .when(!selected, |d| d.hover(|st| st.bg(Theme::border())))
+                    // Quiet selected fill, like the settings navigation.
+                    .when(selected, |d| d.bg(Theme::selection_fill()))
+                    .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                     .child(
                         div()
                             .w(px(s(20.0)))
@@ -321,7 +351,11 @@ impl ConnectionManagement {
                     .child(
                         div()
                             .text_size(px(Theme::font_size()))
-                            .text_color(if selected { Theme::bg() } else { Theme::text() })
+                            .text_color(if selected {
+                                Theme::text()
+                            } else {
+                                Theme::text_dim()
+                            })
                             .child(pane.label()),
                     )
                     .on_mouse_down(
@@ -334,12 +368,11 @@ impl ConnectionManagement {
             .into_any_element()
     }
 
-    /// Wraps an input so it sits right-aligned in a card row.
+    /// Wraps an input so it fills its card row's control slot (see
+    /// [`Self::card_row`]), which grows with the form up to
+    /// [`FIELD_MAX_WIDTH`] and shrinks with it down to [`FIELD_MIN_WIDTH`].
     pub(super) fn field_control(field: impl IntoElement) -> AnyElement {
-        div()
-            .w(px(Theme::scaled(240.0)))
-            .child(field)
-            .into_any_element()
+        div().w_full().min_w_0().child(field).into_any_element()
     }
 
     /// Section title + inset card (grouped rows with hairline separators).
@@ -432,8 +465,16 @@ impl ConnectionManagement {
     }
 
     /// Label left, control right — the standard System Settings row.
+    ///
+    /// The control sits in a slot that takes the row's free width up to
+    /// [`FIELD_MAX_WIDTH`] and keeps it right-aligned; on a narrow form the
+    /// slot gives way down to [`FIELD_MIN_WIDTH`] and then the label wraps.
+    /// Nothing in the row has a fixed width, so the form never runs past the
+    /// dialog's right edge (KC-N7: a fixed-width field pushed Cluster URI and
+    /// the footer's Save out of the dialog).
     pub(super) fn card_row(label: &str, control: AnyElement) -> AnyElement {
         let s = Theme::scaled;
+        let selector = format!("cm-field-{label}");
         div()
             .flex()
             .flex_row()
@@ -445,11 +486,22 @@ impl ConnectionManagement {
             .py(px(s(4.0)))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(Theme::font_size()))
                     .text_color(Theme::text())
                     .child(label.to_string()),
             )
-            .child(control)
+            .child(
+                div()
+                    .debug_selector(move || selector)
+                    .flex_1()
+                    .min_w(px(s(FIELD_MIN_WIDTH)))
+                    .max_w(px(s(FIELD_MAX_WIDTH)))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(control),
+            )
             .into_any_element()
     }
 
@@ -514,6 +566,50 @@ impl ConnectionManagement {
             .into_any_element()
     }
 }
+
+/// The buttons in the Connections pane's footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterAction {
+    Test,
+    TestAll,
+    Favorite,
+    Connect,
+    Save,
+    Close,
+}
+
+impl FooterAction {
+    #[cfg(test)]
+    pub(super) const ALL: [FooterAction; 6] = [
+        FooterAction::Test,
+        FooterAction::TestAll,
+        FooterAction::Favorite,
+        FooterAction::Connect,
+        FooterAction::Save,
+        FooterAction::Close,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            FooterAction::Test => "cm-footer-test",
+            FooterAction::TestAll => "cm-footer-test-all",
+            FooterAction::Favorite => "cm-footer-favorite",
+            FooterAction::Connect => "cm-footer-connect",
+            FooterAction::Save => "cm-footer-save",
+            FooterAction::Close => "cm-footer-close",
+        }
+    }
+
+    /// Save commits the form, so it is the footer's one primary action.
+    pub(super) fn is_primary(self) -> bool {
+        self == FooterAction::Save
+    }
+}
+
+/// Widest a card row's control slot grows on a roomy form.
+pub(super) const FIELD_MAX_WIDTH: f32 = 320.0;
+/// Narrowest a card row's control slot gets before the label starts to wrap.
+pub(super) const FIELD_MIN_WIDTH: f32 = 120.0;
 
 pub(super) fn scrollbar_metrics(viewport: f32, max_offset: f32, offset: f32) -> (bool, f32, f32) {
     let scrollable = max_offset > 1.0 && viewport > 0.0;

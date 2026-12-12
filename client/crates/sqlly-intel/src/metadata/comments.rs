@@ -65,6 +65,13 @@ pub fn object_comments_sql(
         MetadataDialect::DuckDb => duckdb(&f),
         MetadataDialect::ClickHouse => clickhouse(&f),
         MetadataDialect::Oracle => oracle(&f),
+        MetadataDialect::Kusto => crate::metadata::kusto_dialect::kusto_sql(
+            &crate::metadata::MetadataQuery::ObjectComments {
+                schema: schema.map(str::to_string),
+                table: table.map(str::to_string),
+                search: search.map(str::to_string),
+            },
+        ),
     }
 }
 

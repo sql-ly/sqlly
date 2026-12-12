@@ -10,11 +10,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, IntoElement, ObjectFit, Render, ScrollHandle,
-    SharedString, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    img, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ObjectFit,
+    Render, ScrollHandle, SharedString, Styled, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
 use gpui_component::Disableable as _;
+use gpui_component::IconName;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -24,16 +25,24 @@ use sqlly_core::spatial::Geometry;
 
 use crate::spatial_canvas::spatial_canvas;
 use crate::structured_data::{
-    ContentPreview, FORMAT_PICKER_MAX_BYTES, FormatGroup, RenderedPayload, StructuredDataKind,
-    StructuredNode, SyntaxSpan, SyntaxToken, ValueFormat, build_tree, classify, classify_cell,
-    detect, flatten_visible, hex_dump, pretty_print, render_payload, search_rows,
+    ContentPreview, FORMAT_PICKER_MAX_BYTES, FormatGroup, JsonType, RenderedPayload,
+    StructuredDataKind, StructuredNode, SyntaxSpan, SyntaxToken, ValueFormat, build_tree, classify,
+    classify_cell, default_collapsed, detect, flatten_visible, hex_dump, pretty_print,
+    render_payload, search_rows,
 };
 use crate::theme::Theme;
 use crate::tooltip::AppTooltip as _;
 
+mod explorer;
+pub use explorer::StructuredDataViewerEvent;
+
 /// Maximum number of flattened tree rows. Rendering is windowed to the
 /// viewport; anything beyond this cap gets a truncation notice.
 const MAX_TREE_ROWS: usize = 5000;
+
+/// Most of a tree row's width a key takes before it truncates (the value
+/// gives way first).
+const TREE_KEY_MAX_SHARE: f32 = 0.45;
 
 /// Inclusive-exclusive window of flattened rows to paint.
 ///
@@ -130,6 +139,7 @@ fn collect_visible_rows(
             child_count: r.node.children.len(),
             is_collapsed: !searching && collapsed.contains(&r.node.path),
             is_marker: r.node.is_truncation_marker(),
+            json_type: r.node.json_type,
         })
         .collect();
     (rows, truncated)
@@ -145,6 +155,8 @@ enum ViewerMode {
     Map,
     /// Rendered Markdown.
     Preview,
+    /// The Dynamic JSON Explorer's schema census of the loaded rows.
+    Census,
 }
 
 /// Hands re-compressed bytes to whoever opened the viewer (the results grid
@@ -287,8 +299,38 @@ pub struct StructuredDataViewer {
     editor: Option<RecompressEditor>,
     /// "Staged …" after a re-compressed value was handed back.
     edit_status: Option<String>,
+    /// Dynamic JSON Explorer state (breadcrumb, census, Generate KQL),
+    /// enabled by the Cell Details panel for JSON cells.
+    explorer: Option<explorer::ExplorerState>,
+    /// The JSON value [`Self::new`] parsed to build the tree, kept for
+    /// [`Self::enable_explorer`] (which takes it) so the text is parsed
+    /// once. Dropped at the first frame when no explorer claimed it.
+    parsed_json: Option<std::sync::Arc<serde_json::Value>>,
+    /// Keyboard focus for the tree and census: arrows move the focused node,
+    /// Enter inserts the generated KQL.
+    tree_focus: FocusHandle,
+    /// Scroll position of the census list (keyboard moves keep the row in view).
+    census_scroll: ScrollHandle,
+    /// The viewer's laid-out height from the last frame (0 before the
+    /// first), so the Generate KQL footer can fold itself when short.
+    viewer_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The tree row whose Copy Path / Copy Value was just used, shown as a
+    /// check for a moment.
+    copied: Option<(String, CopiedPart)>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Which hover action on a tree row was used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopiedPart {
+    Path,
+    Value,
+}
+
+/// How long a row's copy button shows its check.
+const COPIED_FLASH: std::time::Duration = std::time::Duration::from_millis(1500);
+
+impl gpui::EventEmitter<StructuredDataViewerEvent> for StructuredDataViewer {}
 
 impl StructuredDataViewer {
     pub fn new(
@@ -297,11 +339,34 @@ impl StructuredDataViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let kind = detect(raw_text).unwrap_or(StructuredDataKind::Json);
-        let text = pretty_print(raw_text, kind);
+        // JSON is parsed once: the same value gives the pretty text, the
+        // tree and (when the host enables it) the explorer. Detection,
+        // pretty-printing and the tree each used to parse the text again.
+        let trimmed = raw_text.trim();
+        let parsed_json = trimmed
+            .starts_with(['{', '['])
+            .then(|| serde_json::from_str::<serde_json::Value>(trimmed).ok())
+            .flatten()
+            .map(std::sync::Arc::new);
+        let (kind, text, tree) = match &parsed_json {
+            Some(value) => (
+                StructuredDataKind::Json,
+                serde_json::to_string_pretty(value.as_ref())
+                    .unwrap_or_else(|_| raw_text.to_string()),
+                Some(crate::structured_data::json_tree_from_value(value)),
+            ),
+            None => {
+                let kind = detect(raw_text).unwrap_or(StructuredDataKind::Json);
+                (
+                    kind,
+                    pretty_print(raw_text, kind),
+                    build_tree(raw_text, kind),
+                )
+            }
+        };
         let spans = classify(&text, kind);
-        let tree = build_tree(raw_text, kind);
         let mode = initial_mode(kind, tree.is_some());
+        let collapsed = tree.as_ref().map(default_collapsed).unwrap_or_default();
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
                 window,
@@ -346,7 +411,7 @@ impl StructuredDataViewer {
             scroll: ScrollHandle::new(),
             tree,
             mode,
-            collapsed: HashSet::new(),
+            collapsed,
             search: String::new(),
             search_input,
             tree_scroll: ScrollHandle::new(),
@@ -356,6 +421,12 @@ impl StructuredDataViewer {
             image_size_label: String::new(),
             geometry: None,
             embedded: false,
+            explorer: None,
+            parsed_json,
+            tree_focus: cx.focus_handle(),
+            census_scroll: ScrollHandle::new(),
+            viewer_height: std::rc::Rc::default(),
+            copied: None,
             _subscriptions: subscriptions,
         }
     }
@@ -422,6 +493,12 @@ impl StructuredDataViewer {
             image_size_label: String::new(),
             geometry: None,
             embedded: false,
+            explorer: None,
+            parsed_json: None,
+            tree_focus: cx.focus_handle(),
+            census_scroll: ScrollHandle::new(),
+            viewer_height: std::rc::Rc::default(),
+            copied: None,
             _subscriptions: subscriptions,
         }
     }
@@ -654,7 +731,11 @@ impl StructuredDataViewer {
         self.tree = snapshot.tree.clone();
         self.mode = snapshot.mode;
         self.format_note = snapshot.note.clone();
-        self.collapsed.clear();
+        self.collapsed = self
+            .tree
+            .as_ref()
+            .map(default_collapsed)
+            .unwrap_or_default();
         self.search.clear();
     }
 
@@ -766,6 +847,12 @@ impl StructuredDataViewer {
             ),
             geometry: None,
             embedded: false,
+            explorer: None,
+            parsed_json: None,
+            tree_focus: cx.focus_handle(),
+            census_scroll: ScrollHandle::new(),
+            viewer_height: std::rc::Rc::default(),
+            copied: None,
             _subscriptions: subscriptions,
         }
     }
@@ -823,6 +910,12 @@ impl StructuredDataViewer {
             image_size_label: String::new(),
             geometry: Some(Arc::new(geometry)),
             embedded: false,
+            explorer: None,
+            parsed_json: None,
+            tree_focus: cx.focus_handle(),
+            census_scroll: ScrollHandle::new(),
+            viewer_height: std::rc::Rc::default(),
+            copied: None,
             _subscriptions: subscriptions,
         }
     }
@@ -833,6 +926,188 @@ impl StructuredDataViewer {
         }
         cx.notify();
     }
+
+    /// Whether the toolbar offers the format picker. A Kusto `dynamic` cell
+    /// is always JSON, so there the picker only takes room, unless a format
+    /// other than Auto is already showing.
+    fn format_picker_wanted(&self) -> bool {
+        !(self.explorer.as_ref().is_some_and(|ex| ex.is_kql()) && self.format == ValueFormat::Auto)
+    }
+
+    /// Show a check on a row's copy button for a moment.
+    fn flash_copied(&mut self, path: String, part: CopiedPart, cx: &mut Context<Self>) {
+        self.copied = Some((path.clone(), part));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FLASH).await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.copied.as_ref() == Some(&(path, part)) {
+                    viewer.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The keyboard path through the explorer (tree and census): Up/Down
+    /// move the focused node, Home/End jump to the first/last, Left/Right
+    /// fold a branch or step to its parent/first child, Enter inserts the
+    /// generated KQL at the editor cursor and Ctrl+Shift+C (⌘⇧C) copies it.
+    fn on_explorer_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.explorer_active() {
+            return;
+        }
+        let m = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let secondary = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control
+        };
+        if secondary && m.shift && !m.alt && key.eq_ignore_ascii_case("c") {
+            if self.copy_generated_kql(cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if m.control || m.platform || m.alt || m.shift || m.function {
+            return;
+        }
+        let census = self.mode == ViewerMode::Census;
+        let handled = match key {
+            "enter" => self.insert_generated_kql(cx),
+            "up" | "down" | "home" | "end" => {
+                let (paths, current) = if census {
+                    (
+                        self.census_paths(),
+                        self.explorer.as_ref().and_then(|ex| ex.focused.clone()),
+                    )
+                } else {
+                    let paths = self
+                        .flatten_cache
+                        .rows
+                        .iter()
+                        .filter(|r| !r.is_marker)
+                        .map(|r| r.path.clone())
+                        .collect::<Vec<_>>();
+                    (paths, self.focused_tree_path())
+                };
+                match step_index(
+                    paths.len(),
+                    current.and_then(|c| paths.iter().position(|p| *p == c)),
+                    key,
+                ) {
+                    Some(next) => {
+                        if census {
+                            self.scroll_census_row_into_view(next);
+                        }
+                        self.focus_node(paths[next].clone(), false, window, cx);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            "left" | "right" if !census => self.fold_or_step(key == "right", window, cx),
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Left/Right on the focused tree row: open or close a branch, else step
+    /// to its first child (Right) or its parent (Left).
+    fn fold_or_step(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(current) = self.focused_tree_path() else {
+            return false;
+        };
+        let rows = &self.flatten_cache.rows;
+        let Some(i) = rows.iter().position(|r| !r.is_marker && r.path == current) else {
+            return false;
+        };
+        let row = rows[i].clone();
+        let target = if right {
+            if row.is_branch && row.is_collapsed {
+                self.toggle_collapsed(&row.path, cx);
+                return true;
+            }
+            rows.get(i + 1)
+                .filter(|r| row.is_branch && !r.is_marker && r.depth > row.depth)
+                .map(|r| r.path.clone())
+        } else {
+            if row.is_branch && !row.is_collapsed {
+                self.toggle_collapsed(&row.path, cx);
+                return true;
+            }
+            rows[..i]
+                .iter()
+                .rev()
+                .find(|r| !r.is_marker && r.depth < row.depth)
+                .map(|r| r.path.clone())
+        };
+        match target {
+            Some(path) => {
+                self.focus_node(path, false, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// After a focus change (breadcrumb or census click), scroll the tree so
+    /// the focused row is on screen. Runs on the refreshed flatten.
+    fn scroll_focus_into_view(&mut self, viewport_h: f32, row_h: f32) {
+        let pending = self.explorer.as_ref().is_some_and(|ex| ex.scroll_to_focus);
+        if !pending {
+            return;
+        }
+        let target = self.focused_tree_path();
+        if let Some(ex) = self.explorer.as_mut() {
+            ex.scroll_to_focus = false;
+        }
+        let Some(target) = target else {
+            return;
+        };
+        let Some(index) = self
+            .flatten_cache
+            .rows
+            .iter()
+            .position(|r| !r.is_marker && r.path == target)
+        else {
+            return;
+        };
+        let top = index as f32 * row_h;
+        let current = -f32::from(self.tree_scroll.offset().y);
+        if top >= current && top + row_h <= current + viewport_h {
+            return;
+        }
+        let y = (top - viewport_h / 3.0).max(0.0);
+        self.tree_scroll.set_offset(gpui::point(px(0.0), px(-y)));
+    }
+}
+
+/// The row an Up/Down/Home/End press lands on among `len` rows, from the
+/// current one (`None`: nothing focused yet, so the first row). `None` when
+/// there are no rows or the key is not a move.
+fn step_index(len: usize, current: Option<usize>, key: &str) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    Some(match (key, current) {
+        ("home", _) => 0,
+        ("end", _) => last,
+        ("up" | "down", None) => 0,
+        ("up", Some(i)) => i.saturating_sub(1),
+        ("down", Some(i)) => (i + 1).min(last),
+        _ => return None,
+    })
 }
 
 /// Owned snapshot of one visible tree row, detached from the tree borrow so
@@ -847,10 +1122,11 @@ struct RowData {
     child_count: usize,
     is_collapsed: bool,
     is_marker: bool,
+    json_type: Option<JsonType>,
 }
 
 /// Map a syntax token to a theme color.
-fn token_color(token: SyntaxToken) -> gpui::Hsla {
+pub(crate) fn token_color(token: SyntaxToken) -> gpui::Hsla {
     match token {
         SyntaxToken::Key => Theme::keyword(),
         SyntaxToken::String => Theme::string(),
@@ -866,13 +1142,15 @@ fn token_color(token: SyntaxToken) -> gpui::Hsla {
     }
 }
 
-/// Color for a tree row label, by kind and label shape.
+/// Color for a tree row label, by kind and label shape. JSON and YAML keys
+/// are plain ink: in a tree the values are the signal, and accent-colored
+/// keys read as a column of links.
 fn label_color(kind: StructuredDataKind, label: &str, is_marker: bool) -> gpui::Hsla {
     if is_marker || label == "#text" {
         return Theme::text_dim();
     }
     match kind {
-        StructuredDataKind::Json | StructuredDataKind::Yaml => Theme::keyword(),
+        StructuredDataKind::Json | StructuredDataKind::Yaml => Theme::text(),
         StructuredDataKind::Xml => {
             if label.starts_with('@') {
                 Theme::kind_column()
@@ -888,55 +1166,64 @@ fn label_color(kind: StructuredDataKind, label: &str, is_marker: bool) -> gpui::
     }
 }
 
-/// Render a single line of text split into colored segments by the
-/// classified spans that overlap it.
-fn render_line(
+/// Color for a tree row's value preview: the Raw view's syntax roles by
+/// JSON type, muted for anything untyped (XML text, container summaries).
+fn value_color(json_type: Option<JsonType>) -> gpui::Hsla {
+    match json_type {
+        Some(JsonType::String) => token_color(SyntaxToken::String),
+        Some(JsonType::Number) => token_color(SyntaxToken::Number),
+        Some(JsonType::Bool) => token_color(SyntaxToken::Boolean),
+        Some(JsonType::Null) => token_color(SyntaxToken::Null),
+        Some(JsonType::Object | JsonType::Array(_)) | None => Theme::text_dim(),
+    }
+}
+
+/// One line of the raw view as a single text run colored by the classified
+/// spans that overlap it, so a line longer than the panel wraps instead of
+/// being cut at the right edge.
+fn render_line(line: &str, line_start: usize, _full_text: &str, spans: &[SyntaxSpan]) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(Theme::font_size()))
+        .text_color(Theme::text())
+        .whitespace_normal()
+        .child(
+            gpui::StyledText::new(line.to_string())
+                .with_highlights(line_highlights(line, line_start, spans)),
+        )
+}
+
+/// The colored ranges of one line (byte offsets within it). A span that
+/// overlaps one already taken colors only its new part, so overlapping
+/// classifier output can never color text twice.
+fn line_highlights(
     line: &str,
     line_start: usize,
-    _full_text: &str,
     spans: &[SyntaxSpan],
-) -> impl IntoElement {
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
     let line_end = line_start + line.len();
-
-    let mut segments: Vec<gpui::Div> = Vec::new();
+    let mut out = Vec::new();
     let mut cursor = line_start;
-
     for span in spans {
-        if span.end <= line_start || span.start >= line_end {
+        if span.end <= line_start || span.start >= line_end || span.end <= cursor {
             continue;
         }
-        if span.start > cursor {
-            let gap_start = cursor - line_start;
-            let gap_end = span.start.min(line_end) - line_start;
-            segments.push(
-                div()
-                    .text_color(Theme::text())
-                    .child(line[gap_start..gap_end].to_string()),
-            );
-        }
-        let seg_start = span.start.max(line_start) - line_start;
+        let seg_start = span.start.max(cursor) - line_start;
         let seg_end = span.end.min(line_end) - line_start;
-        let color = token_color(span.token);
-        segments.push(
-            div()
-                .text_color(color)
-                .child(line[seg_start..seg_end].to_string()),
-        );
+        if seg_start < seg_end && line.is_char_boundary(seg_start) && line.is_char_boundary(seg_end)
+        {
+            out.push((
+                seg_start..seg_end,
+                gpui::HighlightStyle {
+                    color: Some(token_color(span.token)),
+                    ..Default::default()
+                },
+            ));
+        }
         cursor = span.end.max(cursor);
     }
-
-    if cursor < line_end {
-        let remaining = &line[cursor - line_start..];
-        segments.push(div().text_color(Theme::text()).child(remaining.to_string()));
-    }
-
-    div()
-        .flex()
-        .flex_row()
-        .w_full()
-        .min_w_full()
-        .text_size(px(Theme::font_size()))
-        .children(segments)
+    out
 }
 
 impl StructuredDataViewer {
@@ -944,49 +1231,87 @@ impl StructuredDataViewer {
         &self,
         index: usize,
         row: &RowData,
+        focused_path: Option<&str>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let s = Theme::scaled;
         let group_name = SharedString::from(format!("sd-tree-row-{index}"));
         let indent = s(12.0) + row.depth as f32 * s(16.0);
+        let explorer = self.explorer_active();
+        let selected = explorer && !row.is_marker && focused_path == Some(row.path.as_str());
 
-        let chevron: gpui::Div = if row.is_branch {
-            div()
+        let chevron = if row.is_branch {
+            let mut chevron = div()
+                .id(SharedString::from(format!("sd-tree-chevron-{index}")))
                 .w(px(s(14.0)))
                 .flex_shrink_0()
-                .text_color(Theme::text_dim())
+                .text_color(Theme::selection_fg(selected, Theme::text_dim()))
                 .text_size(px(Theme::font_size_ratio(0.85)))
                 .child(if row.is_collapsed {
                     "\u{25b8}"
                 } else {
                     "\u{25be}"
-                })
+                });
+            if explorer {
+                // With the explorer on, a row click focuses the node; the
+                // chevron alone expands and collapses.
+                let path = row.path.clone();
+                chevron = chevron.cursor_pointer().on_click(cx.listener(
+                    move |this: &mut Self, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_collapsed(&path, cx);
+                    },
+                ));
+            }
+            chevron
         } else {
-            div().w(px(s(14.0))).flex_shrink_0()
+            div()
+                .id(SharedString::from(format!("sd-tree-chevron-{index}")))
+                .w(px(s(14.0)))
+                .flex_shrink_0()
         };
 
+        // The key keeps its full width up to a share of the row and the
+        // value gives way first: keys cut to five characters ("Start…",
+        // "End…") left StartTime and EndTime to guesswork.
+        let key_cap = if row.preview.is_some() {
+            TREE_KEY_MAX_SHARE
+        } else {
+            1.0
+        };
         let mut inner = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(s(6.0)))
             .flex_1()
+            .min_w_0()
             .overflow_hidden()
             .child(chevron)
             .child(
                 div()
+                    .id(SharedString::from(format!("sd-tree-key-{index}")))
+                    .debug_selector(move || format!("sd-tree-key-{index}"))
                     .flex_shrink_0()
-                    .text_color(label_color(self.kind, &row.label, row.is_marker))
+                    .max_w(gpui::relative(key_cap))
+                    .truncate()
+                    .text_color(Theme::selection_fg(
+                        selected,
+                        label_color(self.kind, &row.label, row.is_marker),
+                    ))
                     .child(row.label.clone()),
             );
         if let Some(preview) = &row.preview {
             inner = inner.child(
                 div()
+                    .id(SharedString::from(format!("sd-tree-value-{index}")))
+                    .debug_selector(move || format!("sd-tree-value-{index}"))
+                    .min_w_0()
                     .truncate()
-                    .text_color(Theme::text_dim())
+                    .text_color(Theme::selection_fg(selected, value_color(row.json_type)))
                     .child(preview.clone()),
             );
-        } else if row.is_branch {
+        } else if row.is_branch && row.json_type.is_none() {
             inner = inner.child(
                 div()
                     .flex_shrink_0()
@@ -996,61 +1321,93 @@ impl StructuredDataViewer {
             );
         }
 
+        // Type badge: glyph + type word, muted, before the hover actions.
+        let badge = row.json_type.map(|t| {
+            div()
+                .flex_shrink_0()
+                .pl(px(s(8.0)))
+                .text_size(px(Theme::font_size_ratio(0.8)))
+                .text_color(Theme::selection_fg(selected, Theme::text_dim()))
+                .child(format!("{} {}", t.glyph(), t.badge()))
+        });
+
         // Hover affordances: Copy Path always (except markers); Copy Value
-        // only when the row carries a scalar value.
+        // only when the row carries a scalar value. Icon buttons, so they
+        // cover the type badge and not the value being copied; the tooltip
+        // names exactly what is copied, and a check confirms the copy.
+        let copied = self
+            .copied
+            .as_ref()
+            .filter(|(path, _)| *path == row.path)
+            .map(|(_, part)| *part);
         let mut actions = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(s(4.0)))
             .flex_shrink_0()
-            .invisible()
-            .group_hover(group_name.clone(), |s| s.visible());
+            .pl(px(s(6.0)))
+            .h_full()
+            .bg(if selected {
+                Theme::selection_hover_fill()
+            } else {
+                Theme::row_hover()
+            });
         if !row.is_marker {
-            let path = row.path.clone();
+            // On a Kusto result, copy the accessor a query can use
+            // (`StormSummary.TotalDamages`) rather than the JSONPath.
+            let path = self
+                .kql_copy_path(&row.path)
+                .unwrap_or_else(|| row.path.clone());
+            let path_tooltip = crate::localization::format(
+                "results.structured_data.tree_copy_path_tooltip",
+                &[("path", &path)],
+            );
+            let row_path = row.path.clone();
             actions = actions.child(
-                div()
-                    .id(SharedString::from(format!("sd-copy-path-{index}")))
-                    .cursor_pointer()
-                    .px(px(s(6.0)))
-                    .py(px(s(1.0)))
-                    .rounded(px(s(5.0)))
-                    .bg(Theme::accent().opacity(0.12))
-                    .text_color(Theme::accent())
-                    .text_size(px(Theme::font_size_ratio(0.8)))
-                    .child(crate::localization::text(
-                        "results.structured_data.tree_copy_path",
-                    ))
-                    .on_click(cx.listener(move |_, _event, _window, cx| {
+                Button::new(SharedString::from(format!("sd-copy-path-{index}")))
+                    .ghost()
+                    .xsmall()
+                    .map(|b| match copied {
+                        Some(CopiedPart::Path) => b.icon(IconName::Check),
+                        // `map` is in the kit's bundled set; `route` is not and drew blank.
+                        _ => b.icon(IconName::Map),
+                    })
+                    .app_tooltip_text(path_tooltip)
+                    .on_click(cx.listener(move |this: &mut Self, _event, _window, cx| {
                         cx.stop_propagation();
                         cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        this.flash_copied(row_path.clone(), CopiedPart::Path, cx);
                     })),
             );
             if let Some(value) = row.preview.clone() {
+                let value_path = row.path.clone();
                 actions = actions.child(
-                    div()
-                        .id(SharedString::from(format!("sd-copy-value-{index}")))
-                        .cursor_pointer()
-                        .px(px(s(6.0)))
-                        .py(px(s(1.0)))
-                        .rounded(px(s(5.0)))
-                        .bg(Theme::accent().opacity(0.12))
-                        .text_color(Theme::accent())
-                        .text_size(px(Theme::font_size_ratio(0.8)))
-                        .child(crate::localization::text(
+                    Button::new(SharedString::from(format!("sd-copy-value-{index}")))
+                        .ghost()
+                        .xsmall()
+                        .map(|b| match copied {
+                            Some(CopiedPart::Value) => b.icon(IconName::Check),
+                            _ => b.icon(IconName::Copy),
+                        })
+                        .app_tooltip_text(crate::localization::text(
                             "results.structured_data.tree_copy_value",
                         ))
-                        .on_click(cx.listener(move |_, _event, _window, cx| {
+                        .on_click(cx.listener(move |this: &mut Self, _event, _window, cx| {
                             cx.stop_propagation();
                             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                            this.note_value_copied(&value_path, cx);
+                            this.flash_copied(value_path.clone(), CopiedPart::Value, cx);
                         })),
                 );
             }
         }
 
+        let hover_group = group_name.clone();
         let mut row_div = div()
             .id(SharedString::from(format!("sd-tree-row-id-{index}")))
             .group(group_name)
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -1060,11 +1417,39 @@ impl StructuredDataViewer {
             .pr(px(s(12.0)))
             .py(px(s(1.0)))
             .text_size(px(Theme::font_size()))
-            .hover(|st| st.bg(Theme::row_hover()))
+            .when(selected, |d| {
+                d.bg(Theme::selection_fill())
+                    .hover(|st| st.bg(Theme::selection_hover_fill()))
+            })
+            .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
             .child(inner)
-            .child(actions);
+            .children(badge)
+            // Overlaid on the row's right edge rather than laid out after the
+            // badge, so badges line up at the edge. The opaque backing keeps
+            // the badge from showing through the translucent hover tint. Only
+            // visibility toggles on hover: changing `display` between prepaint
+            // and paint panics.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(s(12.0)))
+                    .flex()
+                    .bg(Theme::bg())
+                    .invisible()
+                    .group_hover(hover_group, |s| s.visible())
+                    .child(actions),
+            );
 
-        if row.is_branch {
+        if explorer && !row.is_marker {
+            let path = row.path.clone();
+            row_div = row_div.cursor_pointer().on_click(cx.listener(
+                move |this: &mut Self, _event, window, cx| {
+                    this.focus_path(path.clone(), window, cx);
+                },
+            ));
+        } else if row.is_branch {
             let path = row.path.clone();
             row_div = row_div.cursor_pointer().on_click(cx.listener(
                 move |this: &mut Self, _event, _window, cx| {
@@ -1090,6 +1475,9 @@ impl StructuredDataViewer {
 
         let mut body = div()
             .id("structured-data-tree-body")
+            .debug_selector(|| "sd-tree-body".to_string())
+            .track_focus(&self.tree_focus)
+            .on_key_down(cx.listener(Self::on_explorer_key))
             .track_scroll(&self.tree_scroll)
             .flex()
             .flex_col()
@@ -1115,8 +1503,9 @@ impl StructuredDataViewer {
         }
 
         let viewport_h = f32::from(self.tree_scroll.bounds().size.height);
-        let offset_y = f32::from(self.tree_scroll.offset().y);
         let row_h = Theme::row_height();
+        self.scroll_focus_into_view(viewport_h, row_h);
+        let offset_y = f32::from(self.tree_scroll.offset().y);
         let (win_start, win_end) = tree_window_bounds(viewport_h, offset_y, row_h, row_count);
         let window_rows: Vec<(usize, RowData)> = self.flatten_cache.rows[win_start..win_end]
             .iter()
@@ -1128,10 +1517,11 @@ impl StructuredDataViewer {
         if win_start > 0 {
             body = body.child(div().h(px(row_h * win_start as f32)));
         }
+        let focused_path = self.focused_tree_path();
         body = body.children(
             window_rows
                 .iter()
-                .map(|(i, row)| self.render_tree_row(*i, row, cx)),
+                .map(|(i, row)| self.render_tree_row(*i, row, focused_path.as_deref(), cx)),
         );
         if win_end < row_count {
             body = body.child(div().h(px(row_h * (row_count - win_end) as f32)));
@@ -1153,38 +1543,53 @@ impl StructuredDataViewer {
         body
     }
 
-    /// One segment of the Raw/Tree toggle in the toolbar.
-    fn mode_button(
+    /// Switch the body; opening the Census view asks for the census.
+    fn set_mode(&mut self, mode: ViewerMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == ViewerMode::Census {
+            self.request_census(cx);
+        }
+        cx.notify();
+    }
+
+    /// The view switch in the toolbar (Tree | Raw | Census, Preview | Raw,
+    /// …) as a segmented control: the active view raised, never accent.
+    fn mode_tabs(
         &self,
         id: &'static str,
-        label: String,
-        mode: ViewerMode,
+        items: Vec<(ViewerMode, String)>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let s = Theme::scaled;
-        let active = self.mode == mode;
-        div()
-            .id(SharedString::from(format!("sd-mode-{id}")))
-            .cursor_pointer()
-            .px(px(s(10.0)))
-            .py(px(s(3.0)))
-            .rounded(px(s(6.0)))
-            .text_size(px(Theme::font_size_ratio(0.92)))
-            .when(active, |d| {
-                d.bg(Theme::accent().opacity(0.2))
-                    .text_color(Theme::accent())
-            })
-            .when(!active, |d| {
-                d.text_color(Theme::text_dim())
-                    .hover(|st| st.bg(Theme::row_hover()))
-            })
-            .child(label)
-            .on_click(cx.listener(move |this: &mut Self, _event, _window, cx| {
-                if this.mode != mode {
-                    this.mode = mode;
-                    cx.notify();
+        let selected = items
+            .iter()
+            .position(|(mode, _)| *mode == self.mode)
+            .unwrap_or(0);
+        let modes: Vec<ViewerMode> = items.iter().map(|(mode, _)| *mode).collect();
+        let this = cx.entity();
+        crate::segmented::segmented_tabs(
+            id,
+            items.into_iter().map(|(mode, label)| {
+                let item = crate::segmented::SegmentItem::new(label);
+                if mode == ViewerMode::Census {
+                    // Says what the census reads, and that it costs the
+                    // cluster nothing.
+                    item.tooltip(crate::localization::text(
+                        "results.structured_data.census_mode_tooltip",
+                    ))
+                } else {
+                    item
                 }
-            }))
+            }),
+            selected,
+            move |index, _window, app| {
+                if let Some(mode) = modes.get(index).copied() {
+                    this.update(app, |viewer, cx| viewer.set_mode(mode, cx));
+                }
+            },
+        )
     }
 
     /// The format picker: a dropdown naming the current format, with every
@@ -1297,37 +1702,35 @@ impl StructuredDataViewer {
             })
     }
 
-    fn zoom_button(
-        &self,
-        id: &'static str,
-        label: String,
-        zoom: ImageZoom,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let s = Theme::scaled;
-        let active = self.image_zoom == zoom;
-        div()
-            .id(SharedString::from(format!("sd-zoom-{id}")))
-            .cursor_pointer()
-            .px(px(s(10.0)))
-            .py(px(s(3.0)))
-            .rounded(px(s(6.0)))
-            .text_size(px(Theme::font_size_ratio(0.92)))
-            .when(active, |d| {
-                d.bg(Theme::accent().opacity(0.2))
-                    .text_color(Theme::accent())
-            })
-            .when(!active, |d| {
-                d.text_color(Theme::text_dim())
-                    .hover(|st| st.bg(Theme::row_hover()))
-            })
-            .child(label)
-            .on_click(cx.listener(move |this: &mut Self, _event, _window, cx| {
-                if this.image_zoom != zoom {
-                    this.image_zoom = zoom;
-                    cx.notify();
-                }
-            }))
+    /// Fit | 100% for image values, as a segmented control.
+    fn zoom_tabs(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let this = cx.entity();
+        crate::segmented::segmented_tabs(
+            "sd-zoom",
+            [
+                crate::segmented::SegmentItem::new(crate::localization::text(
+                    "results.structured_data.image_fit_button",
+                )),
+                crate::segmented::SegmentItem::new("100%"),
+            ],
+            match self.image_zoom {
+                ImageZoom::Fit => 0,
+                ImageZoom::Actual => 1,
+            },
+            move |index, _window, app| {
+                let zoom = if index == 0 {
+                    ImageZoom::Fit
+                } else {
+                    ImageZoom::Actual
+                };
+                this.update(app, |viewer, cx| {
+                    if viewer.image_zoom != zoom {
+                        viewer.image_zoom = zoom;
+                        cx.notify();
+                    }
+                });
+            },
+        )
     }
 
     fn render_image_body(&self) -> gpui::AnyElement {
@@ -1382,6 +1785,9 @@ impl StructuredDataViewer {
 impl Render for StructuredDataViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
+        // No explorer claimed the parsed value by the first frame: the tree
+        // is all this viewer needs, so do not hold the document twice.
+        self.parsed_json = None;
 
         let title = if self.format == ValueFormat::Auto {
             crate::localization::format(
@@ -1401,7 +1807,11 @@ impl Render for StructuredDataViewer {
             )
         };
         let has_tree = self.tree.is_some();
-        let in_tree_mode = has_tree && self.mode == ViewerMode::Tree;
+        let census_view = self.mode == ViewerMode::Census && self.explorer_available();
+        // A census mode without an explorer (a format change) falls back to
+        // the tree.
+        let in_tree_mode = has_tree
+            && (self.mode == ViewerMode::Tree || (self.mode == ViewerMode::Census && !census_view));
 
         let mut left = div().flex().flex_row().items_center().gap(px(s(10.0)));
         if !self.embedded {
@@ -1420,7 +1830,9 @@ impl Render for StructuredDataViewer {
             StructuredDataKind::Image | StructuredDataKind::Spatial
         );
         if self.payload.is_some() && picker_kinds {
-            left = left.child(self.format_picker(cx));
+            if self.format_picker_wanted() {
+                left = left.child(self.format_picker(cx));
+            }
             if self.decoded_format() == Some(ValueFormat::Protobuf)
                 && crate::protobuf_schema::any_schemas()
             {
@@ -1462,107 +1874,69 @@ impl Render for StructuredDataViewer {
             }
         }
         if has_tree {
-            left = left.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(s(2.0)))
-                    .p(px(s(2.0)))
-                    .rounded(px(s(5.0)))
-                    .border_1()
-                    .border_color(Theme::border())
-                    .child(self.mode_button(
-                        "tree",
-                        crate::localization::text("results.structured_data.tree_mode_button"),
-                        ViewerMode::Tree,
-                        cx,
-                    ))
-                    .child(self.mode_button(
-                        "raw",
-                        crate::localization::text("results.structured_data.raw_mode_button"),
-                        ViewerMode::Raw,
-                        cx,
-                    )),
-            );
+            let mut items = vec![
+                (
+                    ViewerMode::Tree,
+                    crate::localization::text("results.structured_data.tree_mode_button"),
+                ),
+                (
+                    ViewerMode::Raw,
+                    crate::localization::text("results.structured_data.raw_mode_button"),
+                ),
+            ];
+            if self.explorer_available() {
+                items.push((
+                    ViewerMode::Census,
+                    crate::localization::text("results.structured_data.census_mode_button"),
+                ));
+            }
+            left = left.child(self.mode_tabs("sd-mode", items, cx));
         } else if self.kind == StructuredDataKind::Markdown {
-            left = left.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(s(2.0)))
-                    .p(px(s(2.0)))
-                    .rounded(px(s(5.0)))
-                    .border_1()
-                    .border_color(Theme::border())
-                    .child(self.mode_button(
-                        "preview",
-                        crate::localization::text("results.structured_data.preview_mode_button"),
+            left = left.child(self.mode_tabs(
+                "sd-mode",
+                vec![
+                    (
                         ViewerMode::Preview,
-                        cx,
-                    ))
-                    .child(self.mode_button(
-                        "raw",
-                        crate::localization::text("results.structured_data.raw_mode_button"),
+                        crate::localization::text("results.structured_data.preview_mode_button"),
+                    ),
+                    (
                         ViewerMode::Raw,
-                        cx,
-                    )),
-            );
+                        crate::localization::text("results.structured_data.raw_mode_button"),
+                    ),
+                ],
+                cx,
+            ));
         } else if self.kind == StructuredDataKind::Image {
-            left = left.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(s(2.0)))
-                    .p(px(s(2.0)))
-                    .rounded(px(s(5.0)))
-                    .border_1()
-                    .border_color(Theme::border())
-                    .child(self.zoom_button(
-                        "fit",
-                        crate::localization::text("results.structured_data.image_fit_button"),
-                        ImageZoom::Fit,
-                        cx,
-                    ))
-                    .child(self.zoom_button("actual", "100%".to_string(), ImageZoom::Actual, cx)),
-            );
+            left = left.child(self.zoom_tabs(cx));
         } else if self.kind == StructuredDataKind::Spatial {
-            left = left.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(s(2.0)))
-                    .p(px(s(2.0)))
-                    .rounded(px(s(5.0)))
-                    .border_1()
-                    .border_color(Theme::border())
-                    .child(self.mode_button(
-                        "sketch",
-                        crate::localization::text("results.structured_data.sketch_mode_button"),
+            left = left.child(self.mode_tabs(
+                "sd-mode",
+                vec![
+                    (
                         ViewerMode::Sketch,
-                        cx,
-                    ))
-                    .child(self.mode_button(
-                        "map",
-                        crate::localization::text("map_view.viewer.map_mode_button"),
+                        crate::localization::text("results.structured_data.sketch_mode_button"),
+                    ),
+                    (
                         ViewerMode::Map,
-                        cx,
-                    ))
-                    .child(self.mode_button(
-                        "raw",
+                        crate::localization::text("map_view.viewer.map_mode_button"),
+                    ),
+                    (
+                        ViewerMode::Raw,
                         crate::localization::text(
                             "results.structured_data.spatial_raw_mode_button",
                         ),
-                        ViewerMode::Raw,
-                        cx,
-                    )),
-            );
+                    ),
+                ],
+                cx,
+            ));
         }
 
-        let mut right = div().flex().flex_row().items_center().gap(px(s(8.0)));
+        let mut right = div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(s(8.0)));
         if in_tree_mode {
             right = right.child(div().w(px(s(180.0))).child(Input::new(&self.search_input)));
         }
@@ -1613,18 +1987,25 @@ impl Render for StructuredDataViewer {
         }
         let copy_text = self.text.clone();
         right = right.child(
-            crate::theme::accent_pill_button(
-                "copy-button",
-                crate::localization::text("results.structured_data.copy_button"),
-            )
-            .on_click(cx.listener(move |_, _event, _window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-            })),
+            Button::new("copy-button")
+                .outline()
+                .small()
+                .label(crate::localization::text(
+                    "results.structured_data.copy_button",
+                ))
+                .on_click(cx.listener(move |this: &mut Self, _event, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    this.note_value_copied("$", cx);
+                })),
         );
 
+        // Wraps instead of clipping: in a narrow Cell Details panel the
+        // Search field and Copy drop under the mode tabs, still reachable.
         let toolbar = div()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .gap(px(s(6.0)))
             .items_center()
             .justify_between()
             .w_full()
@@ -1671,6 +2052,8 @@ impl Render for StructuredDataViewer {
             crate::map_view::viewer_map_body(self.geometry.clone(), &self.column_name, window, cx)
         } else if self.kind == StructuredDataKind::Spatial && self.mode != ViewerMode::Raw {
             self.render_spatial_body().into_any_element()
+        } else if census_view {
+            self.render_census(cx)
         } else if in_tree_mode {
             self.render_tree_body(cx).into_any_element()
         } else {
@@ -1688,23 +2071,58 @@ impl Render for StructuredDataViewer {
                 .px(px(s(16.0)))
                 .py(px(s(12.0)))
                 .gap(px(0.0))
-                .children(lines.iter().map(|line| {
+                .children(lines.iter().enumerate().map(|(i, line)| {
                     let line_len = line.len();
-                    let element = render_line(line, line_start, &self.text, &self.spans);
+                    let element = render_line(line, line_start, &self.text, &self.spans)
+                        .debug_selector(move || format!("sd-raw-line-{i}"));
                     line_start += line_len + 1;
                     element.into_any_element()
                 }))
                 .into_any_element()
         };
 
+        let explorer = (in_tree_mode || census_view) && self.explorer_available();
+        let breadcrumb_bar = if explorer {
+            Some(self.render_breadcrumb_bar(cx))
+        } else {
+            None
+        };
+        let footer = if explorer {
+            self.render_kql_footer(cx)
+        } else {
+            None
+        };
+        let measured = self.viewer_height.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
+            .overflow_hidden()
             .bg(Theme::bg())
             .text_color(Theme::text())
+            // Records the viewer's height for the footer's fold; paints
+            // nothing and has no hitbox.
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let h = f32::from(bounds.size.height);
+                        if (measured.get() - h).abs() > 0.5 {
+                            measured.set(h);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(toolbar)
+            .children(breadcrumb_bar)
             .child(body)
+            .children(footer)
     }
 }
 
@@ -2036,6 +2454,63 @@ mod tests {
             SyntaxToken::Text,
         ] {
             let _ = token_color(token);
+        }
+    }
+
+    #[test]
+    fn arrow_steps_stay_inside_the_rows() {
+        assert_eq!(step_index(0, None, "down"), None);
+        assert_eq!(
+            step_index(5, None, "down"),
+            Some(0),
+            "first press lands on the top row"
+        );
+        assert_eq!(step_index(5, None, "up"), Some(0));
+        assert_eq!(step_index(5, Some(2), "up"), Some(1));
+        assert_eq!(step_index(5, Some(0), "up"), Some(0));
+        assert_eq!(step_index(5, Some(4), "down"), Some(4));
+        assert_eq!(step_index(5, Some(2), "home"), Some(0));
+        assert_eq!(step_index(5, Some(2), "end"), Some(4));
+        assert_eq!(step_index(5, Some(2), "left"), None);
+    }
+
+    /// JSON keys are plain ink and values carry the Raw view's syntax roles,
+    /// so the values, not the keys, are what stands out in the tree.
+    #[test]
+    fn tree_keys_are_ink_and_values_are_colored_by_type() {
+        assert_eq!(
+            label_color(StructuredDataKind::Json, "TotalDamages", false),
+            Theme::text()
+        );
+        assert_ne!(
+            label_color(StructuredDataKind::Json, "TotalDamages", false),
+            Theme::keyword()
+        );
+        assert_eq!(
+            value_color(Some(JsonType::Number)),
+            token_color(SyntaxToken::Number)
+        );
+        assert_eq!(
+            value_color(Some(JsonType::String)),
+            token_color(SyntaxToken::String)
+        );
+        assert_eq!(value_color(Some(JsonType::Object)), Theme::text_dim());
+    }
+
+    #[test]
+    fn line_highlights_color_each_byte_once_within_the_line() {
+        let text = "{\n  \"key\": 42\n}";
+        let kind = detect(text).unwrap();
+        let spans = classify(text, kind);
+        let line = "  \"key\": 42";
+        let line_start = 2;
+        let ranges = line_highlights(line, line_start, &spans);
+        assert!(!ranges.is_empty());
+        let mut last_end = 0;
+        for (range, _) in &ranges {
+            assert!(range.start >= last_end, "no overlap: {ranges:?}");
+            assert!(range.end <= line.len());
+            last_end = range.end;
         }
     }
 

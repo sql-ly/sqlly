@@ -2202,8 +2202,12 @@ fn bare_results_view() -> ResultsView {
         messages: vec![],
         diagnostics: vec![],
         execution_error_offset: None,
+        execution_error_headline: None,
         show_messages: false,
         elapsed_ms: None,
+        server_statistics: None,
+        kusto_stats: Default::default(),
+        result_visualizations: std::collections::BTreeMap::new(),
         query_start: None,
         first_response_ms: None,
         response_finished_ms: None,
@@ -2266,6 +2270,7 @@ fn bare_results_view() -> ResultsView {
         editor: None,
         layout_mode: LayoutMode::default(),
         query_sql: None,
+        query_changed_since_run: false,
         auto_refresh_secs: None,
         elapsed_ticker: None,
         total_row_counts: HashMap::new(),
@@ -2309,6 +2314,8 @@ fn bare_results_view() -> ResultsView {
         show_ddl: false,
         #[cfg(not(target_arch = "wasm32"))]
         history_panel: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        history_off: false,
         ddl_panel: None,
         stacked_scroll_handle: ScrollHandle::new(),
         stacked_card_heights: Vec::new(),
@@ -7133,27 +7140,56 @@ fn format_elapsed_hours() {
 
 #[test]
 fn format_duration_ms_zero() {
-    assert_eq!(format_duration_ms(0), "0ms");
+    assert_eq!(format_duration_ms(0), "0 ms");
 }
 
 #[test]
 fn format_duration_ms_subsecond() {
-    assert_eq!(format_duration_ms(42), "42ms");
+    assert_eq!(format_duration_ms(42), "42 ms");
 }
 
 #[test]
 fn format_duration_ms_exactly_one_second() {
-    assert_eq!(format_duration_ms(1000), "1.00s");
+    assert_eq!(format_duration_ms(1000), "1.00 s");
 }
 
 #[test]
 fn format_duration_ms_fractional_seconds() {
-    assert_eq!(format_duration_ms(1234), "1.23s");
+    assert_eq!(format_duration_ms(1234), "1.23 s");
 }
 
 #[test]
 fn format_duration_ms_large() {
-    assert_eq!(format_duration_ms(65_123), "65.12s");
+    assert_eq!(format_duration_ms(65_123), "65.12 s");
+}
+
+#[test]
+fn run_strip_labels_pick_the_singular_key_for_one_row() {
+    use super::render::row_count_key;
+    let (one, other) = (
+        "results.run_history.run_chip_label_one",
+        "results.run_history.run_chip_label",
+    );
+    assert_eq!(row_count_key(1, one, other), one);
+    assert_eq!(row_count_key(0, one, other), other);
+    assert_eq!(row_count_key(12, one, other), other);
+    for key in [
+        one,
+        other,
+        "results.run_history.row_count_content_one",
+        "results.run_history.row_count_content",
+    ] {
+        assert!(sqlly_i18n::contains_key(key), "missing catalog entry {key}");
+    }
+    let label = crate::localization::format(
+        row_count_key(1, one, other),
+        &[
+            ("run_time", "20:02:54"),
+            ("row_count", "1"),
+            ("elapsed_time", format_duration_ms(12).as_str()),
+        ],
+    );
+    assert!(label.contains("12 ms"), "{label}");
 }
 
 #[test]
@@ -7526,8 +7562,8 @@ fn format_timing_does_not_subtract_latency(cx: &mut gpui::TestAppContext) {
 
     view.read_with(cx, |v, _| {
         // format_timing passes raw value through without subtraction.
-        assert_eq!(v.format_timing(Some(100)), Some("100ms".to_string()));
-        assert_eq!(v.format_timing(Some(30)), Some("30ms".to_string()));
+        assert_eq!(v.format_timing(Some(100)), Some("100 ms".to_string()));
+        assert_eq!(v.format_timing(Some(30)), Some("30 ms".to_string()));
         assert_eq!(v.format_timing(None), None);
     });
 }
@@ -7545,10 +7581,10 @@ fn format_first_response_subtracts_latency(cx: &mut gpui::TestAppContext) {
 
     view.update(cx, |v, cx| {
         v.subtract_latency = false;
-        assert_eq!(v.format_first_response(), Some("100ms".to_string()));
+        assert_eq!(v.format_first_response(), Some("100 ms".to_string()));
 
         v.subtract_latency = true;
-        assert_eq!(v.format_first_response(), Some("50ms".to_string()));
+        assert_eq!(v.format_first_response(), Some("50 ms".to_string()));
         cx.notify();
     });
 }
@@ -7754,6 +7790,7 @@ fn chrome_tab_labels_are_results_messages_plan_history_ddl() {
     assert_eq!(OutputPanelTab::Results.shortcut_index(), Some(1));
     assert_eq!(OutputPanelTab::Messages.shortcut_index(), Some(2));
     assert_eq!(OutputPanelTab::Plan.shortcut_index(), Some(3));
+    assert_eq!(OutputPanelTab::KustoStats.shortcut_index(), Some(3));
     assert_eq!(OutputPanelTab::History.shortcut_index(), Some(4));
     assert_eq!(OutputPanelTab::Ddl.shortcut_index(), Some(5));
     assert_eq!(OutputPanelTab::Diff.shortcut_index(), Some(6));

@@ -1,0 +1,57 @@
+# KQL tabular operators for completion after `|`, hover and lint.
+# One per line: name|group|syntax|summary|snippet|keywords
+# `keywords` is a comma-separated list of the words the operator takes after
+# its name (offered inside the stage). `snippet` uses ${n:placeholder} stops
+# and may be empty. Never use the `|` character inside a field except as the
+# separator; write `pipe` in prose instead.
+where|filter|where Predicate|Keeps the rows for which the predicate is true.|where ${1:Column} == ${2:value}|and,or,not,between,in,has,contains,startswith,endswith,matches regex
+filter|filter|filter Predicate|Keeps the rows for which the predicate is true; an alias of where.||and,or,not,between,in,has,contains
+project|project|project Column [= Expression] [, ...]|Selects, renames and computes the columns to keep, in order.|project ${1:Column}|
+project-away|project|project-away ColumnNameOrPattern [, ...]|Removes columns; wildcards such as Prop* are allowed.||
+project-keep|project|project-keep ColumnNameOrPattern [, ...]|Keeps only the named columns, in their original order.||
+project-rename|project|project-rename NewName = ExistingName [, ...]|Renames columns and keeps the rest.||
+project-reorder|project|project-reorder ColumnNameOrPattern [asc or desc] [, ...]|Moves the named columns to the front.||asc,desc,granny-asc,granny-desc
+project-smart|project|project-smart Column [, ...]|Projects columns, keeping their source names.||
+extend|project|extend [Name =] Expression [, ...]|Adds calculated columns to every row.|extend ${1:Name} = ${2:Expression}|
+summarize|aggregate|summarize [Name =] Aggregation [, ...] [by [Name =] GroupExpression [, ...]]|Groups rows and computes aggregates for each group.|summarize ${1:count()} by ${2:Column}|by,hint.strategy=,hint.shufflekey=,hint.num_partitions=
+count|aggregate|count|Returns the number of rows as a single Count column.||
+distinct|aggregate|distinct Column [, ...]|Returns the distinct combinations of the named columns.||
+top|sort|top N by Expression [asc or desc] [nulls first or nulls last]|Returns the first N rows sorted by an expression.|top ${1:10} by ${2:Column} desc|by,asc,desc,nulls first,nulls last
+top-nested|aggregate|top-nested N of Expression by Aggregation [, top-nested ...]|Returns hierarchical top values.||of,by,with others,asc,desc
+top-hitters|aggregate|top-hitters N of Expression [by SummingExpression]|Returns approximate most frequent values.||of,by
+sort|sort|sort by Expression [asc or desc] [nulls first or nulls last] [, ...]|Sorts the rows by one or more expressions; descending by default.|sort by ${1:Column} desc|by,asc,desc,nulls first,nulls last
+order|sort|order by Expression [asc or desc] [, ...]|Sorts the rows; an alias of sort.||by,asc,desc,nulls first,nulls last
+take|limit|take N|Returns up to N rows, in no particular order.|take ${1:10}|
+limit|limit|limit N|Returns up to N rows; an alias of take.||
+sample|limit|sample N|Returns up to N rows picked at random.||
+sample-distinct|limit|sample-distinct N of Column|Returns up to N distinct values of a column.||of
+join|join|join [kind=Kind] (RightTable) on Column [, $left.Col == $right.Col]|Merges the rows of two tables by matching key values.|join kind=${1:inner} (${2:Table}) on ${3:Column}|kind=,on,hint.strategy=,hint.remote=,withsource=
+lookup|join|lookup [kind=leftouter or inner] (DimensionTable) on Column|Extends a fact table with values looked up in a dimension table.|lookup kind=${1:leftouter} (${2:Table}) on ${3:Column}|kind=,on
+union|union|union [kind=inner or outer] [withsource=ColumnName] Table [, ...]|Combines the rows of two or more tables.|union ${1:Table}|kind=,withsource=,isfuzzy=
+mv-expand|expand|mv-expand [bagexpansion=bag or array] [with_itemindex=Name] Column [to typeof(Type)] [limit N]|Expands a dynamic array or property bag into one row per element.|mv-expand ${1:Column}|bagexpansion=,with_itemindex=,to typeof(),limit
+mv-apply|expand|mv-apply Column [to typeof(Type)] on (SubQuery)|Applies a subquery to each record's expanded array.||to typeof(),on,with_itemindex=
+parse|project|parse [kind=simple or regex or relaxed] Expression with Pattern|Extracts columns from a string by a pattern.|parse ${1:Column} with * "${2:prefix}" ${3:Name}:${4:string} *|kind=,with
+parse-where|filter|parse-where [kind=Kind] Expression with Pattern|Extracts columns like parse and drops rows that do not match.||kind=,with
+parse-kv|project|parse-kv Expression as (Key:Type [, ...]) with (pair_delimiter=..., kv_delimiter=...)|Extracts key-value pairs into typed columns.||as,with
+make-series|aggregate|make-series [Name =] Aggregation [default=Value] on AxisColumn from Start to End step Step [by GroupExpression]|Builds series of aggregated values along an axis.|make-series ${1:count()} default=0 on ${2:Timestamp} step ${3:1h} by ${4:Column}|default=,on,from,to,step,by,in range
+render|render|render Visualization [with (Property = Value [, ...])]|Tells the client how to chart the results.|render ${1:timechart}|with
+evaluate|plugin|evaluate [hint.distribution=...] Plugin(Arguments)|Invokes a query plugin such as bag_unpack or pivot.||hint.distribution=,hint.pass_filters=
+invoke|plugin|invoke Function([Arguments])|Calls a tabular function with the input as its first argument.||
+as|project|as [hint.materialized=true] Name|Binds a name to the input so later steps can refer to it.||hint.materialized=
+serialize|project|serialize [Name = Expression [, ...]]|Marks the row order as safe for window functions.||
+getschema|other|getschema|Returns the column names and types of the input.||
+search|filter|search [in (Table [, ...])] Predicate|Searches text across columns and tables.||in,kind=
+find|filter|find [in (Table [, ...])] where Predicate|Finds rows matching a predicate across tables.||in,where,project,project-smart
+fork|other|fork (SubQuery) [(SubQuery) ...]|Runs several subqueries over the same input.||
+facet|other|facet by Column [, ...] [with (SubQuery)]|Returns one table per column with its value counts.||by,with
+reduce|aggregate|reduce by Expression [with threshold=...]|Groups similar strings together.||by,with
+scan|other|scan [with_match_id=Name] [declare (...)] with (step ...)|Scans rows with a state machine to find sequences.||with_match_id=,declare,with,step,output=
+partition|other|partition [hint.strategy=...] by Column (SubQuery)|Runs a subquery for each partition of the input.||by,hint.strategy=
+consume|other|consume|Consumes the input without returning rows.||
+print|other|print [Name =] Expression [, ...]|Returns one row with the given scalar values.||
+range|other|range Column from Start to Stop step Step|Generates a single-column table of values.||from,to,step
+datatable|other|datatable (Column:Type [, ...]) [Values]|Creates an inline table from literal values.||
+externaldata|other|externaldata (Column:Type [, ...]) [StorageUri]|Reads a table from external storage.||with
+materialize|other|materialize(Expression)|Caches a subquery result for reuse within the query.||
+graph-match|other|graph-match Pattern [where Predicate] project Columns|Finds patterns in a graph.||where,project
+make-graph|other|make-graph Source --> Target with Nodes on Key|Builds a graph from edges and nodes.||with,on

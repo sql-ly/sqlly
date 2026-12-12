@@ -1,0 +1,1 @@
+{"error": {"code": "Forbidden", "message": "Principal 'aaduser=x' is not authorized to perform operation 'Show databases'.", "@message": "Principal 'aaduser=x' is not authorized to perform operation 'Show databases'.", "@type": "Kusto.DataNode.Exceptions.UnauthorizedDatabaseAccessException", "@permanent": true}}

@@ -645,9 +645,8 @@ impl RenderedPayload {
     }
 
     fn json_value(value: &serde_json::Value, decoded: ValueFormat, note: Option<String>) -> Self {
-        let sorted = sort_json_value(value);
         Self {
-            text: serde_json::to_string_pretty(&sorted).unwrap_or_else(|_| value.to_string()),
+            text: serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
             as_json: true,
             as_xml: false,
             as_yaml: false,
@@ -1285,29 +1284,38 @@ pub fn pretty_print(text: &str, kind: StructuredDataKind) -> String {
     }
 }
 
-fn pretty_print_json(trimmed: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    // Sort keys for deterministic output (mirrors Swift's .sortedKeys option).
-    let sorted = sort_json_value(&value);
-    serde_json::to_string_pretty(&sorted).ok()
+/// JSON pretty-printed with every object's keys sorted, for comparing two
+/// values that may list the same keys in different orders. Display uses
+/// [`pretty_print`], which keeps the stored order.
+pub fn canonical_json(text: &str) -> String {
+    fn sorted(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                serde_json::Value::Object(
+                    keys.into_iter()
+                        .map(|k| (k.clone(), sorted(&map[k])))
+                        .collect(),
+                )
+            }
+            serde_json::Value::Array(arr) => {
+                serde_json::Value::Array(arr.iter().map(sorted).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    serde_json::from_str::<serde_json::Value>(text.trim())
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&sorted(&value)).ok())
+        .unwrap_or_else(|| text.to_string())
 }
 
-fn sort_json_value(v: &serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::Object(map) => {
-            let mut sorted = serde_json::Map::new();
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            for k in keys {
-                sorted.insert(k.clone(), sort_json_value(&map[k]));
-            }
-            serde_json::Value::Object(sorted)
-        }
-        serde_json::Value::Array(arr) => {
-            serde_json::Value::Array(arr.iter().map(sort_json_value).collect())
-        }
-        other => other.clone(),
-    }
+fn pretty_print_json(trimmed: &str) -> Option<String> {
+    // Keys keep the order they are stored in (serde_json's preserve_order),
+    // so Raw lists them the way the Tree view does.
+    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    serde_json::to_string_pretty(&value).ok()
 }
 
 fn pretty_print_xml(trimmed: &str) -> Option<String> {
@@ -1514,6 +1522,73 @@ fn check_xml_well_formed(text: &str) -> bool {
 /// get the first `MAX_TREE_CHILDREN` plus a trailing "… N more" marker node.
 pub const MAX_TREE_CHILDREN: usize = 2000;
 
+/// Most JSON/YAML nodes one tree materializes. Past it, the remaining
+/// entries of each level collapse into "… N more" markers, so a huge value
+/// opens without building millions of rows.
+pub const MAX_TREE_NODES: usize = 200_000;
+
+/// Deepest JSON/YAML nesting the tree expands. A container deeper than this
+/// becomes a leaf whose preview is its compact text.
+pub const MAX_TREE_DEPTH: usize = 64;
+
+/// The JSON type of a tree node, shown as its type badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum JsonType {
+    Object,
+    /// An array and its full length (not the capped child count).
+    Array(usize),
+    String,
+    Number,
+    Bool,
+    Null,
+}
+
+impl JsonType {
+    pub fn of(value: &serde_json::Value) -> Self {
+        match value {
+            serde_json::Value::Object(_) => JsonType::Object,
+            serde_json::Value::Array(a) => JsonType::Array(a.len()),
+            serde_json::Value::String(_) => JsonType::String,
+            serde_json::Value::Number(_) => JsonType::Number,
+            serde_json::Value::Bool(_) => JsonType::Bool,
+            serde_json::Value::Null => JsonType::Null,
+        }
+    }
+
+    /// The JSON type name (`object`, `array`, …). A technical identifier,
+    /// shown untranslated like any other type name.
+    pub fn name(self) -> &'static str {
+        match self {
+            JsonType::Object => "object",
+            JsonType::Array(_) => "array",
+            JsonType::String => "string",
+            JsonType::Number => "number",
+            JsonType::Bool => "bool",
+            JsonType::Null => "null",
+        }
+    }
+
+    /// A short glyph shown before the type name.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            JsonType::Object => "{}",
+            JsonType::Array(_) => "[]",
+            JsonType::String => "\"\"",
+            JsonType::Number => "#",
+            JsonType::Bool => "\u{2713}",
+            JsonType::Null => "\u{2205}",
+        }
+    }
+
+    /// Badge text: the type name, with the length for arrays (`array[3]`).
+    pub fn badge(self) -> String {
+        match self {
+            JsonType::Array(n) => format!("array[{n}]"),
+            other => other.name().to_string(),
+        }
+    }
+}
+
 /// A node in the structured-data tree shown by the viewer's Tree mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructuredNode {
@@ -1527,6 +1602,9 @@ pub struct StructuredNode {
     /// XML (e.g. `/root/item[2]/name`, attributes as `/root/@id`).
     pub path: String,
     pub children: Vec<StructuredNode>,
+    /// JSON/YAML nodes carry their type (the badge); XML nodes and
+    /// truncation markers have none.
+    pub json_type: Option<JsonType>,
 }
 
 impl StructuredNode {
@@ -1550,7 +1628,7 @@ pub fn build_tree(text: &str, kind: StructuredDataKind) -> Option<StructuredNode
         StructuredDataKind::Xml => build_xml_tree(trimmed),
         StructuredDataKind::Yaml => match crate::structured_text::parse_yaml(trimmed)? {
             value @ (serde_json::Value::Object(_) | serde_json::Value::Array(_)) => {
-                Some(json_node("$".to_string(), "$".to_string(), &value))
+                Some(json_tree_from_value(&value))
             }
             _ => None,
         },
@@ -1588,6 +1666,7 @@ fn cap_children(
             value_preview: None,
             path: parent_path.to_string(),
             children: Vec::new(),
+            json_type: None,
         });
     }
     children
@@ -1597,7 +1676,14 @@ fn cap_children(
 
 fn build_json_tree(trimmed: &str) -> Option<StructuredNode> {
     let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    Some(json_node("$".to_string(), "$".to_string(), &value))
+    Some(json_tree_from_value(&value))
+}
+
+/// The tree for an already-parsed JSON value, within [`MAX_TREE_NODES`] and
+/// [`MAX_TREE_DEPTH`].
+pub fn json_tree_from_value(value: &serde_json::Value) -> StructuredNode {
+    let mut budget = MAX_TREE_NODES;
+    json_node("$".to_string(), "$".to_string(), value, 0, &mut budget)
 }
 
 /// True when `key` can be appended with dot notation (`$.key`); anything else
@@ -1611,49 +1697,144 @@ fn is_plain_json_key(key: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn json_node(label: String, path: String, v: &serde_json::Value) -> StructuredNode {
+/// The viewer path of `key` under `parent` (`$.a`, `$["c d"]`).
+pub fn json_child_path(parent: &str, key: &str) -> String {
+    let mut path = String::with_capacity(parent.len() + key.len() + 4);
+    path.push_str(parent);
+    push_json_child_path(&mut path, key);
+    path
+}
+
+/// Append `key`'s segment to the viewer path in `path` (`.a`, `["c d"]`).
+pub fn push_json_child_path(path: &mut String, key: &str) {
+    if is_plain_json_key(key) {
+        path.push('.');
+        path.push_str(key);
+        return;
+    }
+    // One writer for the quoted form: the KQL path parser reads these
+    // paths back, so its own formatter decides the escaping.
+    let quoted =
+        sqlly_lang::kql::json_path::to_viewer_path(&[sqlly_lang::kql::json_path::Segment::Key(
+            key.to_string(),
+        )]);
+    path.push_str(quoted.strip_prefix('$').unwrap_or(&quoted));
+}
+
+/// A "… N more" marker for the entries of `parent_path` that were not built.
+fn more_marker(parent_path: &str, hidden: usize) -> StructuredNode {
+    StructuredNode {
+        label: crate::localization::format(
+            "results.structured_data.tree_more_children",
+            &[("hidden_count", &hidden.to_string())],
+        ),
+        value_preview: None,
+        path: parent_path.to_string(),
+        children: Vec::new(),
+        json_type: None,
+    }
+}
+
+fn json_node(
+    label: String,
+    path: String,
+    v: &serde_json::Value,
+    depth: usize,
+    budget: &mut usize,
+) -> StructuredNode {
+    *budget = budget.saturating_sub(1);
+    let json_type = Some(JsonType::of(v));
+    let is_container = matches!(
+        v,
+        serde_json::Value::Object(_) | serde_json::Value::Array(_)
+    );
+    if !is_container || depth >= MAX_TREE_DEPTH {
+        return StructuredNode {
+            label,
+            value_preview: Some(truncate_preview(&v.to_string())),
+            path,
+            children: Vec::new(),
+            json_type,
+        };
+    }
+    let total = match v {
+        serde_json::Value::Object(map) => map.len(),
+        serde_json::Value::Array(arr) => arr.len(),
+        _ => 0,
+    };
+    let mut children = Vec::new();
     match v {
         serde_json::Value::Object(map) => {
-            let children: Vec<StructuredNode> = map
-                .iter()
-                .take(MAX_TREE_CHILDREN)
-                .map(|(k, child)| {
-                    let child_path = if is_plain_json_key(k) {
-                        format!("{path}.{k}")
-                    } else {
-                        format!("{path}[{:?}]", k)
-                    };
-                    json_node(k.clone(), child_path, child)
-                })
-                .collect();
-            StructuredNode {
-                label,
-                value_preview: None,
-                path: path.clone(),
-                children: cap_children(&path, map.len(), children),
+            for (k, child) in map.iter().take(MAX_TREE_CHILDREN) {
+                if *budget == 0 {
+                    break;
+                }
+                let child_path = json_child_path(&path, k);
+                children.push(json_node(k.clone(), child_path, child, depth + 1, budget));
             }
         }
         serde_json::Value::Array(arr) => {
-            let children: Vec<StructuredNode> = arr
-                .iter()
-                .enumerate()
-                .take(MAX_TREE_CHILDREN)
-                .map(|(i, child)| json_node(format!("[{i}]"), format!("{path}[{i}]"), child))
-                .collect();
-            StructuredNode {
-                label,
-                value_preview: None,
-                path: path.clone(),
-                children: cap_children(&path, arr.len(), children),
+            for (i, child) in arr.iter().enumerate().take(MAX_TREE_CHILDREN) {
+                if *budget == 0 {
+                    break;
+                }
+                children.push(json_node(
+                    format!("[{i}]"),
+                    format!("{path}[{i}]"),
+                    child,
+                    depth + 1,
+                    budget,
+                ));
             }
         }
-        scalar => StructuredNode {
-            label,
-            value_preview: Some(truncate_preview(&scalar.to_string())),
-            path,
-            children: Vec::new(),
-        },
+        _ => {}
     }
+    if children.len() < total {
+        children.push(more_marker(&path, total - children.len()));
+    }
+    StructuredNode {
+        label,
+        value_preview: None,
+        path,
+        children,
+        json_type,
+    }
+}
+
+/// Count every node of `root` (markers included).
+pub fn tree_node_count(root: &StructuredNode) -> usize {
+    1 + root.children.iter().map(tree_node_count).sum::<usize>()
+}
+
+/// Trees with more nodes than this open with their deeper levels folded.
+pub const AUTO_EXPAND_NODE_LIMIT: usize = 1_000;
+
+/// Levels shown expanded when a tree is too big to open fully: the root and
+/// its children stay open, anything deeper starts folded.
+pub const AUTO_EXPAND_DEPTH: usize = 2;
+
+/// Branch paths to start collapsed: none for a small tree; for a big one
+/// every branch at [`AUTO_EXPAND_DEPTH`] or deeper, so opening a huge value
+/// paints its outline first and expands on demand.
+pub fn default_collapsed(root: &StructuredNode) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    if tree_node_count(root) <= AUTO_EXPAND_NODE_LIMIT {
+        return out;
+    }
+    fn walk(node: &StructuredNode, depth: usize, out: &mut std::collections::HashSet<String>) {
+        if !node.is_branch() {
+            return;
+        }
+        if depth >= AUTO_EXPAND_DEPTH {
+            out.insert(node.path.clone());
+            return;
+        }
+        for child in &node.children {
+            walk(child, depth + 1, out);
+        }
+    }
+    walk(root, 0, &mut out);
+    out
 }
 
 // --- XML tree ---
@@ -1684,6 +1865,7 @@ fn build_xml_tree(trimmed: &str) -> Option<StructuredNode> {
                 value_preview: None,
                 path: "/".to_string(),
                 children: cap_children("/", total, children),
+                json_type: None,
             })
         }
     }
@@ -1723,6 +1905,7 @@ fn xml_node(el: &XmlElement, path: &str) -> StructuredNode {
             value_preview: Some(truncate_preview(value)),
             path: format!("{path}/@{name}"),
             children: Vec::new(),
+            json_type: None,
         })
         .collect();
 
@@ -1743,6 +1926,7 @@ fn xml_node(el: &XmlElement, path: &str) -> StructuredNode {
                 value_preview: Some(truncate_preview(&text)),
                 path: format!("{path}/#text"),
                 children: Vec::new(),
+                json_type: None,
             });
         }
     }
@@ -1766,6 +1950,7 @@ fn xml_node(el: &XmlElement, path: &str) -> StructuredNode {
         value_preview,
         path: path.to_string(),
         children: cap_children(path, total, children),
+        json_type: None,
     }
 }
 
@@ -2113,7 +2298,29 @@ fn classify_json(text: &str) -> Vec<SyntaxSpan> {
             });
         }
     }
-    spans
+    disjoint_json_spans(spans)
+}
+
+/// The passes above overlap (a key is also a string; a date string holds
+/// numbers and `:`), and the renderer paints each span's text, so overlaps
+/// repainted text twice. Keep the span that starts first (the longest on a
+/// tie, a key over the same string) and drop any that starts inside it.
+fn disjoint_json_spans(mut spans: Vec<SyntaxSpan>) -> Vec<SyntaxSpan> {
+    spans.sort_by_key(|s| {
+        (
+            s.start,
+            std::cmp::Reverse(s.end),
+            s.token != SyntaxToken::Key,
+        )
+    });
+    let mut out: Vec<SyntaxSpan> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if out.last().is_some_and(|prev| span.start < prev.end) {
+            continue;
+        }
+        out.push(span);
+    }
+    out
 }
 
 // --- XML classification ---
@@ -4277,12 +4484,12 @@ mod tests {
     }
 
     #[test]
-    fn pretty_print_json_sorts_keys() {
-        let input = r#"{"z":1,"a":2}"#;
+    fn pretty_print_json_keeps_stored_key_order() {
+        let input = r#"{"z":1,"a":{"y":2,"b":3}}"#;
         let pretty = pretty_print(input, StructuredDataKind::Json);
-        let a_pos = pretty.find("\"a\"").unwrap();
-        let z_pos = pretty.find("\"z\"").unwrap();
-        assert!(a_pos < z_pos);
+        let at = |key: &str| pretty.find(&format!("\"{key}\"")).unwrap();
+        assert!(at("z") < at("a"));
+        assert!(at("y") < at("b"));
     }
 
     #[test]
@@ -4325,6 +4532,51 @@ mod tests {
         let has_null = spans.iter().any(|s| s.token == SyntaxToken::Null);
         assert!(has_bool);
         assert!(has_null);
+    }
+
+    /// Raw view printed `"Details""Details"` and `6200000"TotalDamages"`:
+    /// overlapping spans repainted text. Spans must be sorted and disjoint,
+    /// with keys kept as keys and date strings not split into numbers.
+    #[test]
+    fn classify_json_spans_are_disjoint_and_keys_win() {
+        let text = "{\n  \"Details\": {\n    \"Start\": \"2007-09-29 08:11:00\",\n    \"Location\": \"FLORIDA\"\n  },\n  \"TotalDamages\": 6200000\n}";
+        let spans = classify(text, StructuredDataKind::Json);
+        for pair in spans.windows(2) {
+            assert!(
+                pair[0].end <= pair[1].start,
+                "overlap: {}..{} and {}..{}",
+                pair[0].start,
+                pair[0].end,
+                pair[1].start,
+                pair[1].end
+            );
+        }
+        let token_at = |needle: &str| {
+            let start = text.find(needle).unwrap();
+            spans
+                .iter()
+                .find(|s| s.start == start)
+                .map(|s| (s.token, &text[s.start..s.end]))
+        };
+        assert_eq!(
+            token_at("\"Details\""),
+            Some((SyntaxToken::Key, "\"Details\""))
+        );
+        assert_eq!(
+            token_at("\"2007"),
+            Some((SyntaxToken::String, "\"2007-09-29 08:11:00\""))
+        );
+        assert_eq!(token_at("6200000"), Some((SyntaxToken::Number, "6200000")));
+        // Rebuilding the text from spans and gaps reproduces it exactly.
+        let mut rebuilt = String::new();
+        let mut cursor = 0;
+        for s in &spans {
+            rebuilt.push_str(&text[cursor..s.start]);
+            rebuilt.push_str(&text[s.start..s.end]);
+            cursor = s.end;
+        }
+        rebuilt.push_str(&text[cursor..]);
+        assert_eq!(rebuilt, text);
     }
 
     // --- classify XML ---

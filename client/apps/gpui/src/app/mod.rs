@@ -51,6 +51,8 @@ mod pending_dialogs;
 use pending_dialogs::*;
 
 mod completion_cache;
+mod kql_intellisense;
+mod kql_productivity;
 mod redis_intellisense;
 mod redis_key_details;
 pub(crate) use redis_intellisense::RedisCompletionContext;
@@ -99,16 +101,26 @@ mod row_key;
 mod ssh_host_key;
 mod transactions;
 use files::{load_recent_files, reveal_path_in_file_manager};
+mod command_bar_fit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod deep_links;
+#[cfg(not(target_arch = "wasm32"))]
+mod extent_xray;
+mod fabric_studio;
 mod general_feedback;
+#[cfg(not(target_arch = "wasm32"))]
+mod kql_debugger;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_proposals;
 mod saved_charts;
 mod security_simulator;
+mod sql_to_kql;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod tab_move;
 mod tab_switcher;
+pub(crate) use tab_switcher::{
+    escape_belongs_to_open_popup, escape_key_bindings, handle_global_cancel_tab_switcher,
+};
 mod tip_of_the_day;
 mod unlock;
 pub(crate) use unlock::open_upgrade_surface_from;
@@ -282,6 +294,7 @@ actions!(
         ReattachResults,
         ToggleCellDetails,
         ToggleHistoryPanel,
+        ToggleKqlDebugger,
         HistoryPrevVersion,
         HistoryNextVersion,
         SelectOutputResults,
@@ -332,6 +345,8 @@ actions!(
         SqlAgent,
         Security,
         SecuritySimulator,
+        FabricStudio,
+        SqlToKqlTranslator,
         ExplainQueryAccess,
         Designers,
         AzureSqlConnection,
@@ -563,6 +578,11 @@ pub struct AppView {
     workbench_focus: FocusHandle,
     /// Which tab the strip's keyboard caret is on.
     tab_strip_focus_index: usize,
+    /// Scroll of the query-tab strip, and the tab it was last scrolled to:
+    /// a newly active tab (a tool tab opened at the end, a tab picked from
+    /// the All Tabs list) is scrolled into view once, not on every frame.
+    tab_strip_scroll: ScrollHandle,
+    tab_strip_revealed: Option<usize>,
     /// Searchable all-tabs list filter.
     all_tabs_filter: Entity<InputState>,
     all_tabs_open: bool,
@@ -648,6 +668,14 @@ pub struct AppView {
     /// Insertion/touch order for `value_lookup_cache` (most-recent last).
     value_lookup_cache_order: Vec<String>,
     status_message: String,
+    /// The tab whose run produced `status_message`, when it is a run outcome
+    /// ("1 statement · 50 rows · 0.5 s" or a run error). Any other status
+    /// clears it. A run summary belongs to its tab: another tab shows its
+    /// own last run (from `tab_run_status`) or Ready, never this one.
+    status_run_owner: Option<String>,
+    /// Each tab's last run outcome by tab id, so returning to a tab brings
+    /// its own summary back.
+    tab_run_status: HashMap<String, (StatusLevel, String)>,
     /// The status message the user clicked to read in full, with its level.
     /// The strip ellipsizes; this is where the untruncated text lives.
     status_detail: Option<(StatusLevel, String)>,
@@ -933,6 +961,8 @@ pub struct AppView {
     /// captured at drag start instead of assuming the active tab.
     ddl_resize_tab: usize,
     history_resize_tab: usize,
+    /// Pipeline debugger divider drag: `(tab, start x, start width)`.
+    kql_debugger_drag: Option<(usize, f32, f32)>,
     /// Query version history preferences (enabled, idle seal interval, result
     /// storage, caps, git local history). Cached copy reloaded when the
     /// preferences window closes.
@@ -1351,6 +1381,17 @@ impl AppView {
         let entra_token_cache = crate::azure_keyring::KeyringTokenCacheStore::new(
             crate::distribution::keychain_service!("SQLLY.entra"),
         );
+        // Older Windows builds left every account's token in one shared
+        // Credential Manager entry; clear it off the startup path.
+        #[cfg(target_os = "windows")]
+        {
+            let cache = entra_token_cache.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = cache.delete_legacy_shared_entry() {
+                    tracing::warn!(error = %e, "could not delete the legacy shared Entra entry");
+                }
+            });
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let entra_http_transport = crate::azure_http::ReqwestHttpTransport::build_default()
             .unwrap_or_else(|e| {
@@ -1404,6 +1445,8 @@ impl AppView {
             pending_tool_import: None,
             overlays: overlays::OverlayHost::default(),
             tab_switcher_scroll: ScrollHandle::new(),
+            tab_strip_scroll: ScrollHandle::new(),
+            tab_strip_revealed: None,
             ai_panel,
             active_profile: None,
             completion_catalog: Arc::new(completion_cache::merge_user_snippets(
@@ -1423,6 +1466,8 @@ impl AppView {
             value_lookup_cache: HashMap::new(),
             value_lookup_cache_order: Vec::new(),
             status_message: crate::localization::text("shell.status.ready"),
+            status_run_owner: None,
+            tab_run_status: HashMap::new(),
             status_detail: None,
             notifications: crate::notification_center::NotificationCenter::default(),
             os_notify: crate::notification_center::OsNotifyPreferences::load(),
@@ -1587,6 +1632,7 @@ impl AppView {
             drag_start_split_size: 0.0,
             ddl_resize_tab: 0,
             history_resize_tab: 0,
+            kql_debugger_drag: None,
             query_history_prefs: crate::preferences::QueryHistoryPreferences::load(),
             #[cfg(not(target_arch = "wasm32"))]
             result_cache_prefs: crate::preferences::ResultCachePreferences::load(),
@@ -1795,6 +1841,7 @@ impl AppView {
             app.purge_orphaned_result_caches();
         }
         app.seed_tab_navigation();
+        app.sync_pinned_editor_languages(cx);
         // Sync the toolbar toggle state to the restored active tab's
         // per-tab resume/diff/FIM state.
         app.sync_toolbar_to_active_tab();
@@ -1822,8 +1869,7 @@ impl AppView {
                     );
                     if split.is_valid(app.active_tab, app.tabs.len())
                         && let Some(tab) = app.tabs.get(app.active_tab)
-                        && tab.ddl_view.is_none()
-                        && tab.security_simulator.is_none()
+                        && !tab.is_tool_tab()
                     {
                         let view = SqlEditor::new_shared_view(&tab.editor, cx);
                         cx.subscribe(&view, Self::handle_editor_event).detach();
@@ -2473,6 +2519,8 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         g!(ToggleHistoryPanel, handle_toggle_history_panel_action);
         #[cfg(not(target_arch = "wasm32"))]
+        g!(ToggleKqlDebugger, handle_toggle_kql_debugger_action);
+        #[cfg(not(target_arch = "wasm32"))]
         g!(HistoryPrevVersion, handle_history_prev_version_action);
         #[cfg(not(target_arch = "wasm32"))]
         g!(HistoryNextVersion, handle_history_next_version_action);
@@ -2497,6 +2545,7 @@ impl AppView {
         g!(TenantScoping, handle_tenant_scoping);
         g!(ResultSnapshots, handle_result_snapshots);
         g!(SavedCharts, handle_saved_charts);
+        g!(SqlToKqlTranslator, handle_sql_to_kql_translator);
         g!(ChartDashboardTool, handle_chart_dashboard);
         g!(ConnectionHealth, handle_connection_health);
         g!(RelationshipGraph, handle_relationship_graph);
@@ -2797,6 +2846,9 @@ impl AppView {
             }
             crate::editor::SqlEditorEvent::RedisValuesRequested { request, catalog } => {
                 self.run_redis_value_request(request.clone(), catalog.clone(), cx);
+            }
+            crate::editor::SqlEditorEvent::KqlValuesRequested { request, catalog } => {
+                self.run_kql_value_request(tab_idx, request.clone(), catalog.clone(), cx);
             }
             crate::editor::SqlEditorEvent::RunStatementAt { offset } => {
                 let offset = *offset;
@@ -3397,6 +3449,12 @@ impl AppView {
             crate::results::ResultsViewEvent::LockRequested(snapshot) => {
                 self.apply_result_lock(&results, snapshot, cx);
             }
+            crate::results::ResultsViewEvent::KqlStageRequested(stage) => {
+                self.apply_kql_grid_stage(&results, stage, cx);
+            }
+            crate::results::ResultsViewEvent::KqlStageRefused(refusal) => {
+                self.report_kql_stage_refusal(*refusal, cx);
+            }
             crate::results::ResultsViewEvent::ComputedColumnWritten { line, replacing } => {
                 self.write_computed_column(&results, line, replacing.as_deref(), cx);
             }
@@ -3406,6 +3464,9 @@ impl AppView {
                     editor.update(cx, |e, cx| e.go_to_offset(*offset, cx));
                     editor.update(cx, |e, cx| e.request_focus(cx));
                 }
+            }
+            crate::results::ResultsViewEvent::InsertIntoEditor(text) => {
+                self.insert_explorer_text(&results, text, cx);
             }
             crate::results::ResultsViewEvent::ActiveResultChanged => {
                 if let Some(tab_idx) = self.tabs.iter().position(|tab| tab.results == results) {
@@ -5589,6 +5650,46 @@ impl AppView {
     fn set_status(&mut self, level: StatusLevel, message: impl Into<String>) {
         self.status_level = level;
         self.status_message = message.into();
+        self.status_run_owner = None;
+    }
+
+    /// Set the status line to a run outcome owned by `tab_id`, and remember
+    /// it as that tab's last run.
+    fn set_run_status(&mut self, tab_id: &str, level: StatusLevel, message: impl Into<String>) {
+        let message = message.into();
+        self.tab_run_status
+            .insert(tab_id.to_string(), (level, message.clone()));
+        self.set_status(level, message);
+        self.status_run_owner = Some(tab_id.to_string());
+    }
+
+    /// The status line as the active tab should show it. A run summary is
+    /// per tab: a tab that never ran (or a tool tab such as Extent X-ray)
+    /// shows Ready rather than another tab's "50 rows · 0.5 s", and a tab
+    /// that ran shows its own last outcome. Other statuses are the window's.
+    pub(super) fn status_line_for_active_tab(&self) -> (String, StatusLevel) {
+        let active = self.active_tab();
+        // The SQL to KQL translator never runs anything.
+        if active.is_some_and(|t| t.sql_to_kql.is_some()) {
+            return (
+                crate::localization::text("shell.status.ready"),
+                StatusLevel::Info,
+            );
+        }
+        let Some(owner) = self.status_run_owner.as_deref() else {
+            return (self.status_message.clone(), self.status_level);
+        };
+        let active_id = active.map(|t| t.id.as_str());
+        if active_id == Some(owner) {
+            return (self.status_message.clone(), self.status_level);
+        }
+        match active_id.and_then(|id| self.tab_run_status.get(id)) {
+            Some((level, message)) => (message.clone(), *level),
+            None => (
+                crate::localization::text("shell.status.ready"),
+                StatusLevel::Info,
+            ),
+        }
     }
 
     fn new_query_tab(&mut self, cx: &mut Context<Self>) {
@@ -5628,6 +5729,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         self.sync_qbar_selects(window, cx);
+        if self.tab_strip_revealed != Some(self.active_tab) {
+            self.tab_strip_revealed = Some(self.active_tab);
+            self.tab_strip_scroll.scroll_to_item(self.active_tab);
+        }
         if self
             .overlays
             .tab_rename
@@ -5721,10 +5826,14 @@ impl AppView {
                                 .map(|name| (name.as_str(), t.database.as_deref()))
                         })
                     })
-                    .or(self
-                        .active_profile
-                        .as_ref()
-                        .map(|p| (p.name.as_str(), p.database.as_deref())))
+                    // The SQL to KQL translator never connects, so it never
+                    // borrows the focused connection's name.
+                    .or_else(|| {
+                        self.active_profile
+                            .as_ref()
+                            .filter(|_| tab.sql_to_kql.is_none())
+                            .map(|p| (p.name.as_str(), p.database.as_deref()))
+                    })
                     .unzip();
                 let connection_database = connection_database.flatten();
                 let chrome = tab_chrome_state(i == active);
@@ -5745,7 +5854,21 @@ impl AppView {
                 let select_this = this.clone();
                 let hover_this = this.clone();
                 let close_tip = labels.close_label;
-                let tooltip_text = labels.tooltip;
+                // Sighted hover text: the title, the connection the tab is
+                // on (what people hover a tab for), then its states.
+                let tooltip_text: SharedString =
+                    match inactive_tab_connection_cue(connection_name, connection_database) {
+                        Some(connection) => crate::localization::format(
+                            "tabs.strip.tooltip_connection",
+                            &[
+                                ("title", name.as_ref()),
+                                ("connection", connection.as_str()),
+                                ("status", labels.status.as_ref()),
+                            ],
+                        )
+                        .into(),
+                        None => labels.tooltip,
+                    };
                 let rename_input = renaming
                     .as_ref()
                     .filter(|(idx, _)| *idx == i)
@@ -5779,9 +5902,9 @@ impl AppView {
                     } else {
                         Theme::text()
                     })
-                    // Browser-style: the active tab is a raised surface with a
-                    // hairline border; inactive tabs are plain text that pick
-                    // up a soft fill on hover.
+                    // Browser-style: the active tab is a panel fill with a
+                    // hairline border (no shadow, per DESIGN.md); inactive
+                    // tabs are plain text that pick up a soft fill on hover.
                     .bg(if chrome.filled {
                         Theme::panel_bg()
                     } else {
@@ -5792,7 +5915,6 @@ impl AppView {
                     } else {
                         gpui::transparent_black()
                     })
-                    .when(chrome.filled, |d| d.shadow_xs())
                     .hover(|s| {
                         if chrome.filled {
                             s
@@ -6044,6 +6166,7 @@ impl AppView {
                     .min_w_0()
                     .flex_shrink_1()
                     .overflow_x_scroll()
+                    .track_scroll(&self.tab_strip_scroll)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         this.handle_tab_strip_key(event, window, cx);
                         cx.stop_propagation();
@@ -6077,7 +6200,18 @@ impl AppView {
                             .pending_resume_connection
                             .as_ref()
                             .map(|c| c.server.as_str())
-                            .or(self.active_profile.as_ref().map(|p| p.name.as_str()));
+                            .or_else(|| {
+                                t.connection_target
+                                    .as_ref()
+                                    .and_then(|target| connection_names.get(&target.profile_id))
+                                    .map(String::as_str)
+                            })
+                            .or_else(|| {
+                                self.active_profile
+                                    .as_ref()
+                                    .filter(|_| t.sql_to_kql.is_none())
+                                    .map(|p| p.name.as_str())
+                            });
                         let label = all_tabs_item_label(
                             &t.name,
                             t.dirty,
@@ -6088,6 +6222,7 @@ impl AppView {
                     })
                     .collect();
                 let open = self.all_tabs_open;
+                let active_tab = self.active_tab;
                 let popover = div()
                     .w(px(Theme::scaled(280.0)))
                     .max_h(px(Theme::scaled(320.0)))
@@ -6113,20 +6248,30 @@ impl AppView {
                             .flex_col()
                             .children(tab_summaries.into_iter().map(|(idx, label)| {
                                 let pick = tabs_this.clone();
-                                div()
-                                    .id(("all-tab-row", idx))
-                                    .px(px(Theme::scaled(8.0)))
-                                    .py(px(Theme::scaled(4.0)))
-                                    .rounded(px(Theme::scaled(3.0)))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(Theme::row_hover()))
-                                    .child(label)
-                                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, app| {
+                                // The active tab wears the selected-row fill,
+                                // so the list says where you are even when the
+                                // strip has scrolled it out of view.
+                                let active = idx == active_tab;
+                                crate::theme::themed_row(
+                                    div()
+                                        .id(("all-tab-row", idx))
+                                        .px(px(Theme::scaled(8.0)))
+                                        .py(px(Theme::scaled(4.0)))
+                                        .rounded(px(Theme::scaled(3.0)))
+                                        .cursor_pointer(),
+                                    active,
+                                )
+                                .text_color(Theme::selection_fg(active, Theme::text()))
+                                .child(label)
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    move |_, _, app| {
                                         pick.update(app, |this, cx| {
                                             this.all_tabs_open = false;
                                             this.select_tab(idx, cx);
                                         });
-                                    })
+                                    },
+                                )
                             })),
                     );
                 div()
@@ -6158,7 +6303,59 @@ impl AppView {
                     })
             });
 
+        // Kusto tabs: the pipeline debugger toggle.
+        #[cfg(not(target_arch = "wasm32"))]
+        let kql_debugger_icon = self.kql_debugger_available().then(|| {
+            let debugger_this = this.clone();
+            Self::command_bar_icon(
+                "qbar-kql-debugger",
+                AppIcon::Inspect,
+                Self::kql_debugger_tooltip(),
+                move |_, window, app| {
+                    debugger_this.update(app, |this, cx| {
+                        let active = this.active_tab;
+                        this.toggle_kql_debugger(active, window, cx);
+                    });
+                },
+            )
+            .into_any_element()
+        });
+        #[cfg(target_arch = "wasm32")]
+        let kql_debugger_icon: Option<AnyElement> = None;
+        // Narrow editor column: the lowest-priority icons move into ⋮ so Run
+        // always stays on the bar (measured one frame behind).
+        use command_bar_fit::{BarAction, Part};
+        let measure = command_bar_fit::measure_state(window, cx);
+        let measured = *measure.read(cx);
+        // Still too narrow with every icon in ⋮: the time chip drops its
+        // label rather than being clipped under the pickers.
+        let compact_time_chip = command_bar_fit::compact_time_chip(
+            measured.bar,
+            command_bar_fit::fixed_width(&measured),
+        );
+        let kql_time_chip = self.render_kql_time_chip(this.clone(), compact_time_chip, cx);
+        let mut present = vec![BarAction::Save, BarAction::Format, BarAction::RefreshSchema];
+        if kql_debugger_icon.is_some() {
+            present.push(BarAction::KqlDebugger);
+        }
+        let hidden = command_bar_fit::hidden_actions(
+            measured.bar,
+            command_bar_fit::fixed_width(&measured),
+            command_bar_fit::icon_slot_width(),
+            &present,
+        );
+        let shows = |a: BarAction| !hidden.contains(&a);
+        let kql_debugger_icon = kql_debugger_icon.filter(|_| shows(BarAction::KqlDebugger));
+        let moved_actions = hidden.clone();
+        let moved_this = this.clone();
+        if kql_time_chip.is_none() {
+            measure.update(cx, |m, _| m.time_chip = 0.0);
+        }
+        let kql_time_chip = kql_time_chip
+            .map(|chip| command_bar_fit::time_chip_slot(measure.clone(), compact_time_chip, chip));
+
         let command_bar = div()
+            .relative()
             .flex()
             .flex_row()
             .h(px(Theme::chrome_bar_height()))
@@ -6169,37 +6366,57 @@ impl AppView {
             .px(px(Theme::chrome_inline_px()))
             .gap(px(Theme::scaled(2.0)))
             .font(Theme::ui_font())
-            .child(self.render_connection_chip())
-            .child(Self::command_bar_icon(
-                "qbar-save",
-                AppIcon::Save,
-                save_tip,
-                move |_, window, app| {
-                    save_this.update(app, |this, cx| {
-                        this.handle_save_sql(&SaveSql, window, cx);
-                    });
-                },
-            ))
-            .child(Self::command_bar_icon(
-                "qbar-format",
-                AppIcon::FormatSql,
-                format_tip,
-                move |_, window, app| {
-                    format_this.update(app, |this, cx| {
-                        this.handle_format_active_query(&FormatActiveQuery, window, cx);
-                    });
-                },
-            ))
-            .child(Self::command_bar_icon(
-                "qbar-refresh-schema",
-                AppIcon::RefreshSchema,
-                refresh_tip,
-                move |_, window, app| {
-                    refresh_this.update(app, |this, cx| {
-                        this.handle_refresh_object_explorer(&RefreshObjectExplorer, window, cx);
-                    });
-                },
-            ))
+            .child(command_bar_fit::measurer(measure.clone(), Part::Bar))
+            .child(
+                // The pickers give up width before anything else clips.
+                div()
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .overflow_hidden()
+                    .child(command_bar_fit::measured(
+                        measure.clone(),
+                        Part::Chip,
+                        self.render_connection_chip(),
+                    )),
+            )
+            .when(shows(BarAction::Save), |d| {
+                d.child(Self::command_bar_icon(
+                    "qbar-save",
+                    AppIcon::Save,
+                    save_tip,
+                    move |_, window, app| {
+                        save_this.update(app, |this, cx| {
+                            this.handle_save_sql(&SaveSql, window, cx);
+                        });
+                    },
+                ))
+            })
+            .when(shows(BarAction::Format), |d| {
+                d.child(Self::command_bar_icon(
+                    "qbar-format",
+                    AppIcon::FormatSql,
+                    format_tip,
+                    move |_, window, app| {
+                        format_this.update(app, |this, cx| {
+                            this.handle_format_active_query(&FormatActiveQuery, window, cx);
+                        });
+                    },
+                ))
+            })
+            .when(shows(BarAction::RefreshSchema), |d| {
+                d.child(Self::command_bar_icon(
+                    "qbar-refresh-schema",
+                    AppIcon::RefreshSchema,
+                    refresh_tip,
+                    move |_, window, app| {
+                        refresh_this.update(app, |this, cx| {
+                            this.handle_refresh_object_explorer(&RefreshObjectExplorer, window, cx);
+                        });
+                    },
+                ))
+            })
+            .children(kql_debugger_icon)
+            .children(kql_time_chip)
             .child({
                 let toggles: Vec<(QueryToggle, bool, String)> = QueryToggle::all()
                     .into_iter()
@@ -6221,7 +6438,9 @@ impl AppView {
                     .dropdown_menu(move |menu, _, _| {
                         let plan = overflow_this.clone();
                         let edit = overflow_this.clone();
-                        let mut menu = menu
+                        let mut menu =
+                            Self::moved_bar_actions_menu(menu, &moved_actions, moved_this.clone());
+                        menu = menu
                             .item(
                                 PopupMenuItem::new(crate::localization::text(
                                     "shell.query_tools.edit_connection",
@@ -6265,10 +6484,24 @@ impl AppView {
                     })
             })
             .child(div().flex_1())
-            .child(self.render_run_button(cx))
-            .child(self.render_transaction_controls(cx));
+            .child(command_bar_fit::measured(
+                measure.clone(),
+                Part::RunGroup,
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(Theme::scaled(2.0)))
+                    .child(self.render_run_button(cx))
+                    .child(self.render_transaction_controls(cx)),
+            ));
 
-        div().flex().flex_col().child(tab_strip).child(command_bar)
+        let show_command_bar = !self.active_tab_hides_command_bar();
+        div()
+            .flex()
+            .flex_col()
+            .child(tab_strip)
+            .when(show_command_bar, |d| d.child(command_bar))
     }
 
     fn apply_query_toggle(&mut self, t: QueryToggle, cx: &mut Context<Self>) {
@@ -7005,11 +7238,7 @@ impl AppView {
                     this.convert_notebook_to_script(tab_idx, cx)
                 }),
             ));
-        } else if self
-            .tabs
-            .get(tab_idx)
-            .is_some_and(|t| t.ddl_view.is_none() && t.security_simulator.is_none())
-        {
+        } else if self.tabs.get(tab_idx).is_some_and(|t| !t.is_tool_tab()) {
             rows.push(row(
                 "tab-menu-open-notebook",
                 crate::localization::text("notebook.shell.promote.open_menu"),
@@ -7324,14 +7553,20 @@ impl AppView {
     }
 
     /// Tab strip + command bar, drawn from the frame cache. The slot is
-    /// sized here (two chrome bars) because a cached view skips its own
-    /// layout; `render_tab_bar` builds exactly those two rows.
+    /// sized here (two chrome bars, one on a tab that hides the command bar)
+    /// because a cached view skips its own layout; `render_tab_bar` builds
+    /// exactly those rows.
     fn tab_bar_region_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let region = self.chrome_region(crate::app::chrome_region::ChromeRegionKind::TabBar, cx);
+        let rows = if self.active_tab_hides_command_bar() {
+            1.0
+        } else {
+            2.0
+        };
         div()
             .w_full()
             .flex_none()
-            .h(px(2.0 * Theme::chrome_bar_height()))
+            .h(px(rows * Theme::chrome_bar_height()))
             .child(region.cached(gpui::StyleRefinement::default().size_full()))
             .into_any_element()
     }
@@ -7357,24 +7592,32 @@ impl AppView {
             log_visible,
             self.log_console.read(cx).entry_count(),
         );
-        let status = self.status_message.clone();
-        let status_level = self.status_level;
+        let (status, status_level) = self.status_line_for_active_tab();
+        // Everything connection-shaped (server, database, environment,
+        // route, production and read-only chips) follows the tab: a tool tab
+        // that never connects shows none of it.
+        let status_profile = self.status_bar_profile();
+        // Fabric Studio has no connection to show; the strip names its data
+        // source instead (sample tenant or Entra account, and partial scope).
+        let fabric_status = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.fabric_studio.as_ref())
+            .and_then(|v| v.read(cx).status_text());
         let mut status_state = crate::status_bar::resolve_with_identities(
-            self.active_profile.as_ref(),
+            status_profile,
             self.sidebar.read(cx).entities(),
         );
         // Refine the route with the live session's facts (actual relay
         // endpoint + bridge name) when a relay session is open for the active
         // profile; the resolver alone only knows the profile's advisory hint.
         status_state.route = crate::status_bar::resolve_route(
-            self.active_profile.as_ref(),
-            self.active_profile
-                .as_ref()
-                .and_then(|p| self.remote_route_facts.get(&p.id)),
+            status_profile,
+            status_profile.and_then(|p| self.remote_route_facts.get(&p.id)),
         );
         let now = Instant::now();
         let production_chip = crate::status_bar::resolve_production_chip(
-            self.active_profile.as_ref(),
+            status_profile,
             ConnectionStore::global(),
             self.production_unlock.as_ref(),
             now,
@@ -7382,29 +7625,38 @@ impl AppView {
         status_state = status_state.with_production(production_chip);
         let transaction_chip = crate::status_bar::resolve_transaction_chip(self.active_tab());
         status_state = status_state.with_transaction(transaction_chip);
-        let read_only_unlock = self
-            .active_profile
-            .as_ref()
-            .and_then(|p| self.read_only_unlocks.get(&p.id.0.to_string()));
-        let read_only_chip = crate::status_bar::resolve_read_only_chip(
-            self.active_profile.as_ref(),
-            read_only_unlock,
-            now,
-        );
+        let read_only_unlock =
+            status_profile.and_then(|p| self.read_only_unlocks.get(&p.id.0.to_string()));
+        let read_only_chip =
+            crate::status_bar::resolve_read_only_chip(status_profile, read_only_unlock, now);
         status_state = status_state.with_read_only(read_only_chip);
         status_state = status_state.with_redis_commands(
-            self.active_profile
-                .as_ref()
+            status_profile
                 .filter(|p| p.database_type.is_command_engine())
                 .and_then(|p| self.redis_intellisense.command_source(p.id.0)),
         );
+        let (kql_language, kql_command, kql_writes) = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|t| t.ddl_view.is_none() && !t.is_notebook() && t.sql_to_kql.is_none())
+            .map(|t| {
+                let editor = t.editor.read(cx);
+                (
+                    editor.database_type().is_kql(),
+                    editor.kql_command_mode(),
+                    editor.kql_command_writes(),
+                )
+            })
+            .unwrap_or_default();
+        status_state = status_state
+            .with_kql_language(kql_language)
+            .with_kql_command_mode(kql_command, kql_writes);
 
         // A selected profile whose server failed to connect must not read as a
         // healthy connection: consult the schema tree's load state (the source
         // of its "failed" badge) so the status circle goes red instead of green.
         let connection_healthy = self
-            .active_profile
-            .as_ref()
+            .status_bar_profile()
             .is_none_or(|p| !self.sidebar.read(cx).server_load_failed(p.id.0, cx));
 
         // Status bar (~26px, full width): left chrome + connection,
@@ -7440,6 +7692,14 @@ impl AppView {
                         self.account_session.is_some(),
                     ))
                     .children(crate::status_bar::render_tagline())
+                    .children(fabric_status.map(|text| {
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(text)
+                    }))
                     .child(Self::render_status_message(status_level, status, cx)),
             )
             .child(crate::status_bar::render_badges(&status_state))
@@ -7518,7 +7778,14 @@ impl AppView {
         let editor = tab.editor.clone();
         let results = tab.results.clone();
         let ddl_view = tab.ddl_view.clone();
-        let security_simulator = tab.security_simulator.clone();
+        let security_simulator = tab
+            .security_simulator
+            .clone()
+            .map(gpui::AnyView::from)
+            .or_else(|| tab.fabric_studio.clone().map(gpui::AnyView::from));
+        let sql_to_kql = tab.sql_to_kql.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let extent_xray = tab.extent_xray.clone();
         let notebook = tab.notebook.clone();
         let ddl_split = keep_split_out_panel(tab.ddl_split);
         let ddl_panel = tab.ddl_panel.clone().filter(|_| ddl_split);
@@ -7564,6 +7831,33 @@ impl AppView {
             );
         }
 
+        if let Some(kql_view) = sql_to_kql {
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_h_0().child(kql_view)),
+            );
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(xray_view) = extent_xray {
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_h_0().child(xray_view)),
+            );
+        }
+
         if let Some(notebook) = notebook {
             self.sync_notebook_view(tab_idx, cx);
             return single(
@@ -7580,8 +7874,11 @@ impl AppView {
         }
 
         #[cfg(not(target_arch = "wasm32"))]
+        let history_off = !self.query_history_prefs.enabled;
+        #[cfg(not(target_arch = "wasm32"))]
         results.update(cx, |rv, _cx| {
             rv.bind_output_panels(history_panel.clone(), ddl_panel.clone());
+            rv.set_history_off(history_off);
             rv.set_pane_maximized(maximized);
         });
         #[cfg(target_arch = "wasm32")]
@@ -7839,13 +8136,13 @@ impl AppView {
 
         let editor_area = if maximized {
             let this = cx.entity();
+            // The whole statement on one line, not just its first line: a
+            // KQL query's first line is often only the table name, which hid
+            // the filter the maximized results came from.
             let preview = {
                 let text = editor.read(cx).text();
-                text.lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .map(|line| crate::er_diagram::truncate_label(line, 120))
-                    .unwrap_or_default()
+                let joined = one_line_preview(text, 200);
+                crate::er_diagram::truncate_label(&joined, 200)
             };
             div()
                 .h(px(Theme::row_height()))
@@ -7897,6 +8194,28 @@ impl AppView {
             editor_area
         };
 
+        // The KQL pipeline debugger is a full-height right side panel: it
+        // spans the editor and the results so its stage list and detail stay
+        // usable with the output panel open.
+        #[cfg(not(target_arch = "wasm32"))]
+        let kql_debugger_section = self.kql_debugger_section(tab_idx, pane_tag, cx);
+        #[cfg(target_arch = "wasm32")]
+        let kql_debugger_section: Option<gpui::Div> = None;
+        let with_kql_debugger = move |column: gpui::Div| -> AnyElement {
+            match kql_debugger_section {
+                Some(section) => div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(column.flex_1().min_w_0())
+                    .child(section)
+                    .into_any_element(),
+                None => column.into_any_element(),
+            }
+        };
+
         // Procedure-mode parameter strip: sits between the editor it
         // parameterizes and the AI summary bar, visible only while the mode
         // is on for this tab.
@@ -7914,19 +8233,20 @@ impl AppView {
         };
 
         let Some(header) = header else {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(editor_area)
-                .children(proc_strip)
-                .children(params_strip)
-                .children(ai_summary_bar)
-                .child(results_handle)
-                .children(results_pane)
-                .into_any_element();
+            return with_kql_debugger(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(editor_area)
+                    .children(proc_strip)
+                    .children(params_strip)
+                    .children(ai_summary_bar)
+                    .child(results_handle)
+                    .children(results_pane),
+            );
         };
         // Shell layout: query card, the divider in the gap, results card.
         // Maximized, the query card shrinks to its header + preview strip
@@ -7943,16 +8263,17 @@ impl AppView {
             .children(ai_summary_bar);
         let query_card = shell_card([header, tab_fade(query_body, "query-tab-content", tab_idx)])
             .map(|d| if maximized { d.flex_none() } else { d.flex_1() });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(query_card)
-            .child(results_handle)
-            .children(results_pane)
-            .into_any_element()
+        with_kql_debugger(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(query_card)
+                .child(results_handle)
+                .children(results_pane),
+        )
     }
 
     /// The same-buffer split's trailing pane: the second editor view alone.
@@ -7970,6 +8291,54 @@ impl AppView {
             .min_w_0()
             .child(div().flex_1().min_w_0().min_h_0().child(view))
             .into_any_element()
+    }
+}
+
+/// The non-blank lines of `text`, trimmed and joined with single spaces,
+/// stopping once more than `max_chars` characters are gathered (one past
+/// the limit, so the caller's truncation still knows text was cut). This
+/// runs on every render of the maximized-results strip, so it must not walk
+/// or copy a multi-megabyte buffer to show 200 characters.
+fn one_line_preview(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut chars = 0usize;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if chars > max_chars {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+            chars += 1;
+        }
+        for c in line.chars() {
+            if chars > max_chars {
+                break;
+            }
+            out.push(c);
+            chars += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod one_line_preview_tests {
+    use super::one_line_preview;
+
+    #[test]
+    fn joins_trimmed_non_blank_lines() {
+        assert_eq!(
+            one_line_preview("T\n\n  | where x == 1  \n| take 5\n", 200),
+            "T | where x == 1 | take 5"
+        );
+    }
+
+    #[test]
+    fn stops_just_past_the_limit_without_reading_the_rest() {
+        let text = "é".repeat(50) + "\n" + &"b".repeat(5_000_000);
+        let preview = one_line_preview(&text, 60);
+        assert_eq!(preview.chars().count(), 61);
+        assert!(preview.starts_with(&"é".repeat(50)));
     }
 }
 
@@ -8032,6 +8401,14 @@ impl Render for AppView {
         if self.overlays.pending_tunnel_profiles {
             self.overlays.pending_tunnel_profiles = false;
             self.open_tunnel_profiles_dialog(None, window, cx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.overlays.pending_manage_accounts {
+            self.overlays.pending_manage_accounts = false;
+            self.open_connection_management(true, window, cx);
+            if let Some(cm) = self.overlays.connection_management.clone() {
+                cm.update(cx, |cm, cx| cm.show_accounts_pane(window, cx));
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.overlays.pending_open_mcp_activity {
@@ -8188,6 +8565,7 @@ impl Render for AppView {
         let structure_editor = self.overlays.structure_editor.clone();
         let multi_target_dialog = self.overlays.multi_target_dialog.clone();
         let firewall_dialog = self.overlays.firewall_rule_dialog.clone();
+        let kql_custom_range = self.overlays.kql_custom_range.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let host_key_dialog = self.overlays.host_key_dialog.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -8222,11 +8600,19 @@ impl Render for AppView {
             Some(tab) => (tab.history_panel.clone(), tab.history_panel_width),
             None => (None, 300.0),
         };
+        let sql_to_kql_view = self.active_tab().and_then(|tab| tab.sql_to_kql.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let extent_xray_view = self.active_tab().and_then(|tab| tab.extent_xray.clone());
+        #[cfg(target_arch = "wasm32")]
+        let extent_xray_view: Option<gpui::AnyView> = None;
         let (results, ddl_view, security_simulator, ddl_panel) = match self.active_tab() {
             Some(tab) => (
                 Some(tab.results.clone()),
                 tab.ddl_view.clone(),
-                tab.security_simulator.clone(),
+                tab.security_simulator
+                    .clone()
+                    .map(gpui::AnyView::from)
+                    .or_else(|| tab.fabric_studio.clone().map(gpui::AnyView::from)),
                 tab.ddl_panel.clone(),
             ),
             // Connected with every query tab closed: fall through to the
@@ -8313,8 +8699,10 @@ impl Render for AppView {
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(results) = &results {
+            let history_off = !self.query_history_prefs.enabled;
             results.update(cx, |rv, _cx| {
                 rv.bind_output_panels(history_panel.clone(), ddl_panel.clone());
+                rv.set_history_off(history_off);
             });
         }
         #[cfg(target_arch = "wasm32")]
@@ -8331,6 +8719,8 @@ impl Render for AppView {
         let show_welcome = self.active_profile.is_none()
             && ddl_view.is_none()
             && security_simulator.is_none()
+            && sql_to_kql_view.is_none()
+            && extent_xray_view.is_none()
             && self.active_tab().is_some_and(|tab| {
                 !tab.is_notebook() && tab.results.read(cx).is_pristine() && {
                     let text = tab.editor.read(cx).text().trim();
@@ -8393,6 +8783,32 @@ impl Render for AppView {
                     .flex_1()
                     .min_h_0()
                     .child(div().flex_1().min_h_0().child(sim_view))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
+        } else if let Some(kql_view) = sql_to_kql_view.filter(|_| self.split.is_none()) {
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(kql_view))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
+        } else if let Some(xray_view) = extent_xray_view.filter(|_| self.split.is_none()) {
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(xray_view))
                     .into_any_element(),
             ])
             .flex_1()
@@ -8516,6 +8932,7 @@ impl Render for AppView {
         // status bar directly.
         let shell_gap = px(PaneDivider::gap_px());
         let right_side = div()
+            .debug_selector(|| "workbench-cards".to_string())
             .flex()
             .flex_col()
             .flex_1()
@@ -8524,6 +8941,11 @@ impl Render for AppView {
             .when(!self.sidebar_visible, |d| d.pl(shell_gap))
             .when(!ai_visible, |d| d.pr(shell_gap))
             .when(!log_visible, |d| d.pb(shell_gap))
+            // Under a ruled title bar (Windows) the card floats one gap below
+            // the rule instead of stacking its top border on it.
+            .when(crate::window_menu_bar::title_bar_has_bottom_rule(), |d| {
+                d.pt(shell_gap)
+            })
             .child(query_tab_area);
 
         // --- Sidebar + PaneDivider. Hidden from the title bar = gone, no strip. ---
@@ -8662,6 +9084,7 @@ impl Render for AppView {
                     || self.is_resizing_ai
                     || self.is_resizing_ddl_panel
                     || self.is_resizing_history_panel
+                    || self.kql_debugger_drag.is_some()
                     || (self.is_resizing_cell_detail
                         && matches!(
                             self.formatting.cell_detail_side,
@@ -8684,6 +9107,7 @@ impl Render for AppView {
                     && !self.is_resizing_ai
                     && !self.is_resizing_ddl_panel
                     && !self.is_resizing_history_panel
+                    && self.kql_debugger_drag.is_none()
                     && !self.is_resizing_results
                     && !self.is_resizing_log
                     && !self.is_resizing_cell_detail,
@@ -8741,6 +9165,10 @@ impl Render for AppView {
                         tab.history_panel_width = width;
                     }
                     cx.notify();
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if this.kql_debugger_drag.is_some() {
+                    this.drag_kql_debugger(f32::from(ev.position.x), cx);
                 }
                 if this.is_resizing_cell_detail {
                     match this.formatting.cell_detail_side {
@@ -8802,6 +9230,11 @@ impl Render for AppView {
             // a dialog or drawer cannot leave the window pointed at a dropped
             // handle (which silently disables menu shortcuts and overlay opens).
             .track_focus(&self.workbench_focus)
+            // The app-wide Escape binding carries a `!ConnectionEditor && …`
+            // predicate, and gpui never matches a predicate against an empty
+            // context stack: without a context on the root, Escape did nothing
+            // while focus sat on the tab strip or this bare workbench root.
+            .key_context(tab_switcher::WORKBENCH_KEY_CONTEXT)
             // The app's typeface is declared here, on the root, not on `main`.
             //
             // `main` is only one of `stack`'s children: the other eleven are
@@ -8928,6 +9361,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_open_external_editor))
             .on_action(cx.listener(Self::handle_sqlly_help))
             .on_action(cx.listener(Self::handle_security_simulator))
+            .on_action(cx.listener(Self::handle_fabric_studio))
             .on_action(cx.listener(Self::handle_explain_query_access))
             .on_action(cx.listener(Self::handle_minimize_window))
             .on_action(cx.listener(Self::handle_zoom_window))
@@ -9130,6 +9564,9 @@ impl Render for AppView {
         }
         if let Some(fd) = firewall_dialog {
             stack = stack.child(fd);
+        }
+        if let Some(range) = kql_custom_range {
+            stack = stack.child(range);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hkd) = host_key_dialog {
@@ -9786,5 +10223,36 @@ impl Render for AppView {
         // No extra wrapper here: `main` (inside the stack) already renders
         // the custom titlebar on non-macOS platforms.
         stack.into_any_element()
+    }
+}
+
+/// A generated KQL stage (`| extend …`) inserted after text on the caret's
+/// line would join that line (`| take 50| extend …`): start it on a new line.
+fn pipe_stage_on_own_line(buffer: &str, cursor: usize, text: &str) -> String {
+    let cursor = cursor.min(buffer.len());
+    let line_start = buffer[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    if text.starts_with('|') && !buffer[line_start..cursor].trim().is_empty() {
+        format!("\n{text}")
+    } else {
+        text.to_string()
+    }
+}
+
+#[cfg(test)]
+mod pipe_stage_insert_tests {
+    use super::pipe_stage_on_own_line;
+
+    #[test]
+    fn a_stage_after_text_starts_a_new_line() {
+        let buffer = "T\n| take 50";
+        assert_eq!(
+            pipe_stage_on_own_line(buffer, buffer.len(), "| extend x = 1"),
+            "\n| extend x = 1"
+        );
+        assert_eq!(
+            pipe_stage_on_own_line("T\n", 2, "| extend x = 1"),
+            "| extend x = 1"
+        );
+        assert_eq!(pipe_stage_on_own_line("T", 1, "x"), "x");
     }
 }

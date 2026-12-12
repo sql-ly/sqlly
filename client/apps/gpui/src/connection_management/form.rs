@@ -12,6 +12,7 @@ impl ConnectionManagement {
         self.duplicate_of = None;
         self.environment = profile.environment;
         self.database_type = profile.database_type;
+        self.apply_engine_field_placeholders(profile.database_type, window, cx);
         self.engine_auto_detect =
             profile.engine_auto_detect && profile.database_type.is_command_engine();
         self.encrypt = profile.encrypt;
@@ -40,7 +41,7 @@ impl ConnectionManagement {
         self.host_validation = if crate::engine_form::is_file_engine(profile.database_type) {
             HostValidationResult::Valid
         } else {
-            validate_host(&profile.server)
+            crate::connection_editor::validate_server_text(profile.database_type, &profile.server)
         };
         self.entra_account = profile.entra_account.clone();
         self.dirty = false;
@@ -77,6 +78,7 @@ impl ConnectionManagement {
         self.port = profile.port.to_string();
         let engine_label =
             crate::engine_form::picker_label(self.database_type, self.engine_auto_detect);
+        self.engine_committed.set(engine_label.clone());
         self.engine_select.update(cx, |state, cx| {
             state.set_selected_value(&engine_label, window, cx)
         });
@@ -283,6 +285,7 @@ impl ConnectionManagement {
         self.server.clear();
         self.port = "1433".to_string();
         self.database_type = DatabaseType::SqlServer;
+        self.apply_engine_field_placeholders(DatabaseType::SqlServer, window, cx);
         self.engine_auto_detect = false;
         self.database.clear();
         self.username.clear();
@@ -310,6 +313,8 @@ impl ConnectionManagement {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.port_input
             .update(cx, |s, cx| s.set_value("1433", window, cx));
+        self.engine_committed
+            .set(DatabaseType::SqlServer.display_name());
         self.engine_select.update(cx, |state, cx| {
             state.set_selected_value(
                 &DatabaseType::SqlServer.display_name().to_string(),
@@ -731,6 +736,34 @@ impl ConnectionManagement {
         }
     }
 
+    /// The Server, Database, secret and Paste fields' example text for
+    /// `engine`, from the same `engine_form` descriptors the connection
+    /// editor uses: a Kusto form shows a cluster URI under "Cluster URI",
+    /// not `server.example.com`, and its masked field does not say
+    /// "password".
+    pub(super) fn apply_engine_field_placeholders(
+        &mut self,
+        engine: DatabaseType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server = crate::engine_form::server_placeholder(engine);
+        self.server_input
+            .update(cx, |state, cx| state.set_placeholder(server, window, cx));
+        let database = crate::engine_form::database_placeholder(engine);
+        self.database_input
+            .update(cx, |state, cx| state.set_placeholder(database, window, cx));
+        let secret = crate::localization::text(crate::engine_form::secret_placeholder_key(
+            engine,
+            "connections.management.password_placeholder",
+        ));
+        self.password
+            .update(cx, |state, cx| state.set_placeholder(secret, window, cx));
+        let paste = crate::engine_form::paste_placeholder(engine);
+        self.url_paste_input
+            .update(cx, |state, cx| state.set_placeholder(paste, window, cx));
+    }
+
     /// Switch the form to `engine`: port, TLS and sign-in defaults follow.
     /// An Auto-detect switch onto a managed AWS cache also turns TLS on
     /// (MemoryDB and IAM sign-in need it).
@@ -749,26 +782,13 @@ impl ConnectionManagement {
             self.port_input
                 .update(cx, |state, cx| state.set_value(port, window, cx));
         }
-        if crate::engine_form::is_file_engine(engine) {
-            self.auth_mode = AuthMode::SqlLogin;
-            self.host_validation = HostValidationResult::Valid;
+        self.apply_engine_field_placeholders(engine, window, cx);
+        self.auth_mode = self.auth_mode.after_engine_change(old, engine);
+        self.host_validation = if crate::engine_form::is_file_engine(engine) {
+            HostValidationResult::Valid
         } else {
-            // Moving within the Redis family (Auto-detect following the
-            // host) keeps a sign-in the new flavor still accepts, e.g. IAM.
-            let same_family_keeps_auth = old.is_command_engine()
-                && engine.is_command_engine()
-                && self.auth_mode.supported_for(engine);
-            if !same_family_keeps_auth
-                && (!matches!(
-                    engine,
-                    DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
-                ) || (engine == DatabaseType::AzureSqlDatabase
-                    && self.auth_mode == AuthMode::Integrated))
-            {
-                self.auth_mode = AuthMode::default_for(engine);
-            }
-            self.host_validation = validate_host(&self.server);
-        }
+            crate::connection_editor::validate_server_text(engine, &self.server)
+        };
         if self.engine_auto_detect {
             let mode = crate::engine_form::tls_after_auto_detect(self.tls_mode, old, engine);
             if mode != self.tls_mode {
@@ -905,8 +925,10 @@ impl ConnectionManagement {
                 } else {
                     parsed.engine
                 };
+                self.apply_engine_field_placeholders(self.database_type, window, cx);
                 let engine_label =
                     crate::engine_form::picker_label(self.database_type, self.engine_auto_detect);
+                self.engine_committed.set(engine_label.clone());
                 self.engine_select.update(cx, |state, cx| {
                     state.set_selected_value(&engine_label, window, cx)
                 });
@@ -979,7 +1001,7 @@ impl ConnectionManagement {
                         HostValidationResult::Valid
                     }
                 } else {
-                    validate_host(&self.server)
+                    crate::connection_editor::validate_server_text(parsed.engine, &self.server)
                 };
                 self.url_paste_input
                     .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1004,6 +1026,13 @@ impl ConnectionManagement {
     pub(super) fn mark_dirty(&mut self) {
         self.dirty = true;
         self.close_confirm = false;
+    }
+
+    /// A Test Connection verdict speaks only for the fields it ran with:
+    /// editing the server / cluster URI, database or user clears it.
+    pub(super) fn clear_test_outcome(&mut self) {
+        self.test_result = None;
+        self.test_success = false;
     }
 }
 

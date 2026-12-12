@@ -382,7 +382,8 @@ pub fn resolve_graph_profile(db: DatabaseType, probe: &GraphProbe<'_>) -> GraphE
         | WarehousePg => {
             profile.cte_fallback = true;
         }
-        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana => {}
+        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Kusto => {
+        }
     }
     profile
 }

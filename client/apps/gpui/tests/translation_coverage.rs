@@ -2427,6 +2427,21 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "render_bulk_banner",
         "the banner's chip closure reads each bulk_menu::BulkActionSpec label_key (explorer.schema_render.bulk_*, all brace-free) through text()",
     ),
+    (
+        "src/kql_debugger/text.rs",
+        "render",
+        "the Msg struct formats its stored &'static str key with its own with() list; text.rs's every_reason_and_state_has_words renders every Msg and asserts the key exists and no placeholder is left",
+    ),
+    (
+        "src/sql_to_kql/mod.rs",
+        "render_row",
+        "mapping and caveat row text keys come from model::Row::text_key() (mapping_label_key/caveat_text_key in model.rs, all brace-free sql_to_kql.* keys), read through text()",
+    ),
+    (
+        "src/sql_to_kql/mod.rs",
+        "render_verdict",
+        "the verdict detail key comes from model::TranslatorModel::verdict_detail() (sql_to_kql.verdict.warning_count[_one] / note_count[_one], each takes {count})",
+    ),
 ];
 
 /// Keys read through `text()` whose English value shows brace syntax to the

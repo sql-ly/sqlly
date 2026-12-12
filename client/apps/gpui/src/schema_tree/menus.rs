@@ -84,6 +84,8 @@ pub enum ExplorerMenuAction {
     FocusInRelationships,
     /// Open the Graph Database Studio sampling this table.
     ExploreInGraphStudio,
+    /// Open the read-only Extent X-ray tab for a Kusto table.
+    ExtentXray,
 
     /// Export the whole database as a SQL dump file.
     ExportDatabaseSql,
@@ -1296,7 +1298,42 @@ pub(crate) fn menu_entries_for_context(
         add_hide_object_schema(&mut entries, schema, availability);
     }
     insert_pin_to_group(&mut entries, availability);
+    insert_extent_xray(&mut entries, ctx, availability);
     entries
+}
+
+/// Kusto tables offer Extent X-ray right after Count Rows (read-only, so a
+/// connection is all it needs).
+fn insert_extent_xray(
+    entries: &mut Vec<MenuEntry>,
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) {
+    // The browser build has no Extent X-ray tab.
+    if cfg!(target_arch = "wasm32")
+        || !matches!(ctx.kind, NodeKind::Table { .. })
+        || !availability.db.is_kql()
+    {
+        return;
+    }
+    let at = entries
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry,
+                MenuEntry::Action { action, .. } | MenuEntry::ActionOwned { action, .. }
+                    if *action == ExplorerMenuAction::CountRows
+            )
+        })
+        .map_or(0, |at| at + 1);
+    entries.insert(
+        at,
+        localized_action(
+            "extent_xray.menu.table_action",
+            ExplorerMenuAction::ExtentXray,
+            availability.has_connection,
+        ),
+    );
 }
 
 /// Pin to Group / Move to Group: Ungrouped, the server's named groups, then

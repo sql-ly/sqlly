@@ -249,6 +249,7 @@ fn driver_rows() -> Vec<DriverInfo> {
         },
         built_in("libSQL / Turso", "sqlly-engines::libsql"),
         built_in("Redis", "sqlly-engines::redis"),
+        built_in("Azure Data Explorer (Kusto)", "sqlly-engines::kusto"),
     ]
 }
 
@@ -292,6 +293,7 @@ mod tests {
                 "Oracle Database",
                 "libSQL / Turso",
                 "Redis",
+                "Azure Data Explorer (Kusto)",
             ]
         );
         let native_kinds: std::collections::HashSet<_> = sqlly_core::DatabaseType::ALL

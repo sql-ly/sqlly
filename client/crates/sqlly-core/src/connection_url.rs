@@ -136,6 +136,10 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
         is_jdbc = true;
     }
 
+    if !is_jdbc && let Some(parsed) = parse_kusto_value(working) {
+        return Ok(parsed);
+    }
+
     if is_ado_net(working) {
         return parse_ado_net(working);
     }
@@ -352,6 +356,38 @@ fn is_bare_sqlite_path(s: &str) -> bool {
         || lower.ends_with(".sqlite3")
         || s.contains('/')
         || s.contains('\\')
+}
+
+/// An Azure Data Explorer cluster URI (`https://<cluster>.kusto.windows.net/
+/// [database]`) or Kusto connection string (`Data Source=...;Initial
+/// Catalog=...`). Only hosts in the Kusto clouds are claimed, so other
+/// `https://` URLs keep their libSQL meaning.
+fn parse_kusto_value(input: &str) -> Option<ParsedConnectionUrl> {
+    let lower = input.to_ascii_lowercase();
+    // The one Kusto connection-string reader (keys, aliases, quoting).
+    let connection_string = crate::kusto_endpoint::KustoConnectionString::parse(input)
+        .filter(|parsed| parsed.data_source().is_some());
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || connection_string.is_some())
+    {
+        return None;
+    }
+    let endpoint = crate::kusto_endpoint::KustoEndpoint::parse(input).ok()?;
+    if !crate::kusto_endpoint::is_kusto_host(&endpoint.host) {
+        return None;
+    }
+    let catalog = connection_string
+        .as_ref()
+        .and_then(|parsed| parsed.database())
+        .map(str::to_string);
+    Some(ParsedConnectionUrl {
+        engine: DatabaseType::Kusto,
+        server: endpoint.base_url,
+        port: Some(443),
+        database: catalog.or(endpoint.database_from_path),
+        ..Default::default()
+    })
 }
 
 fn engine_from_scheme(scheme: &str) -> Result<DatabaseType, ParseUrlError> {
@@ -857,6 +893,22 @@ fn ado_engine_for_host(host: &str) -> DatabaseType {
     }
 }
 
+/// The `key=value` pairs of an ADO.NET-style connection string (SQL Server,
+/// Kusto), keys trimmed and lower-cased, values unquoted. Parts without `=`
+/// are dropped.
+pub(crate) fn connection_string_pairs(input: &str) -> Vec<(String, String)> {
+    split_ado_parts(input)
+        .into_iter()
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            Some((
+                key.trim().to_ascii_lowercase(),
+                parse_quoted_ado_value(value),
+            ))
+        })
+        .collect()
+}
+
 fn split_ado_parts(input: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -949,6 +1001,23 @@ fn parse_ado_net(input: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kusto_cluster_uris_and_connection_strings_parse_as_kusto() {
+        let parsed = parse_connection_url("https://help.kusto.windows.net/Samples").unwrap();
+        assert_eq!(parsed.engine, DatabaseType::Kusto);
+        assert_eq!(parsed.server, "https://help.kusto.windows.net");
+        assert_eq!(parsed.database.as_deref(), Some("Samples"));
+        let parsed = parse_connection_url(
+            "Data Source=https://help.kusto.windows.net;Initial Catalog=Samples;Fed=true",
+        )
+        .unwrap();
+        assert_eq!(parsed.engine, DatabaseType::Kusto);
+        assert_eq!(parsed.database.as_deref(), Some("Samples"));
+        // Any other https URL keeps its libSQL meaning.
+        let parsed = parse_connection_url("https://db.example.turso.io").unwrap();
+        assert_eq!(parsed.engine, DatabaseType::LibSql);
+    }
 
     #[derive(Debug)]
     struct Case {

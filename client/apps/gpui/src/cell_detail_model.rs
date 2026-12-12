@@ -185,6 +185,16 @@ pub fn edit_gate(inputs: EditGateInputs) -> CellEditGate {
     CellEditGate::Editable
 }
 
+/// A shorter one-line form of a read-only `reason` for the Cell Details
+/// footer, where the note is ellipsized to one line (the full sentence stays
+/// in its tooltip), or `None` when the reason already reads well cut short.
+/// Kusto's reason led with its point but ran on into "Change data with
+/// ingestion…", which the default 360 px panel cut to "…Chang…".
+pub fn read_only_note_short(reason: &str) -> Option<String> {
+    (reason == crate::localization::text("explorer.capabilities.reason_row_editing_kusto"))
+        .then(|| crate::localization::text("results.cell_details.read_only_kusto_note"))
+}
+
 /// An edit committed from the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelEdit {
@@ -560,6 +570,21 @@ mod tests {
             }),
             CellEditGate::ReadOnly(_)
         ));
+    }
+
+    // Regression (JS-N9): the Kusto read-only note was cut to "…Chang…" at
+    // the default panel width; the footer shows a short form instead.
+    #[test]
+    fn kusto_read_only_note_has_a_short_form() {
+        let kusto = crate::localization::text("explorer.capabilities.reason_row_editing_kusto");
+        let short = read_only_note_short(&kusto).expect("Kusto has a short note");
+        assert_eq!(short, "Kusto results are read-only");
+        // Fits the default 360 px panel at the footer's 0.85 text size with
+        // room to spare (the cut fell after about 50 characters).
+        assert!(short.chars().count() <= 40, "{short}");
+        assert!(
+            read_only_note_short("This column is masked; reveal it to edit the value.").is_none()
+        );
     }
 
     #[test]

@@ -29,7 +29,53 @@ pub struct ServerInfo {
     /// `None` when the engine cannot report it (SQLite; engines without the view).
     pub tls_in_use: Option<bool>,
     pub latency_ms: Option<u64>,
+    /// Engines that grant capabilities separately (Azure Data Explorer:
+    /// queries, schema discovery, management reads, statistics) report each
+    /// one here; empty for every other engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<CapabilityCheck>,
 }
+
+/// One line of a connection test's capability checklist.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CapabilityCheck {
+    /// Stable code: `query`, `schema_discovery`, `management_read`,
+    /// `statistics`.
+    pub capability: String,
+    pub state: CapabilityCheckState,
+    /// The service's own text for a denied / unsupported / unknown state.
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CapabilityCheckState {
+    Ok,
+    Denied,
+    Unsupported,
+    Unknown,
+}
+
+impl CapabilityCheckState {
+    fn from_code(code: &str) -> Self {
+        match code {
+            "ok" => CapabilityCheckState::Ok,
+            "denied" => CapabilityCheckState::Denied,
+            "unsupported" => CapabilityCheckState::Unsupported,
+            _ => CapabilityCheckState::Unknown,
+        }
+    }
+}
+
+/// The text the Kusto driver answers with its capability checklist (one
+/// row per capability: code, state, detail). Spelled out here because the
+/// browser build has no driver crate; a native test keeps it equal to
+/// `sqlly_engines::kusto::CAPABILITY_PROBE`.
+pub const KUSTO_CAPABILITY_PROBE: &str = ".show sqlly-capabilities";
+
+/// The cluster's build version (first column, `BuildVersion`). A management
+/// read: when it is denied the version stays empty and the UI says "Not
+/// reported" instead of guessing.
+pub const KUSTO_VERSION_PROBE: &str = ".show version";
 
 /// The probe for an engine family, or `None` for kinds without a driver.
 /// Every statement selects ONE row whose columns are, in order:
@@ -68,6 +114,14 @@ pub fn probe_sql(db: DatabaseType) -> Option<&'static str> {
         ),
         // Redis: the driver composes the row from INFO server + ACL WHOAMI.
         ConnectionKind::Resp => Some("SQLLY.SERVERINFO"),
+        // Azure Data Explorer: the signed-in identity from the token, the
+        // request's database; KQL names are case-sensitive and the REST
+        // endpoint is always HTTPS (the local emulator excepted). The cluster
+        // reports no charset, so none is claimed; the version comes from
+        // `.show version` (see `KUSTO_VERSION_PROBE`).
+        ConnectionKind::KustoHttp => Some(
+            "print d = current_principal_details() | project product = 'Azure Data Explorer', version = '', charset = '', collation = '', case_flag = 1, current_user_name = coalesce(tostring(d.UserPrincipalName), tostring(d.DisplayName), current_principal()), database_name = current_database(), tls = iff(current_cluster_endpoint() startswith 'http:', 0, 1)",
+        ),
         _ => None,
     }
 }
@@ -88,7 +142,8 @@ fn probe_sql_minimal(db: DatabaseType) -> Option<&'static str> {
         | ConnectionKind::DuckDbFile
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::OracleNet
-        | ConnectionKind::Resp => probe_sql(db),
+        | ConnectionKind::Resp
+        | ConnectionKind::KustoHttp => probe_sql(db),
         _ => None,
     }
 }
@@ -143,6 +198,7 @@ pub fn parse_probe_row(db: DatabaseType, row: &[CellValue]) -> ServerInfo {
         database: row.get(6).and_then(cell_as_string),
         tls_in_use: row.get(7).and_then(parse_flag),
         latency_ms: None,
+        capabilities: Vec::new(),
     };
 
     if db.connection_kind() == ConnectionKind::PostgresWire
@@ -154,21 +210,24 @@ pub fn parse_probe_row(db: DatabaseType, row: &[CellValue]) -> ServerInfo {
     info
 }
 
-async fn execute_probe_row(
+async fn execute_probe_rows(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
     sql: &str,
-) -> StudioResult<Vec<CellValue>> {
+    first_only: bool,
+) -> StudioResult<Vec<Vec<CellValue>>> {
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
-    let handle = queries.execute(profile, &sql, 1).await?;
+    let handle = queries.execute(profile, &sql, 8).await?;
     let mut events = handle.events;
-    let mut row: Option<Vec<CellValue>> = None;
+    let mut collected: Vec<Vec<CellValue>> = Vec::new();
 
     while let Some(event) = events.recv().await {
         match event {
             QueryEvent::Rows { index: 0, rows } if !rows.is_empty() => {
-                row = Some(rows.into_iter().next().unwrap());
-                break;
+                collected.extend(rows);
+                if first_only {
+                    break;
+                }
             }
             QueryEvent::Error { message } => {
                 return Err(StudioError::QueryExecution(message));
@@ -177,7 +236,18 @@ async fn execute_probe_row(
             _ => {}
         }
     }
+    Ok(collected)
+}
 
+async fn execute_probe_row(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> StudioResult<Vec<CellValue>> {
+    let row = execute_probe_rows(queries, profile, sql, true)
+        .await?
+        .into_iter()
+        .next();
     row.ok_or_else(|| {
         StudioError::QueryExecutionMessage(sqlly_core::DisplayMessage::new(
             "services.server_info.no_rows",
@@ -200,6 +270,17 @@ pub async fn collect_server_info(
         )));
     };
 
+    if db.is_kql() {
+        let mut info = parse_probe_row(db, &execute_probe_row(queries, profile, sql).await?);
+        if info.version.is_empty()
+            && let Ok(row) = execute_probe_row(queries, profile, KUSTO_VERSION_PROBE).await
+        {
+            info.version = row.first().and_then(cell_as_string).unwrap_or_default();
+        }
+        info.capabilities = collect_capabilities(queries, profile).await;
+        return Ok(info);
+    }
+
     match execute_probe_row(queries, profile, sql).await {
         Ok(row) => Ok(parse_probe_row(db, &row)),
         Err(first) => {
@@ -214,6 +295,37 @@ pub async fn collect_server_info(
                 .map(|row| parse_probe_row(db, &row))
         }
     }
+}
+
+/// The capability checklist rows (Azure Data Explorer). A probe that cannot
+/// run at all yields an empty list rather than failing the server details.
+async fn collect_capabilities(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+) -> Vec<CapabilityCheck> {
+    let Ok(rows) = execute_probe_rows(queries, profile, KUSTO_CAPABILITY_PROBE, false).await else {
+        return Vec::new();
+    };
+    parse_capability_rows(&rows)
+}
+
+/// Parse the capability probe's rows (`capability`, `state`, `detail`).
+pub fn parse_capability_rows(rows: &[Vec<CellValue>]) -> Vec<CapabilityCheck> {
+    rows.iter()
+        .filter_map(|row| {
+            let capability = row.first().and_then(cell_as_string)?;
+            let state = row
+                .get(1)
+                .and_then(cell_as_string)
+                .map(|code| CapabilityCheckState::from_code(&code))
+                .unwrap_or(CapabilityCheckState::Unknown);
+            Some(CapabilityCheck {
+                capability,
+                state,
+                detail: row.get(2).and_then(cell_as_string),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -377,6 +489,51 @@ mod tests {
         assert!(executed[1].contains("NULL AS tls"));
     }
 
+    fn kusto_probe_row() -> Vec<CellValue> {
+        vec![
+            CellValue::String("Azure Data Explorer".into()),
+            CellValue::String(String::new()),
+            CellValue::String(String::new()),
+            CellValue::String(String::new()),
+            CellValue::I64(1),
+            CellValue::String("someone".into()),
+            CellValue::String("Samples".into()),
+            CellValue::I64(1),
+        ]
+    }
+
+    /// Kusto claims no charset, reads the version from `.show version`, and
+    /// leaves it empty (for "Not reported") when that read is refused.
+    #[tokio::test]
+    async fn kusto_server_info_reads_the_version_and_claims_no_charset() {
+        let probe = probe_sql(DatabaseType::Kusto).unwrap();
+        assert!(!probe.contains("UTF-8"), "{probe}");
+
+        let queries = FakeQueries::new(vec![
+            Ok(kusto_probe_row()),
+            Ok(vec![CellValue::String("1.0.9180.12345".into())]),
+            Err("no capability rows in this fake".into()),
+        ]);
+        let info = collect_server_info(&queries, &profile(DatabaseType::Kusto))
+            .await
+            .unwrap();
+        assert_eq!(info.version, "1.0.9180.12345");
+        assert_eq!(info.server_charset, None);
+        assert_eq!(info.identifier_case, IdentifierCase::Sensitive);
+        assert_eq!(queries.executed()[1], KUSTO_VERSION_PROBE);
+
+        let denied = FakeQueries::new(vec![
+            Ok(kusto_probe_row()),
+            Err("Forbidden (403): principal is not authorized".into()),
+            Err("no capability rows in this fake".into()),
+        ]);
+        let info = collect_server_info(&denied, &profile(DatabaseType::Kusto))
+            .await
+            .unwrap();
+        assert_eq!(info.version, "");
+        assert_eq!(info.current_user.as_deref(), Some("someone"));
+    }
+
     #[tokio::test]
     async fn collect_server_info_rejects_unsupported_engine() {
         let queries = FakeQueries::new(vec![]);
@@ -384,5 +541,16 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StudioError::CapabilityNotSupported(_)));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod kusto_probe_tests {
+    #[test]
+    fn capability_probe_matches_the_driver() {
+        assert_eq!(
+            super::KUSTO_CAPABILITY_PROBE,
+            sqlly_engines::kusto::CAPABILITY_PROBE
+        );
     }
 }

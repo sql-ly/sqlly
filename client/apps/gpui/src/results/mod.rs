@@ -68,6 +68,8 @@ mod export;
 mod export_all;
 mod fk_labels;
 mod formula_bar;
+mod kusto_stats;
+mod kusto_stats_pane;
 mod lock;
 mod redis_ttl;
 mod render;
@@ -859,7 +861,20 @@ pub struct ResultsView {
     diagnostics: Vec<ValidationDiagnostic>,
     /// Byte offset in the editor of the last located execution error, if any.
     execution_error_offset: Option<usize>,
+    /// A plain sentence leading the Messages tab for the last run's error
+    /// (a Kusto run's envelope decoded); the raw text stays below it.
+    execution_error_headline: Option<String>,
     elapsed_ms: Option<u64>,
+    /// Server-reported execution statistics for the latest run (Azure Data
+    /// Explorer's `QueryResourceConsumption`, normalized); `None` for engines
+    /// that report none. Cleared when a run starts.
+    server_statistics: Option<sqlly_core::ServerStatistics>,
+    /// Kusto Stats tab: the last few Kusto runs' statistics (for Compare)
+    /// and whether the tab is on screen. Survives `clear`.
+    kusto_stats: kusto_stats_pane::KustoStatsTab,
+    /// Chart requests from the latest run (Kusto `render`), keyed by result
+    /// set index. Cleared when a run starts.
+    result_visualizations: std::collections::BTreeMap<usize, sqlly_core::ResultVisualization>,
     /// Instant when `start_query` was called — the zero point for
     /// server-round-trip timing.
     query_start: Option<Instant>,
@@ -1039,6 +1054,9 @@ pub struct ResultsView {
     /// The SQL text of the most recent query, used to parse result-set names
     /// and canvas layout from SQL comments.
     query_sql: Option<String>,
+    /// The editor's query was changed by Add to Query after these rows came
+    /// back, so the footer says the rows no longer match it until the next run.
+    query_changed_since_run: bool,
     /// Mirror of the owning tab's auto-refresh interval, for the status strip.
     auto_refresh_secs: Option<u64>,
     /// 1s repaint driver while a query is running so the strip elapsed timer ticks.
@@ -1151,6 +1169,10 @@ pub struct ResultsView {
     show_ddl: bool,
     #[cfg(not(target_arch = "wasm32"))]
     history_panel: Option<Entity<crate::history_panel::HistoryPanelView>>,
+    /// Query version history is turned off in Settings, so the History tab
+    /// says how to turn it on instead of a bare "not available".
+    #[cfg(not(target_arch = "wasm32"))]
+    history_off: bool,
     ddl_panel: Option<Entity<crate::ddl_viewer::DdlViewerView>>,
     /// Scroll handle for the stacked results container, used to track edge
     /// state for gesture-based card snapping.
@@ -1631,6 +1653,9 @@ pub enum ResultsViewEvent {
     TotalRowCountCancelRequested,
     /// Jump the editor caret to a previously located execution-error offset.
     GoToEditorOffset(usize),
+    /// Cell Details' JSON explorer asked to insert generated KQL at the
+    /// cursor of the editor that owns these results.
+    InsertIntoEditor(String),
     /// The result-name menu or the Result Settings dialog asked to write
     /// `-- sqlly` directives (or comment out the producing statement) in the
     /// query that produced the results. The host owns the editor buffer and
@@ -1639,6 +1664,13 @@ pub enum ResultsViewEvent {
     /// The lock in front of a result's name was clicked: write these
     /// directive lines into the query as its `/* sqlly lock` block.
     LockRequested(lock::LockSnapshot),
+    /// A Kusto result-cell action (Filter to This Value, Group by This
+    /// Column, …) asked to append this stage (without the `|`) to the
+    /// statement that produced the results. The host owns the buffer.
+    KqlStageRequested(String),
+    /// A Kusto result-cell action could not write its stage (the value has
+    /// no literal of the column's type, or is too long): the host says so.
+    KqlStageRefused(crate::kql_productivity::GridStageRefusal),
     /// The formula bar added or changed a computed column: write `line` into
     /// the query, replacing the `-- sqlly column:` line named `replacing`.
     ComputedColumnWritten {
@@ -1925,8 +1957,12 @@ impl ResultsView {
             messages: Vec::new(),
             diagnostics: Vec::new(),
             execution_error_offset: None,
+            execution_error_headline: None,
             show_messages: false,
             elapsed_ms: None,
+            server_statistics: None,
+            kusto_stats: kusto_stats_pane::KustoStatsTab::default(),
+            result_visualizations: std::collections::BTreeMap::new(),
             query_start: None,
             first_response_ms: None,
             response_finished_ms: None,
@@ -1991,6 +2027,7 @@ impl ResultsView {
             editor: None,
             layout_mode: LayoutMode::default(),
             query_sql: None,
+            query_changed_since_run: false,
             auto_refresh_secs: None,
             elapsed_ticker: None,
             total_row_counts: HashMap::new(),
@@ -2042,6 +2079,8 @@ impl ResultsView {
             show_ddl: false,
             #[cfg(not(target_arch = "wasm32"))]
             history_panel: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            history_off: false,
             ddl_panel: None,
             stacked_scroll_handle: ScrollHandle::new(),
             stacked_card_heights: Vec::new(),
@@ -2187,6 +2226,16 @@ impl ResultsView {
             crate::cell_detail_panel::CellDetailEvent::StageEdit { slot, focus, edit } => {
                 self.stage_cell_detail_edit(*slot, *focus, edit.clone(), cx);
             }
+            crate::cell_detail_panel::CellDetailEvent::InsertText(text) => {
+                cx.emit(ResultsViewEvent::InsertIntoEditor(text.clone()));
+            }
+            crate::cell_detail_panel::CellDetailEvent::CensusRequested {
+                slot,
+                column,
+                cancel,
+            } => {
+                self.run_json_census(*slot, *column, cancel.clone(), cx);
+            }
             crate::cell_detail_panel::CellDetailEvent::FocusColumn(col) => {
                 let Some((_, focus)) = self.last_focus else {
                     return;
@@ -2202,6 +2251,43 @@ impl ResultsView {
                 }
             }
         }
+    }
+
+    /// Schema census for the JSON explorer: reads `column` of the rows of
+    /// `slot` already loaded in memory (never queries the server) on a
+    /// background thread and hands the result to the Cell Details panel.
+    /// The cells are copied here, on the UI thread, so the copy is bounded
+    /// by [`crate::json_explorer::CENSUS_MAX_BYTES`]; `cancel` stops the
+    /// background pass when the panel has moved on.
+    fn run_json_census(
+        &mut self,
+        slot: usize,
+        column: usize,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cx: &mut Context<Self>,
+    ) {
+        let cells: Vec<Option<String>> = self
+            .result_set_at(slot)
+            .map(|rs| crate::json_explorer::census_cells(&rs.rows, column))
+            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let stop = cancel.clone();
+            let census = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::json_explorer::census_until(cells.iter().map(|c| c.as_deref()), &stop)
+                })
+                .await;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(panel) = this.cell_detail.clone() {
+                    panel.update(cx, |p, cx| p.set_census(slot, column, census, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     fn open_cell_detail_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2398,7 +2484,9 @@ impl ResultsView {
                 ..Default::default()
             },
         );
+        let engine = self.results_engine();
         panel.update(cx, |p, cx| {
+            p.set_engine(engine);
             p.set_detail(slot, detail, Some(focus), cx);
             p.set_edit_gate(slot, focus, gate, cx);
         });
@@ -2556,6 +2644,12 @@ impl ResultsView {
         cx.notify();
     }
 
+    /// Add to Query rewrote the editor's query after this run.
+    pub fn mark_query_changed(&mut self, cx: &mut Context<Self>) {
+        self.query_changed_since_run = true;
+        cx.notify();
+    }
+
     /// Set the SQL text of the query about to be executed. Parses result-set
     /// names from `-- sqlly name n: text` comments so the tab/card labels can show
     /// them. Called before `start_query`.
@@ -2568,6 +2662,7 @@ impl ResultsView {
         self.slot_commands.clear();
         self.next_command = 0;
         self.query_sql = Some(sql.to_string());
+        self.query_changed_since_run = false;
         self.format_hints = crate::query_format::parse(sql);
         self.grid_directives = crate::grid_directive::parse(sql);
         self.conditional_directives = crate::conditional_directive::parse(sql);
@@ -3290,7 +3385,8 @@ impl ResultsView {
                 &[("run_id", &id.to_string())],
             ),
             completed_at: self.completed_wall.unwrap_or_else(SystemTime::now),
-            elapsed_ms: self.elapsed_ms,
+            // Kusto runs show the same client duration as the Stats tab.
+            elapsed_ms: self.kusto_client_duration_ms().or(self.elapsed_ms),
             sql: self.query_sql.clone().unwrap_or_default(),
             pinned: false,
             sets: self.snapshot_live_sets(cx),
@@ -3413,7 +3509,11 @@ impl ResultsView {
             )
         } else {
             crate::localization::format(
-                "results.run_history.row_count_content",
+                render::row_count_key(
+                    rows,
+                    "results.run_history.row_count_content_one",
+                    "results.run_history.row_count_content",
+                ),
                 &[("row_count", &format_count(rows))],
             )
         };
@@ -3738,6 +3838,11 @@ impl ResultsView {
         self.ddl_panel = ddl;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_history_off(&mut self, off: bool) {
+        self.history_off = off;
+    }
+
     pub fn set_pane_maximized(&mut self, maximized: bool) {
         self.pane_maximized = maximized;
     }
@@ -3755,6 +3860,8 @@ impl ResultsView {
             OutputPanelTab::Diff
         } else if self.show_statistics {
             OutputPanelTab::Statistics
+        } else if self.kusto_stats.active && self.has_kusto_results() {
+            OutputPanelTab::KustoStats
         } else if self.show_messages {
             OutputPanelTab::Messages
         } else {
@@ -3771,6 +3878,7 @@ impl ResultsView {
         self.show_preview_sql = false;
         self.show_result_profile = false;
         self.show_statistics = false;
+        self.kusto_stats.active = false;
     }
 
     /// Open the Client Statistics pane for the current run, bringing it forward
@@ -3819,6 +3927,7 @@ impl ResultsView {
             OutputPanelTab::PreviewSql => self.show_preview_sql = true,
             OutputPanelTab::Diff => self.show_diff = true,
             OutputPanelTab::Statistics => self.show_statistics = true,
+            OutputPanelTab::KustoStats => self.kusto_stats.active = true,
         }
         cx.emit(ResultsViewEvent::OutputTabSelected(tab));
         cx.notify();
@@ -10958,7 +11067,10 @@ impl ResultsView {
         self.messages.clear();
         self.diagnostics.clear();
         self.execution_error_offset = None;
+        self.execution_error_headline = None;
         self.elapsed_ms = None;
+        self.server_statistics = None;
+        self.result_visualizations.clear();
         self.query_start = None;
         self.command_clock = None;
         self.result_durations.clear();
@@ -11011,6 +11123,16 @@ impl ResultsView {
 
     pub fn set_execution_error_offset(&mut self, offset: Option<usize>, cx: &mut Context<Self>) {
         self.execution_error_offset = offset;
+        cx.notify();
+    }
+
+    /// Lead the Messages tab with a plain sentence about the run's error.
+    pub fn set_execution_error_headline(
+        &mut self,
+        headline: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.execution_error_headline = headline;
         cx.notify();
     }
 
@@ -11636,6 +11758,7 @@ impl ResultsView {
         self.current_run_snapshot = None;
         self.clear(cx);
         self.execution_error_offset = None;
+        self.execution_error_headline = None;
         self.historical_banner = None;
         self.is_running = true;
         self.query_start = Some(Instant::now());
@@ -11843,7 +11966,11 @@ impl ResultsView {
             return String::new();
         };
         let row_count = self.row_count_for_slot(slot);
+        // Kusto closes every result with its row count; a KQL read changes
+        // nothing, so it never takes the "affected" wording.
+        let kql = self.source_db_type.is_some_and(|db| db.is_kql());
         if row_count == 0
+            && !kql
             && let Some(affected) = rs.rows_affected
         {
             crate::localization::format(
@@ -12151,6 +12278,16 @@ impl ResultsView {
                 self.skip_failed_command(&text);
                 self.messages.push(text);
             }
+            QueryEvent::ServerStatistics { statistics } => {
+                self.server_statistics = Some(*statistics);
+                self.update_recorded_kusto_statistics();
+            }
+            QueryEvent::Visualization {
+                index,
+                visualization,
+            } => {
+                self.result_visualizations.insert(index, visualization);
+            }
             QueryEvent::DatabaseChanged { name } => {
                 // The tab's session db retarget is applied by the app pump; here
                 // we just note it in the Messages pane, the way SSMS does.
@@ -12170,6 +12307,7 @@ impl ResultsView {
                 self.error = Some(message);
                 self.is_running = false;
                 self.set_pivot_loading(false, cx);
+                self.record_kusto_run(kusto_stats::RunOutcome::Failed);
                 cx.emit(ResultsViewEvent::QueryFailed);
             }
             QueryEvent::Completed { elapsed_ms } => {
@@ -12218,6 +12356,7 @@ impl ResultsView {
                     }
                 }
                 self.retain_completed_diff_run(cx);
+                self.record_kusto_run(kusto_stats::RunOutcome::Completed);
                 cx.emit(ResultsViewEvent::QueryCompleted);
                 self.hydration_requested = None;
                 self.refresh_cell_detail(cx);
@@ -12225,6 +12364,7 @@ impl ResultsView {
             QueryEvent::Cancelled => {
                 self.record_response_finished();
                 self.is_running = false;
+                self.record_kusto_run(kusto_stats::RunOutcome::Cancelled);
                 self.set_pivot_loading(false, cx);
                 self.messages.push(crate::localization::text(
                     "results.messages.query_cancelled",

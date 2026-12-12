@@ -46,10 +46,13 @@ pub enum ToolFileKind {
     PgServiceConf,
     /// DbGate connection definitions as environment variables (`.env`).
     DbGateEnv,
+    /// Kusto.Explorer `UserConnections.xml` (Azure Data Explorer clusters).
+    KustoExplorerUserConnectionsXml,
 }
 
 pub mod azure_data_studio;
 pub mod dbgate;
+pub mod kusto_explorer;
 pub mod pg_service;
 pub mod pgadmin;
 pub mod redis_insight;
@@ -196,6 +199,9 @@ pub fn detect_kind(file_name: &str, contents: &str) -> Option<ToolFileKind> {
     }
     if pg_service::looks_like(file_name, contents) {
         return Some(ToolFileKind::PgServiceConf);
+    }
+    if lower.ends_with(".xml") && kusto_explorer::looks_like(contents) {
+        return Some(ToolFileKind::KustoExplorerUserConnectionsXml);
     }
     if lower.ends_with(".xml") && contents.contains("<data-source") {
         return Some(ToolFileKind::JetBrainsDataSourcesXml);
@@ -356,6 +362,13 @@ fn json_had_password(config: &Value) -> bool {
             .is_some_and(|v| !v.is_null())
 }
 
+/// A picked file's text for [`detect_kind`]: UTF-16 with a BOM (as .NET
+/// tools such as Kusto.Explorer may write) is decoded, anything else is
+/// read as UTF-8 with invalid bytes replaced.
+pub fn tool_file_text(bytes: &[u8]) -> String {
+    kusto_explorer::decode(bytes).unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned())
+}
+
 pub fn parse_tool_file_bytes(
     kind: ToolFileKind,
     bytes: &[u8],
@@ -363,6 +376,9 @@ pub fn parse_tool_file_bytes(
     match kind {
         ToolFileKind::TablePlusConnectionsPlist => {
             parse_tableplus_plist_with_groups(bytes, &HashMap::new())
+        }
+        ToolFileKind::KustoExplorerUserConnectionsXml => {
+            kusto_explorer::parse(&kusto_explorer::decode(bytes)?)
         }
         other => {
             let contents = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
@@ -384,6 +400,7 @@ pub fn parse_tool_file(kind: ToolFileKind, contents: &str) -> Result<ToolImportP
         ToolFileKind::AzureDataStudioSettingsJson => azure_data_studio::parse(contents),
         ToolFileKind::PgServiceConf => pg_service::parse(contents),
         ToolFileKind::DbGateEnv => dbgate::parse(contents),
+        ToolFileKind::KustoExplorerUserConnectionsXml => kusto_explorer::parse(contents),
         ToolFileKind::RedisInsightConnectionsJson => Err(
             "Redis Insight exports carry passwords and certificates; import them with redis_insight::convert and the credential importer"
                 .into(),
@@ -1340,7 +1357,11 @@ pub fn preview_to_bundle(
             project_names.insert(group.clone());
         }
 
-        let authentication = if conn.parsed.integrated_security {
+        // Azure Data Explorer signs in with a Microsoft Entra account; no
+        // source tool's saved secret (app key, token) is carried over.
+        let authentication = if conn.parsed.engine == DatabaseType::Kusto {
+            ExportedAuthentication::EntraBrowser
+        } else if conn.parsed.integrated_security {
             ExportedAuthentication::Integrated
         } else {
             ExportedAuthentication::SqlLogin {

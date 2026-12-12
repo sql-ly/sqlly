@@ -18,6 +18,8 @@ pub enum OutputPanelTab {
     PreviewSql,
     Diff,
     Statistics,
+    /// Kusto execution profiler ("Stats"), present for Kusto results only.
+    KustoStats,
 }
 
 /// Which of the conditional output tabs currently have something to show.
@@ -35,6 +37,8 @@ pub struct TabVisibility {
     pub preview_sql: bool,
     pub diff: bool,
     pub stats: bool,
+    /// The results came from a Kusto connection (Stats tab).
+    pub kusto_stats: bool,
 }
 
 impl TabVisibility {
@@ -59,10 +63,12 @@ impl OutputPanelTab {
             Self::PreviewSql => "results.output_tabs.preview_sql",
             Self::Diff => "results.output_tabs.diff",
             Self::Statistics => "results.output_tabs.statistics",
+            Self::KustoStats => "results.output_tabs.kusto_stats",
         })
     }
 
-    /// Cmd+1…5 (and Cmd+6 for Diff when visible). Statistics has no numbered
+    /// Cmd+1…5 (and Cmd+6 for Diff when visible). Kusto Stats shares Cmd+3
+    /// with Plan, which Kusto tabs never show. Statistics has no numbered
     /// shortcut.
     pub fn shortcut_index(self) -> Option<u8> {
         match self {
@@ -73,6 +79,8 @@ impl OutputPanelTab {
             Self::Ddl => Some(5),
             Self::Diff => Some(6),
             Self::Statistics => None,
+            // Kusto tabs have no Plan tab, so Stats takes its number.
+            Self::KustoStats => Some(3),
             Self::PreviewSql => None,
         }
     }
@@ -87,6 +95,7 @@ impl OutputPanelTab {
             Self::PreviewSql => "view.selectOutputPreviewSql",
             Self::Diff => "view.selectOutputDiff",
             Self::Statistics => "view.selectOutputStatistics",
+            Self::KustoStats => "view.selectOutputKustoStats",
         }
     }
 
@@ -106,6 +115,10 @@ impl OutputPanelTab {
             return Vec::new();
         }
         let mut tabs = vec![Self::Results, Self::Messages];
+        // Kusto's Stats sits beside Messages: both describe the run.
+        if visibility.kusto_stats {
+            tabs.push(Self::KustoStats);
+        }
         // Plan sits next to Results because that is where it reads; it is
         // present only for a run that actually asked for an execution plan.
         if visibility.plan {
@@ -194,8 +207,27 @@ mod tests {
             (OutputPanelTab::PreviewSql, "Preview SQL"),
             (OutputPanelTab::Diff, "Diff"),
             (OutputPanelTab::Statistics, "Statistics"),
+            (OutputPanelTab::KustoStats, "Stats"),
         ] {
             assert_eq!(tab.label(), expected);
         }
+    }
+
+    #[test]
+    fn kusto_stats_tab_sits_beside_messages_only_for_kusto_results() {
+        let plain = OutputPanelTab::visible_tabs(TabVisibility::chrome_only());
+        assert!(!plain.contains(&OutputPanelTab::KustoStats));
+        let kusto = OutputPanelTab::visible_tabs(TabVisibility {
+            kusto_stats: true,
+            ..TabVisibility::chrome_only()
+        });
+        assert_eq!(
+            &kusto[..3],
+            [
+                OutputPanelTab::Results,
+                OutputPanelTab::Messages,
+                OutputPanelTab::KustoStats
+            ]
+        );
     }
 }

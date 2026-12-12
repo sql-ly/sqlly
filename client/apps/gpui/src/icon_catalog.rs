@@ -49,6 +49,7 @@ pub enum AppIcon {
     Play,
     Add,
     Minus,
+    MinusCircle,
     Search,
     Settings,
     Command,
@@ -129,6 +130,7 @@ impl AppIcon {
             AppIcon::Play => "app/play.svg",
             AppIcon::Add => "app/add.svg",
             AppIcon::Minus => "app/minus.svg",
+            AppIcon::MinusCircle => "app/minus_circle.svg",
             AppIcon::Search => "app/search.svg",
             AppIcon::Settings => "app/settings.svg",
             AppIcon::Command => "app/command.svg",
@@ -289,6 +291,9 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         "app/minus.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/minus.svg").as_bytes())
         }
+        "app/minus_circle.svg" => {
+            Some(include_str!("../../../../assets/icons/hugeicons/minus_circle.svg").as_bytes())
+        }
         "app/search.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/search.svg").as_bytes())
         }
@@ -439,6 +444,7 @@ pub const ALL: &[AppIcon] = &[
     AppIcon::Play,
     AppIcon::Add,
     AppIcon::Minus,
+    AppIcon::MinusCircle,
     AppIcon::Search,
     AppIcon::Settings,
     AppIcon::Command,

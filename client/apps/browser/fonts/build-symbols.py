@@ -55,7 +55,8 @@ SYMBOL_CODEPOINTS = [
     0x2190, 0x2191, 0x2192, 0x2193, 0x2194,             # arrows
     0x21A9, 0x21BB, 0x21C4, 0x21C5, 0x21D2, 0x21E2,     # return / refresh / swap / implies
     0x21E7,                                              # shift key
-    0x2212, 0x2248, 0x2260, 0x2261, 0x2264, 0x2265,     # math operators
+    0x2205,                                              # empty set (JSON null type badge)
+    0x2212, 0x221E, 0x2248, 0x2260, 0x2261, 0x2264, 0x2265,  # math operators (incl. infinity)
     0x22EE, 0x22EF,                                      # vertical / midline ellipsis
     0x2303, 0x2318, 0x2325, 0x232B, 0x238B,             # control / command / option / delete / escape
     0x2500,                                              # box drawing horizontal

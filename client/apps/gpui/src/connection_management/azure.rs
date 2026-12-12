@@ -292,7 +292,7 @@ impl ConnectionManagement {
             .flex()
             .flex_row()
             .gap(px(s(6.0)))
-            .child(div().flex_1().child(server))
+            .child(div().flex_1().min_w_0().child(server))
             .child(
                 div()
                     .id("cm-azure-server-caret")
@@ -366,6 +366,8 @@ impl ConnectionManagement {
         });
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(field_row)
@@ -509,11 +511,13 @@ impl ConnectionManagement {
 
         div()
             .relative()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(s(6.0)))
-            .child(div().w(px(s(200.0))).child(database))
+            .child(div().flex_1().min_w_0().child(database))
             .child(caret)
             .children(dropdown)
             .into_any_element()

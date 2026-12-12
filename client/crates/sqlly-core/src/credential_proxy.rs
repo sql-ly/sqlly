@@ -499,6 +499,7 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         DatabaseType::ClickHouse => 8123,
         DatabaseType::Oracle => 1521,
         DatabaseType::LibSql => 8080,
+        DatabaseType::Kusto => 443,
         DatabaseType::Sqlite | DatabaseType::DuckDb => 0,
         other => match other.compatible_with().unwrap_or(other) {
             DatabaseType::Postgres => 5432,

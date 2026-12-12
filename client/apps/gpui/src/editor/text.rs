@@ -96,6 +96,46 @@ pub(super) fn underline_span(runs: Vec<TextRun>, start: usize, end: usize) -> Ve
     result
 }
 
+/// Paint the byte span `start..end` of a line's runs in `color`, keeping
+/// every run's font and decorations. Used for the source mark, whose fill
+/// is strong enough that syntax inks on it would not read.
+pub(super) fn recolor_span(
+    runs: Vec<TextRun>,
+    start: usize,
+    end: usize,
+    color: Hsla,
+) -> Vec<TextRun> {
+    if start >= end {
+        return runs;
+    }
+    let mut result = Vec::with_capacity(runs.len() + 2);
+    let mut offset = 0usize;
+    for run in runs {
+        let run_start = offset;
+        let run_end = offset + run.len;
+        offset = run_end;
+        if run_end <= start || run_start >= end {
+            result.push(run);
+            continue;
+        }
+        if run_start < start {
+            let mut before = run.clone();
+            before.len = start - run_start;
+            result.push(before);
+        }
+        let mut inside = run.clone();
+        inside.len = run_end.min(end) - run_start.max(start);
+        inside.color = color;
+        result.push(inside);
+        if run_end > end {
+            let mut after = run;
+            after.len = run_end - end;
+            result.push(after);
+        }
+    }
+    result
+}
+
 /// Byte offset within `text` of the UTF-16 code-unit offset `utf16` —
 /// clamped to the text end, always a char boundary. Used to place the caret
 /// inside IME preedit text (`new_selected_range` is relative UTF-16).

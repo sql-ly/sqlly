@@ -254,7 +254,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_tab_switcher(cx);
+        if !self.cancel_tab_switcher(cx) && escape_belongs_to_open_popup(cx) {
+            cx.propagate();
+        }
     }
 
     pub(super) fn handle_previous_tab_in_history(
@@ -438,12 +440,13 @@ impl AppView {
     /// Cancels the session and leaves the originally selected tab focused. The
     /// live selection is never changed during a session, so teardown alone
     /// restores the original focus. No-op when no session is active (so the
-    /// Escape binding is safe to fire globally).
-    pub(crate) fn cancel_tab_switcher(&mut self, cx: &mut Context<Self>) {
+    /// Escape binding is safe to fire globally). Returns whether it closed
+    /// something (the run picker or a switcher session).
+    pub(crate) fn cancel_tab_switcher(&mut self, cx: &mut Context<Self>) -> bool {
         if self.overlays.run_picker.is_some() {
             self.overlays.run_picker = None;
             cx.notify();
-            return;
+            return true;
         }
         if self.tab_switcher_session.is_none() {
             if let Some(tab) = self.active_tab() {
@@ -454,9 +457,10 @@ impl AppView {
                     editor.close_completions(cx);
                 });
             }
-            return;
+            return false;
         }
         self.end_tab_switcher_session(cx);
+        true
     }
 
     /// Ends the session: drops the commit timer, clears the session, and hides
@@ -781,6 +785,80 @@ impl AppView {
     }
 }
 
+/// Whether an Escape the tab switcher had nothing to cancel for should go on
+/// to an open dropdown, popover or menu. The app binds Escape with no key
+/// context, and gpui ranks a context-less binding as deep as the focused
+/// element, so it beats the `Select` / `List` Escape bindings; handling it
+/// here swallowed the key and an open select list (the connection editor's
+/// engine picker) would not close. Popups register themselves while open.
+pub(crate) fn escape_belongs_to_open_popup(cx: &gpui::App) -> bool {
+    gpui_component::GlobalState::is_in_deferred_context(cx)
+}
+
+/// Key context on the `AppView` root. gpui evaluates a binding's predicate
+/// against the focus path's context stack and never matches an empty one, so
+/// the root carries this to keep the predicated Escape below live wherever
+/// focus sits in the window.
+pub(crate) const WORKBENCH_KEY_CONTEXT: &str = "Workbench";
+
+/// The app's Escape bindings, shared by the macOS and Windows/Linux keymaps
+/// (and the tests that need the app's Escape routing).
+///
+/// The tab switcher's cancel is context-less, which gpui ranks as deep as the
+/// focused element: inside a dialog it would outrank the dialog's own scoped
+/// Escape and, with no popup open, swallow the key. So it is switched off
+/// inside the connection dialogs, and their scoped bindings close the
+/// topmost one instead (the connection editor sits on top of Connections &
+/// Settings when both are up, so its context is the deeper one).
+/// Preferences already wins its tie with the context-less binding through
+/// its own scoped binding.
+pub(crate) fn escape_key_bindings() -> Vec<gpui::KeyBinding> {
+    use crate::connection_editor::{CONNECTION_EDITOR_KEY_CONTEXT, CloseConnectionEditor};
+    use crate::connection_management::{
+        CONNECTION_MANAGEMENT_KEY_CONTEXT, CloseConnectionManagement,
+    };
+    let outside_connection_dialogs =
+        format!("!{CONNECTION_EDITOR_KEY_CONTEXT} && !{CONNECTION_MANAGEMENT_KEY_CONTEXT}");
+    vec![
+        gpui::KeyBinding::new(
+            "escape",
+            CancelTabSwitcher,
+            Some(outside_connection_dialogs.as_str()),
+        ),
+        // Scoped to the Preferences dialog, so it beats the context-less
+        // `escape` above. Without a binding, Esc in Preferences is swallowed
+        // by `CancelTabSwitcher` and the dialog cannot be dismissed from the
+        // keyboard at all.
+        gpui::KeyBinding::new(
+            "escape",
+            crate::preferences_ui::ClosePreferences,
+            Some(crate::preferences_ui::PREFS_KEY_CONTEXT),
+        ),
+        gpui::KeyBinding::new(
+            "escape",
+            CloseConnectionManagement,
+            Some(CONNECTION_MANAGEMENT_KEY_CONTEXT),
+        ),
+        gpui::KeyBinding::new(
+            "escape",
+            CloseConnectionEditor,
+            Some(CONNECTION_EDITOR_KEY_CONTEXT),
+        ),
+    ]
+}
+
+/// The app-wide (window-independent) handler for the context-less Escape:
+/// cancels the tab switcher or run picker when one is up, and otherwise
+/// steps aside for an open popup.
+pub(crate) fn handle_global_cancel_tab_switcher(_: &CancelTabSwitcher, cx: &mut gpui::App) {
+    let cancelled =
+        AppView::update_active_app_view(cx, |view, _window, cx| view.cancel_tab_switcher(cx))
+            .unwrap_or(false);
+    if !cancelled && escape_belongs_to_open_popup(cx) {
+        cx.propagate();
+    }
+}
+
 #[cfg(test)]
 mod row_layout_tests {
     use super::*;
@@ -902,5 +980,45 @@ mod row_layout_tests {
             }
             previous_bottom = row_bottom;
         }
+    }
+}
+
+#[cfg(test)]
+mod escape_binding_tests {
+    use super::WORKBENCH_KEY_CONTEXT;
+    use crate::connection_editor::CONNECTION_EDITOR_KEY_CONTEXT;
+    use crate::connection_management::CONNECTION_MANAGEMENT_KEY_CONTEXT;
+
+    fn stack(names: &[&str]) -> Vec<gpui::KeyContext> {
+        names
+            .iter()
+            .map(|name| {
+                let mut context = gpui::KeyContext::default();
+                context.add(name.to_string());
+                context
+            })
+            .collect()
+    }
+
+    /// The app-wide Escape carries a "not inside a connection dialog"
+    /// predicate. gpui never matches a predicate against an empty context
+    /// stack, which is what the tab strip and the bare workbench root had
+    /// before the root got its own context: Escape did nothing there.
+    #[test]
+    fn app_escape_matches_on_the_workbench_root_but_not_in_connection_dialogs() {
+        let predicate = gpui::KeyBindingContextPredicate::parse(&format!(
+            "!{CONNECTION_EDITOR_KEY_CONTEXT} && !{CONNECTION_MANAGEMENT_KEY_CONTEXT}"
+        ))
+        .expect("the escape predicate parses");
+        assert!(!predicate.eval(&[]), "an empty stack never matches");
+        assert!(predicate.eval(&stack(&[WORKBENCH_KEY_CONTEXT])));
+        assert!(!predicate.eval(&stack(&[
+            WORKBENCH_KEY_CONTEXT,
+            CONNECTION_EDITOR_KEY_CONTEXT
+        ])));
+        assert!(!predicate.eval(&stack(&[
+            WORKBENCH_KEY_CONTEXT,
+            CONNECTION_MANAGEMENT_KEY_CONTEXT
+        ])));
     }
 }

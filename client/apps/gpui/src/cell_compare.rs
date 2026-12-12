@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::line_diff::{DIFF_LINE_CAP, DiffKind, diff_lines_capped};
-use crate::structured_data::{StructuredDataKind, detect, pretty_print};
+use crate::structured_data::{StructuredDataKind, canonical_json, detect, pretty_print};
 use crate::theme::Theme;
 
 /// One diff line with its line number on each side (`None` on the side
@@ -49,8 +49,8 @@ impl CellComparison {
 pub fn normalize_pair(left: &str, right: &str) -> (String, String, Option<StructuredDataKind>) {
     match (detect(left), detect(right)) {
         (Some(StructuredDataKind::Json), Some(StructuredDataKind::Json)) => (
-            pretty_print(left, StructuredDataKind::Json),
-            pretty_print(right, StructuredDataKind::Json),
+            canonical_json(left),
+            canonical_json(right),
             Some(StructuredDataKind::Json),
         ),
         (Some(StructuredDataKind::Xml), Some(StructuredDataKind::Xml)) => (
@@ -224,11 +224,9 @@ impl Render for CellCompareView {
                         let (marker, bg, fg) = match line.kind {
                             DiffKind::Same => (" ", None, Theme::text()),
                             DiffKind::Removed => {
-                                ("−", Some(Theme::error().opacity(0.14)), Theme::text())
+                                ("−", Some(Theme::diff_removed_bg()), Theme::text())
                             }
-                            DiffKind::Added => {
-                                ("+", Some(Theme::success().opacity(0.14)), Theme::text())
-                            }
+                            DiffKind::Added => ("+", Some(Theme::diff_added_bg()), Theme::text()),
                         };
                         let number = |n: Option<usize>| {
                             div()

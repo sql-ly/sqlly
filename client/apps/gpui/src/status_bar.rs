@@ -205,6 +205,16 @@ pub struct StatusBarState {
     /// On a Redis connection: where command help comes from. `None` until
     /// the server answered (or refused) and on every other engine.
     pub redis_commands: Option<RedisCommandsChip>,
+    /// On a Kusto tab whose script starts with a management command
+    /// (`.show`, `.create`, …): shown as a chip.
+    pub kql_command_mode: bool,
+    /// The command script holds a command that changes the database
+    /// (`.create`, `.drop`, `.set`, …, not only `.show`): the chip turns to
+    /// the warning tone and says so.
+    pub kql_command_writes: bool,
+    /// The active tab's editor speaks KQL: a quiet "KQL" chip says so
+    /// (the Management command chip stands in for it in command mode).
+    pub kql_language: bool,
 }
 
 /// Where Redis command help comes from, for the status bar.
@@ -286,6 +296,17 @@ impl StatusBarState {
 
     pub fn with_redis_commands(mut self, chip: Option<RedisCommandsChip>) -> Self {
         self.redis_commands = chip;
+        self
+    }
+
+    pub fn with_kql_language(mut self, on: bool) -> Self {
+        self.kql_language = on;
+        self
+    }
+
+    pub fn with_kql_command_mode(mut self, on: bool, writes: bool) -> Self {
+        self.kql_command_mode = on;
+        self.kql_command_writes = on && writes;
         self
     }
 }
@@ -382,6 +403,9 @@ pub fn resolve_with_identities(
         route: resolve_route(Some(p), None),
         intellisense_error_count: 0,
         redis_commands: None,
+        kql_command_mode: false,
+        kql_command_writes: false,
+        kql_language: false,
     }
 }
 
@@ -1345,6 +1369,12 @@ pub fn render_badges(state: &StatusBarState) -> impl IntoElement {
         .children(state.project.as_ref().map(render_badge))
         .children(state.transaction.as_ref().map(render_transaction_badge))
         .children(state.read_only.as_ref().map(render_read_only_badge))
+        .children((state.kql_language && !state.kql_command_mode).then(render_kql_language_badge))
+        .children(
+            state
+                .kql_command_mode
+                .then(|| render_kql_command_badge(state.kql_command_writes)),
+        )
         .children(if let Some(chip) = state.production.as_ref() {
             let env_name = state
                 .environment
@@ -1377,12 +1407,77 @@ fn render_transaction_badge(chip: &TransactionChip) -> impl IntoElement {
         .child(chip.label())
 }
 
+/// How a status chip is painted: `Quiet` is the neutral pill the other
+/// status chips use, `Tinted` a warning-tinted pill with body ink, `Filled`
+/// the solid warning pill kept for read-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipTone {
+    Quiet,
+    Tinted,
+    Filled,
+}
+
+/// Alpha of the warning tint behind a `Tinted` chip.
+pub(crate) const TINTED_CHIP_ALPHA: f32 = 0.18;
+
+/// The Management command chip: quiet for read commands (`.show`), the
+/// warning tint when the script changes the database. Never the filled
+/// read-only badge that can sit next to it.
+fn kql_command_chip_tone(writes: bool) -> ChipTone {
+    if writes {
+        ChipTone::Tinted
+    } else {
+        ChipTone::Quiet
+    }
+}
+const READ_ONLY_CHIP_TONE: ChipTone = ChipTone::Filled;
+
+fn chip_frame(tone: ChipTone) -> gpui::Div {
+    match tone {
+        ChipTone::Quiet => badge_frame()
+            .bg(Theme::row_hover())
+            .text_color(Theme::text_dim()),
+        ChipTone::Tinted => badge_frame()
+            .bg(Theme::warning().opacity(TINTED_CHIP_ALPHA))
+            .text_color(Theme::text()),
+        ChipTone::Filled => {
+            let fill = Theme::warning();
+            badge_frame().bg(fill).text_color(Theme::ink_on(fill))
+        }
+    }
+}
+
+/// "Management command": the Kusto script runs as a control command
+/// (`.show`, `.create`, …). One that changes the database says so.
+fn render_kql_command_badge(writes: bool) -> impl IntoElement {
+    let tooltip = crate::localization::text("status_bar.kql_command_mode.tooltip").to_string();
+    chip_frame(kql_command_chip_tone(writes))
+        .id("status-kql-command-mode")
+        .app_tooltip(move |_window, cx| crate::app::tooltip_view(tooltip.clone(), cx))
+        .child(
+            Icon::new(gpui_component::IconName::TriangleAlert)
+                .size(px(badge_font_size()))
+                .text_color(Theme::warning()),
+        )
+        .child(if writes {
+            crate::localization::text("status_bar.kql_command_mode.label_writes")
+        } else {
+            crate::localization::text("status_bar.kql_command_mode.label")
+        })
+}
+
+/// "KQL": the active tab's editor reads Kusto Query Language, so
+/// highlighting, completion, lint and Format follow KQL.
+fn render_kql_language_badge() -> impl IntoElement {
+    let tooltip = crate::localization::text("status_bar.kql_language.tooltip").to_string();
+    chip_frame(ChipTone::Quiet)
+        .id("status-kql-language")
+        .app_tooltip(move |_window, cx| crate::app::tooltip_view(tooltip.clone(), cx))
+        .child(crate::localization::text("status_bar.kql_language.label"))
+}
+
 fn render_read_only_badge(chip: &ReadOnlyChip) -> impl IntoElement {
-    let fill = Theme::warning();
-    badge_frame()
-        .bg(fill)
-        .text_color(Theme::ink_on(fill))
-        .child(chip.label())
+    chip_frame(READ_ONLY_CHIP_TONE).child(chip.label())
 }
 
 #[allow(dead_code)]
@@ -1475,6 +1570,16 @@ fn badge_chip(badge: &StatusBarBadge, shrink: bool, surface: Hsla) -> gpui::Div 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn kql_command_chip_is_not_the_read_only_badge() {
+        assert_eq!(kql_command_chip_tone(false), ChipTone::Quiet);
+        assert_eq!(kql_command_chip_tone(true), ChipTone::Tinted);
+        assert_ne!(kql_command_chip_tone(true), READ_ONLY_CHIP_TONE);
+        let state = StatusBarState::default().with_kql_command_mode(false, true);
+        assert!(!state.kql_command_writes, "no command, no warning");
+    }
+
     use super::*;
     use sqlly_core::{ConnectionEnvironment, ConnectionProfile, SecretProvider, SecretRef};
 
@@ -1851,6 +1956,9 @@ mod tests {
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
             redis_commands: None,
+            kql_command_mode: false,
+            kql_command_writes: false,
+            kql_language: false,
         };
         assert_eq!(
             connection_trail_text(&state, true),
@@ -1876,6 +1984,9 @@ mod tests {
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
             redis_commands: None,
+            kql_command_mode: false,
+            kql_command_writes: false,
+            kql_language: false,
         };
         assert_eq!(connection_trail_text(&state, true), "Dev|MyServer");
     }
@@ -1898,6 +2009,9 @@ mod tests {
             route: StatusBarRoute::Direct,
             intellisense_error_count: 0,
             redis_commands: None,
+            kql_command_mode: false,
+            kql_command_writes: false,
+            kql_language: false,
         };
         assert_eq!(connection_trail_text(&state, true), "srv");
     }

@@ -2255,6 +2255,41 @@ fn restyle_link_span_splits_runs_and_preserves_total_len() {
     assert!(runs[0].underline.is_none());
 }
 
+/// The translator's source mark recolors exactly its bytes, keeping run
+/// boundaries and underlines outside it.
+#[test]
+fn recolor_span_paints_only_the_marked_bytes() {
+    let font = gpui::font("monospace");
+    let run = |len: usize, color: Hsla| TextRun {
+        len,
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let ink = Theme::source_mark_ink();
+    let runs = recolor_span(
+        vec![
+            run(5, Theme::keyword()),
+            run(5, Theme::text()),
+            run(5, Theme::string()),
+        ],
+        3,
+        12,
+        ink,
+    );
+    assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 15);
+    let recolored: usize = runs.iter().filter(|r| r.color == ink).map(|r| r.len).sum();
+    assert_eq!(recolored, 9);
+    assert_eq!(runs[0].len, 3);
+    assert_eq!(runs[0].color, Theme::keyword());
+    assert_eq!(
+        runs.last().map(|r| (r.len, r.color)),
+        Some((3, Theme::string()))
+    );
+}
+
 #[test]
 fn restyle_link_span_empty_span_is_identity() {
     let font = gpui::font("monospace");
@@ -3838,6 +3873,24 @@ fn tab_accepts_the_first_item_without_a_selection(cx: &mut gpui::TestAppContext)
         e.accept_completion(cx);
     });
     assert_eq!(view.read_with(cx, |e, _| e.text().to_string()), "SELECT");
+}
+
+/// The popup always shows which row Tab would take, before any arrow key.
+#[gpui::test]
+fn the_tab_target_row_is_highlighted_before_navigation(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |e, cx| {
+        assert_eq!(e.completion_highlight(), None, "empty list: no row");
+        e.set_text("it", cx);
+        e.cursor = 2;
+        e.completions = std::rc::Rc::new(make_test_completions(3));
+        e.completion_visible = true;
+        assert!(!e.completion_user_navigated);
+        assert_eq!(e.completion_highlight(), Some(0));
+        e.move_completion_down(cx);
+        e.move_completion_down(cx);
+        assert_eq!(e.completion_highlight(), Some(1));
+    });
 }
 
 #[gpui::test]
@@ -7358,6 +7411,7 @@ fn redis_lines_are_colored_by_what_each_word_means() {
             &bold,
             &names,
             Some(vocabulary),
+            false,
         );
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
         let mut offset = 0;
@@ -7394,6 +7448,7 @@ fn redis_lines_are_colored_by_what_each_word_means() {
         &bold,
         &names,
         None,
+        false,
     );
     assert_eq!(sql_runs.iter().map(|r| r.len).sum::<usize>(), line.len());
     assert_ne!(
@@ -7425,6 +7480,7 @@ fn bold_words(
         bold,
         names,
         None,
+        false,
     );
     assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
     let mut offset = 0;
@@ -7782,6 +7838,41 @@ fn repeated_tab_and_shift_tab_keep_indenting_a_multi_line_selection(cx: &mut gpu
         );
         assert!(e.selection().is_some());
     });
+}
+
+/// Every label of the standard context menu (commands and submenu titles,
+/// with and without a selection) comes from the catalog, so it is
+/// translated in every locale.
+#[gpui::test]
+fn every_standard_context_menu_label_is_in_the_catalog(cx: &mut gpui::TestAppContext) {
+    fn ids(items: &[StandardContextItem], out: &mut Vec<&'static str>) {
+        for item in items {
+            match item {
+                StandardContextItem::Command { label, .. } => out.push(*label),
+                StandardContextItem::Submenu { label, items } => {
+                    out.push(*label);
+                    ids(items, out);
+                }
+                StandardContextItem::Separator => {}
+            }
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |e, cx| e.set_text("select 1", cx));
+    let mut all = Vec::new();
+    view.read_with(cx, |e, _| ids(&e.standard_context_items(), &mut all));
+    view.update(cx, |e, _| {
+        e.selection_anchor = Some(0);
+        e.cursor = 6;
+    });
+    view.read_with(cx, |e, _| ids(&e.standard_context_items(), &mut all));
+    assert!(all.len() >= 20, "{all:?}");
+    for id in all {
+        assert!(
+            dialogs::catalog_context_label(id).is_some(),
+            "context menu label {id:?} has no catalog entry"
+        );
+    }
 }
 
 #[gpui::test]
@@ -8445,4 +8536,108 @@ fn looks_like_statement_skips_leading_comments_and_takes_script_openers() {
     assert!(!looks_like_statement("/* unterminated select"));
     assert!(!looks_like_statement("a = 1 and b = 2"));
     assert!(!looks_like_statement("settings.value"));
+}
+
+/// A suppressed editor (the SQL to KQL translator's SQL pane) never shows
+/// the completion popup, even for a pass that would otherwise open it.
+#[gpui::test]
+fn suppressed_completions_never_open_the_popup(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        editor.set_result_columns(vec![vec!["Region".into()]], cx);
+        editor.set_text("SELECT 1;\n-- sqlly gr", cx);
+        editor.cursor = editor.content.len();
+        editor.trigger_completions_with(false, cx);
+        assert!(editor.completion_visible, "opens normally");
+        editor.suppress_completions(cx);
+        assert!(!editor.completion_visible, "suppressing closes it");
+        editor.trigger_completions_with(true, cx);
+        assert!(!editor.completion_visible, "and it stays closed");
+        editor.set_completion_visible(true);
+        assert!(!editor.completion_visible, "whatever path asks");
+        // Pasted SQL stays as written too.
+        let pasted = "select a,b from t where x=1".to_string();
+        let (text, status) = editor.maybe_format_pasted(pasted.clone());
+        assert_eq!(text, pasted);
+        assert!(status.is_none());
+    });
+}
+
+/// A long completion detail (a KQL operator's description) is cut with an
+/// ellipsis so it cannot stretch the popup; short ones pass through.
+#[test]
+fn completion_details_are_capped_with_an_ellipsis() {
+    use super::element::{COMPLETION_DETAIL_MAX_CHARS, capped_detail};
+    assert_eq!(capped_detail("long · Table".into()), "long · Table");
+    let long =
+        "Filters a table to the subset of rows that satisfy a predicate, keeping every column.";
+    let cut = capped_detail(long.to_string());
+    assert!(cut.ends_with('\u{2026}'), "{cut}");
+    assert!(cut.chars().count() <= COMPLETION_DETAIL_MAX_CHARS, "{cut}");
+}
+
+/// Sampled value rows carry only their count; the sample size is said once,
+/// in the popup footer, and only when a row is a sampled value.
+#[test]
+fn the_value_sample_note_appears_only_for_sampled_values() {
+    use super::element::value_sample_note;
+    let item = |kind, detail: &str| CompletionItem {
+        label: "TEXAS".into(),
+        insert_text: "\"TEXAS\"".into(),
+        kind,
+        source: CompletionSource::LiveMetadata,
+        score: 0,
+        detail: detail.into(),
+        replace_span: None,
+    };
+    assert_eq!(
+        value_sample_note(
+            true,
+            &[item(CompletionKind::Column, "string · StormEvents")]
+        ),
+        None
+    );
+    // The provider's flag decides, not the wording of a row's detail.
+    assert_eq!(
+        value_sample_note(false, &[item(CompletionKind::Value, "sampled · 1,372")]),
+        None
+    );
+    let note = value_sample_note(true, &[item(CompletionKind::Value, "1,372")])
+        .expect("a note for sampled values");
+    assert!(note.contains("10,000"), "{note}");
+}
+
+/// KQL auto-pipe is opt-in: Enter at the end of a stage (or a bare source
+/// line) continues the pipeline with `| `, typing `|` right after steps over
+/// it, and a line that ends mid-expression gets a plain newline.
+#[gpui::test]
+fn kql_auto_pipe_continues_the_pipeline_when_turned_on(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Kusto, cx);
+        editor.set_text("StormEvents\n| where State == \"TEXAS\"", cx);
+        let end = editor.content.len();
+        assert_eq!(editor.newline_insert_text(end), "\n", "off by default");
+        editor.editor_prefs.kql_auto_pipe = true;
+        assert_eq!(editor.newline_insert_text(end), "\n| ");
+        assert_eq!(editor.newline_insert_text("StormEvents".len()), "\n| ");
+        editor.set_text("StormEvents\n| project State,", cx);
+        let end = editor.content.len();
+        assert_eq!(editor.newline_insert_text(end), "\n");
+
+        editor.set_text("StormEvents\n| ", cx);
+        editor.cursor = editor.content.len();
+        assert!(editor.kql_auto_pipe_overtypes("|"));
+        assert!(!editor.kql_auto_pipe_overtypes("w"));
+        editor.set_database_type(DatabaseType::Postgres, cx);
+        assert!(!editor.kql_auto_pipe_overtypes("|"));
+        editor.set_text("SELECT 1", cx);
+        let end = editor.content.len();
+        assert_eq!(
+            editor.newline_insert_text(end),
+            "\n",
+            "SQL never gets a pipe"
+        );
+    });
 }

@@ -1,0 +1,28 @@
+{
+ "columns": [
+  [
+   "TableName",
+   "string"
+  ],
+  [
+   "ExtentCount",
+   "string"
+  ],
+  [
+   "TotalExtentSize",
+   "string"
+  ],
+  [
+   "SomethingNew",
+   "string"
+  ]
+ ],
+ "rows": [
+  [
+   "StormEvents",
+   "1342",
+   "5000000000",
+   "x"
+  ]
+ ]
+}

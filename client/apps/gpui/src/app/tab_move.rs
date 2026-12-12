@@ -261,7 +261,7 @@ impl AppView {
             .ok_or_else(|| crate::localization::text("tabs.move.tab_missing"))?;
         let results = tab.results.read(cx);
         let blockers = MoveBlockers {
-            ddl_view: tab.ddl_view.is_some() || tab.security_simulator.is_some(),
+            ddl_view: tab.is_tool_tab(),
             snapshot_only: tab.snapshot_only,
             notebook: tab.notebook.is_some(),
             running: tab.active_query_id.is_some()

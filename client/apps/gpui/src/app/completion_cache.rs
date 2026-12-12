@@ -585,12 +585,12 @@ impl AppView {
         let snapshot = self.completion_snapshot.clone();
         let procedures = self.completion_procedures.clone();
         let rules = self.completion_rules.clone();
-        let database_type = self
-            .active_profile
-            .as_ref()
-            .map(|profile| profile.database_type)
-            .unwrap_or(sqlly_lang::sqlmodel::DatabaseType::SqlServer);
-        for tab in &self.tabs {
+        let database_types: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| self.tab_editor_database_type(tab, cx))
+            .collect();
+        for (tab, database_type) in self.tabs.iter().zip(database_types) {
             tab.editor.update(cx, |e, cx| {
                 e.set_completion_catalog(catalog.clone(), cx);
                 e.set_schema_snapshot(snapshot.clone(), cx);
@@ -599,6 +599,7 @@ impl AppView {
                 e.set_database_type(database_type, cx);
             });
         }
+        self.push_kql_schema_to_editors(cx);
         self.sync_query_builder_catalog(cx);
         self.sync_graph_context(cx);
     }
