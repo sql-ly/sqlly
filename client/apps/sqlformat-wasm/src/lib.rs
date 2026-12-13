@@ -111,14 +111,14 @@ pub fn minify_sql(sql: &str, dialect: &str) -> Result<String, String> {
 pub fn format_report(sql: &str, dialect: &str, options_json: &str) -> Result<String, String> {
     let prefs = resolve_prefs(dialect, options_json)?;
     let report = format_sql_report_catching(sql, &prefs, None);
-    Ok(report::format_report_json(sql, &report).to_string())
+    Ok(report::format_report_json_string(sql, &report))
 }
 
 /// [`minify_sql`] as a JSON report for the page.
 pub fn minify_report(sql: &str, dialect: &str) -> Result<String, String> {
     let dialect = lex_dialect_for(sql, parse_dialect(dialect)?);
     let out = minify(sql, dialect);
-    Ok(report::minify_report_json(sql, &out, dialect).to_string())
+    Ok(report::minify_report_json_string(sql, &out, dialect))
 }
 
 /// The Advanced panel's settings schema as JSON (see [`schema::schema_json`]).

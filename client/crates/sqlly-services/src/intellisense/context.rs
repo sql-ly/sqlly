@@ -101,8 +101,27 @@ impl CompletionContext {
         manual: bool,
         parameters: &[String],
     ) -> Self {
+        let region = sqlly_intel::intellisense::statement_region(sql, cursor, Dialect::SqlServer);
+        Self::build_in_region(sql, cursor, trigger, manual, parameters, region)
+    }
+
+    /// Build the context using a precomputed active statement region so
+    /// statement-local analyses never re-lex or re-split the full document.
+    pub(crate) fn build_in_region(
+        sql: &str,
+        cursor: usize,
+        trigger: IntelliSenseTriggerKind,
+        manual: bool,
+        parameters: &[String],
+        stmt_region: std::ops::Range<usize>,
+    ) -> Self {
         let cursor = cursor.min(sql.len());
-        let prefix = current_prefix(sql, cursor).to_string();
+        let stmt_start = stmt_region.start.min(sql.len());
+        let stmt_end = stmt_region.end.min(sql.len()).max(stmt_start);
+        let stmt_sql = &sql[stmt_start..stmt_end];
+        let rel_cursor = cursor.saturating_sub(stmt_start).min(stmt_sql.len());
+
+        let prefix = current_prefix(stmt_sql, rel_cursor).to_string();
         let dot_idx = prefix.rfind('.');
         let replace_text = match dot_idx {
             Some(idx) => prefix[idx + 1..].to_string(),
@@ -114,23 +133,23 @@ impl CompletionContext {
         let replace_start = cursor - replace_text.len();
         let replace_end = cursor;
 
-        let statement_prefix = statement_prefix_before_cursor(sql, cursor);
+        let statement_prefix = statement_prefix_before_cursor(stmt_sql, rel_cursor);
         let mut clause = detect_clause(&statement_prefix);
         let mut join_on_missing = false;
         if clause == IntelliSenseClause::Join {
             // `JOIN T t t.Col = ▏` — the condition written without its `ON`
             // is still a join condition, not a literal value (feedback
             // ifb_e85a).
-            if sqlly_intel::intellisense::join_condition_without_on(sql, cursor) {
+            if sqlly_intel::intellisense::join_condition_without_on(stmt_sql, rel_cursor) {
                 clause = IntelliSenseClause::On;
-            } else if sqlly_intel::intellisense::join_awaiting_on(sql, cursor) {
+            } else if sqlly_intel::intellisense::join_awaiting_on(stmt_sql, rel_cursor) {
                 // `JOIN T t ▏` — the joined table still needs its condition
                 // before anything else can follow (feedback ifb_e275).
                 clause = IntelliSenseClause::On;
                 join_on_missing = true;
             }
         }
-        let aliases = sqlly_intel::intellisense::query_aliases(sql, cursor);
+        let aliases = sqlly_intel::intellisense::query_aliases(stmt_sql, rel_cursor);
         let has_aliases = !aliases.is_empty();
         let alias_count = aliases.len() as i32;
         let table_refs = extract_table_refs(&statement_prefix);
@@ -153,8 +172,8 @@ impl CompletionContext {
             qualifier.as_deref(),
             clause,
             value_context.as_ref(),
-            sql,
-            cursor,
+            stmt_sql,
+            rel_cursor,
         );
 
         let statement_lower = statement_prefix.to_ascii_lowercase();

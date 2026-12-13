@@ -170,11 +170,24 @@ impl AppView {
 
     /// Push the active engine's plan-capture gate into every tab's results
     /// view, so the plan pane's Re-capture button and empty state reflect the
-    /// connection. Called each frame; results views only notify on change.
+    /// connection. Called each frame; exits in O(tabs) with zero allocations
+    /// when the engine, tab set, and UI language have not changed.
     pub(super) fn sync_plan_capture_gate(&mut self, cx: &mut Context<Self>) {
-        let gate = crate::capabilities::PlanCaptureGate::for_engine(
-            self.active_profile.as_ref().map(|p| p.database_type),
-        );
+        use std::hash::{Hash as _, Hasher as _};
+        let engine = self.active_profile.as_ref().map(|p| p.database_type);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.tabs.len().hash(&mut hasher);
+        for tab in &self.tabs {
+            tab.results.entity_id().hash(&mut hasher);
+        }
+        let tabs_sig = hasher.finish();
+        let chrome_rev = crate::localization::chrome_revision();
+        let sync_key = (engine, tabs_sig, chrome_rev);
+        if self.last_plan_gate_sync == Some(sync_key) {
+            return;
+        }
+        self.last_plan_gate_sync = Some(sync_key);
+        let gate = crate::capabilities::PlanCaptureGate::for_engine(engine);
         for tab in &self.tabs {
             if tab.results.read(cx).plan_capture_gate() != &gate {
                 let gate = gate.clone();

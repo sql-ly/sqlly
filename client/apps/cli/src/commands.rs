@@ -1324,6 +1324,40 @@ pub fn parse_sql(sql: &str) -> Result<String> {
     .to_string())
 }
 
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Appends `"0x"` followed by uppercase hex for `bytes` directly into `out`
+/// using a 16-byte lookup table with zero intermediate allocations.
+pub(crate) fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    out.reserve(2 + bytes.len() * 2);
+    out.push_str("0x");
+    let mut buf = [0u8; 128];
+    for chunk in bytes.chunks(64) {
+        for (i, &b) in chunk.iter().enumerate() {
+            buf[i * 2] = HEX_UPPER[(b >> 4) as usize];
+            buf[i * 2 + 1] = HEX_UPPER[(b & 0x0F) as usize];
+        }
+        out.push_str(
+            std::str::from_utf8(&buf[..chunk.len() * 2]).expect("ASCII hex digits are valid UTF-8"),
+        );
+    }
+}
+
+/// Appends `"0x"` followed by uppercase hex for `bytes` directly into a byte
+/// buffer with zero intermediate allocations.
+pub(crate) fn write_hex_bytes_vec(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.reserve(2 + bytes.len() * 2);
+    out.extend_from_slice(b"0x");
+    let mut buf = [0u8; 128];
+    for chunk in bytes.chunks(64) {
+        for (i, &b) in chunk.iter().enumerate() {
+            buf[i * 2] = HEX_UPPER[(b >> 4) as usize];
+            buf[i * 2 + 1] = HEX_UPPER[(b & 0x0F) as usize];
+        }
+        out.extend_from_slice(&buf[..chunk.len() * 2]);
+    }
+}
+
 /// Renders a [`sqlly_core::CellValue`] to the same display string the macOS
 /// grid uses (`ResultCellValue.displayText`), so spilled rows page straight into
 /// the grid's `[[String]]` model without re-deriving formatting.
@@ -1343,10 +1377,7 @@ pub fn cell_display(cell: &sqlly_core::CellValue) -> String {
         CellValue::String(s) => s.clone(),
         CellValue::Bytes(bytes) => {
             let mut out = String::with_capacity(2 + bytes.len() * 2);
-            out.push_str("0x");
-            for b in bytes {
-                out.push_str(&format!("{b:02X}"));
-            }
+            write_hex_bytes(&mut out, bytes);
             out
         }
     }

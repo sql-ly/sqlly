@@ -1,5 +1,52 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+/// Fast fingerprint of the user snippet definitions that affect catalog merging.
+/// Comparing this against a cached entry's stored fingerprint lets database
+/// switches skip snippet merging (and the 10k-table `CompletionCatalog` clone)
+/// completely in O(1) whenever snippet preferences haven't changed.
+pub(super) fn snippet_prefs_fingerprint(prefs: &crate::snippets::SnippetPreferences) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for snippet in &prefs.snippets {
+        if snippet.prefix.trim().is_empty() {
+            continue;
+        }
+        snippet.prefix.hash(&mut hasher);
+        snippet.body.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn compute_merged_snippets(
+    existing: &[(String, String)],
+    prefs: &crate::snippets::SnippetPreferences,
+) -> Vec<(String, String)> {
+    let mut snippets = sqlly_intel::intellisense::default_snippets();
+    for snippet in &prefs.snippets {
+        if snippet.prefix.trim().is_empty() {
+            continue;
+        }
+        if let Some(entry) = snippets
+            .iter_mut()
+            .find(|(prefix, _)| prefix.eq_ignore_ascii_case(&snippet.prefix))
+        {
+            *entry = (snippet.prefix.clone(), snippet.body.clone());
+        } else {
+            snippets.push((snippet.prefix.clone(), snippet.body.clone()));
+        }
+    }
+    let known: HashSet<String> = snippets
+        .iter()
+        .map(|(prefix, _)| prefix.to_ascii_lowercase())
+        .collect();
+    for (prefix, body) in existing {
+        if !known.contains(&prefix.to_ascii_lowercase()) {
+            snippets.push((prefix.clone(), body.clone()));
+        }
+    }
+    snippets
+}
 
 /// Overlay built-in + user snippets onto a catalog without mutating the
 /// cached Arc. Idempotent: re-merging a catalog that already carries user
@@ -9,31 +56,23 @@ pub(super) fn merge_user_snippets(
     mut catalog: CompletionCatalog,
     prefs: &crate::snippets::SnippetPreferences,
 ) -> CompletionCatalog {
-    let mut snippets = sqlly_intel::intellisense::default_snippets();
-    for snippet in &prefs.snippets {
-        if snippet.prefix.trim().is_empty() {
-            continue;
-        }
-        if let Some(existing) = snippets
-            .iter_mut()
-            .find(|(prefix, _)| prefix.eq_ignore_ascii_case(&snippet.prefix))
-        {
-            *existing = (snippet.prefix.clone(), snippet.body.clone());
-        } else {
-            snippets.push((snippet.prefix.clone(), snippet.body.clone()));
-        }
-    }
-    let known: HashSet<String> = snippets
-        .iter()
-        .map(|(prefix, _)| prefix.to_ascii_lowercase())
-        .collect();
-    for (prefix, body) in &catalog.snippets {
-        if !known.contains(&prefix.to_ascii_lowercase()) {
-            snippets.push((prefix.clone(), body.clone()));
-        }
-    }
-    catalog.snippets = snippets;
+    catalog.snippets = compute_merged_snippets(&catalog.snippets, prefs);
     catalog
+}
+
+/// Reuse `catalog` as-is when its snippet list already matches `prefs`,
+/// avoiding a deep clone of a multi-thousand-table `CompletionCatalog`.
+pub(super) fn merge_user_snippets_arc(
+    catalog: Arc<CompletionCatalog>,
+    prefs: &crate::snippets::SnippetPreferences,
+) -> Arc<CompletionCatalog> {
+    let merged = compute_merged_snippets(&catalog.snippets, prefs);
+    if catalog.snippets == merged {
+        return catalog;
+    }
+    let mut cloned = (*catalog).clone();
+    cloned.snippets = merged;
+    Arc::new(cloned)
 }
 
 #[derive(Clone)]
@@ -42,6 +81,8 @@ pub(crate) struct CachedDataModel {
     pub(crate) procedures: Arc<Vec<ProcedureInfo>>,
     pub(crate) snapshot: Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
     pub(crate) fetched_at: chrono::DateTime<chrono::Utc>,
+    /// Fingerprint of `SnippetPreferences` already merged into `catalog`.
+    pub(crate) snippets_fingerprint: u64,
     /// The on-disk cache file this snapshot was persisted to, so a clear from
     /// Settings ▸ IntelliSense Cache can be reconciled exactly: when the file is
     /// gone the in-memory entry is dropped too. `None` on wasm (no disk cache)
@@ -221,9 +262,18 @@ impl AppView {
         }
         if !force {
             let key = Self::datamodel_key(&profile);
-            if let Some(cached) = self.datamodel_cache.get(&key).cloned() {
+            let current_fp = snippet_prefs_fingerprint(&self.snippet_prefs);
+            if let Some(cached) = self.datamodel_cache.get_mut(&key) {
+                if cached.snippets_fingerprint != current_fp {
+                    cached.catalog =
+                        merge_user_snippets_arc(cached.catalog.clone(), &self.snippet_prefs);
+                    cached.snippets_fingerprint = current_fp;
+                }
+                let catalog = cached.catalog.clone();
+                let procedures = cached.procedures.clone();
+                let snapshot = cached.snapshot.clone();
                 self.touch_datamodel_cache(&key);
-                self.apply_completion_state(cached.catalog, cached.procedures, cached.snapshot, cx);
+                self.install_completion_state(catalog, procedures, snapshot, cx);
                 return;
             }
         }
@@ -261,9 +311,18 @@ impl AppView {
             return;
         }
         let key = Self::datamodel_key(&profile);
-        if let Some(cached) = self.datamodel_cache.get(&key).cloned() {
+        let current_fp = snippet_prefs_fingerprint(&self.snippet_prefs);
+        if let Some(cached) = self.datamodel_cache.get_mut(&key) {
+            if cached.snippets_fingerprint != current_fp {
+                cached.catalog =
+                    merge_user_snippets_arc(cached.catalog.clone(), &self.snippet_prefs);
+                cached.snippets_fingerprint = current_fp;
+            }
+            let catalog = cached.catalog.clone();
+            let procedures = cached.procedures.clone();
+            let snapshot = cached.snapshot.clone();
             self.touch_datamodel_cache(&key);
-            self.apply_completion_state(cached.catalog, cached.procedures, cached.snapshot, cx);
+            self.install_completion_state(catalog, procedures, snapshot, cx);
         } else {
             // Connecting to a combo this session hasn't pulled: drop whatever
             // catalog a previous connection left live, then seed from disk.
@@ -279,9 +338,27 @@ impl AppView {
         self.refresh_completion_catalog(profile, cx);
     }
 
-    /// Install a completion state as the live one: set the canonical fields,
-    /// push to every editor tab, and seed the explorer tree from the snapshot
-    /// so the whole database is searchable without manual expansion.
+    /// Install a completion state whose catalog already carries the active
+    /// snippet preferences: O(1) `Arc` swaps on the UI thread, no deep clones.
+    fn install_completion_state(
+        &mut self,
+        catalog: Arc<CompletionCatalog>,
+        procedures: Arc<Vec<ProcedureInfo>>,
+        snapshot: Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        self.completion_catalog = catalog;
+        self.completion_procedures = procedures;
+        self.completion_snapshot = snapshot;
+        self.push_completion_state_to_editors(cx);
+        self.hydrate_tree_from_active_snapshot(cx);
+    }
+
+    /// Install a completion state as the live one: ensure user snippets match,
+    /// set the canonical fields, push to every editor tab, and seed the
+    /// explorer tree from the snapshot so the whole database is searchable
+    /// without manual expansion.
+    #[allow(dead_code)]
     pub(super) fn apply_completion_state(
         &mut self,
         catalog: Arc<CompletionCatalog>,
@@ -289,12 +366,8 @@ impl AppView {
         snapshot: Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
         cx: &mut Context<Self>,
     ) {
-        self.completion_catalog =
-            Arc::new(merge_user_snippets((*catalog).clone(), &self.snippet_prefs));
-        self.completion_procedures = procedures;
-        self.completion_snapshot = snapshot;
-        self.push_completion_state_to_editors(cx);
-        self.hydrate_tree_from_active_snapshot(cx);
+        let catalog = merge_user_snippets_arc(catalog, &self.snippet_prefs);
+        self.install_completion_state(catalog, procedures, snapshot, cx);
     }
 
     /// Reload snippet preferences from disk, rebuild the palette registry, and
@@ -302,10 +375,9 @@ impl AppView {
     pub(super) fn apply_snippet_preferences(&mut self, cx: &mut Context<Self>) {
         self.snippet_prefs = crate::snippets::SnippetPreferences::load();
         self.command_registry = crate::command_palette::CommandRegistry::default_registry();
-        self.completion_catalog = Arc::new(merge_user_snippets(
-            (*self.completion_catalog).clone(),
-            &self.snippet_prefs,
-        ));
+        self.completion_catalog =
+            merge_user_snippets_arc(self.completion_catalog.clone(), &self.snippet_prefs);
+        self.sync_active_datamodel_cache();
         self.push_completion_state_to_editors(cx);
     }
 
@@ -329,9 +401,10 @@ impl AppView {
     }
 
     /// Try to seed IntelliSense for `profile`'s (server, database) from the
-    /// persistent on-disk data-model cache. Runs the file read off the UI
-    /// thread; the result is applied only while that combo is still the active
-    /// one and no fresh server pull has landed for it in the meantime.
+    /// persistent on-disk data-model cache. Runs the file read, snapshot-to-
+    /// catalog conversion, and snippet merge off the UI thread; the result is
+    /// applied only while that combo is still the active one and no fresh
+    /// server pull has landed for it in the meantime.
     pub(super) fn seed_from_disk_cache(
         &mut self,
         profile: ConnectionProfile,
@@ -339,27 +412,35 @@ impl AppView {
     ) {
         let key = Self::datamodel_key(&profile);
         let database = key.1.clone();
+        let snippet_prefs = self.snippet_prefs.clone();
+        let snippets_fp = snippet_prefs_fingerprint(&snippet_prefs);
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
         cx.spawn(async move |_this, _cx| {
-            let persisted = {
+            let loaded = {
                 let profile = profile.clone();
                 let database = database.clone();
                 async_cx
                     .background_executor()
-                    .spawn(
-                        async move { sqlly_services::datamodel_cache::load(&profile, &database) },
-                    )
+                    .spawn(async move {
+                        let persisted = sqlly_services::datamodel_cache::load(&profile, &database)?;
+                        let mut state = sqlly_services::completion_state_from_snapshot(
+                            persisted.snapshot,
+                            &database,
+                            &persisted.schemas,
+                        );
+                        state.catalog = merge_user_snippets(state.catalog, &snippet_prefs);
+                        Some((
+                            Arc::new(state.catalog),
+                            Arc::new(state.procedures),
+                            Arc::new(state.snapshot),
+                        ))
+                    })
                     .await
             };
-            let Some(persisted) = persisted else {
+            let Some((catalog, procedures, snapshot)) = loaded else {
                 return;
             };
-            let state = sqlly_services::completion_state_from_snapshot(
-                persisted.snapshot,
-                &database,
-                &persisted.schemas,
-            );
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |this, cx| {
@@ -370,12 +451,12 @@ impl AppView {
                     if !still_active || this.datamodel_cache.contains_key(&key) {
                         return;
                     }
-                    this.apply_completion_state(
-                        Arc::new(state.catalog),
-                        Arc::new(state.procedures),
-                        Arc::new(state.snapshot),
-                        cx,
-                    );
+                    let catalog = if snippet_prefs_fingerprint(&this.snippet_prefs) == snippets_fp {
+                        catalog
+                    } else {
+                        merge_user_snippets_arc(catalog, &this.snippet_prefs)
+                    };
+                    this.install_completion_state(catalog, procedures, snapshot, cx);
                 })
                 .ok();
         })
@@ -393,10 +474,12 @@ impl AppView {
         let catalog = self.completion_catalog.clone();
         let procedures = self.completion_procedures.clone();
         let snapshot = self.completion_snapshot.clone();
+        let snippets_fp = snippet_prefs_fingerprint(&self.snippet_prefs);
         if let Some(cached) = self.datamodel_cache.get_mut(&key) {
             cached.catalog = catalog;
             cached.procedures = procedures;
             cached.snapshot = snapshot;
+            cached.snippets_fingerprint = snippets_fp;
             self.touch_datamodel_cache(&key);
         }
     }
@@ -444,58 +527,100 @@ impl AppView {
         #[cfg(target_arch = "wasm32")]
         let cache_file: Option<std::path::PathBuf> = None;
         let pull_epoch = self.schema_change_epoch;
+        let snippet_prefs = self.snippet_prefs.clone();
+        let snippets_fp = snippet_prefs_fingerprint(&snippet_prefs);
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
         self.datamodel_refreshes_in_flight += 1;
         self.sync_query_builder_catalog(cx);
         cx.spawn(async move |_this, _cx| {
-            // Shared metadata->catalog path (same one the LSP uses). Lazy
-            // parameter loading: proc params fill in on tree expansion via
-            // ProcedureParametersLoaded, so pass load_parameters=false here.
-            let result = sqlly_services::build_completion_state(
-                services.metadata.as_ref(),
-                &profile,
-                &database,
-                false,
-            )
-            .await;
+            // Shared metadata->catalog path (same one the LSP uses). On native,
+            // run the metadata pull, validation-catalog projection, and snippet
+            // merge on the multi-threaded Tokio worker pool (`build_completion_state`
+            // spawns Tokio tasks internally and must not run on GPUI's smol pool,
+            // while running on Tokio's worker pool keeps large schemas off the UI
+            // thread). Lazy parameter loading: proc params fill in on tree
+            // expansion via ProcedureParametersLoaded, so pass load_parameters=false.
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = {
+                let services = services.clone();
+                let profile = profile.clone();
+                let database = database.clone();
+                match crate::tokio_handle()
+                    .spawn(async move {
+                        let mut state = sqlly_services::build_completion_state(
+                            services.metadata.as_ref(),
+                            &profile,
+                            &database,
+                            false,
+                        )
+                        .await?;
 
-            // Keep the validation catalog (per-connection SQLite store used by
-            // validate_sql) in lockstep with the live metadata snapshot, so the
-            // validator resolves the same objects completion sees. Without this
-            // the store only ever holds whatever an engine synced in the past —
-            // possibly nothing — and validation reports false "unknown table"s.
-            if let Ok(state) = &result {
-                // The per-connection validation catalog (a SQLite store) is a
-                // native-only feature — `catalog_objects_from_snapshot` and the
-                // catalog sync are not built for wasm.
-                #[cfg(not(target_arch = "wasm32"))]
+                        // Keep the validation catalog (per-connection SQLite store used by
+                        // validate_sql) in lockstep with the live metadata snapshot, so the
+                        // validator resolves the same objects completion sees.
+                        let objects =
+                            sqlly_services::catalog_objects_from_snapshot(&state.snapshot);
+                        if !objects.is_empty() {
+                            let services = services.clone();
+                            let profile = profile.clone();
+                            crate::tokio_handle().spawn(async move {
+                                if let Err(e) = services
+                                    .catalog
+                                    .sync_catalog(
+                                        &profile,
+                                        objects,
+                                        sqlly_services::SyncCoverage::FullSource,
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!("validation catalog sync failed: {e}");
+                                }
+                            });
+                        }
+
+                        state.catalog = merge_user_snippets(state.catalog, &snippet_prefs);
+
+                        Ok::<_, sqlly_core::StudioError>((
+                            Arc::new(state.catalog),
+                            Arc::new(state.procedures),
+                            Arc::new(state.snapshot),
+                        ))
+                    })
+                    .await
                 {
-                    let objects = sqlly_services::catalog_objects_from_snapshot(&state.snapshot);
-                    if !objects.is_empty() {
-                        let services = services.clone();
-                        let profile = profile.clone();
-                        crate::tokio_handle().spawn(async move {
-                            if let Err(e) = services
-                                .catalog
-                                .sync_catalog(
-                                    &profile,
-                                    objects,
-                                    sqlly_services::SyncCoverage::FullSource,
-                                )
-                                .await
-                            {
-                                tracing::warn!("validation catalog sync failed: {e}");
-                            }
-                        });
-                    }
+                    Ok(inner) => inner,
+                    Err(join_err) => Err(sqlly_core::StudioError::Other(format!(
+                        "completion catalog task failed: {join_err}"
+                    ))),
                 }
+            };
+            #[cfg(target_arch = "wasm32")]
+            let result = {
+                let mut state = sqlly_services::build_completion_state(
+                    services.metadata.as_ref(),
+                    &profile,
+                    &database,
+                    false,
+                )
+                .await;
+                state.map(|mut state| {
+                    state.catalog = merge_user_snippets(state.catalog, &snippet_prefs);
+                    (
+                        Arc::new(state.catalog),
+                        Arc::new(state.procedures),
+                        Arc::new(state.snapshot),
+                    )
+                })
+            };
 
+            if let Ok((catalog, _, snapshot)) = &result {
                 // Persist the fresh pull so the next launch (or the next visit
                 // to this database) seeds IntelliSense and the explorer tree
-                // instantly instead of starting empty.
-                let snapshot = state.snapshot.clone();
-                let schemas = state.catalog.schemas.clone();
+                // instantly instead of starting empty. Passing `Arc::clone`
+                // avoids deep-cloning the full `ModelSnapshot` on the UI task.
+                let snapshot = Arc::clone(snapshot);
+                let schemas = catalog.schemas.clone();
                 let profile = profile.clone();
                 let database = database.clone();
                 let fetched_at_unix = chrono::Utc::now().timestamp();
@@ -521,13 +646,16 @@ impl AppView {
                     this.datamodel_refreshes_in_flight =
                         this.datamodel_refreshes_in_flight.saturating_sub(1);
                     match result {
-                        Ok(state) => {
+                        Ok((catalog, procedures, snapshot)) => {
+                            let current_fp = snippet_prefs_fingerprint(&this.snippet_prefs);
+                            let catalog = if current_fp == snippets_fp {
+                                catalog
+                            } else {
+                                merge_user_snippets_arc(catalog, &this.snippet_prefs)
+                            };
                             // Cache the freshly pulled snapshot for this (server,
                             // database) so re-selecting the combo is instant, and
                             // stamp it so the refresh button can show its age.
-                            let catalog = Arc::new(state.catalog);
-                            let procedures = Arc::new(state.procedures);
-                            let snapshot = Arc::new(state.snapshot);
                             this.insert_datamodel_cache(
                                 cache_key.clone(),
                                 CachedDataModel {
@@ -535,6 +663,7 @@ impl AppView {
                                     procedures: procedures.clone(),
                                     snapshot: snapshot.clone(),
                                     fetched_at: chrono::Utc::now(),
+                                    snippets_fingerprint: current_fp,
                                     cache_file: cache_file.clone(),
                                 },
                             );
@@ -550,7 +679,7 @@ impl AppView {
                                 if pull_epoch == this.schema_change_epoch {
                                     this.completion_snapshot_epoch = pull_epoch;
                                 }
-                                this.apply_completion_state(catalog, procedures, snapshot, cx);
+                                this.install_completion_state(catalog, procedures, snapshot, cx);
                             }
                         }
                         Err(e) => {
@@ -740,5 +869,49 @@ mod lru_tests {
             .map(|(_, b)| b.as_str())
             .collect();
         assert_eq!(cte_bodies, vec!["WITH ${1:x} AS (SELECT $0)"]);
+    }
+
+    #[test]
+    fn merge_user_snippets_arc_reuses_arc_when_snippets_unchanged() {
+        let prefs = crate::snippets::SnippetPreferences {
+            snippets: vec![crate::snippets::UserSnippet {
+                prefix: "sel".into(),
+                body: "SELECT ${1:100}".into(),
+                description: String::new(),
+            }],
+            ..Default::default()
+        };
+        let initial = Arc::new(merge_user_snippets(CompletionCatalog::default(), &prefs));
+        let reused = merge_user_snippets_arc(initial.clone(), &prefs);
+        assert!(
+            Arc::ptr_eq(&initial, &reused),
+            "unchanged snippet prefs must reuse the cached Arc without cloning CompletionCatalog"
+        );
+
+        let updated_prefs = crate::snippets::SnippetPreferences {
+            snippets: vec![crate::snippets::UserSnippet {
+                prefix: "sel".into(),
+                body: "SELECT TOP 50 *".into(),
+                description: String::new(),
+            }],
+            ..Default::default()
+        };
+        assert_ne!(
+            snippet_prefs_fingerprint(&prefs),
+            snippet_prefs_fingerprint(&updated_prefs)
+        );
+        let remounted = merge_user_snippets_arc(initial.clone(), &updated_prefs);
+        assert!(
+            !Arc::ptr_eq(&initial, &remounted),
+            "changed snippet prefs must allocate an updated catalog"
+        );
+        assert_eq!(
+            remounted
+                .snippets
+                .iter()
+                .find(|(p, _)| p == "sel")
+                .map(|(_, b)| b.as_str()),
+            Some("SELECT TOP 50 *")
+        );
     }
 }

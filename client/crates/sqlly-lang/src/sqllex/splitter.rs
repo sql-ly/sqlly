@@ -106,7 +106,7 @@ struct Region {
 /// there would detach the body's statements from their definition and hand
 /// them to the parser as free-standing DML. Track whether the current slice
 /// began as such a definition and suppress `;` splits until the separator.
-fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<Region> {
+fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> Vec<Region> {
     let mut out = Vec::new();
     let mut byte_start = 0usize;
     let mut tok_start = 0usize;
@@ -118,8 +118,8 @@ fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<
     // Head keyword of the current statement, previous significant token, and
     // whether a top-level VALUES has been seen — the facts the
     // unterminated-statement split below needs.
-    let mut head: Option<String> = None;
-    let mut prev: Option<String> = None;
+    let mut head: Option<&'a str> = None;
+    let mut prev: Option<&'a str> = None;
     let mut seen_values = false;
 
     let mut i = 0;
@@ -135,12 +135,12 @@ fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<
         if !awaiting_head
             && !in_routine
             && paren_depth == 0
-            && head.as_deref() == Some("with")
-            && prev.as_deref() == Some(")")
+            && head.is_some_and(|h| h.eq_ignore_ascii_case("with"))
+            && prev == Some(")")
             && t.is_word()
             && is_dml_head(t.text)
         {
-            head = Some(t.text.to_ascii_lowercase());
+            head = Some(t.text);
             seen_values = false;
         } else if !awaiting_head
             && !in_routine
@@ -150,7 +150,7 @@ fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<
             // a new statement at any depth. SELECT and WITH do nest, and only
             // split at the top level.
             && (paren_depth == 0 || is_hard_dml_head(t.text))
-            && starts_unterminated_statement(tokens, i, head.as_deref(), prev.as_deref(), seen_values)
+            && starts_unterminated_statement(tokens, i, head, prev, seen_values)
         {
             out.push(Region {
                 byte_start,
@@ -166,7 +166,7 @@ fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<
         if awaiting_head && !t.is_trivia() && t.kind != TokenKind::Semicolon {
             in_routine = routine_dialect && starts_routine_definition(tokens, i);
             awaiting_head = false;
-            head = Some(t.text.to_ascii_lowercase());
+            head = Some(t.text);
             seen_values = false;
         }
         match t.kind {
@@ -211,7 +211,7 @@ fn split_regions(tokens: &[Token<'_>], src_len: usize, dialect: Dialect) -> Vec<
             prev = None;
             seen_values = false;
         } else if !t.is_trivia() {
-            prev = Some(t.text.to_ascii_lowercase());
+            prev = Some(t.text);
         }
         i += 1;
     }
@@ -259,30 +259,45 @@ pub fn split_statement_tokens(src: &str, dialect: Dialect) -> Vec<Vec<Token<'_>>
     }
 
     let tokens = StrictLexer::tokenize(src, dialect);
-    split_regions(&tokens, src.len(), dialect)
+    split_statement_token_ranges(&tokens, src.len(), dialect)
+        .into_iter()
+        .map(|range| tokens[range].to_vec())
+        .collect()
+}
+
+/// Token index ranges (trimmed of edge whitespace) for each statement in a
+/// pre-tokenized non-MySQL document. Lets `sqlparse` reuse a single token
+/// buffer across all statements without allocating per-statement `Vec<Token>`s.
+pub(crate) fn split_statement_token_ranges(
+    tokens: &[Token<'_>],
+    src_len: usize,
+    dialect: Dialect,
+) -> Vec<std::ops::Range<usize>> {
+    split_regions(tokens, src_len, dialect)
         .into_iter()
         .filter_map(|region| {
             let run = &tokens[region.tok_start..region.tok_end];
             let first = run.iter().position(|t| t.kind != TokenKind::Whitespace)?;
             let last = run.iter().rposition(|t| t.kind != TokenKind::Whitespace)?;
-            Some(run[first..=last].to_vec())
+            Some((region.tok_start + first)..(region.tok_start + last + 1))
         })
         .collect()
+}
+
+#[inline]
+fn eq_any_ascii_case(word: &str, candidates: &[&str]) -> bool {
+    candidates.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
 /// The DML heads that never appear bare inside parentheses, so they open a
 /// new statement even while an earlier `(` is unclosed.
 fn is_hard_dml_head(word: &str) -> bool {
-    ["insert", "update", "delete", "merge"]
-        .iter()
-        .any(|w| word.eq_ignore_ascii_case(w))
+    eq_any_ascii_case(word, &["insert", "update", "delete", "merge"])
 }
 
 /// The simple DML head keywords.
 fn is_dml_head(word: &str) -> bool {
-    ["select", "insert", "update", "delete", "merge"]
-        .iter()
-        .any(|w| word.eq_ignore_ascii_case(w))
+    eq_any_ascii_case(word, &["select", "insert", "update", "delete", "merge"])
 }
 
 /// Statement heads a following top-level statement keyword may split away
@@ -293,45 +308,48 @@ fn is_dml_head(word: &str) -> bool {
 /// `CREATE`/`ALTER`, `IF`/`WHILE`/`ELSE` — keep their whole region so routine
 /// bodies and control-flow constructs are never chopped up.
 fn head_allows_split(head: Option<&str>) -> bool {
-    matches!(
-        head,
-        Some(
-            "select"
-                | "insert"
-                | "update"
-                | "delete"
-                | "merge"
-                | "with"
-                | "set"
-                | "declare"
-                | "print"
-                | "use"
-                | "truncate"
-                | "exec"
-                | "execute"
-                | "drop"
-                | "grant"
-                | "revoke"
-                | "deny"
-                | "commit"
-                | "rollback"
-                | "return"
-                | "raiserror"
-                | "throw"
-                | "waitfor"
-                | "begin"
-        )
+    let Some(h) = head else {
+        return false;
+    };
+    eq_any_ascii_case(
+        h,
+        &[
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "merge",
+            "with",
+            "set",
+            "declare",
+            "print",
+            "use",
+            "truncate",
+            "exec",
+            "execute",
+            "drop",
+            "grant",
+            "revoke",
+            "deny",
+            "commit",
+            "rollback",
+            "return",
+            "raiserror",
+            "throw",
+            "waitfor",
+            "begin",
+        ],
     )
 }
 
-/// The lowercased text of the `n`th significant token after `idx`, if any
+/// The raw text of the `n`th significant token after `idx`, if any
 /// (`n == 0` is the token right after `idx`).
-fn next_significant(tokens: &[Token<'_>], idx: usize, n: usize) -> Option<String> {
+fn next_significant<'a>(tokens: &[Token<'a>], idx: usize, n: usize) -> Option<&'a str> {
     tokens[idx + 1..]
         .iter()
         .filter(|t| !t.is_trivia())
         .nth(n)
-        .map(|t| t.text.to_ascii_lowercase())
+        .map(|t| t.text)
 }
 
 /// Whether the token at `idx` opens a new statement inside an unterminated
@@ -370,40 +388,53 @@ fn starts_unterminated_statement(
     if t.text.eq_ignore_ascii_case("select") {
         // `INSERT … SELECT` feeds rows into the insert; only a VALUES-form
         // insert is complete before a following SELECT.
-        if head == Some("insert") && !seen_values {
+        if head.is_some_and(|h| h.eq_ignore_ascii_case("insert")) && !seen_values {
             return false;
         }
         // Set-operator continuations, a derived table / CTE body, and a
         // cursor's `FOR SELECT` stay in the same statement.
-        return !matches!(
+        return !eq_any_ascii_case(
             prev,
-            "union" | "except" | "intersect" | "minus" | "all" | "as" | "(" | "for"
+            &[
+                "union",
+                "except",
+                "intersect",
+                "minus",
+                "all",
+                "as",
+                "(",
+                "for",
+            ],
         );
     }
     if t.text.eq_ignore_ascii_case("insert") {
         // Trigger event lists and MERGE actions. (A comma-separated event
         // list sits under a CREATE TRIGGER head, which never splits.)
-        return !matches!(
+        return !eq_any_ascii_case(
             prev,
-            "before" | "after" | "of" | "for" | "instead" | "or" | "then"
+            &["before", "after", "of", "for", "instead", "or", "then"],
         );
     }
     if t.text.eq_ignore_ascii_case("update") {
         // FOR UPDATE / FOR NO KEY UPDATE / ON DUPLICATE KEY UPDATE / DO UPDATE,
         // trigger event lists, MERGE actions, and the `UPDATE(col)` trigger
         // function.
-        if next_significant(tokens, idx, 0).as_deref() == Some("(") {
+        if next_significant(tokens, idx, 0) == Some("(") {
             return false;
         }
-        return !matches!(
+        return !eq_any_ascii_case(
             prev,
-            "for" | "key" | "do" | "before" | "after" | "of" | "instead" | "or" | "then"
+            &[
+                "for", "key", "do", "before", "after", "of", "instead", "or", "then",
+            ],
         );
     }
     if t.text.eq_ignore_ascii_case("delete") {
-        return !matches!(
+        return !eq_any_ascii_case(
             prev,
-            "on" | "before" | "after" | "of" | "for" | "instead" | "do" | "or" | "then"
+            &[
+                "on", "before", "after", "of", "for", "instead", "do", "or", "then",
+            ],
         );
     }
     if t.text.eq_ignore_ascii_case("merge") {
@@ -411,28 +442,19 @@ fn starts_unterminated_statement(
         // is followed by its target (`INTO`, `TOP`, or the table itself) — or
         // by nothing yet, while it is being typed.
         if let Some(next) = next_significant(tokens, idx, 0)
-            && (next == "join"
+            && (next.eq_ignore_ascii_case("join")
                 || !next.bytes().all(|b| {
                     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'#' | b'[' | b'"')
                 }))
         {
             return false;
         }
-        return !matches!(
+        return !eq_any_ascii_case(
             prev,
-            "inner"
-                | "left"
-                | "right"
-                | "full"
-                | "outer"
-                | "loop"
-                | "hash"
-                | "remote"
-                | "select"
-                | "as"
-                | ","
-                | "by"
-                | "on"
+            &[
+                "inner", "left", "right", "full", "outer", "loop", "hash", "remote", "select",
+                "as", ",", "by", "on",
+            ],
         );
     }
     if t.text.eq_ignore_ascii_case("with") {
@@ -442,31 +464,32 @@ fn starts_unterminated_statement(
         let Some(first) = next_significant(tokens, idx, 0) else {
             return false;
         };
-        if first == "recursive" {
+        if first.eq_ignore_ascii_case("recursive") {
             return true;
         }
-        if matches!(
-            first.as_str(),
-            "(" | "execute"
-                | "exec"
-                | "schemabinding"
-                | "encryption"
-                | "recompile"
-                | "native_compilation"
-                | "view_metadata"
-                | "check"
-                | "nocheck"
-                | "ties"
-                | "rollup"
-                | "cube"
-                | "result"
+        if eq_any_ascii_case(
+            first,
+            &[
+                "(",
+                "execute",
+                "exec",
+                "schemabinding",
+                "encryption",
+                "recompile",
+                "native_compilation",
+                "view_metadata",
+                "check",
+                "nocheck",
+                "ties",
+                "rollup",
+                "cube",
+                "result",
+            ],
         ) {
             return false;
         }
-        return matches!(
-            next_significant(tokens, idx, 1).as_deref(),
-            Some("as") | Some("(")
-        );
+        return next_significant(tokens, idx, 1)
+            .is_some_and(|w| w.eq_ignore_ascii_case("as") || w == "(");
     }
     false
 }

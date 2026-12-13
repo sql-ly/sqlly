@@ -13,11 +13,15 @@
 //! (`=`, `+`, `-`, `@`, per [`sqlly_core::formula_guard`]) are written with
 //! Excel's quote prefix, so the value stays exactly as stored and stays text.
 
+use std::collections::HashMap;
+use std::io::{self, Write};
+
 use sqlly_core::formula_guard::needs_formula_guard;
 
-use super::zip::zip_archive;
+use super::zip::ZipWriter;
 use super::{excel_column_label, sanitize_excel_name};
-use crate::report::text::xml_escape;
+use crate::report::format::write_finite_f64;
+use crate::report::text::{write_xml_escaped, xml_escape};
 
 pub use crate::report::format::strftime_to_excel;
 
@@ -156,10 +160,12 @@ pub enum ConditionalRule {
     },
 }
 
-/// One cell format: number format, indent, bold, quote prefix.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// One cell format: number format id (`0` = general, `164 + i` = custom),
+/// indent, bold, quote prefix. `Copy` so per-cell style lookups never clone
+/// strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Xf {
-    num_fmt: Option<String>,
+    num_fmt_id: usize,
     indent: u8,
     bold: bool,
     quote: bool,
@@ -168,42 +174,58 @@ struct Xf {
 #[derive(Default)]
 struct Styles {
     xfs: Vec<Xf>,
+    xf_index: HashMap<Xf, usize>,
     num_fmts: Vec<String>,
+    num_fmt_index: HashMap<String, usize>,
     dxfs: Vec<String>,
 }
 
 impl Styles {
     fn new() -> Self {
+        let default_xf = Xf {
+            num_fmt_id: 0,
+            indent: 0,
+            bold: false,
+            quote: false,
+        };
+        let mut xf_index = HashMap::new();
+        xf_index.insert(default_xf, 0);
         Self {
-            xfs: vec![Xf {
-                num_fmt: None,
-                indent: 0,
-                bold: false,
-                quote: false,
-            }],
-            ..Default::default()
+            xfs: vec![default_xf],
+            xf_index,
+            num_fmts: Vec::new(),
+            num_fmt_index: HashMap::new(),
+            dxfs: Vec::new(),
         }
     }
 
+    fn register_num_fmt(&mut self, code: Option<&str>) -> usize {
+        let Some(fmt) = code else {
+            return 0;
+        };
+        if let Some(&idx) = self.num_fmt_index.get(fmt) {
+            return 164 + idx;
+        }
+        let idx = self.num_fmts.len();
+        self.num_fmts.push(fmt.to_string());
+        self.num_fmt_index.insert(fmt.to_string(), idx);
+        164 + idx
+    }
+
     fn xf(&mut self, xf: Xf) -> usize {
-        if let Some(fmt) = &xf.num_fmt
-            && !self.num_fmts.contains(fmt)
-        {
-            self.num_fmts.push(fmt.clone());
+        if let Some(&i) = self.xf_index.get(&xf) {
+            return i;
         }
-        match self.xfs.iter().position(|x| *x == xf) {
-            Some(i) => i,
-            None => {
-                self.xfs.push(xf);
-                self.xfs.len() - 1
-            }
-        }
+        let idx = self.xfs.len();
+        self.xfs.push(xf);
+        self.xf_index.insert(xf, idx);
+        idx
     }
 
     /// The style `style` with Excel's quote prefix turned on.
     fn quoted(&mut self, style: usize) -> usize {
-        let mut xf = self.xfs.get(style).cloned().unwrap_or(Xf {
-            num_fmt: None,
+        let mut xf = self.xfs.get(style).copied().unwrap_or(Xf {
+            num_fmt_id: 0,
             indent: 0,
             bold: false,
             quote: false,
@@ -235,13 +257,6 @@ impl Styles {
         self.dxfs.len() - 1
     }
 
-    fn num_fmt_id(&self, code: &Option<String>) -> usize {
-        match code {
-            None => 0,
-            Some(c) => 164 + self.num_fmts.iter().position(|f| f == c).unwrap_or(0),
-        }
-    }
-
     fn xml(&self) -> String {
         let mut x = format!("{XML_DECLARATION}<styleSheet xmlns=\"{MAIN_NS}\">");
         if !self.num_fmts.is_empty() {
@@ -261,7 +276,7 @@ impl Styles {
         x.push_str("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
         x.push_str(&format!("<cellXfs count=\"{}\">", self.xfs.len()));
         for xf in &self.xfs {
-            let id = self.num_fmt_id(&xf.num_fmt);
+            let id = xf.num_fmt_id;
             x.push_str(&format!(
                 "<xf numFmtId=\"{id}\" fontId=\"{}\" fillId=\"0\" borderId=\"0\" xfId=\"0\"{}{}",
                 usize::from(xf.bold),
@@ -331,61 +346,158 @@ fn number_text(n: f64) -> String {
     format!("{n}")
 }
 
-fn cell_xml(
-    r: &str,
+#[inline]
+fn write_cell_open(
+    out: &mut String,
+    col_letter: &str,
+    row_str: &str,
+    style: usize,
+    itoa_buf: &mut itoa::Buffer,
+) {
+    out.push_str("<c r=\"");
+    out.push_str(col_letter);
+    out.push_str(row_str);
+    out.push('"');
+    if style != 0 {
+        out.push_str(" s=\"");
+        out.push_str(itoa_buf.format(style));
+        out.push('"');
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn write_inline_text_cell(
+    out: &mut String,
+    col_letter: &str,
+    row_str: &str,
+    text: &str,
+    style: usize,
+    styles: &mut Styles,
+    quoted: bool,
+    itoa_buf: &mut itoa::Buffer,
+) {
+    let style = if !quoted && needs_formula_guard(text) {
+        styles.quoted(style)
+    } else {
+        style
+    };
+    write_cell_open(out, col_letter, row_str, style, itoa_buf);
+    out.push_str(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+    write_xml_escaped(out, text);
+    out.push_str("</t></is></c>");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_cell_xml(
+    out: &mut String,
+    col_letter: &str,
+    row_str: &str,
     cell: &Cell,
     style: usize,
     styles: &mut Styles,
-    col_fmt: &Option<String>,
+    col_num_fmt_id: usize,
     quoted: bool,
-) -> String {
-    let s = if style == 0 {
-        String::new()
-    } else {
-        format!(" s=\"{style}\"")
-    };
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
     match cell {
-        Cell::Empty if style == 0 => String::new(),
-        Cell::Empty => format!("<c r=\"{r}\"{s}/>"),
+        Cell::Empty if style == 0 => {}
+        Cell::Empty => {
+            write_cell_open(out, col_letter, row_str, style, itoa_buf);
+            out.push_str("/>");
+        }
         Cell::Number(n) if n.is_finite() => {
-            format!("<c r=\"{r}\"{s}><v>{}</v></c>", number_text(*n))
+            write_cell_open(out, col_letter, row_str, style, itoa_buf);
+            out.push_str("><v>");
+            write_finite_f64(out, ryu_buf, *n);
+            out.push_str("</v></c>");
         }
-        Cell::Number(_) => String::new(),
-        Cell::NumberLiteral(n) => format!("<c r=\"{r}\"{s}><v>{}</v></c>", xml_escape(n)),
-        Cell::Bool(b) => format!("<c r=\"{r}\"{s} t=\"b\"><v>{}</v></c>", u8::from(*b)),
-        Cell::Text(t) if needs_formula_guard(t) && !quoted => {
-            let style = styles.quoted(style);
-            cell_xml(r, cell, style, styles, col_fmt, true)
+        Cell::Number(_) => {}
+        Cell::NumberLiteral(n) => {
+            write_cell_open(out, col_letter, row_str, style, itoa_buf);
+            out.push_str("><v>");
+            write_xml_escaped(out, n);
+            out.push_str("</v></c>");
         }
-        Cell::Text(t) => format!(
-            "<c r=\"{r}\"{s} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-            xml_escape(t)
-        ),
-        Cell::Error(e) => format!("<c r=\"{r}\"{s} t=\"e\"><v>{}</v></c>", xml_escape(e)),
-        Cell::Formula { formula, cached } => {
-            let f = format!("<f>{}</f>", xml_escape(formula));
-            match cached.as_ref() {
-                Cell::Number(n) if n.is_finite() => {
-                    format!("<c r=\"{r}\"{s}>{f}<v>{}</v></c>", number_text(*n))
-                }
-                Cell::Bool(b) => format!("<c r=\"{r}\"{s} t=\"b\">{f}<v>{}</v></c>", u8::from(*b)),
-                Cell::Text(t) => {
-                    format!("<c r=\"{r}\"{s} t=\"str\">{f}<v>{}</v></c>", xml_escape(t))
-                }
-                Cell::Error(e) => {
-                    format!("<c r=\"{r}\"{s} t=\"e\">{f}<v>{}</v></c>", xml_escape(e))
-                }
-                _ => format!("<c r=\"{r}\"{s}>{f}</c>"),
+        Cell::Bool(b) => {
+            write_cell_open(out, col_letter, row_str, style, itoa_buf);
+            out.push_str(if *b {
+                " t=\"b\"><v>1</v></c>"
+            } else {
+                " t=\"b\"><v>0</v></c>"
+            });
+        }
+        Cell::Text(t) => {
+            write_inline_text_cell(out, col_letter, row_str, t, style, styles, quoted, itoa_buf);
+        }
+        Cell::Error(e) => {
+            write_cell_open(out, col_letter, row_str, style, itoa_buf);
+            out.push_str(" t=\"e\"><v>");
+            write_xml_escaped(out, e);
+            out.push_str("</v></c>");
+        }
+        Cell::Formula { formula, cached } => match cached.as_ref() {
+            Cell::Number(n) if n.is_finite() => {
+                write_cell_open(out, col_letter, row_str, style, itoa_buf);
+                out.push_str("><f>");
+                write_xml_escaped(out, formula);
+                out.push_str("</f><v>");
+                write_finite_f64(out, ryu_buf, *n);
+                out.push_str("</v></c>");
             }
-        }
+            Cell::Bool(b) => {
+                write_cell_open(out, col_letter, row_str, style, itoa_buf);
+                out.push_str(" t=\"b\"><f>");
+                write_xml_escaped(out, formula);
+                out.push_str(if *b {
+                    "</f><v>1</v></c>"
+                } else {
+                    "</f><v>0</v></c>"
+                });
+            }
+            Cell::Text(t) => {
+                write_cell_open(out, col_letter, row_str, style, itoa_buf);
+                out.push_str(" t=\"str\"><f>");
+                write_xml_escaped(out, formula);
+                out.push_str("</f><v>");
+                write_xml_escaped(out, t);
+                out.push_str("</v></c>");
+            }
+            Cell::Error(e) => {
+                write_cell_open(out, col_letter, row_str, style, itoa_buf);
+                out.push_str(" t=\"e\"><f>");
+                write_xml_escaped(out, formula);
+                out.push_str("</f><v>");
+                write_xml_escaped(out, e);
+                out.push_str("</v></c>");
+            }
+            _ => {
+                write_cell_open(out, col_letter, row_str, style, itoa_buf);
+                out.push_str("><f>");
+                write_xml_escaped(out, formula);
+                out.push_str("</f></c>");
+            }
+        },
         Cell::Styled { cell, indent, bold } => {
             let style = styles.xf(Xf {
-                num_fmt: col_fmt.clone(),
+                num_fmt_id: col_num_fmt_id,
                 indent: *indent,
                 bold: *bold,
                 quote: false,
             });
-            cell_xml(r, cell, style, styles, col_fmt, false)
+            write_cell_xml(
+                out,
+                col_letter,
+                row_str,
+                cell,
+                style,
+                styles,
+                col_num_fmt_id,
+                false,
+                itoa_buf,
+                ryu_buf,
+            );
         }
     }
 }
@@ -460,15 +572,24 @@ fn condition_rule(
 }
 
 fn worksheet_xml(sheet: &Sheet, styles: &mut Styles, table_rel: bool, drawing_rel: bool) -> String {
+    let max_row_cols = sheet.rows.iter().map(Vec::len).max().unwrap_or(0);
     let ncols = sheet
         .columns
         .len()
         .max(sheet.header_rows.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
+    let label_cols = ncols.max(max_row_cols);
+    let col_letters: Vec<String> = (1..=label_cols).map(excel_column_label).collect();
     let header_count = sheet.header_rows.len();
     let last_row = header_count + sheet.rows.len();
-    let last_col = excel_column_label(ncols);
-    let mut x = format!("{XML_DECLARATION}<worksheet xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\">");
+    let last_col = &col_letters[ncols - 1];
+    let mut x = String::with_capacity(sheet.rows.len() * ncols * 40 + ncols * 64 + 1024);
+    x.push_str(XML_DECLARATION);
+    x.push_str("<worksheet xmlns=\"");
+    x.push_str(MAIN_NS);
+    x.push_str("\" xmlns:r=\"");
+    x.push_str(REL_NS);
+    x.push_str("\">");
     x.push_str(&format!(
         "<dimension ref=\"A1:{last_col}{}\"/>",
         last_row.max(1)
@@ -517,36 +638,47 @@ fn worksheet_xml(sheet: &Sheet, styles: &mut Styles, table_rel: bool, drawing_re
     }
     x.push_str("<sheetData>");
     let header_style = styles.xf(Xf {
-        num_fmt: None,
+        num_fmt_id: 0,
         indent: 0,
         bold: true,
         quote: false,
     });
+    let mut row_buf = itoa::Buffer::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
     for (h, header) in sheet.header_rows.iter().enumerate() {
-        x.push_str(&format!("<row r=\"{}\">", h + 1));
+        let row_str = row_buf.format(h + 1);
+        x.push_str("<row r=\"");
+        x.push_str(row_str);
+        x.push_str("\">");
         for (i, text) in header.iter().enumerate() {
             if text.is_empty() {
                 continue;
             }
-            let r = format!("{}{}", excel_column_label(i + 1), h + 1);
-            x.push_str(&cell_xml(
-                &r,
-                &Cell::Text(text.clone()),
+            write_inline_text_cell(
+                &mut x,
+                &col_letters[i],
+                row_str,
+                text,
                 header_style,
                 styles,
-                &None,
                 false,
-            ));
+                &mut itoa_buf,
+            );
         }
         x.push_str("</row>");
     }
-    let col_styles: Vec<usize> = sheet
+    let col_num_fmt_ids: Vec<usize> = sheet
         .columns
         .iter()
-        .map(|c| {
-            if c.number_format.is_some() {
+        .map(|c| styles.register_num_fmt(c.number_format.as_deref()))
+        .collect();
+    let col_styles: Vec<usize> = col_num_fmt_ids
+        .iter()
+        .map(|&num_fmt_id| {
+            if num_fmt_id != 0 {
                 styles.xf(Xf {
-                    num_fmt: c.number_format.clone(),
+                    num_fmt_id,
                     indent: 0,
                     bold: false,
                     quote: false,
@@ -557,13 +689,25 @@ fn worksheet_xml(sheet: &Sheet, styles: &mut Styles, table_rel: bool, drawing_re
         })
         .collect();
     for (ri, row) in sheet.rows.iter().enumerate() {
-        let n = header_count + ri + 1;
-        x.push_str(&format!("<row r=\"{n}\">"));
+        let row_str = row_buf.format(header_count + ri + 1);
+        x.push_str("<row r=\"");
+        x.push_str(row_str);
+        x.push_str("\">");
         for (ci, cell) in row.iter().enumerate() {
-            let r = format!("{}{n}", excel_column_label(ci + 1));
             let style = col_styles.get(ci).copied().unwrap_or(0);
-            let fmt = sheet.columns.get(ci).and_then(|c| c.number_format.clone());
-            x.push_str(&cell_xml(&r, cell, style, styles, &fmt, false));
+            let num_fmt_id = col_num_fmt_ids.get(ci).copied().unwrap_or(0);
+            write_cell_xml(
+                &mut x,
+                &col_letters[ci],
+                row_str,
+                cell,
+                style,
+                styles,
+                num_fmt_id,
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
         }
         x.push_str("</row>");
     }
@@ -625,7 +769,7 @@ fn drawing_xml(images: &[(usize, &SheetImage)]) -> String {
     x
 }
 
-fn table_xml(id: usize, sheet: &Sheet) -> String {
+fn table_xml(id: usize, sheet: &Sheet, sheet_name: &str) -> String {
     let names = &sheet.header_rows[0];
     let last = format!(
         "{}{}",
@@ -633,7 +777,7 @@ fn table_xml(id: usize, sheet: &Sheet) -> String {
         sheet.rows.len() + 1
     );
     let reference = format!("A1:{last}");
-    let display = sanitize_excel_name(&format!("{}_{id}", sheet.name));
+    let display = sanitize_excel_name(&format!("{sheet_name}_{id}"));
     let mut x = format!(
         "{XML_DECLARATION}<table xmlns=\"{MAIN_NS}\" id=\"{id}\" name=\"{display}\" displayName=\"{display}\" ref=\"{reference}\" totalsRowShown=\"0\"><autoFilter ref=\"{reference}\"/><tableColumns count=\"{}\">",
         names.len()
@@ -664,25 +808,31 @@ fn table_ok(sheet: &Sheet) -> bool {
 
 /// The workbook as `.xlsx` bytes.
 pub fn write(workbook: &Workbook) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_to_writer(workbook, &mut out).expect("writing to Vec<u8> cannot fail");
+    out
+}
+
+/// Streams the workbook as `.xlsx` bytes directly into `out`, compressing each
+/// worksheet part as it is built so multi-sheet workbooks never hold every
+/// uncompressed sheet XML in memory at once.
+pub fn write_to_writer<W: Write>(workbook: &Workbook, out: W) -> io::Result<()> {
     let mut styles = Styles::new();
-    let mut names: Vec<String> = Vec::new();
-    let sheets: Vec<Sheet> = workbook
-        .sheets
-        .iter()
-        .map(|s| {
-            let name = sheet_name(&s.name, &names);
-            names.push(name.clone());
-            Sheet { name, ..s.clone() }
-        })
-        .collect();
-    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut sheet_names: Vec<String> = Vec::with_capacity(workbook.sheets.len());
+    for s in &workbook.sheets {
+        let name = sheet_name(&s.name, &sheet_names);
+        sheet_names.push(name);
+    }
+
+    let mut zw = ZipWriter::new(out);
     let mut overrides = String::new();
     let mut workbook_rels = String::new();
     let mut sheet_entries = String::new();
     let mut table_id = 0;
     let mut drawing_id = 0;
     let mut media_id = 0;
-    for (i, sheet) in sheets.iter().enumerate() {
+
+    for (i, (sheet, name)) in workbook.sheets.iter().zip(&sheet_names).enumerate() {
         let n = i + 1;
         let has_table = table_ok(sheet);
         let images: Vec<(usize, &SheetImage)> = workbook
@@ -692,10 +842,10 @@ pub fn write(workbook: &Workbook) -> Vec<u8> {
             .enumerate()
             .collect();
         let has_drawing = !images.is_empty();
-        parts.push((
-            format!("xl/worksheets/sheet{n}.xml"),
-            worksheet_xml(sheet, &mut styles, has_table, has_drawing).into_bytes(),
-        ));
+        {
+            let sheet_xml = worksheet_xml(sheet, &mut styles, has_table, has_drawing);
+            zw.write_entry(&format!("xl/worksheets/sheet{n}.xml"), sheet_xml.as_bytes())?;
+        }
         let mut sheet_rels = String::new();
         overrides.push_str(&format!(
             "<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
@@ -705,14 +855,15 @@ pub fn write(workbook: &Workbook) -> Vec<u8> {
         ));
         sheet_entries.push_str(&format!(
             "<sheet name=\"{}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>",
-            xml_escape(&sheet.name)
+            xml_escape(name)
         ));
         if has_table {
             table_id += 1;
-            parts.push((
-                format!("xl/tables/table{table_id}.xml"),
-                table_xml(table_id, sheet).into_bytes(),
-            ));
+            let tbl_xml = table_xml(table_id, sheet, name);
+            zw.write_entry(
+                &format!("xl/tables/table{table_id}.xml"),
+                tbl_xml.as_bytes(),
+            )?;
             sheet_rels.push_str(&format!(
                 "<Relationship Id=\"rId1\" Type=\"{REL_NS}/table\" Target=\"../tables/table{table_id}.xml\"/>"
             ));
@@ -728,38 +879,40 @@ pub fn write(workbook: &Workbook) -> Vec<u8> {
             let mut drawing_rels = String::new();
             for (k, (_, image)) in images.iter().enumerate() {
                 media_id += 1;
-                parts.push((format!("xl/media/image{media_id}.png"), image.png.clone()));
+                zw.write_entry(&format!("xl/media/image{media_id}.png"), &image.png)?;
                 drawing_rels.push_str(&format!(
                     "<Relationship Id=\"rId{}\" Type=\"{REL_NS}/image\" Target=\"../media/image{media_id}.png\"/>",
                     k + 1
                 ));
             }
-            parts.push((
-                format!("xl/drawings/drawing{drawing_id}.xml"),
-                drawing_xml(&images).into_bytes(),
-            ));
-            parts.push((
-                format!("xl/drawings/_rels/drawing{drawing_id}.xml.rels"),
-                format!(
-                    "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{drawing_rels}</Relationships>"
-                )
-                .into_bytes(),
-            ));
+            let drw_xml = drawing_xml(&images);
+            zw.write_entry(
+                &format!("xl/drawings/drawing{drawing_id}.xml"),
+                drw_xml.as_bytes(),
+            )?;
+            let drw_rels_xml = format!(
+                "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{drawing_rels}</Relationships>"
+            );
+            zw.write_entry(
+                &format!("xl/drawings/_rels/drawing{drawing_id}.xml.rels"),
+                drw_rels_xml.as_bytes(),
+            )?;
             overrides.push_str(&format!(
                 "<Override PartName=\"/xl/drawings/drawing{drawing_id}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>"
             ));
         }
         if !sheet_rels.is_empty() {
-            parts.push((
-                format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
-                format!(
-                    "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{sheet_rels}</Relationships>"
-                )
-                .into_bytes(),
-            ));
+            let rels_xml = format!(
+                "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{sheet_rels}</Relationships>"
+            );
+            zw.write_entry(
+                &format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+                rels_xml.as_bytes(),
+            )?;
         }
     }
-    let styles_rel = sheets.len() + 1;
+
+    let styles_rel = workbook.sheets.len() + 1;
     workbook_rels.push_str(&format!(
         "<Relationship Id=\"rId{styles_rel}\" Type=\"{REL_NS}/styles\" Target=\"styles.xml\"/>"
     ));
@@ -780,40 +933,33 @@ pub fn write(workbook: &Workbook) -> Vec<u8> {
     } else {
         ""
     };
-    let mut out: Vec<(String, Vec<u8>)> = vec![
-        (
-            "[Content_Types].xml".into(),
-            format!(
-                "{XML_DECLARATION}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>{png_default}<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>{overrides}</Types>"
-            )
-            .into_bytes(),
-        ),
-        (
-            "_rels/.rels".into(),
-            format!(
-                "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
-            )
-            .into_bytes(),
-        ),
-        (
-            "xl/workbook.xml".into(),
-            format!(
-                "{XML_DECLARATION}<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><sheets>{sheet_entries}</sheets>{defined}<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>"
-            )
-            .into_bytes(),
-        ),
-        (
-            "xl/_rels/workbook.xml.rels".into(),
-            format!(
-                "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{workbook_rels}</Relationships>"
-            )
-            .into_bytes(),
-        ),
-    ];
-    out.extend(parts);
+
+    let content_types = format!(
+        "{XML_DECLARATION}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>{png_default}<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>{overrides}</Types>"
+    );
+    zw.write_entry("[Content_Types].xml", content_types.as_bytes())?;
+
+    let root_rels = format!(
+        "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{REL_NS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    );
+    zw.write_entry("_rels/.rels", root_rels.as_bytes())?;
+
+    let wb_xml = format!(
+        "{XML_DECLARATION}<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><sheets>{sheet_entries}</sheets>{defined}<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>"
+    );
+    zw.write_entry("xl/workbook.xml", wb_xml.as_bytes())?;
+
+    let wb_rels = format!(
+        "{XML_DECLARATION}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{workbook_rels}</Relationships>"
+    );
+    zw.write_entry("xl/_rels/workbook.xml.rels", wb_rels.as_bytes())?;
+
     // Styles last: every sheet has registered its formats by now.
-    out.push(("xl/styles.xml".into(), styles.xml().into_bytes()));
-    zip_archive(&out)
+    let styles_xml = styles.xml();
+    zw.write_entry("xl/styles.xml", styles_xml.as_bytes())?;
+
+    zw.finish()?;
+    Ok(())
 }
 
 /// An `@variable` as an Excel defined name: letters, digits, `_` and `.`,
@@ -848,20 +994,8 @@ pub fn excel_width(px: f32) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::zip::unzip_entry;
     use super::*;
-
-    fn unzip_entry(bytes: &[u8], name: &str) -> Option<String> {
-        // STORE archives: find the local header by name and read the data.
-        let needle = name.as_bytes();
-        // The name's local file header: the signature 30 bytes before it.
-        let at = (30..bytes.len().saturating_sub(needle.len())).find(|&i| {
-            &bytes[i..i + needle.len()] == needle && bytes[i - 30..i - 26] == [0x50, 0x4B, 3, 4]
-        })?;
-        let header = at - 30;
-        let size = u32::from_le_bytes(bytes[header + 18..header + 22].try_into().ok()?) as usize;
-        let data = at + needle.len();
-        String::from_utf8(bytes[data..data + size].to_vec()).ok()
-    }
 
     fn sample() -> Workbook {
         Workbook {

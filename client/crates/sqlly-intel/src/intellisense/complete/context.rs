@@ -167,9 +167,20 @@ pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
 /// cursor's nesting level are collected, correctly handling subqueries and
 /// CTEs.
 pub(crate) fn query_table_refs(sql: &str, cursor: usize) -> Vec<TableRef> {
-    let (tokens, depth) = statement_tokens(sql, cursor);
+    query_table_refs_in_statement(sql, cursor, sql)
+}
+
+/// Like [`query_table_refs`], scanning only `stmt_sql` (the active statement)
+/// for FROM/JOIN refs while still filling script-created temp table columns
+/// from `full_sql` when needed.
+pub(crate) fn query_table_refs_in_statement(
+    stmt_sql: &str,
+    rel_cursor: usize,
+    full_sql: &str,
+) -> Vec<TableRef> {
+    let (tokens, depth) = statement_tokens(stmt_sql, rel_cursor);
     let mut refs = query_table_refs_at_depth(&tokens, depth);
-    fill_script_table_columns(sql, &mut refs);
+    fill_script_table_columns(full_sql, &mut refs);
     refs
 }
 
@@ -221,6 +232,11 @@ pub(crate) struct ScriptTable {
 /// after it (feedback ifb_0b20, ifb_416b).
 pub(crate) fn script_tables(sql: &str) -> Vec<ScriptTable> {
     use scan::ScanTokenKind::{Comma, LeftParen, RightParen, Word};
+    // Fast pre-check: every script-created table uses `CREATE` or `INTO`.
+    if !contains_ascii_ci(sql.as_bytes(), b"into") && !contains_ascii_ci(sql.as_bytes(), b"create")
+    {
+        return Vec::new();
+    }
     let tokens = scan::scan_tokens(sql);
     let is = |t: &scan::ScanToken<'_>, w: &str| {
         t.kind == Word && t.text.as_str().eq_ignore_ascii_case(w)
@@ -237,9 +253,15 @@ pub(crate) fn script_tables(sql: &str) -> Vec<ScriptTable> {
         }
         None => out.push(table),
     };
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HeadKind {
+        Select,
+        Insert,
+        Other,
+    }
     // Index of the last statement-head keyword seen at each depth, so an
     // `INTO` can be told apart (`SELECT … INTO` vs `INSERT INTO`).
-    let mut last_head: Vec<Option<(usize, String)>> = Vec::new();
+    let mut last_head: Vec<Option<(usize, HeadKind)>> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let t = &tokens[i];
@@ -251,171 +273,205 @@ pub(crate) fn script_tables(sql: &str) -> Vec<ScriptTable> {
             i += 1;
             continue;
         }
-        let upper = t.text.as_str().to_ascii_uppercase();
-        match upper.as_str() {
-            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "DROP" | "WITH" => {
-                last_head[depth] = Some((i, upper.clone()));
-            }
-            _ => {}
+        let text = t.text.as_str();
+        if text.eq_ignore_ascii_case("SELECT") {
+            last_head[depth] = Some((i, HeadKind::Select));
+            i += 1;
+            continue;
         }
-        match upper.as_str() {
-            "INTO" => {
-                let Some((head_idx, head)) = last_head[depth].clone() else {
-                    i += 1;
-                    continue;
-                };
-                // `SELECT … INTO [TEMP|TEMPORARY] [TABLE] name`.
-                if head == "SELECT" {
-                    let mut j = i + 1;
-                    let mut is_temp = false;
-                    while j < tokens.len()
-                        && (is(&tokens[j], "TEMP")
-                            || is(&tokens[j], "TEMPORARY")
-                            || is(&tokens[j], "UNLOGGED")
-                            || is(&tokens[j], "TABLE"))
-                    {
-                        is_temp |= is(&tokens[j], "TEMP") || is(&tokens[j], "TEMPORARY");
-                        j += 1;
-                    }
-                    if let Some((name, next)) = dotted_name_at(&tokens, j) {
-                        let columns = derived_columns(&tokens[head_idx..i], depth);
-                        push(
-                            ScriptTable {
-                                is_temp: is_temp || name.starts_with('#'),
-                                name,
-                                columns: Some(columns),
-                                defined_at: tokens[head_idx].byte_offset,
-                            },
-                            &mut out,
-                        );
-                        i = next;
-                        continue;
-                    }
-                } else if head == "INSERT"
-                    && let Some((name, next)) = dotted_name_at(&tokens, i + 1)
-                    && name.starts_with('#')
+        if text.eq_ignore_ascii_case("INSERT") {
+            last_head[depth] = Some((i, HeadKind::Insert));
+            i += 1;
+            continue;
+        }
+        if text.eq_ignore_ascii_case("UPDATE")
+            || text.eq_ignore_ascii_case("DELETE")
+            || text.eq_ignore_ascii_case("MERGE")
+            || text.eq_ignore_ascii_case("DROP")
+            || text.eq_ignore_ascii_case("WITH")
+        {
+            last_head[depth] = Some((i, HeadKind::Other));
+            i += 1;
+            continue;
+        }
+        if text.eq_ignore_ascii_case("INTO") {
+            let Some((head_idx, head)) = last_head[depth] else {
+                i += 1;
+                continue;
+            };
+            // `SELECT … INTO [TEMP|TEMPORARY] [TABLE] name`.
+            if head == HeadKind::Select {
+                let mut j = i + 1;
+                let mut is_temp = false;
+                while j < tokens.len()
+                    && (is(&tokens[j], "TEMP")
+                        || is(&tokens[j], "TEMPORARY")
+                        || is(&tokens[j], "UNLOGGED")
+                        || is(&tokens[j], "TABLE"))
                 {
+                    is_temp |= is(&tokens[j], "TEMP") || is(&tokens[j], "TEMPORARY");
+                    j += 1;
+                }
+                if let Some((name, next)) = dotted_name_at(&tokens, j) {
+                    let columns = derived_columns(&tokens[head_idx..i], depth);
                     push(
                         ScriptTable {
+                            is_temp: is_temp || name.starts_with('#'),
                             name,
-                            columns: None,
+                            columns: Some(columns),
                             defined_at: tokens[head_idx].byte_offset,
-                            is_temp: true,
                         },
                         &mut out,
                     );
                     i = next;
                     continue;
                 }
-            }
-            "CREATE" => {
-                let mut j = i + 1;
-                let mut is_temp = false;
-                while j < tokens.len()
-                    && tokens[j].kind == Word
-                    && !is(&tokens[j], "TABLE")
-                    && [
-                        "GLOBAL",
-                        "LOCAL",
-                        "TEMP",
-                        "TEMPORARY",
-                        "UNLOGGED",
-                        "OR",
-                        "REPLACE",
-                    ]
-                    .iter()
-                    .any(|w| is(&tokens[j], w))
-                {
-                    is_temp |= is(&tokens[j], "TEMP") || is(&tokens[j], "TEMPORARY");
-                    j += 1;
-                }
-                if j >= tokens.len() || !is(&tokens[j], "TABLE") {
-                    i += 1;
-                    continue;
-                }
-                j += 1;
-                if j + 2 < tokens.len()
-                    && is(&tokens[j], "IF")
-                    && is(&tokens[j + 1], "NOT")
-                    && is(&tokens[j + 2], "EXISTS")
-                {
-                    j += 3;
-                }
-                let Some((name, next)) = dotted_name_at(&tokens, j) else {
-                    i += 1;
-                    continue;
-                };
-                let columns = if next < tokens.len() && tokens[next].kind == LeftParen {
-                    // `(col type …, CONSTRAINT …)`: the first word of each
-                    // top-level item that is not a constraint clause.
-                    let inner = depth + 1;
-                    let close = tokens[next + 1..]
-                        .iter()
-                        .position(|t| t.paren_depth == depth && t.kind == RightParen)
-                        .map_or(tokens.len(), |o| next + 1 + o);
-                    let mut columns = Vec::new();
-                    let mut item_start = true;
-                    for t in &tokens[next + 1..close] {
-                        if t.paren_depth == inner && t.kind == Comma {
-                            item_start = true;
-                            continue;
-                        }
-                        if item_start && t.paren_depth == inner {
-                            item_start = false;
-                            if t.kind == Word
-                                && ![
-                                    "CONSTRAINT",
-                                    "PRIMARY",
-                                    "FOREIGN",
-                                    "UNIQUE",
-                                    "CHECK",
-                                    "INDEX",
-                                    "KEY",
-                                    "PERIOD",
-                                    "LIKE",
-                                    "FULLTEXT",
-                                    "SPATIAL",
-                                    "EXCLUDE",
-                                ]
-                                .iter()
-                                .any(|w| is(t, w))
-                            {
-                                columns.push(t.text.as_str().to_string());
-                            }
-                        }
-                    }
-                    Some(columns)
-                } else if next < tokens.len() && is(&tokens[next], "AS") {
-                    // `CREATE TABLE name AS SELECT …`: the select list.
-                    let end = tokens[next + 1..]
-                        .iter()
-                        .position(|t| {
-                            t.paren_depth < depth
-                                || (t.paren_depth == depth
-                                    && t.kind == scan::ScanTokenKind::Semicolon)
-                        })
-                        .map_or(tokens.len(), |o| next + 1 + o);
-                    Some(derived_columns(&tokens[next + 1..end], depth))
-                } else {
-                    Some(Vec::new())
-                };
+            } else if head == HeadKind::Insert
+                && let Some((name, next)) = dotted_name_at(&tokens, i + 1)
+                && name.starts_with('#')
+            {
                 push(
                     ScriptTable {
-                        is_temp: is_temp || name.starts_with('#'),
                         name,
-                        columns,
-                        defined_at: t.byte_offset,
+                        columns: None,
+                        defined_at: tokens[head_idx].byte_offset,
+                        is_temp: true,
                     },
                     &mut out,
                 );
                 i = next;
                 continue;
             }
-            _ => {}
+        } else if text.eq_ignore_ascii_case("CREATE") {
+            last_head[depth] = Some((i, HeadKind::Other));
+            let mut j = i + 1;
+            let mut is_temp = false;
+            while j < tokens.len()
+                && tokens[j].kind == Word
+                && !is(&tokens[j], "TABLE")
+                && [
+                    "GLOBAL",
+                    "LOCAL",
+                    "TEMP",
+                    "TEMPORARY",
+                    "UNLOGGED",
+                    "OR",
+                    "REPLACE",
+                ]
+                .iter()
+                .any(|w| is(&tokens[j], w))
+            {
+                is_temp |= is(&tokens[j], "TEMP") || is(&tokens[j], "TEMPORARY");
+                j += 1;
+            }
+            if j >= tokens.len() || !is(&tokens[j], "TABLE") {
+                i += 1;
+                continue;
+            }
+            j += 1;
+            if j + 2 < tokens.len()
+                && is(&tokens[j], "IF")
+                && is(&tokens[j + 1], "NOT")
+                && is(&tokens[j + 2], "EXISTS")
+            {
+                j += 3;
+            }
+            let Some((name, next)) = dotted_name_at(&tokens, j) else {
+                i += 1;
+                continue;
+            };
+            let columns = if next < tokens.len() && tokens[next].kind == LeftParen {
+                // `(col type …, CONSTRAINT …)`: the first word of each
+                // top-level item that is not a constraint clause.
+                let inner = depth + 1;
+                let close = tokens[next + 1..]
+                    .iter()
+                    .position(|t| t.paren_depth == depth && t.kind == RightParen)
+                    .map_or(tokens.len(), |o| next + 1 + o);
+                let mut columns = Vec::new();
+                let mut item_start = true;
+                for t in &tokens[next + 1..close] {
+                    if t.paren_depth == inner && t.kind == Comma {
+                        item_start = true;
+                        continue;
+                    }
+                    if item_start && t.paren_depth == inner {
+                        item_start = false;
+                        if t.kind == Word
+                            && ![
+                                "CONSTRAINT",
+                                "PRIMARY",
+                                "FOREIGN",
+                                "UNIQUE",
+                                "CHECK",
+                                "INDEX",
+                                "KEY",
+                                "PERIOD",
+                                "LIKE",
+                                "FULLTEXT",
+                                "SPATIAL",
+                                "EXCLUDE",
+                            ]
+                            .iter()
+                            .any(|w| is(t, w))
+                        {
+                            columns.push(t.text.as_str().to_string());
+                        }
+                    }
+                }
+                Some(columns)
+            } else if next < tokens.len() && is(&tokens[next], "AS") {
+                // `CREATE TABLE name AS SELECT …`: the select list.
+                let end = tokens[next + 1..]
+                    .iter()
+                    .position(|t| {
+                        t.paren_depth < depth
+                            || (t.paren_depth == depth && t.kind == scan::ScanTokenKind::Semicolon)
+                    })
+                    .map_or(tokens.len(), |o| next + 1 + o);
+                Some(derived_columns(&tokens[next + 1..end], depth))
+            } else {
+                Some(Vec::new())
+            };
+            push(
+                ScriptTable {
+                    is_temp: is_temp || name.starts_with('#'),
+                    name,
+                    columns,
+                    defined_at: t.byte_offset,
+                },
+                &mut out,
+            );
+            i = next;
+            continue;
         }
         i += 1;
     }
     out
+}
+
+/// Fast ASCII case-insensitive substring check for pre-filtering whole-script scans.
+fn contains_ascii_ci(hay: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.len() < needle_lower.len() {
+        return false;
+    }
+    let first_lo = needle_lower[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let end = hay.len() - needle_lower.len();
+    let mut i = 0;
+    while i <= end {
+        let b = hay[i];
+        if (b == first_lo || b == first_hi)
+            && hay[i + 1..i + needle_lower.len()].eq_ignore_ascii_case(&needle_lower[1..])
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Every `DROP [TEMPORARY] TABLE [IF EXISTS] name[, name…]` in the script:

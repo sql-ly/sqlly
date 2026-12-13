@@ -57,7 +57,7 @@ impl ExportPayload {
         if self.has_selection && !selected_only {
             return crate::localization::text("results.export_dialog.all_rows_scope");
         }
-        let (rows, cols) = if selected_only {
+        let (rows, cols) = if selected_only || !self.has_selection {
             (self.rows.len(), self.columns.len())
         } else {
             (self.all_rows.len(), self.all_columns.len())
@@ -180,7 +180,7 @@ impl ResultExportDialog {
 
     /// The columns the current scope (selection vs. all) will export.
     fn active_columns(&self) -> &[ResultColumn] {
-        if self.selected_only {
+        if self.selected_only || !self.payload.has_selection {
             &self.payload.columns
         } else {
             &self.payload.all_columns
@@ -189,10 +189,28 @@ impl ResultExportDialog {
 
     /// The rows the current scope (selection vs. all) will export.
     fn active_rows(&self) -> &[Vec<CellValue>] {
-        if self.selected_only {
+        if self.selected_only || !self.payload.has_selection {
             &self.payload.rows
         } else {
             &self.payload.all_rows
+        }
+    }
+
+    /// Move the active scope's columns and rows out of the dialog without
+    /// cloning when handing them to a background export task right before the
+    /// dialog closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_active_data(&mut self) -> (Vec<ResultColumn>, Vec<Vec<CellValue>>) {
+        if self.selected_only || !self.payload.has_selection {
+            (
+                std::mem::take(&mut self.payload.columns),
+                std::mem::take(&mut self.payload.rows),
+            )
+        } else {
+            (
+                std::mem::take(&mut self.payload.all_columns),
+                std::mem::take(&mut self.payload.all_rows),
+            )
         }
     }
 
@@ -318,7 +336,7 @@ impl ResultExportDialog {
     /// same writers as a save-to-file export. Runs the same spill-truncation
     /// notice as a regular export first.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_in_spreadsheet(&self, cx: &mut App) {
+    fn open_in_spreadsheet(&mut self, cx: &mut App) {
         if self.payload.spill_truncated
             && self.payload.whole_set
             && let Some(results) = self.results.upgrade()
@@ -327,18 +345,27 @@ impl ResultExportDialog {
             results.update(cx, |view, cx| view.note_truncated_export_for_slot(slot, cx));
         }
         self.note_preview_cells(cx);
-        // Build, write, and launch off the UI thread (a large XLSX workbook
+        // Serialize, write, and launch off the UI thread (a large XLSX workbook
         // takes a while); the writer and options match a save-to-file export.
         let prefs = self.prefs;
         let db = self.db;
-        self.prepare_workbook(cx);
-        let workbook = self.grid_workbook(&prefs, cx);
-        let columns = self.active_columns().to_vec();
-        let rows = self.active_rows().to_vec();
-        let task = crate::open_in_spreadsheet::spawn_open(cx, move || match workbook {
-            Some(bytes) => Some((bytes, ExportFormat::Xlsx)),
-            None => crate::open_in_spreadsheet::spreadsheet_bytes(&prefs, db, &columns, &rows),
-        });
+        let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs) == ExportFormat::Xlsx
+            && let Some(results) = self.results.upgrade()
+        {
+            self.prepare_workbook(cx);
+            let workbook = results.read(cx).build_excel_workbook(
+                self.payload.slot,
+                self.active_columns(),
+                self.active_rows(),
+                cx,
+            );
+            crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook)
+        } else {
+            let (columns, rows) = self.take_active_data();
+            crate::open_in_spreadsheet::spawn_open(cx, move || {
+                crate::open_in_spreadsheet::spreadsheet_bytes(&prefs, db, &columns, &rows)
+            })
+        };
         let results = self.results.clone();
         cx.spawn(async move |cx| {
             if let Err(message) = task.await {
@@ -353,7 +380,7 @@ impl ResultExportDialog {
     /// Browser build: a page cannot launch the spreadsheet app, so the same
     /// workbook downloads instead (see `open_in_spreadsheet::download`).
     #[cfg(target_arch = "wasm32")]
-    fn open_in_spreadsheet(&self, cx: &mut App) {
+    fn open_in_spreadsheet(&mut self, cx: &mut App) {
         if self.payload.spill_truncated
             && self.payload.whole_set
             && let Some(results) = self.results.upgrade()
@@ -395,6 +422,7 @@ impl ResultExportDialog {
 
     /// The rich workbook for an open-in-spreadsheet export, when the
     /// spreadsheet format is XLSX and the results are still open.
+    #[cfg(target_arch = "wasm32")]
     fn grid_workbook(
         &self,
         prefs: &crate::preferences::ExportPreferences,
@@ -415,6 +443,7 @@ impl ResultExportDialog {
     /// The bytes a save-to-file export writes: binary formats (XLSX) as
     /// their bytes, text formats (including the programming-language
     /// snippets) as UTF-8.
+    #[cfg(target_arch = "wasm32")]
     fn export_file_bytes(&self, format: ExportFormat, cx: &App) -> Option<Vec<u8>> {
         if format == ExportFormat::Xlsx
             && let Some(results) = self.results.upgrade()
@@ -445,25 +474,79 @@ impl ResultExportDialog {
         }
     }
 
-    /// Save the export to a file chosen by the user.
+    /// Save the export to a file chosen by the user. Prompts for the path first
+    /// so canceling does zero rendering work, then renders and writes off the
+    /// UI thread.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_export(&self, format: ExportFormat, cx: &mut App) {
-        if format == ExportFormat::Xlsx {
-            self.prepare_workbook(cx);
-        }
-        let Some(bytes) = self.export_file_bytes(format, cx) else {
-            return;
-        };
+    fn save_export(&mut self, format: ExportFormat, cx: &mut App) {
         let ext = format.extension();
         let filename = format!("results.{ext}");
         let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+        let (columns, rows) = self.take_active_data();
+        let opts = self.options_for(format);
+        let db = self.db;
+        let slot = self.payload.slot;
         let results = self.results.clone();
         cx.spawn(async move |cx| {
-            if let Ok(Ok(Some(path))) = rx.await
-                && let Err(message) = crate::results::write_export_bytes(&path, &bytes, false)
-            {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let workbook = if format == ExportFormat::Xlsx {
+                results
+                    .update(cx, |view, cx| {
+                        view.prepare_excel_export(slot, cx);
+                        view.build_excel_workbook(slot, &columns, &rows, cx)
+                    })
+                    .ok()
+            } else {
+                None
+            };
+            let outcome: Result<(), sqlly_core::DisplayMessage> = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(workbook) = workbook {
+                        use std::io::Write as _;
+                        let file = std::fs::File::create(&path).map_err(|error| {
+                            crate::localization::deferred(
+                                "results.export.save_failed",
+                                &[
+                                    ("file_path", &path.display().to_string()),
+                                    ("error", &error.to_string()),
+                                ],
+                            )
+                        })?;
+                        let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
+                        sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)
+                            .and_then(|()| writer.flush())
+                            .map_err(|error| {
+                                crate::localization::deferred(
+                                    "results.export.save_failed",
+                                    &[
+                                        ("file_path", &path.display().to_string()),
+                                        ("error", &error.to_string()),
+                                    ],
+                                )
+                            })?;
+                        return Ok(());
+                    }
+                    let bytes = if format.is_binary() {
+                        crate::results::export_bytes_for_format(format, &columns, &rows)
+                    } else {
+                        crate::results::export_text_for_format_with(
+                            format, db, &columns, &rows, &opts,
+                        )
+                        .map(String::into_bytes)
+                    };
+                    if let Some(bytes) = bytes {
+                        crate::results::write_export_bytes_deferred(&path, &bytes, false)?;
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(message) = outcome {
+                let text = crate::localization::message(message);
                 let _ = results.update(cx, |view, cx| {
-                    view.note_export_write_failed_messages(message, cx);
+                    view.note_export_write_failed_messages(text, cx);
                 });
             }
         })
@@ -472,7 +555,7 @@ impl ResultExportDialog {
 
     /// Browser build: there is no save dialog, so the file downloads.
     #[cfg(target_arch = "wasm32")]
-    fn save_export(&self, format: ExportFormat, cx: &mut App) {
+    fn save_export(&mut self, format: ExportFormat, cx: &mut App) {
         if format == ExportFormat::Xlsx {
             self.prepare_workbook(cx);
         }

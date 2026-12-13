@@ -15,6 +15,7 @@ pub mod dialect_tables;
 pub mod oracle_script;
 pub mod splitter;
 pub mod splitter_stream;
+pub(crate) use splitter::split_statement_token_ranges;
 pub use splitter::{split_batches, split_statement_tokens, split_statements};
 pub use splitter_stream::{
     ScriptUnit, StreamSplitter, strip_leading_comments, strip_leading_comments_in,
@@ -196,7 +197,7 @@ impl<'a> StrictLexer<'a> {
 
     pub fn tokenize(src: &'a str, dialect: Dialect) -> Vec<Token<'a>> {
         let mut lexer = Self::new(src, dialect);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(src.len() / 4);
         while let Some(t) = lexer.next_token() {
             out.push(t);
         }
@@ -214,7 +215,7 @@ impl<'a> StrictLexer<'a> {
         F: FnMut(usize, &mut Vec<Token<'a>>) -> Option<usize>,
     {
         let mut lexer = Self::new(src, dialect);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(src.len() / 4);
         while lexer.pos < src.len() {
             let mark = out.len();
             if let Some(end) = claim(lexer.pos, &mut out)
@@ -797,8 +798,9 @@ impl<'a> TokenCursor<'a> {
     }
 
     pub fn from_tokens(tokens: Vec<Token<'a>>) -> Self {
-        let mut significant = Vec::new();
-        let mut newline_before = Vec::new();
+        let cap = tokens.len() / 2 + 1;
+        let mut significant = Vec::with_capacity(cap);
+        let mut newline_before = Vec::with_capacity(cap);
         let mut saw_newline = false;
         for (i, t) in tokens.iter().enumerate() {
             if t.is_trivia() {
@@ -819,6 +821,40 @@ impl<'a> TokenCursor<'a> {
             contexts: Vec::new(),
             recovery: Vec::new(),
         }
+    }
+
+    pub(crate) fn empty_with_tokens(tokens: Vec<Token<'a>>) -> Self {
+        Self {
+            tokens,
+            significant: Vec::new(),
+            newline_before: Vec::new(),
+            pos: 0,
+            contexts: Vec::new(),
+            recovery: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_token_range(&mut self, start: usize, end: usize) {
+        self.significant.clear();
+        self.newline_before.clear();
+        self.pos = 0;
+        self.contexts.clear();
+        let mut saw_newline = false;
+        for (offset, t) in self.tokens[start..end].iter().enumerate() {
+            if t.is_trivia() {
+                if t.text.contains('\n') {
+                    saw_newline = true;
+                }
+            } else {
+                self.significant.push(start + offset);
+                self.newline_before.push(saw_newline);
+                saw_newline = false;
+            }
+        }
+    }
+
+    pub(crate) fn into_tokens(self) -> Vec<Token<'a>> {
+        self.tokens
     }
 
     pub fn push_context(&mut self, ctx: LexContext) {

@@ -62,6 +62,7 @@ impl DottedPrefix {
 pub(crate) fn add_dotted_items(
     items: &mut Vec<CompletionItem>,
     catalog: &CompletionCatalog,
+    index: &crate::intellisense::catalog::CatalogIndex,
     dotted: &DottedPrefix,
 ) {
     let partial = dotted.partial.as_str();
@@ -71,24 +72,24 @@ pub(crate) fn add_dotted_items(
         1 => {
             let head = &path[0];
             // Interpretation A: `head` is a schema -> list its tables/views.
-            emit_tables_for_schema(items, catalog, head, partial);
+            emit_tables_for_schema(items, catalog, index, head, partial);
             // Interpretation B: `head` is a table/view (or alias resolved
             // elsewhere) -> list its columns via the `{table}.{column}` form.
-            emit_columns_for_table(items, catalog, None, head, partial);
+            emit_columns_for_table(items, catalog, index, None, head, partial);
         }
         2 => {
             let (first, second) = (&path[0], &path[1]);
             // `schema.table.` -> columns.
-            emit_columns_for_table(items, catalog, Some(first.as_str()), second, partial);
+            emit_columns_for_table(items, catalog, index, Some(first.as_str()), second, partial);
             // `database.schema.` -> tables/views (database is implied/ignored
             // for resolution; we only need the schema segment).
-            emit_tables_for_schema(items, catalog, second, partial);
+            emit_tables_for_schema(items, catalog, index, second, partial);
         }
         3 => {
             // `database.schema.table.` -> columns. Leading database segment is
             // implied; resolve on schema + table.
             let (schema, table) = (&path[1], &path[2]);
-            emit_columns_for_table(items, catalog, Some(schema.as_str()), table, partial);
+            emit_columns_for_table(items, catalog, index, Some(schema.as_str()), table, partial);
         }
         _ => {}
     }
@@ -100,11 +101,18 @@ pub(crate) fn add_dotted_items(
 fn emit_tables_for_schema(
     items: &mut Vec<CompletionItem>,
     catalog: &CompletionCatalog,
+    index: &crate::intellisense::catalog::CatalogIndex,
     schema: &str,
     partial: &str,
 ) {
     let mut label_buf = String::new();
-    for object in &catalog.objects {
+    let pq = crate::intellisense::score::PreparedQuery::new(partial);
+    for &idx in index
+        .by_schema(schema)
+        .iter()
+        .chain(index.by_schema_stripped(schema))
+    {
+        let object = &catalog.objects[idx];
         let matches_schema = object
             .schema
             .as_deref()
@@ -121,6 +129,9 @@ fn emit_tables_for_schema(
             ObjectKind::Type => CompletionKind::Type,
             _ => continue,
         };
+        if !partial.is_empty() && !pq.matches_mask(index.object_name_mask(idx)) {
+            continue;
+        }
         let object_schema = object.schema.as_deref().unwrap_or(schema);
         push_dotted_match(
             items,
@@ -196,12 +207,18 @@ fn emit_tables_for_schema(
 fn emit_columns_for_table(
     items: &mut Vec<CompletionItem>,
     catalog: &CompletionCatalog,
+    index: &crate::intellisense::catalog::CatalogIndex,
     schema: Option<&str>,
     table: &str,
     partial: &str,
 ) {
     let mut label_buf = String::new();
-    for object in &catalog.objects {
+    for &idx in index
+        .by_name(table)
+        .iter()
+        .chain(index.by_name_stripped(table))
+    {
+        let object = &catalog.objects[idx];
         if !matches!(object.kind, ObjectKind::Table | ObjectKind::View) {
             continue;
         }

@@ -63,6 +63,14 @@ fn number_format(decimals: usize, thousands: bool) -> String {
     f
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type CappedExportTable = (
+    Vec<ResultColumn>,
+    Vec<Vec<CellValue>>,
+    sqlly_lang::sqlmodel::DatabaseType,
+    bool,
+);
+
 impl ResultsView {
     /// Bring `slot`'s pivot up to date with its rows before an export reads
     /// it — the grid only computes the pivot when its tab is shown.
@@ -92,6 +100,28 @@ impl ResultsView {
         crate::open_in_spreadsheet::spreadsheet_bytes(prefs, self.source_db_type(), columns, rows)
     }
 
+    /// The owned [`Workbook`] AST for exporting `rows` (result-column order,
+    /// already masked and in display order) of result `slot`. Heavy XML and ZIP
+    /// serialization (`xlsx_workbook::write` / `write_to_writer`) can then run
+    /// off the UI thread.
+    pub(crate) fn build_excel_workbook(
+        &self,
+        slot: usize,
+        columns: &[ResultColumn],
+        rows: &[Vec<CellValue>],
+        cx: &App,
+    ) -> Workbook {
+        let mut workbook = Workbook::default();
+        let name = self.result_set_label(slot);
+        workbook
+            .sheets
+            .push(self.grid_sheet(slot, &name, columns, rows, &mut workbook.names, cx));
+        if let Some(pivot) = self.pivot_sheet(slot, &name, cx) {
+            workbook.sheets.push(pivot);
+        }
+        workbook
+    }
+
     /// The `.xlsx` bytes for exporting `rows` (result-column order, already
     /// masked and in display order) of result `slot`.
     pub(crate) fn excel_workbook(
@@ -101,15 +131,42 @@ impl ResultsView {
         rows: &[Vec<CellValue>],
         cx: &App,
     ) -> Vec<u8> {
-        let mut workbook = Workbook::default();
-        let name = self.result_set_label(slot);
-        workbook
-            .sheets
-            .push(self.grid_sheet(slot, &name, columns, rows, &mut workbook.names, cx));
-        if let Some(pivot) = self.pivot_sheet(slot, &name, cx) {
-            workbook.sheets.push(pivot);
-        }
+        let workbook = self.build_excel_workbook(slot, columns, rows, cx);
         xlsx_workbook::write(&workbook)
+    }
+
+    /// Gather the active result set's [`Workbook`] AST (capped at `cap` rows)
+    /// so XML + ZIP serialization and disk I/O can run off the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn active_excel_workbook_capped(
+        &self,
+        cap: usize,
+        cx: &App,
+    ) -> Option<(Workbook, bool)> {
+        let rs = self.active_result_set()?;
+        let (rows, truncated) = self.visible_rows_for_slot_capped(self.active_tab, cap, cx);
+        let prefs = self.effective_formatting_for_slot(self.active_tab);
+        let rows = crate::result_cell_format::apply_export_masks(&rs.columns, rows, &prefs);
+        Some((
+            self.build_excel_workbook(self.active_tab, &rs.columns, &rows, cx),
+            truncated,
+        ))
+    }
+
+    /// Gather the active result set's columns, masked rows, and engine type
+    /// (capped at `cap` rows) so non-streamable text/code export rendering and
+    /// disk I/O can run off the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn active_export_table_capped(
+        &self,
+        cap: usize,
+        cx: &App,
+    ) -> Option<CappedExportTable> {
+        let rs = self.active_result_set()?;
+        let (rows, truncated) = self.visible_rows_for_slot_capped(self.active_tab, cap, cx);
+        let prefs = self.effective_formatting_for_slot(self.active_tab);
+        let rows = crate::result_cell_format::apply_export_masks(&rs.columns, rows, &prefs);
+        Some((rs.columns.clone(), rows, self.source_db_type(), truncated))
     }
 
     fn grid_sheet(
@@ -181,16 +238,20 @@ impl ResultsView {
             })
             .collect();
 
-        let hint = |c: usize| {
-            self.format_hints
-                .iter()
-                .find(|h| h.column.eq_ignore_ascii_case(&columns[c].name))
-        };
+        let col_formats: Vec<Option<&QueryColumnFormat>> = columns
+            .iter()
+            .map(|col| {
+                self.format_hints
+                    .iter()
+                    .find(|h| h.column.eq_ignore_ascii_case(&col.name))
+                    .map(|h| &h.format)
+            })
+            .collect();
         let kinds: Vec<Kind> = columns.iter().map(|c| kind_of(&c.data_type)).collect();
         let sheet_columns: Vec<SheetColumn> = export_order
             .iter()
             .map(|&c| {
-                let format = match hint(c).map(|h| &h.format) {
+                let format = match col_formats[c] {
                     Some(QueryColumnFormat::Number {
                         decimals,
                         thousands,
@@ -220,11 +281,19 @@ impl ResultsView {
         // Computed columns become formulas when their row references mean
         // the same thing in the sheet: same-row formulas always do; formulas
         // reading other rows only when the rows go out in the query's order.
+        // Only run the O(R*C) slice equality check when a computed formula
+        // actually reads other rows.
         let plan = self.computed_plans.get(slot).and_then(|p| p.as_ref());
-        let in_query_order = self
-            .result_sets
-            .get(slot)
-            .is_some_and(|rs| rs.rows.len() == rows.len() && rs.rows.as_slice() == rows);
+        let needs_order_check = plan.is_some_and(|plan| {
+            plan.columns
+                .iter()
+                .any(|spec| spec.formula.reads_other_rows())
+        });
+        let in_query_order = needs_order_check
+            && self
+                .result_sets
+                .get(slot)
+                .is_some_and(|rs| rs.rows.len() == rows.len() && rs.rows.as_slice() == rows);
         let formulas: HashMap<usize, &crate::computed_columns::ComputedColumn> = plan
             .map(|plan| {
                 plan.layout
@@ -248,7 +317,7 @@ impl ResultsView {
                     .iter()
                     .map(|&c| {
                         let value = row.get(c).unwrap_or(&CellValue::Null);
-                        let cached = self.excel_cell(value, kinds[c], hint(c).map(|h| &h.format));
+                        let cached = self.excel_cell(value, kinds[c], col_formats[c]);
                         match formulas.get(&c) {
                             Some(spec) => {
                                 let letter =
@@ -350,10 +419,11 @@ impl ResultsView {
             },
             CellValue::I64(n) => Cell::Number(*n as f64),
             CellValue::F64(n) => Cell::Number(*n),
-            CellValue::Bytes(b) => Cell::Text(format!(
-                "0x{}",
-                b.iter().map(|x| format!("{x:02X}")).collect::<String>()
-            )),
+            CellValue::Bytes(b) => {
+                let mut hex = String::with_capacity(2 + b.len() * 2);
+                crate::result_export::write_hex_prefixed(&mut hex, b);
+                Cell::Text(hex)
+            }
             CellValue::String(s) => {
                 if s.starts_with('#')
                     && [

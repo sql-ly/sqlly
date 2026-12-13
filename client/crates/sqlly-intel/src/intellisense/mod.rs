@@ -17,7 +17,7 @@ pub(crate) mod clause_insert;
 mod complete;
 mod quoting;
 mod rank;
-mod score;
+pub(crate) mod score;
 mod set_statement;
 mod statement;
 mod types;
@@ -45,16 +45,19 @@ pub use alias::{
     AliasStyle, is_reserved_alias_word, join_alias_for, join_alias_style, set_join_alias_style,
     suggest_alias, with_join_alias_style,
 };
-pub use catalog::{CompletionCatalog, LiveMetadataSnapshot, SymbolSnapshot, map_object_kind};
+pub use catalog::{
+    CatalogIndex, CompletionCatalog, LiveMetadataSnapshot, SymbolSnapshot, map_object_kind,
+};
 pub use clause_insert::{
     FROM_CLAUSE_DETAIL, REQUIRED_GROUP_BY_DETAIL, WHERE_CLAUSE_DETAIL, after_select_list_keywords,
     clause_insert_text, clause_keyword_for_detail, infer_indent_unit, post_from_offers_columns,
     required_group_by_labels,
 };
 pub use complete::{
-    DDL_KINDS, SLOT_VALUE_SCORE, add_builtin_function_items, at_at_items, at_drop_table_name,
-    complete, complete_from_snapshot, current_prefix, ddl_items, default_snippets,
-    join_awaiting_on, join_condition_without_on, query_aliases, replace_builtin_function_items,
+    AllowedKindsMask, CompletionSlotOutcome, DDL_KINDS, PreparedCompletion, SLOT_VALUE_SCORE,
+    add_builtin_function_items, at_at_items, at_drop_table_name, complete, complete_from_snapshot,
+    complete_prepared, current_prefix, ddl_items, default_snippets, join_awaiting_on,
+    join_condition_without_on, query_aliases, replace_builtin_function_items,
     retain_rowset_functions_in_table_slot, return_items, slot_value_items,
 };
 pub use quoting::{QuotedPath, apply_identifier_quoting, quote_path_if_needed, quoted_path_at};

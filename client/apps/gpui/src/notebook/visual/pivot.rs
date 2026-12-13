@@ -31,7 +31,7 @@ const FIT_MAX: f32 = 480.0;
 #[derive(Default)]
 pub struct PivotPart {
     pub(crate) grid: Option<Entity<SqllyDataTable>>,
-    built: u64,
+    built: Option<u64>,
     /// The pivot canvas and sidebar over the grid's own pivot state, for
     /// the output-only view (no tab bar).
     views: Option<(gpui::EntityId, Entity<PivotGrid>, Entity<PivotSidebar>)>,
@@ -139,7 +139,7 @@ impl VisualCellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = Theme::scaled;
-        let Ok((columns, rows)) = evaluate(&self.inputs) else {
+        let Some(output) = self.inputs.input.as_ref().and_then(|i| i.output.as_ref()) else {
             return div()
                 .h(px(s(60.0)))
                 .px(px(s(12.0)))
@@ -150,18 +150,22 @@ impl VisualCellView {
         };
         let cell = self.pivot_spec();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.inputs
-            .input
-            .as_ref()
-            .and_then(|i| i.output.as_ref())
-            .map(|o| o.run_id.clone())
-            .hash(&mut h);
-        rows.len().hash(&mut h);
+        output.run_id.hash(&mut h);
+        output.rows.len().hash(&mut h);
         format!("{:?}{:?}", cell.pivot, self.inputs.filter).hash(&mut h);
         crate::notebook::visual::image::is_dark().hash(&mut h);
         let key = h.finish();
-        if key != self.pivot.built || self.pivot.grid.is_none() {
-            self.pivot.built = key;
+        if self.pivot.built != Some(key) || self.pivot.grid.is_none() {
+            let Ok((columns, rows)) = evaluate(&self.inputs) else {
+                return div()
+                    .h(px(s(60.0)))
+                    .px(px(s(12.0)))
+                    .flex()
+                    .items_center()
+                    .child(dim(t("notebook.visual.pivot.no_data")))
+                    .into_any_element();
+            };
+            self.pivot.built = Some(key);
             let config = pivot_config(&cell.pivot, &columns);
             let weak = cx.weak_entity();
             match crate::grid_bridge::build_grid_data(None, &columns, &rows) {

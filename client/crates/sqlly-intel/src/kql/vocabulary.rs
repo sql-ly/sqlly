@@ -457,11 +457,15 @@ pub struct KqlVocabulary {
     pub operators: Vec<OperatorDoc>,
     operator_index: HashMap<String, usize>,
     pub functions: Vec<BuiltinFunction>,
+    pub(crate) function_return_types: Vec<KqlType>,
     function_index: HashMap<String, usize>,
 }
 
 impl KqlVocabulary {
     pub fn operator(&self, name: &str) -> Option<&OperatorDoc> {
+        if let Some(&i) = self.operator_index.get(name) {
+            return Some(&self.operators[i]);
+        }
         let key = name.to_ascii_lowercase();
         self.operator_index.get(&key).map(|&i| &self.operators[i])
     }
@@ -483,9 +487,13 @@ impl KqlVocabulary {
 
     /// The return type of a function's first overload, when it names one.
     pub fn return_type(&self, name: &str) -> KqlType {
-        self.function(name)
-            .and_then(|f| f.signatures.first())
-            .map(|s| KqlType::parse(&s.returns))
+        if let Some(&i) = self.function_index.get(name) {
+            return self.function_return_types[i];
+        }
+        let key = name.to_ascii_lowercase();
+        self.function_index
+            .get(&key)
+            .map(|&i| self.function_return_types[i])
             .unwrap_or(KqlType::Unknown)
     }
 }
@@ -498,6 +506,7 @@ pub fn vocabulary() -> &'static KqlVocabulary {
             operators: Vec::new(),
             operator_index: HashMap::new(),
             functions: Vec::new(),
+            function_return_types: Vec::new(),
             function_index: HashMap::new(),
         }
         .load()
@@ -540,8 +549,10 @@ impl KqlVocabulary {
             match self.function_index.get(name) {
                 Some(&i) => self.functions[i].signatures.push(signature),
                 None => {
+                    let return_type = KqlType::parse(&signature.returns);
                     self.function_index
                         .insert(name.to_string(), self.functions.len());
+                    self.function_return_types.push(return_type);
                     self.functions.push(BuiltinFunction {
                         name: name.to_string(),
                         category: fields[1].trim().to_string(),

@@ -10735,6 +10735,38 @@ fn computed_columns_extend_streamed_rows(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// Inflate every local file entry in an XLSX/ZIP archive into one searchable
+/// string (supports both STORE=0 and raw DEFLATE=8 entries).
+fn inflate_all_zip_entries(zip: &[u8]) -> String {
+    use std::io::Read as _;
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while pos + 30 <= zip.len() && &zip[pos..pos + 4] == b"PK\x03\x04" {
+        let method = u16::from_le_bytes([zip[pos + 8], zip[pos + 9]]);
+        let comp_len =
+            u32::from_le_bytes([zip[pos + 18], zip[pos + 19], zip[pos + 20], zip[pos + 21]])
+                as usize;
+        let name_len = u16::from_le_bytes([zip[pos + 26], zip[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
+        let data_start = pos + 30 + name_len + extra_len;
+        let data_end = data_start + comp_len;
+        assert!(data_end <= zip.len(), "truncated ZIP entry");
+        let payload = &zip[data_start..data_end];
+        match method {
+            0 => out.push_str(&String::from_utf8_lossy(payload)),
+            8 => {
+                let mut dec = flate2::read::DeflateDecoder::new(payload);
+                let mut buf = Vec::new();
+                dec.read_to_end(&mut buf).expect("valid deflate entry");
+                out.push_str(&String::from_utf8_lossy(&buf));
+            }
+            other => panic!("unexpected ZIP compression method {other}"),
+        }
+        pos = data_end;
+    }
+    out
+}
+
 /// The Excel export keeps the grid: display order, widths, frozen columns,
 /// computed columns as live formulas with their values cached, `@variables`
 /// as defined names, and a pivot sheet when a pivot is configured.
@@ -10770,7 +10802,7 @@ fn excel_export_writes_formulas_layout_and_pivot(cx: &mut gpui::TestAppContext) 
     if let Ok(path) = std::env::var("SQLLY_XLSX_SAMPLE") {
         std::fs::write(path, &bytes).expect("sample written");
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = inflate_all_zip_entries(&bytes);
     assert!(
         text.contains("<sheet name=\"People\""),
         "sheet named after the result"
@@ -11970,3 +12002,6 @@ fn staged_insert_shows_in_an_empty_result_grid(cx: &mut gpui::TestAppContext) {
         assert_eq!(grid.read(cx).state.read(cx).display_row_count(), 1);
     });
 }
+
+#[path = "shell_perf_bench.rs"]
+mod shell_perf_bench;

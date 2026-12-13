@@ -1671,159 +1671,200 @@ impl AppView {
             let mut saw_cancel = false;
             let mut affected_rows: Option<u64> = None;
             let mut located = false;
-            while let Some(mut event) = rx.recv().await {
-                // A cell's row or download cap: rows past it never reach the
-                // grid, and the run stops there as cut short.
-                let mut capped = None;
-                let mut spill_capped = None;
-                if let Some(capper) = capper.as_mut() {
-                    match &mut event {
-                        sqlly_services::QueryEvent::Rows { index, rows } => {
-                            capped = capper.admit(*index, rows);
-                        }
-                        sqlly_services::QueryEvent::SpillWindow {
-                            index,
-                            rows_available,
-                            ..
-                        } => {
-                            spill_capped = capper.observe(*index, *rows_available as u64);
-                            *rows_available = capper.clamp(*rows_available);
-                        }
-                        sqlly_services::QueryEvent::RowsProgress { index, rows_seen } => {
-                            spill_capped = capper.observe(*index, *rows_seen as u64);
-                            *rows_seen = capper.clamp(*rows_seen);
-                        }
-                        sqlly_services::QueryEvent::SpillManifest { manifest } => {
-                            for set in &mut manifest.result_sets {
-                                spill_capped = spill_capped
-                                    .or(capper.observe(set.result_set_index, set.row_count as u64));
-                                set.row_count = capper.clamp(set.row_count);
+            const MAX_EVENT_BATCH: usize = 64;
+            let mut raw_batch: Vec<sqlly_services::QueryEvent> =
+                Vec::with_capacity(MAX_EVENT_BATCH);
+            while let Some(first_event) = rx.recv().await {
+                raw_batch.clear();
+                raw_batch.push(first_event);
+                while raw_batch.len() < MAX_EVENT_BATCH {
+                    match rx.try_recv() {
+                        Ok(next) => raw_batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                let mut ui_events: Vec<sqlly_services::QueryEvent> =
+                    Vec::with_capacity(raw_batch.len());
+                let mut logged_any = false;
+                let mut error_messages: Vec<String> = Vec::new();
+                let mut db_changed: Option<String> = None;
+                let mut underline_texts: Vec<String> = Vec::new();
+                let mut mark_truncated: Option<crate::notebook::local::Truncation> = None;
+                let mut cancel_task = false;
+                let mut stop_pump = false;
+
+                for mut event in raw_batch.drain(..) {
+                    // A cell's row or download cap: rows past it never reach the
+                    // grid, and the run stops there as cut short.
+                    let mut capped = None;
+                    let mut spill_capped = None;
+                    if let Some(capper) = capper.as_mut() {
+                        match &mut event {
+                            sqlly_services::QueryEvent::Rows { index, rows } => {
+                                capped = capper.admit(*index, rows);
                             }
+                            sqlly_services::QueryEvent::SpillWindow {
+                                index,
+                                rows_available,
+                                ..
+                            } => {
+                                spill_capped = capper.observe(*index, *rows_available as u64);
+                                *rows_available = capper.clamp(*rows_available);
+                            }
+                            sqlly_services::QueryEvent::RowsProgress { index, rows_seen } => {
+                                spill_capped = capper.observe(*index, *rows_seen as u64);
+                                *rows_seen = capper.clamp(*rows_seen);
+                            }
+                            sqlly_services::QueryEvent::SpillManifest { manifest } => {
+                                for set in &mut manifest.result_sets {
+                                    spill_capped = spill_capped
+                                        .or(capper
+                                            .observe(set.result_set_index, set.row_count as u64));
+                                    set.row_count = capper.clamp(set.row_count);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(truncation) = spill_capped
+                        && spill_cap.is_none()
+                    {
+                        spill_cap = Some(truncation);
+                        mark_truncated = Some(truncation);
+                        cancel_task = true;
+                    }
+                    if let Some(truncation) = spill_cap
+                        && matches!(
+                            event,
+                            sqlly_services::QueryEvent::Cancelled
+                                | sqlly_services::QueryEvent::Completed { .. }
+                        )
+                    {
+                        let elapsed = (chrono::Utc::now() - pump_started)
+                            .num_milliseconds()
+                            .max(0) as u128;
+                        let note = crate::notebook::local::caps_message(truncation);
+                        ui_events.push(sqlly_services::QueryEvent::Message { text: note });
+                        event = sqlly_services::QueryEvent::Completed {
+                            elapsed_ms: elapsed,
+                        };
+                    }
+                    match &event {
+                        sqlly_services::QueryEvent::Error { message } => {
+                            log.log_error("query", message);
+                            logged_any = true;
+                            error_messages.push(message.clone());
+                            last_error = Some(message.clone());
+                            underline_texts.push(message.clone());
+                        }
+                        sqlly_services::QueryEvent::Message { text } => {
+                            underline_texts.push(text.clone());
+                        }
+                        sqlly_services::QueryEvent::Completed { elapsed_ms } => {
+                            log.log_verbose(
+                                "query",
+                                &crate::localization::format(
+                                    "shell.execute.log_completed",
+                                    &[("milliseconds", &elapsed_ms.to_string())],
+                                ),
+                            );
+                            logged_any = true;
+                            completed_ms = Some(u64::try_from(*elapsed_ms).unwrap_or(u64::MAX));
+                        }
+                        sqlly_services::QueryEvent::Cancelled => {
+                            log.log_verbose(
+                                "query",
+                                &crate::localization::text("shell.execute.log_cancelled"),
+                            );
+                            logged_any = true;
+                            saw_cancel = true;
+                        }
+                        sqlly_services::QueryEvent::DatabaseChanged { name } => {
+                            log.log_verbose(
+                                "query",
+                                &crate::localization::format(
+                                    "shell.execute.log_database_changed",
+                                    &[("database", name)],
+                                ),
+                            );
+                            logged_any = true;
+                            db_changed = Some(name.clone());
+                        }
+                        sqlly_services::QueryEvent::RowCount { rows_affected, .. } => {
+                            affected_rows =
+                                Some(affected_rows.unwrap_or(0).saturating_add(*rows_affected));
                         }
                         _ => {}
                     }
-                }
-                if let Some(truncation) = spill_capped
-                    && spill_cap.is_none()
-                {
-                    spill_cap = Some(truncation);
-                    let mut cx = async_cx.clone();
-                    let _ = weak_self.update(&mut cx, |_this, cx| {
-                        if let (Some(nb), Some(cell)) = (pump_notebook.as_ref(), pump_cell.as_ref())
-                        {
-                            nb.update(cx, |nb, cx| nb.mark_truncated(cell, truncation, cx));
-                        }
-                    });
-                    if let Some(task) = pump_task_id.clone() {
-                        let services = cap_services.clone();
-                        async_cx
-                            .background_spawn(async move {
-                                crate::tokio_handle()
-                                    .spawn(async move {
-                                        let _ = services.queries.cancel(&task).await;
-                                    })
-                                    .await
-                                    .ok();
-                            })
-                            .detach();
-                    }
-                }
-                if let Some(truncation) = spill_cap
-                    && matches!(
-                        event,
-                        sqlly_services::QueryEvent::Cancelled
-                            | sqlly_services::QueryEvent::Completed { .. }
-                    )
-                {
-                    let elapsed = (chrono::Utc::now() - pump_started)
-                        .num_milliseconds()
-                        .max(0) as u128;
-                    let note = crate::notebook::local::caps_message(truncation);
-                    let mut cx = async_cx.clone();
-                    let _ = weak_self.update(&mut cx, |_this, cx| {
-                        results_entity.update(cx, |r, cx| {
-                            r.handle_event_for_run(
-                                run,
-                                sqlly_services::QueryEvent::Message { text: note },
-                                cx,
-                            );
+                    ui_events.push(event);
+                    if let Some(truncation) = capped {
+                        let elapsed = (chrono::Utc::now() - pump_started)
+                            .num_milliseconds()
+                            .max(0) as u128;
+                        completed_ms = Some(elapsed as u64);
+                        let note = crate::notebook::local::caps_message(truncation);
+                        mark_truncated = Some(truncation);
+                        ui_events.push(sqlly_services::QueryEvent::Message { text: note });
+                        ui_events.push(sqlly_services::QueryEvent::Completed {
+                            elapsed_ms: elapsed,
                         });
-                    });
-                    event = sqlly_services::QueryEvent::Completed {
-                        elapsed_ms: elapsed,
-                    };
+                        cancel_task = true;
+                        stop_pump = true;
+                        break;
+                    }
                 }
-                // Kept for the firewall check below: `event` is moved into the
-                // results view before the update closure can look at it.
-                let mut error_message: Option<String> = None;
-                // A `USE` that retargeted the session — reflected into the db
-                // picker / status bar / IntelliSense after the results update.
-                let mut db_changed: Option<String> = None;
-                let mut underline_text: Option<String> = None;
-                match &event {
-                    sqlly_services::QueryEvent::Error { message } => {
-                        log.log_error("query", message);
-                        error_message = Some(message.clone());
-                        last_error = Some(message.clone());
-                        underline_text = Some(message.clone());
-                    }
-                    sqlly_services::QueryEvent::Message { text } => {
-                        underline_text = Some(text.clone());
-                    }
-                    sqlly_services::QueryEvent::Completed { elapsed_ms } => {
-                        log.log_verbose(
-                            "query",
-                            &crate::localization::format(
-                                "shell.execute.log_completed",
-                                &[("milliseconds", &elapsed_ms.to_string())],
-                            ),
-                        );
-                        completed_ms = Some(u64::try_from(*elapsed_ms).unwrap_or(u64::MAX));
-                    }
-                    sqlly_services::QueryEvent::Cancelled => {
-                        log.log_verbose(
-                            "query",
-                            &crate::localization::text("shell.execute.log_cancelled"),
-                        );
-                        saw_cancel = true;
-                    }
-                    sqlly_services::QueryEvent::DatabaseChanged { name } => {
-                        log.log_verbose(
-                            "query",
-                            &crate::localization::format(
-                                "shell.execute.log_database_changed",
-                                &[("database", name)],
-                            ),
-                        );
-                        db_changed = Some(name.clone());
-                    }
-                    sqlly_services::QueryEvent::RowCount { rows_affected, .. } => {
-                        affected_rows =
-                            Some(affected_rows.unwrap_or(0).saturating_add(*rows_affected));
-                    }
-                    _ => {}
+
+                if cancel_task && let Some(task) = pump_task_id.clone() {
+                    let services = cap_services.clone();
+                    async_cx
+                        .background_spawn(async move {
+                            crate::tokio_handle()
+                                .spawn(async move {
+                                    let _ = services.queries.cancel(&task).await;
+                                })
+                                .await
+                                .ok();
+                        })
+                        .detach();
                 }
+
                 let mut cx = async_cx.clone();
                 if weak_self
                     .update(&mut cx, |this, cx| {
-                        results_entity.update(cx, |r, cx| r.handle_event_for_run(run, event, cx));
-                        this.log_console.update(cx, |view, cx| view.refresh(cx));
-                        if !located
-                            && let Some(text) = underline_text
-                            && let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump)
-                            && this.underline_execution_error(
-                                tab_idx,
-                                &locate_sql,
-                                locate_region,
-                                locate_db_type,
-                                locate_auto_wrap,
-                                &text,
-                                cx,
-                            )
+                        if let Some(truncation) = mark_truncated
+                            && let (Some(nb), Some(cell)) =
+                                (pump_notebook.as_ref(), pump_cell.as_ref())
                         {
-                            located = true;
+                            nb.update(cx, |nb, cx| nb.mark_truncated(cell, truncation, cx));
                         }
-                        if let Some(message) = error_message {
+                        results_entity.update(cx, |r, cx| {
+                            for event in ui_events {
+                                r.handle_event_for_run(run, event, cx);
+                            }
+                        });
+                        if logged_any {
+                            this.log_console.update(cx, |view, cx| view.refresh(cx));
+                        }
+                        if !located
+                            && !underline_texts.is_empty()
+                            && let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump)
+                        {
+                            for text in &underline_texts {
+                                if this.underline_execution_error(
+                                    tab_idx,
+                                    &locate_sql,
+                                    locate_region,
+                                    locate_db_type,
+                                    locate_auto_wrap,
+                                    text,
+                                    cx,
+                                ) {
+                                    located = true;
+                                    break;
+                                }
+                            }
+                        }
+                        for message in error_messages {
                             this.refresh_explorer_after_run = false;
                             this.fail_pending_database_rename(&message);
                             this.arm_firewall_prompt(&message, None, cx);
@@ -1853,46 +1894,7 @@ impl AppView {
                 {
                     break;
                 }
-                if let Some(truncation) = capped {
-                    let elapsed = (chrono::Utc::now() - pump_started)
-                        .num_milliseconds()
-                        .max(0) as u128;
-                    completed_ms = Some(elapsed as u64);
-                    let note = crate::notebook::local::caps_message(truncation);
-                    let mut cx = async_cx.clone();
-                    let _ = weak_self.update(&mut cx, |_this, cx| {
-                        if let (Some(nb), Some(cell)) = (pump_notebook.as_ref(), pump_cell.as_ref())
-                        {
-                            nb.update(cx, |nb, cx| nb.mark_truncated(cell, truncation, cx));
-                        }
-                        results_entity.update(cx, |r, cx| {
-                            r.handle_event_for_run(
-                                run,
-                                sqlly_services::QueryEvent::Message { text: note },
-                                cx,
-                            );
-                            r.handle_event_for_run(
-                                run,
-                                sqlly_services::QueryEvent::Completed {
-                                    elapsed_ms: elapsed,
-                                },
-                                cx,
-                            );
-                        });
-                    });
-                    if let Some(task) = pump_task_id.clone() {
-                        let services = cap_services.clone();
-                        async_cx
-                            .background_spawn(async move {
-                                crate::tokio_handle()
-                                    .spawn(async move {
-                                        let _ = services.queries.cancel(&task).await;
-                                    })
-                                    .await
-                                    .ok();
-                            })
-                            .detach();
-                    }
+                if stop_pump {
                     break;
                 }
             }
@@ -2443,14 +2445,13 @@ impl AppView {
                             let remapped = *index;
                             let mut cx = async_cx.clone();
                             if weak_self
-                                .update(&mut cx, |this, cx| {
+                                .update(&mut cx, |_this, cx| {
                                     if results_entity.read(cx).run_generation() != run {
                                         return;
                                     }
                                     results_entity.update(cx, |r, cx| {
                                         r.set_index_label(remapped, label, cx);
                                     });
-                                    this.log_console.update(cx, |view, cx| view.refresh(cx));
                                 })
                                 .is_err()
                             {
@@ -2485,6 +2486,12 @@ impl AppView {
                                 break;
                             }
                         } else {
+                            let should_refresh_log = matches!(
+                                &event,
+                                sqlly_services::QueryEvent::Completed { .. }
+                                    | sqlly_services::QueryEvent::Cancelled
+                                    | sqlly_services::QueryEvent::DatabaseChanged { .. }
+                            );
                             let mut cx = async_cx.clone();
                             if weak_self
                                 .update(&mut cx, |this, cx| {
@@ -2494,7 +2501,9 @@ impl AppView {
                                     results_entity.update(cx, |r, cx| {
                                         r.handle_event_for_run(run, event, cx);
                                     });
-                                    this.log_console.update(cx, |view, cx| view.refresh(cx));
+                                    if should_refresh_log {
+                                        this.log_console.update(cx, |view, cx| view.refresh(cx));
+                                    }
                                 })
                                 .is_err()
                             {

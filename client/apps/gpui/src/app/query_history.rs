@@ -108,10 +108,11 @@ impl AppView {
         }
     }
 
-    /// Hang the completed run's result snapshot on the version sealed at
-    /// dispatch (when result storage is enabled).
+    /// Snapshot a completed run's results AT MOST ONCE and fan the shared
+    /// `Arc` out to both query version history and the tab result cache,
+    /// running all encoding/gzip/disk writes off the UI thread.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn attach_run_results(
+    pub(super) fn persist_completed_run_results(
         &mut self,
         results: &Entity<ResultsView>,
         cx: &mut Context<Self>,
@@ -119,25 +120,83 @@ impl AppView {
         let Some(tab_idx) = self.tabs.iter().position(|t| &t.results == results) else {
             return;
         };
-        let Some(version_id) = self
+        let pending_version_id = self
             .tabs
             .get_mut(tab_idx)
-            .and_then(|t| t.pending_run_version_id.take())
-        else {
-            return;
-        };
-        if !self.query_history_prefs.enabled || !self.query_history_prefs.store_results {
+            .and_then(|t| t.pending_run_version_id.take());
+        let want_history = pending_version_id.is_some()
+            && self.query_history_prefs.enabled
+            && self.query_history_prefs.store_results;
+        let want_cache = self.result_cache_prefs.enabled
+            && self
+                .tabs
+                .get(tab_idx)
+                .is_some_and(|t| !t.snapshot_only && !t.is_tool_tab());
+        if !want_history && !want_cache {
             return;
         }
-        let sets = results.read(cx).snapshot_sets(cx);
+        let sets = std::sync::Arc::new(results.read(cx).snapshot_sets(cx));
+        if want_history && let Some(version_id) = pending_version_id {
+            self.attach_run_results_snapshot(
+                tab_idx,
+                version_id,
+                results,
+                std::sync::Arc::clone(&sets),
+                cx,
+            );
+        }
+        if want_cache {
+            self.cache_run_results_snapshot(tab_idx, results, sets, cx);
+        }
+    }
+
+    /// Hang the completed run's result snapshot on the version sealed at
+    /// dispatch (when result storage is enabled), encoding and writing on the
+    /// background executor so query completion never stalls the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn attach_run_results_snapshot(
+        &mut self,
+        tab_idx: usize,
+        version_id: String,
+        results: &Entity<ResultsView>,
+        sets: std::sync::Arc<Vec<crate::query_version_history::SnapshotSet>>,
+        cx: &mut Context<Self>,
+    ) {
         if sets.is_empty() {
             return;
         }
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        let tab_id = tab.id.clone();
+        let history_tab_id = Self::history_tab_id(&self.history_session_id, tab);
+        let key = crate::query_version_history::VersionStore::store_key(
+            &history_tab_id,
+            tab.file_path.as_deref(),
+        );
+        let dir = crate::query_version_history::VersionStore::base_dir().join(&key);
+        let caps = self.query_history_prefs.caps();
         let engine = results.read(cx).results_engine();
-        if let Some(store) = self.history_store_for_tab(tab_idx) {
-            let _ = store.attach_results(&version_id, &sets, engine);
-        }
-        self.refresh_history_panel(tab_idx, cx);
+        cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut store =
+                        crate::query_version_history::VersionStore::open(dir, caps).ok()?;
+                    let _ = store.attach_results(&version_id, &sets, engine);
+                    Some(store)
+                })
+                .await;
+            if let Some(store) = updated {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(tab_idx) = this.tab_index_by_id(&tab_id) {
+                        this.history_stores.insert(key, store);
+                        this.refresh_history_panel(tab_idx, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Restore a version into the tab: the current editor text is sealed

@@ -43,23 +43,6 @@ pub(super) struct SpillRowSource {
 }
 
 impl SpillRowSource {
-    /// Converts one page of spill rows like the grid does and visits them;
-    /// `false` when `visit` asked to stop.
-    fn visit_page(
-        &self,
-        page: Vec<Vec<CellValue>>,
-        visit: &mut dyn FnMut(&[sqlly_datatable::CellValue]) -> bool,
-    ) -> bool {
-        let rows = crate::grid_bridge::convert_rows_owned_with_formats(
-            self.db,
-            page,
-            &self.columns,
-            &self.format_hints,
-            Some(&self.formatting),
-        );
-        rows.iter().all(|row| visit(row))
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     fn scan_rows(
         &self,
@@ -72,24 +55,45 @@ impl SpillRowSource {
                 self.path
             )));
         };
+        // Precompute the per-column conversion plan once for the whole scan
+        // and reuse a single row buffer across every row in the file.
+        let plan = crate::grid_bridge::CellConversionPlan::new(
+            self.db,
+            &self.columns,
+            &self.format_hints,
+            Some(&self.formatting),
+        );
+        let mut grid_row: Vec<sqlly_datatable::CellValue> = Vec::with_capacity(self.columns.len());
         let mut offset = 0usize;
         while offset < self.total {
             let len = ROW_SOURCE_PAGE_ROWS.min(self.total - offset);
-            let page = pager.page(offset, len);
-            if page.len() < len {
+            let Some((visited, stopped)) = pager.visit_range(offset, len, |core_row| {
+                plan.convert_row_into(core_row, &mut grid_row);
+                visit(&grid_row)
+            }) else {
+                tracing::warn!(
+                    path = %self.path,
+                    offset,
+                    "pivot/chart scan failed reading spill page"
+                );
+                return Err(sqlly_datatable::RowSourceError(format!(
+                    "read error at row {offset}"
+                )));
+            };
+            if stopped {
+                return Ok(());
+            }
+            if visited < len {
                 tracing::warn!(
                     path = %self.path,
                     offset,
                     expected = len,
-                    read = page.len(),
+                    read = visited,
                     "pivot/chart scan read a short spill page"
                 );
                 return Err(sqlly_datatable::RowSourceError(format!(
                     "short read at row {offset}"
                 )));
-            }
-            if !self.visit_page(page, visit) {
-                return Ok(());
             }
             offset += len;
         }
@@ -107,6 +111,13 @@ impl SpillRowSource {
         let body = guard.as_ref().ok_or_else(|| {
             sqlly_datatable::RowSourceError(format!("{} was not loaded", self.path))
         })?;
+        let plan = crate::grid_bridge::CellConversionPlan::new(
+            self.db,
+            &self.columns,
+            &self.format_hints,
+            Some(&self.formatting),
+        );
+        let mut grid_row: Vec<sqlly_datatable::CellValue> = Vec::with_capacity(self.columns.len());
         let computed = crate::computed_columns::spill_window(&self.path);
         let lookback = computed.as_ref().map_or(0, |w| w.plan.max_lookback());
         let mut tail: Vec<Vec<CellValue>> = Vec::new();
@@ -127,7 +138,13 @@ impl SpillRowSource {
                 }
                 None => raw,
             };
-            self.visit_page(rows, visit)
+            for row in rows {
+                plan.convert_row_owned_into(row, &mut grid_row);
+                if !visit(&grid_row) {
+                    return false;
+                }
+            }
+            true
         };
         body.scan(&mut |row| {
             if seen >= self.total {
@@ -328,18 +345,37 @@ pub(crate) async fn read_spill_column(
     count: usize,
 ) -> Option<Vec<CellValue>> {
     let mut out = Vec::with_capacity(count.min(COLUMN_SCAN_PAGE_ROWS * 8));
-    let mut offset = 0usize;
-    while offset < count {
-        let len = COLUMN_SCAN_PAGE_ROWS.min(count - offset);
-        let page = crate::spill_pager::read_spill_rows(path.to_string(), offset, len).await?;
-        if page.is_empty() {
-            break;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut pager = crate::spill_pager::SpillRowPager::open(path)?;
+        let mut offset = 0usize;
+        while offset < count {
+            let len = COLUMN_SCAN_PAGE_ROWS.min(count - offset);
+            let (visited, _) = pager.visit_range(offset, len, |row| {
+                out.push(row.get(column).cloned().unwrap_or(CellValue::Null));
+                true
+            })?;
+            if visited == 0 {
+                break;
+            }
+            offset += visited;
         }
-        offset += page.len();
-        out.extend(
-            page.into_iter()
-                .map(|row| row.into_iter().nth(column).unwrap_or(CellValue::Null)),
-        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut offset = 0usize;
+        while offset < count {
+            let len = COLUMN_SCAN_PAGE_ROWS.min(count - offset);
+            let page = crate::spill_pager::read_spill_rows(path.to_string(), offset, len).await?;
+            if page.is_empty() {
+                break;
+            }
+            offset += page.len();
+            out.extend(
+                page.into_iter()
+                    .map(|row| row.into_iter().nth(column).unwrap_or(CellValue::Null)),
+            );
+        }
     }
     Some(out)
 }

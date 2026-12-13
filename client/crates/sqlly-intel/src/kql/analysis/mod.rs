@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use sqlly_lang::kql::lexer::{Token, TokenKind, lex};
-use sqlly_lang::kql::pipeline::{StatementKind, parse_script};
+use sqlly_lang::kql::pipeline::StatementKind;
 
 use super::schema::{KqlEntityKind, KqlSchema, KqlType};
 use super::vocabulary::{

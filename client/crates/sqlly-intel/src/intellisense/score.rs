@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::fmt::Write;
 
 use crate::intellisense::types::{CompletionItem, CompletionKind, CompletionSource};
@@ -6,13 +6,262 @@ use crate::intellisense::types::{CompletionItem, CompletionKind, CompletionSourc
 const COMPLETION_PRE_SORT_CAP: usize = 2048;
 
 thread_local! {
-    static PUSH_CAP_WEAKEST: RefCell<Option<usize>> = const { RefCell::new(None) };
+    /// Tracks `(vec_ptr, heap_len)` when `push_scored` has organized `items` as
+    /// an in-place weakest-at-root binary heap of size `COMPLETION_PRE_SORT_CAP`.
+    static PUSH_CAP_HEAP: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
-/// Clears the cached weakest index used while [`push_scored`] is at capacity.
+/// Clears the cached heap state used while [`push_scored`] is at capacity.
 /// Call at the start of each completion request.
 pub(crate) fn reset_push_cap_state() {
-    PUSH_CAP_WEAKEST.with(|cache| *cache.borrow_mut() = None);
+    PUSH_CAP_HEAP.with(|cache| cache.set((0, 0)));
+}
+
+/// 64-bit ASCII character presence bitmask for O(1) candidate pre-filtering.
+/// Maps ASCII `a-z`/`A-Z` to bits 0..26, `0-9` to bits 26..36, `_` to 36,
+/// `.` to 37, `@` to 38, `#` to 39, `$` to 40.
+///
+/// For non-ASCII labels, returns `u64::MAX` so Unicode case-folding (e.g.
+/// `ß` → `ss`) can never be falsely rejected.
+#[inline]
+pub(crate) fn label_ascii_mask(label: &str) -> u64 {
+    if !label.is_ascii() {
+        return u64::MAX;
+    }
+    ascii_char_mask(label)
+}
+
+/// 64-bit ASCII character presence bitmask for a query string.
+/// Returns `0` for non-ASCII queries so Unicode case-folding is never rejected.
+#[inline]
+pub(crate) fn query_ascii_mask(query: &str) -> u64 {
+    if !query.is_ascii() {
+        return 0;
+    }
+    ascii_char_mask(query)
+}
+
+#[inline]
+pub(crate) fn ascii_char_mask(s: &str) -> u64 {
+    let mut mask = 0u64;
+    for &b in s.as_bytes() {
+        let bit = match b {
+            b'a'..=b'z' => (b - b'a') as u32,
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'0'..=b'9' => 26 + (b - b'0') as u32,
+            b'_' => 36,
+            b'.' => 37,
+            b'@' => 38,
+            b'#' => 39,
+            b'$' => 40,
+            _ => continue,
+        };
+        mask |= 1u64 << bit;
+    }
+    mask
+}
+
+/// Small stack-first buffer for `(start, end)` byte ranges (avoids heap
+/// allocation for all realistic SQL identifiers up to 32 segments).
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum StackRanges {
+    Inline {
+        buf: [(usize, usize); 32],
+        len: usize,
+    },
+    Heap(Vec<(usize, usize)>),
+}
+
+impl StackRanges {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self::Inline {
+            buf: [(0, 0); 32],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, range: (usize, usize)) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < buf.len() {
+                    buf[*len] = range;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(64);
+                    v.extend_from_slice(buf);
+                    v.push(range);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(range),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Small stack-first buffer for byte offsets (word starts in ASCII labels).
+#[allow(clippy::large_enum_variant)]
+enum StackOffsets {
+    Inline { buf: [usize; 32], len: usize },
+    Heap(Vec<usize>),
+}
+
+impl StackOffsets {
+    #[inline]
+    fn new() -> Self {
+        Self::Inline {
+            buf: [0; 32],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, offset: usize) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < buf.len() {
+                    buf[*len] = offset;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(64);
+                    v.extend_from_slice(buf);
+                    v.push(offset);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(offset),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Precomputed query state reused across all candidates in a completion loop,
+/// avoiding repeated `match_options()` lookups, repeated `query_chunks()`
+/// scans, and repeated mask computation.
+pub(crate) struct PreparedQuery<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) options: crate::matching::MatchOptions,
+    pub(crate) has_dot: bool,
+    pub(crate) char_mask: u64,
+    chunks: StackRanges,
+}
+
+impl<'a> PreparedQuery<'a> {
+    pub(crate) fn new(query: &'a str) -> Self {
+        let options = crate::matching::match_options();
+        let has_dot = query.contains('.');
+        let char_mask = query_ascii_mask(query);
+        let chunks = if options.hump_matching && !query.is_empty() {
+            fuzzy::query_chunks(query)
+        } else {
+            StackRanges::new()
+        };
+        Self {
+            query,
+            options,
+            has_dot,
+            char_mask,
+            chunks,
+        }
+    }
+
+    /// True when the candidate's ASCII character mask contains every character
+    /// present in the query (2-instruction fast rejection).
+    #[inline]
+    pub(crate) fn matches_mask(&self, label_mask: u64) -> bool {
+        (self.char_mask & !label_mask) == 0
+    }
+
+    /// Whether an unqualified query should search the full `schema.name` string.
+    #[inline]
+    pub(crate) fn searches_schema(&self) -> bool {
+        self.has_dot || self.options.schema_in_search
+    }
+
+    /// Score `self.query` against a bare label (no dot-splitting).
+    #[inline]
+    pub(crate) fn score_bare(&self, label: &str) -> Option<i32> {
+        if self.query.is_empty() {
+            return Some(0);
+        }
+        if !self.options.hump_matching {
+            return crate::matching::plain_score(
+                self.query,
+                label,
+                fuzzy::PREFIX_SCORE,
+                fuzzy::CONTAINS_SCORE,
+            );
+        }
+        fuzzy::score_humped_with_chunks(self.query, self.chunks.as_slice(), label)
+    }
+
+    /// Score `self.query` against a potentially qualified display string
+    /// (`Sales.SalesOrder`), honoring `self.options`.
+    #[inline]
+    pub(crate) fn score_qualified(&self, display: &str) -> Option<i32> {
+        crate::matching::qualified_score(
+            self.query,
+            display,
+            self.options,
+            fuzzy::PREFIX_SCORE,
+            fuzzy::CONTAINS_SCORE,
+            |q, target| {
+                if let Some(score) =
+                    fuzzy::score_humped_with_chunks(q, self.chunks.as_slice(), target)
+                {
+                    return Some(score);
+                }
+                if last_run_word_anchored(q, target) {
+                    return Some(fuzzy::CONTAINS_SCORE);
+                }
+                None
+            },
+        )
+    }
+
+    /// Score `(schema, name)` without formatting `schema.name` into `buf` when
+    /// schema search is disabled and the query has no dot — or when scoring
+    /// fails. When `schema.is_some()` and a match succeeds, `buf` holds
+    /// `"{schema}.{name}"` on return so the caller can read it directly.
+    #[inline]
+    pub(crate) fn score_schema_name(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        buf: &mut String,
+    ) -> Option<i32> {
+        match schema {
+            Some(schema) => {
+                if !self.searches_schema() {
+                    let score = self.score_qualified(name)?;
+                    buf.clear();
+                    let _ = write!(buf, "{schema}.{name}");
+                    Some(score)
+                } else {
+                    buf.clear();
+                    let _ = write!(buf, "{schema}.{name}");
+                    self.score_qualified(buf.as_str())
+                }
+            }
+            None => self.score_qualified(name),
+        }
+    }
 }
 // ---------------------------------------------------------------------------
 // Fuzzy symbol matching — ported from sqlly-modelengine's `fuzzy` module so
@@ -22,6 +271,8 @@ pub(crate) fn reset_push_cap_state() {
 // ---------------------------------------------------------------------------
 
 pub(crate) mod fuzzy {
+    use super::StackRanges;
+
     /// Capital-intent camel match where every lowercase continuation also
     /// fits (`SoTa` on `SomeTable`).
     pub const CAMEL_SCORE: i32 = 25;
@@ -34,7 +285,7 @@ pub(crate) mod fuzzy {
     ///
     /// Runs once per candidate per keystroke, so it must not allocate on the
     /// common paths (AGENTS.md): comparisons case-fold char-wise instead of
-    /// building lowercased copies, and segments are byte ranges, not Strings.
+    /// building lowercased copies, and segments are byte ranges on the stack.
     pub fn score(query: &str, label: &str) -> Option<i32> {
         if !crate::matching::hump_matching() {
             return crate::matching::plain_score(query, label, PREFIX_SCORE, CONTAINS_SCORE);
@@ -48,21 +299,81 @@ pub(crate) mod fuzzy {
         if query.is_empty() {
             return Some(0);
         }
+        let chunks = query_chunks(query);
+        score_humped_with_chunks(query, chunks.as_slice(), label)
+    }
+
+    /// Score with precomputed `chunks` (zero heap allocations for <= 32 segments).
+    pub(super) fn score_humped_with_chunks(
+        query: &str,
+        chunks: &[(usize, usize)],
+        label: &str,
+    ) -> Option<i32> {
+        if query.is_empty() {
+            return Some(0);
+        }
 
         // Interior capitals (more than one chunk) = explicit camel intent.
-        let chunks = query_chunks(query);
         if chunks.len() > 1 {
             let segs = segments(label);
             // Every chunk must begin a word: `GeNe` finds `GeoNetworks` but
             // `GeNw` does not, since no word starts `Nw` (feedback ifb_2ff4).
-            if place_chunks(query, &chunks, label, &segs) {
+            if place_chunks(query, chunks, label, segs.as_slice()) {
                 return Some(CAMEL_SCORE);
             }
+            // Note: `place_chunks` already failed for these chunks & segs, so
+            // do NOT re-run `segments` / `place_chunks` for ACRONYM_SCORE.
+            if ci_starts_with(label, query) {
+                return Some(PREFIX_SCORE);
+            }
+            if ci_contains(label, query) {
+                return Some(CONTAINS_SCORE);
+            }
+            return None;
         }
         if ci_starts_with(label, query) {
             return Some(PREFIX_SCORE);
         }
-        if !chunks.is_empty() && place_chunks(query, &chunks, label, &segments(label)) {
+        if !chunks.is_empty() {
+            let segs = segments(label);
+            if place_chunks(query, chunks, label, segs.as_slice()) {
+                return Some(ACRONYM_SCORE);
+            }
+        }
+        if ci_contains(label, query) {
+            return Some(CONTAINS_SCORE);
+        }
+        None
+    }
+
+    /// Score with already-computed `label` segments (used by `object_match_tier`
+    /// so `segments(label)` is computed at most once).
+    pub(super) fn score_humped_with_segs(
+        query: &str,
+        label: &str,
+        segs: &[(usize, usize)],
+    ) -> Option<i32> {
+        if query.is_empty() {
+            return Some(0);
+        }
+        let chunks = query_chunks(query);
+        let chunk_slice = chunks.as_slice();
+        if chunk_slice.len() > 1 {
+            if place_chunks(query, chunk_slice, label, segs) {
+                return Some(CAMEL_SCORE);
+            }
+            if ci_starts_with(label, query) {
+                return Some(PREFIX_SCORE);
+            }
+            if ci_contains(label, query) {
+                return Some(CONTAINS_SCORE);
+            }
+            return None;
+        }
+        if ci_starts_with(label, query) {
+            return Some(PREFIX_SCORE);
+        }
+        if !chunk_slice.is_empty() && place_chunks(query, chunk_slice, label, segs) {
             return Some(ACRONYM_SCORE);
         }
         if ci_contains(label, query) {
@@ -71,10 +382,14 @@ pub(crate) mod fuzzy {
         None
     }
 
-    /// Case-insensitive "starts with", allocation-free: both sides fold
-    /// char-wise (identical to `str::to_lowercase` comparison for ASCII, and
-    /// for all inputs without the final-sigma special case).
+    /// Case-insensitive "starts with", allocation-free with an ASCII fast path.
+    #[inline]
     pub(super) fn ci_starts_with(hay: &str, needle: &str) -> bool {
+        if hay.is_ascii() && needle.is_ascii() {
+            let h = hay.as_bytes();
+            let n = needle.as_bytes();
+            return h.len() >= n.len() && h[..n.len()].eq_ignore_ascii_case(n);
+        }
         let mut h = hay.chars().flat_map(char::to_lowercase);
         let mut n = needle.chars().flat_map(char::to_lowercase);
         loop {
@@ -87,27 +402,75 @@ pub(crate) mod fuzzy {
     }
 
     /// Case-insensitive "contains" with an allocation-free ASCII fast path.
+    #[inline]
     pub(super) fn ci_contains(hay: &str, needle: &str) -> bool {
         if hay.is_ascii() && needle.is_ascii() {
-            if needle.is_empty() {
-                return true;
-            }
             let h = hay.as_bytes();
             let n = needle.as_bytes();
+            if n.is_empty() {
+                return true;
+            }
             if h.len() < n.len() {
                 return false;
             }
-            return h
-                .windows(n.len())
-                .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b)));
+            let first_lo = n[0].to_ascii_lowercase();
+            let first_hi = n[0].to_ascii_uppercase();
+            let end = h.len() - n.len();
+            let mut i = 0;
+            while i <= end {
+                let b = h[i];
+                if (b == first_lo || b == first_hi)
+                    && h[i + 1..i + n.len()].eq_ignore_ascii_case(&n[1..])
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            return false;
         }
         hay.to_lowercase().contains(&needle.to_lowercase())
     }
 
     /// Word-start segments of a label across camel humps, `XMLParser`-style
-    /// runs, and `_`/punctuation separators, as byte ranges into `label`.
-    pub(super) fn segments(label: &str) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
+    /// runs, and `_`/punctuation separators, as byte ranges into `label`
+    /// stored inline on the stack.
+    pub(super) fn segments(label: &str) -> StackRanges {
+        let mut out = StackRanges::new();
+        if label.is_ascii() {
+            let b = label.as_bytes();
+            let mut seg_start: Option<usize> = None;
+            let mut prev: u8 = 0;
+            for i in 0..b.len() {
+                let c = b[i];
+                if !c.is_ascii_alphanumeric() {
+                    if let Some(s) = seg_start.take() {
+                        out.push((s, i));
+                    }
+                    prev = c;
+                    continue;
+                }
+                if let Some(s) = seg_start {
+                    let boundary = if c.is_ascii_uppercase() {
+                        (prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                            || (prev.is_ascii_uppercase()
+                                && b.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+                    } else {
+                        false
+                    };
+                    if boundary {
+                        out.push((s, i));
+                        seg_start = Some(i);
+                    }
+                } else {
+                    seg_start = Some(i);
+                }
+                prev = c;
+            }
+            if let Some(s) = seg_start {
+                out.push((s, b.len()));
+            }
+            return out;
+        }
         let mut iter = label.char_indices().peekable();
         let mut prev: Option<char> = None;
         let mut seg_start: Option<usize> = None;
@@ -149,8 +512,22 @@ pub(crate) mod fuzzy {
     /// Query chunks: each an initial plus its lowercase continuation, as byte
     /// ranges into `query`. `PoOr` -> [Po, Or]; `ST` -> [S, T]; `user` ->
     /// [user].
-    fn query_chunks(query: &str) -> Vec<(usize, usize)> {
-        let mut chunks = Vec::new();
+    pub(super) fn query_chunks(query: &str) -> StackRanges {
+        let mut chunks = StackRanges::new();
+        if query.is_ascii() {
+            let b = query.as_bytes();
+            let mut start = 0usize;
+            for (i, &c) in b.iter().enumerate() {
+                if i > 0 && c.is_ascii_uppercase() {
+                    chunks.push((start, i));
+                    start = i;
+                }
+            }
+            if start < b.len() {
+                chunks.push((start, b.len()));
+            }
+            return chunks;
+        }
         let mut start = 0usize;
         for (i, c) in query.char_indices() {
             if i > 0 && c.is_uppercase() {
@@ -241,7 +618,8 @@ pub fn object_match_tier(query: &str, label: &str) -> Option<MatchTier> {
         return Some(MatchTier::Prefix);
     }
     let segs = fuzzy::segments(label);
-    for &(ss, se) in &segs {
+    let seg_slice = segs.as_slice();
+    for &(ss, se) in seg_slice {
         if ss == 0 {
             continue;
         }
@@ -252,7 +630,7 @@ pub fn object_match_tier(query: &str, label: &str) -> Option<MatchTier> {
     if fuzzy::ci_contains(label, query) {
         return Some(MatchTier::Substring);
     }
-    if let Some(score) = fuzzy::score_humped(query, label) {
+    if let Some(score) = fuzzy::score_humped_with_segs(query, label, seg_slice) {
         if score == fuzzy::CAMEL_SCORE || score == fuzzy::ACRONYM_SCORE {
             return Some(MatchTier::Abbreviation);
         }
@@ -329,13 +707,14 @@ pub(crate) fn last_run_word_anchored(query: &str, label: &str) -> bool {
 
 fn last_run_word_anchored_ascii(query: &[u8], label: &[u8]) -> bool {
     let starts = segment_starts_bytes(label);
+    let starts = starts.as_slice();
     let m = query.len();
     let n = label.len();
 
     for tail_len in (1..=m).rev() {
         let head_len = m - tail_len;
         let tail = &query[head_len..];
-        for &w in &starts {
+        for &w in starts {
             if w + tail_len <= n
                 && label[w..w + tail_len]
                     .iter()
@@ -354,8 +733,8 @@ fn last_run_word_anchored_ascii(query: &[u8], label: &[u8]) -> bool {
     false
 }
 
-fn segment_starts_bytes(label: &[u8]) -> Vec<usize> {
-    let mut starts = Vec::new();
+fn segment_starts_bytes(label: &[u8]) -> StackOffsets {
+    let mut starts = StackOffsets::new();
     let mut i = 0usize;
     while i < label.len() {
         while i < label.len() && !label[i].is_ascii_alphanumeric() {
@@ -573,25 +952,36 @@ pub(crate) fn push_scored(
     source: CompletionSource,
     score: i32,
 ) {
+    if items.is_empty() {
+        PUSH_CAP_HEAP.with(|cache| cache.set((0, 0)));
+    }
     if items.len() >= COMPLETION_PRE_SORT_CAP {
-        let weakest_idx = PUSH_CAP_WEAKEST.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if let Some(idx) = *cache
-                && idx < items.len()
-            {
-                idx
-            } else {
-                let idx = weakest_index(items);
-                *cache = Some(idx);
-                idx
+        let ptr = items.as_ptr() as usize;
+        let len = items.len();
+        let is_heap = PUSH_CAP_HEAP.with(|cache| cache.get() == (ptr, len));
+        if !is_heap {
+            heapify_weakest(items);
+            while items.len() > COMPLETION_PRE_SORT_CAP {
+                items.swap_remove(0);
+                sift_down_weakest(items, 0);
             }
-        });
+            PUSH_CAP_HEAP.with(|cache| cache.set((items.as_ptr() as usize, items.len())));
+        }
 
-        if !ranks_above(score, label, &items[weakest_idx]) {
+        if !ranks_above(score, label, &items[0]) {
             return;
         }
-        items.swap_remove(weakest_idx);
-        PUSH_CAP_WEAKEST.with(|cache| *cache.borrow_mut() = None);
+        items[0] = CompletionItem {
+            label: label.to_string(),
+            insert_text: insert_text.to_string(),
+            kind,
+            source,
+            score,
+            detail: String::new(),
+            replace_span: None,
+        };
+        sift_down_weakest(items, 0);
+        return;
     }
 
     items.push(CompletionItem {
@@ -604,26 +994,53 @@ pub(crate) fn push_scored(
         replace_span: None,
     });
 
-    if items.len() >= COMPLETION_PRE_SORT_CAP {
-        PUSH_CAP_WEAKEST.with(|cache| {
-            *cache.borrow_mut() = Some(weakest_index(items));
-        });
+    if items.len() == COMPLETION_PRE_SORT_CAP {
+        heapify_weakest(items);
+        PUSH_CAP_HEAP.with(|cache| cache.set((items.as_ptr() as usize, items.len())));
     }
 }
 
-fn weakest_index(items: &[CompletionItem]) -> usize {
-    items
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| completion_item_cmp(a, b))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0)
+/// True when `a` ranks strictly weaker than `b` (lower score, or equal score
+/// with lexicographically larger label).
+#[inline]
+fn is_weaker(a: &CompletionItem, b: &CompletionItem) -> bool {
+    a.score < b.score || (a.score == b.score && a.label > b.label)
+}
+
+fn heapify_weakest(items: &mut [CompletionItem]) {
+    let n = items.len();
+    for i in (0..n / 2).rev() {
+        sift_down_weakest(items, i);
+    }
+}
+
+fn sift_down_weakest(items: &mut [CompletionItem], mut i: usize) {
+    let n = items.len();
+    loop {
+        let left = 2 * i + 1;
+        if left >= n {
+            break;
+        }
+        let right = left + 1;
+        let weakest = if right < n && is_weaker(&items[right], &items[left]) {
+            right
+        } else {
+            left
+        };
+        if is_weaker(&items[weakest], &items[i]) {
+            items.swap(i, weakest);
+            i = weakest;
+        } else {
+            break;
+        }
+    }
 }
 
 fn completion_item_cmp(a: &CompletionItem, b: &CompletionItem) -> std::cmp::Ordering {
     b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label))
 }
 
+#[inline]
 fn ranks_above(score: i32, label: &str, other: &CompletionItem) -> bool {
     score > other.score || (score == other.score && label < other.label.as_str())
 }
@@ -674,6 +1091,7 @@ pub(crate) fn qualified_column_score(
 }
 
 pub(crate) fn finalize_completion_items(items: &mut Vec<CompletionItem>) {
+    reset_push_cap_state();
     let cmp = completion_item_cmp;
     if items.len() > COMPLETION_PRE_SORT_CAP {
         // Defensive trim if a caller bypassed push_scored.
@@ -882,16 +1300,18 @@ mod tests {
     fn segment_ranges_match_legacy_owned_segments() {
         fn legacy_segments(label: &str) -> Vec<String> {
             fuzzy::segments(label)
-                .into_iter()
-                .map(|(s, e)| label[s..e].to_string())
+                .as_slice()
+                .iter()
+                .map(|&(s, e)| label[s..e].to_string())
                 .collect()
         }
         for label in ["XMLParser", "sales_order_header", "Sales.SalesOrder"] {
             assert_eq!(
                 legacy_segments(label),
                 fuzzy::segments(label)
-                    .into_iter()
-                    .map(|(s, e)| label[s..e].to_string())
+                    .as_slice()
+                    .iter()
+                    .map(|&(s, e)| label[s..e].to_string())
                     .collect::<Vec<_>>(),
                 "label={label:?}"
             );

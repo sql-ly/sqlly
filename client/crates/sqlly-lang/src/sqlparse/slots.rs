@@ -4,6 +4,8 @@
 //! columns/parameters they feed. The validator and value-mode completion both
 //! consume [`Slot`]s; this module only *finds* them, it does not type-check.
 
+use std::borrow::Cow;
+
 use crate::sqllex::{NumberShape, StrictLexer, StringShape, Token, TokenKind};
 use crate::sqlmodel::{Dialect, ObjectRef, Span, SqlName};
 use crate::sqlparse::{ExecNode, InsertNode, ParsedTree, StatementNode, TableSource, content_hash};
@@ -107,13 +109,32 @@ impl SlotMember {
 /// INSERT slots; predicate/assignment slots come from a token-level scan of
 /// each statement (which tolerates broken surroundings).
 pub fn resolve_slots(text: &str, dialect: Dialect) -> Vec<Slot> {
-    let tree = crate::sqlparse::parse(text, dialect);
-    resolve_slots_in_tree(&tree, text, dialect)
+    let (tree, tokens) = crate::sqlparse::parse_with_tokens(text, dialect);
+    let source = match tokens {
+        Some(mut all) => {
+            all.retain(|t| !t.is_trivia());
+            TokenSource {
+                text,
+                dialect,
+                doc: Some(all),
+            }
+        }
+        None => TokenSource::new(text, dialect),
+    };
+    resolve_slots_with_source(&tree, &source, dialect)
 }
 
 pub fn resolve_slots_in_tree(tree: &ParsedTree, text: &str, dialect: Dialect) -> Vec<Slot> {
+    let source = TokenSource::new(text, dialect);
+    resolve_slots_with_source(tree, &source, dialect)
+}
+
+fn resolve_slots_with_source(
+    tree: &ParsedTree,
+    tokens: &TokenSource<'_>,
+    dialect: Dialect,
+) -> Vec<Slot> {
     let mut slots = Vec::new();
-    let tokens = TokenSource::new(text, dialect);
 
     for stmt in &tree.statements {
         match stmt {
@@ -122,12 +143,12 @@ pub fn resolve_slots_in_tree(tree: &ParsedTree, text: &str, dialect: Dialect) ->
                 insert_slots(node, &tokens.statement_tokens(node.span), &mut slots);
             }
             StatementNode::Update(node) => {
-                let sources = vec![node.target.clone()];
+                let sources = std::slice::from_ref(&node.target);
                 scan_predicates(
                     &tokens.statement_tokens(node.span),
                     dialect,
                     node.span,
-                    &sources,
+                    sources,
                     &mut slots,
                     true,
                 );
@@ -149,7 +170,7 @@ pub fn resolve_slots_in_tree(tree: &ParsedTree, text: &str, dialect: Dialect) ->
 }
 
 /// Token supply for slot scanning. For dialects on the single-lex pipeline the
-/// document is lexed once and statements borrow index ranges of it — the same
+/// document is lexed once and statements borrow sub-slices of it — the same
 /// tokens the parser consumed, so tree spans and slot spans can never drift.
 /// MySQL keeps per-statement lexing (mirroring `parse`'s `DELIMITER`-aware
 /// split path), re-based to document offsets.
@@ -163,33 +184,31 @@ struct TokenSource<'a> {
 impl<'a> TokenSource<'a> {
     fn new(text: &'a str, dialect: Dialect) -> Self {
         let doc = (dialect != Dialect::MySql).then(|| {
-            StrictLexer::tokenize(text, dialect)
-                .into_iter()
-                .filter(|t| !t.is_trivia())
-                .collect()
+            let mut toks = StrictLexer::tokenize(text, dialect);
+            toks.retain(|t| !t.is_trivia());
+            toks
         });
         Self { text, dialect, doc }
     }
 
     /// Non-trivia tokens of the statement covering `span`, spans absolute.
-    fn statement_tokens(&self, span: Span) -> Vec<Token<'a>> {
+    fn statement_tokens(&self, span: Span) -> Cow<'_, [Token<'a>]> {
         match &self.doc {
             Some(tokens) => {
                 let start = tokens.partition_point(|t| t.span.start < span.start);
-                tokens[start..]
-                    .iter()
-                    .take_while(|t| t.span.end <= span.end)
-                    .copied()
-                    .collect()
+                let end = start + tokens[start..].partition_point(|t| t.span.end <= span.end);
+                Cow::Borrowed(&tokens[start..end])
             }
-            None => StrictLexer::tokenize(slice(self.text, span), self.dialect)
-                .into_iter()
-                .filter(|t| !t.is_trivia())
-                .map(|mut t| {
-                    t.span = Span::new(t.span.start + span.start, t.span.end + span.start);
-                    t
-                })
-                .collect(),
+            None => Cow::Owned(
+                StrictLexer::tokenize(slice(self.text, span), self.dialect)
+                    .into_iter()
+                    .filter(|t| !t.is_trivia())
+                    .map(|mut t| {
+                        t.span = Span::new(t.span.start + span.start, t.span.end + span.start);
+                        t
+                    })
+                    .collect(),
+            ),
         }
     }
 }

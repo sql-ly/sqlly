@@ -2,22 +2,19 @@ use super::*;
 
 impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn cache_run_results(
+    pub(super) fn cache_run_results_snapshot(
         &mut self,
+        tab_idx: usize,
         results: &Entity<ResultsView>,
+        sets: std::sync::Arc<Vec<crate::query_version_history::SnapshotSet>>,
         cx: &mut Context<Self>,
     ) {
-        if !self.result_cache_prefs.enabled {
-            return;
-        }
-        let Some(tab_idx) = self.tabs.iter().position(|t| &t.results == results) else {
+        let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
-        let tab = &self.tabs[tab_idx];
         if tab.snapshot_only || tab.is_tool_tab() {
             return;
         }
-        let sets = results.read(cx).snapshot_sets(cx);
         let engine = results.read(cx).source_db_type().display_name().to_string();
         let query = tab.last_run_sql.clone().unwrap_or_default();
         let completed_unix_ms = chrono::Utc::now().timestamp_millis();

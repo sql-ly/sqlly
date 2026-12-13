@@ -2415,17 +2415,24 @@ impl AppView {
         // while the dialog was open, and the freshest set
         // is what the user expects to land on disk.
         let opts = crate::preferences::ExportOptionsPreferences::load().to_options(format);
-        let (write_result, truncated) = if format == ExportFormat::Xlsx {
+        enum SaveJob {
+            Workbook(crate::xlsx_workbook::Workbook),
+            Table {
+                columns: Vec<sqlly_core::ResultColumn>,
+                rows: Vec<Vec<sqlly_core::CellValue>>,
+                db: sqlly_lang::sqlmodel::DatabaseType,
+            },
+        }
+        let (job, truncated) = if format == ExportFormat::Xlsx {
             results_entity.update(cx, |v, cx| {
                 let slot = v.active_slot();
                 v.prepare_excel_export(slot, cx);
             });
-            match results_entity.read(cx).export_bytes_capped(
-                format,
-                crate::result_export::EXPORT_MAX_ROWS,
-                cx,
-            ) {
-                Some((bytes, truncated)) => (std::fs::write(&path, bytes), truncated),
+            match results_entity
+                .read(cx)
+                .active_excel_workbook_capped(crate::result_export::EXPORT_MAX_ROWS, cx)
+            {
+                Some((workbook, truncated)) => (SaveJob::Workbook(workbook), truncated),
                 None => {
                     self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
                     cx.notify();
@@ -2433,17 +2440,13 @@ impl AppView {
                 }
             }
         } else {
-            match results_entity.read(cx).export_string_capped_with(
-                format,
-                crate::result_export::EXPORT_MAX_ROWS,
-                &opts,
-                cx,
-            ) {
-                Some((text, truncated)) => (
-                    crate::results::write_export_bytes(&path, text.as_bytes(), opts.gzip)
-                        .map_err(std::io::Error::other),
-                    truncated,
-                ),
+            match results_entity
+                .read(cx)
+                .active_export_table_capped(crate::result_export::EXPORT_MAX_ROWS, cx)
+            {
+                Some((columns, rows, db, truncated)) => {
+                    (SaveJob::Table { columns, rows, db }, truncated)
+                }
                 None => {
                     self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
                     cx.notify();
@@ -2451,50 +2454,94 @@ impl AppView {
                 }
             }
         };
-        match write_result {
-            Ok(()) => {
-                let level = if truncated {
-                    StatusLevel::Warning
-                } else {
-                    StatusLevel::Success
-                };
-                let saved_path = crate::export_stream::gz_path(&path, opts.gzip);
-                let saved_path = saved_path.display().to_string();
-                let saved = if truncated {
-                    crate::localization::format(
-                        "shell.files.results_saved_truncated",
-                        &[
-                            ("format", format.label()),
-                            ("path", &saved_path),
-                            ("count", &crate::result_export::EXPORT_MAX_ROWS.to_string()),
-                        ],
-                    )
-                } else {
-                    crate::localization::format(
-                        "shell.files.results_saved",
-                        &[("format", format.label()), ("path", &saved_path)],
-                    )
-                };
-                self.set_status(level, saved.clone());
-                self.record_export_saved(saved, cx);
-                if truncated {
-                    results_entity.update(cx, |view, cx| view.note_truncated_export_active(cx));
+        let write_path = path.clone();
+        let write_opts = opts.clone();
+        let bg = cx.background_executor().spawn(async move {
+            match job {
+                SaveJob::Workbook(workbook) => {
+                    use std::io::Write as _;
+                    let file = std::fs::File::create(&write_path)
+                        .map_err(|e| sqlly_core::DisplayMessage::raw(e.to_string()))?;
+                    let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
+                    sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)
+                        .and_then(|()| writer.flush())
+                        .map_err(|e| sqlly_core::DisplayMessage::raw(e.to_string()))
                 }
-                // The grid's rows carry 8 KiB previews of
-                // oversized cells; say so.
-                results_entity.update(cx, |view, cx| {
-                    view.note_preview_cells_in_active_export(cx);
-                });
+                SaveJob::Table { columns, rows, db } => {
+                    let Some(text) = crate::results::export_text_for_format_with(
+                        format,
+                        db,
+                        &columns,
+                        &rows,
+                        &write_opts,
+                    ) else {
+                        return Ok(());
+                    };
+                    crate::results::write_export_bytes_deferred(
+                        &write_path,
+                        text.as_bytes(),
+                        write_opts.gzip,
+                    )
+                }
             }
-            Err(e) => self.set_status(
-                StatusLevel::Error,
-                crate::localization::format(
-                    "shell.files.result_save_failed",
-                    &[("error", &e.to_string())],
-                ),
-            ),
-        }
-        cx.notify();
+        });
+        let weak_self = cx.weak_entity();
+        let async_cx = cx.to_async();
+        cx.spawn(async move |_this, _cx| {
+            let write_result = bg.await;
+            let mut cx = async_cx.clone();
+            let _ = weak_self.update(&mut cx, |this, cx| {
+                match write_result {
+                    Ok(()) => {
+                        let level = if truncated {
+                            StatusLevel::Warning
+                        } else {
+                            StatusLevel::Success
+                        };
+                        let saved_path = crate::export_stream::gz_path(&path, opts.gzip);
+                        let saved_path = saved_path.display().to_string();
+                        let saved = if truncated {
+                            crate::localization::format(
+                                "shell.files.results_saved_truncated",
+                                &[
+                                    ("format", format.label()),
+                                    ("path", &saved_path),
+                                    ("count", &crate::result_export::EXPORT_MAX_ROWS.to_string()),
+                                ],
+                            )
+                        } else {
+                            crate::localization::format(
+                                "shell.files.results_saved",
+                                &[("format", format.label()), ("path", &saved_path)],
+                            )
+                        };
+                        this.set_status(level, saved.clone());
+                        this.record_export_saved(saved, cx);
+                        if truncated {
+                            results_entity
+                                .update(cx, |view, cx| view.note_truncated_export_active(cx));
+                        }
+                        // The grid's rows carry 8 KiB previews of
+                        // oversized cells; say so.
+                        results_entity.update(cx, |view, cx| {
+                            view.note_preview_cells_in_active_export(cx);
+                        });
+                    }
+                    Err(e) => {
+                        let detail = crate::localization::message(e);
+                        this.set_status(
+                            StatusLevel::Error,
+                            crate::localization::format(
+                                "shell.files.result_save_failed",
+                                &[("error", &detail)],
+                            ),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Export the loaded schema model as a Markdown data dictionary to a

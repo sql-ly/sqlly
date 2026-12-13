@@ -134,11 +134,12 @@ pub fn hover_at(
 ) -> Option<(KqlHover, (usize, usize))> {
     let text = &*super::mask_sqlly_directives(text);
     let p = parsed(text);
-    let idx = p
-        .toks
-        .iter()
-        .position(|t| t.start <= offset && offset < t.end.max(t.start + 1))?;
+    let pos = p.toks.partition_point(|t| t.start <= offset);
+    let idx = pos.checked_sub(1)?;
     let tok = &p.toks[idx];
+    if offset >= tok.end.max(tok.start + 1) {
+        return None;
+    }
     if tok.kind != TokenKind::Ident {
         return None;
     }
@@ -235,10 +236,11 @@ pub fn hover_at(
 
     // A column in scope at its stage, or a table at a source position.
     for pipeline in &all_pipelines(text, schema).pipelines {
-        let Some(stage) = pipeline
-            .stages
-            .iter()
-            .find(|s| s.first <= idx && idx < s.end)
+        let stage_pos = pipeline.stages.partition_point(|s| s.first <= idx);
+        let Some(stage) = stage_pos
+            .checked_sub(1)
+            .map(|i| &pipeline.stages[i])
+            .filter(|s| idx < s.end)
         else {
             continue;
         };

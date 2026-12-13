@@ -104,40 +104,47 @@ pub(crate) fn add_columns_from_query_tables(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_query_local_items(
     items: &mut Vec<CompletionItem>,
-    sql: &str,
-    cursor: usize,
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
     catalog: &CompletionCatalog,
     prefix: &str,
+    allow_params: bool,
+    allow_columns: bool,
 ) {
     let mut label_buf = String::new();
-    for parameter in query_parameters(sql, cursor) {
-        if prefix == "@" {
-            // A bare `@` asks for every variable in scope; the matcher has
-            // no letters to rank by.
-            push_scored(
+    if allow_params {
+        for parameter in query_parameters(full_sql, full_cursor) {
+            if prefix == "@" {
+                // A bare `@` asks for every variable in scope; the matcher has
+                // no letters to rank by.
+                push_scored(
+                    items,
+                    &parameter,
+                    &parameter,
+                    CompletionKind::Parameter,
+                    CompletionSource::Inferred,
+                    78,
+                );
+                continue;
+            }
+            push_match(
                 items,
                 &parameter,
                 &parameter,
                 CompletionKind::Parameter,
                 CompletionSource::Inferred,
                 78,
+                prefix,
             );
-            continue;
         }
-        push_match(
-            items,
-            &parameter,
-            &parameter,
-            CompletionKind::Parameter,
-            CompletionSource::Inferred,
-            78,
-            prefix,
-        );
     }
-    if let Some((alias, column_prefix)) = alias_prefix(prefix) {
-        for table_ref in visible_aliases(sql, cursor) {
+    if allow_columns && let Some((alias, column_prefix)) = alias_prefix(prefix) {
+        for table_ref in visible_aliases_in_statement(stmt_sql, rel_cursor, full_sql) {
             let Some(found_alias) = table_ref.alias.as_deref() else {
                 continue;
             };
@@ -213,17 +220,23 @@ pub(crate) fn add_join_key_items(
                 endpoints.push((schema, fk.target_table.clone(), fk.target_column.clone()));
             }
         }
-        for other in &catalog.objects {
-            for fk in &other.foreign_keys {
-                let same_table = fk.target_table.eq_ignore_ascii_case(&object.name)
-                    && (fk.target_schema.is_empty()
-                        || object
-                            .schema
-                            .as_deref()
-                            .is_none_or(|s| s.eq_ignore_ascii_case(&fk.target_schema)));
-                if same_table && fk.target_column.eq_ignore_ascii_case(&left_column) {
+        let index = catalog.index();
+        let mut visit_inbound = |pairs: &[(usize, usize)]| {
+            for &(other_idx, fk_idx) in pairs {
+                let other = &catalog.objects[other_idx];
+                let fk = &other.foreign_keys[fk_idx];
+                if fk.target_column.eq_ignore_ascii_case(&left_column) {
                     endpoints.push((other.schema.clone(), other.name.clone(), fk.column.clone()));
                 }
+            }
+        };
+        match object.schema.as_deref() {
+            Some(schema) => {
+                visit_inbound(index.inbound_fks(schema, &object.name));
+                visit_inbound(index.inbound_fks_bare(&object.name));
+            }
+            None => {
+                visit_inbound(index.inbound_fks_by_table(&object.name));
             }
         }
     }
@@ -430,39 +443,40 @@ pub(crate) fn find_object<'a>(
     catalog: &'a CompletionCatalog,
     name: &str,
 ) -> Option<&'a CompletionObject> {
-    let parts: Vec<&str> = name
+    let mut parts_buf = [""; 4];
+    let mut len = 0usize;
+    for part in name
         .split('.')
         .map(|part| part.trim_matches(|ch| ch == '[' || ch == ']'))
         .filter(|part| !part.is_empty())
-        .collect();
-    catalog
-        .objects
-        .iter()
-        .find(|object| object_matches_parts(object, &parts))
-}
-
-fn object_matches_parts(object: &CompletionObject, parts: &[&str]) -> bool {
-    match parts.len() {
-        1 => object.name.eq_ignore_ascii_case(parts[0]),
-        2 => {
-            object.name.eq_ignore_ascii_case(parts[1])
-                && object
-                    .schema
-                    .as_ref()
-                    .is_some_and(|schema| schema.eq_ignore_ascii_case(parts[0]))
+    {
+        if len == parts_buf.len() {
+            return None;
         }
-        3 => {
-            object.name.eq_ignore_ascii_case(parts[2])
-                && object
-                    .schema
-                    .as_ref()
-                    .is_some_and(|schema| schema.eq_ignore_ascii_case(parts[1]))
-                && object
+        parts_buf[len] = part;
+        len += 1;
+    }
+    let index = catalog.index();
+    match &parts_buf[..len] {
+        [bare] => index
+            .by_name(bare)
+            .first()
+            .map(|&idx| &catalog.objects[idx]),
+        [schema, bare] => index
+            .by_schema_name(schema, bare)
+            .first()
+            .map(|&idx| &catalog.objects[idx]),
+        [db, schema, bare] => index
+            .by_schema_name(schema, bare)
+            .iter()
+            .map(|&idx| &catalog.objects[idx])
+            .find(|object| {
+                object
                     .database
                     .as_ref()
-                    .is_some_and(|database| database.eq_ignore_ascii_case(parts[0]))
-        }
-        _ => false,
+                    .is_some_and(|database| database.eq_ignore_ascii_case(db))
+            }),
+        _ => None,
     }
 }
 
@@ -494,8 +508,17 @@ pub fn query_aliases(sql: &str, cursor: usize) -> Vec<(String, String)> {
 /// correctly. See feedback `ifb_5e41d289a60a47e08ff0476646fec0b5`.
 ///
 /// Every returned ref has an alias; a derived table's carries its columns.
+#[cfg(test)]
 pub(crate) fn visible_aliases(sql: &str, cursor: usize) -> Vec<TableRef> {
-    let (tokens, depth) = statement_tokens(sql, cursor);
+    visible_aliases_in_statement(sql, cursor, sql)
+}
+
+pub(crate) fn visible_aliases_in_statement(
+    stmt_sql: &str,
+    rel_cursor: usize,
+    full_sql: &str,
+) -> Vec<TableRef> {
+    let (tokens, depth) = statement_tokens(stmt_sql, rel_cursor);
     let mut out: Vec<TableRef> = Vec::new();
     for level in (0..=depth).rev() {
         for table_ref in query_table_refs_at_depth(&tokens, level) {
@@ -512,7 +535,7 @@ pub(crate) fn visible_aliases(sql: &str, cursor: usize) -> Vec<TableRef> {
             out.push(table_ref);
         }
     }
-    super::context::fill_script_table_columns(sql, &mut out);
+    super::context::fill_script_table_columns(full_sql, &mut out);
     out
 }
 

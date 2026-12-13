@@ -225,11 +225,7 @@ impl ResultsView {
     /// Whether the query that produced these results carries a lock block,
     /// or the lock was just written (the lock icons are highlighted then).
     pub(crate) fn query_is_locked(&self) -> bool {
-        self.locked_by_click
-            || self
-                .query_sql
-                .as_deref()
-                .is_some_and(|sql| !crate::sqlly_directive::lock_blocks(sql).is_empty())
+        self.locked_by_click || self.query_meta_has_lock_block()
     }
 
     /// The host wrote the lock into the query.

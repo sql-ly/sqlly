@@ -89,12 +89,16 @@ pub fn report_workbook(doc: &ReportDoc, options: &RenderOptions) -> (Workbook, F
 }
 
 fn text_cell(text: &str, fidelity: &mut FidelityReport, block: Option<&str>) -> Cell {
-    if text.chars().count() > MAX_CELL_TEXT {
+    if text.len() > MAX_CELL_TEXT && text.chars().count() > MAX_CELL_TEXT {
         fidelity.note(FidelityKind::CellTextTruncated, block);
         return Cell::Text(text.chars().take(MAX_CELL_TEXT).collect());
     }
     Cell::Text(text.to_string())
 }
+
+/// Smallest unsigned integer with more than [`MAX_NUMBER_DIGITS`] (15) decimal
+/// digits (`10^15`).
+const FIRST_EXACT_INT_OVERFLOW: u64 = 1_000_000_000_000_000;
 
 /// One value as a typed cell, noting any precision Excel cannot keep.
 pub fn xlsx_cell(
@@ -107,15 +111,14 @@ pub fn xlsx_cell(
         CellValue::Null => Cell::Empty,
         CellValue::Bool(b) => Cell::Bool(*b),
         CellValue::I64(n) => {
-            let digits = n.unsigned_abs().to_string().len();
-            if digits > MAX_NUMBER_DIGITS {
+            if n.unsigned_abs() >= FIRST_EXACT_INT_OVERFLOW {
                 fidelity.note(
                     FidelityKind::LargeIntegersAsText {
                         column: column.to_string(),
                     },
                     None,
                 );
-                Cell::Text(n.to_string())
+                Cell::Text(itoa::Buffer::new().format(*n).to_owned())
             } else {
                 Cell::Number(*n as f64)
             }
@@ -424,6 +427,7 @@ impl Builder<'_> {
         for row in &mut rows {
             for cell in row.iter_mut() {
                 if let Cell::Text(t) = cell
+                    && t.len() > MAX_CELL_TEXT
                     && t.chars().count() > MAX_CELL_TEXT
                 {
                     *t = t.chars().take(MAX_CELL_TEXT).collect();

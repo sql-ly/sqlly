@@ -68,10 +68,11 @@ pub use slot_type::base_type;
 pub use slot_type::placeholder_literal;
 pub use sqlly_intel::intellisense::FkRelation;
 use sqlly_intel::intellisense::{
-    AcceptHistory, CompletionCatalog, CompletionItem, CompletionKind, CompletionSource, ValueKind,
+    AcceptHistory, AllowedKindsMask, CompletionCatalog, CompletionItem, CompletionKind,
+    CompletionSlotOutcome, CompletionSource, PreparedCompletion, ValueKind,
     apply_identifier_quoting, apply_rank_boosts, column_value_kind_from_catalog,
-    comparison_value_items, complete, current_prefix, default_snippets, qualified_object_score,
-    quoted_path_at, value_kind_for_type,
+    comparison_value_items, complete, complete_prepared, current_prefix, default_snippets,
+    qualified_object_score, quoted_path_at, value_kind_for_type,
 };
 pub use value_lookup::bracket;
 pub use value_lookup::format_sql_literal;
@@ -297,6 +298,23 @@ pub trait IntellisenseService: Send + Sync {
     }
 
     fn default_snippets(&self) -> Vec<(String, String)>;
+
+    /// Optional fast path used by the enriched pipeline to run core completion
+    /// once with dialect, policy pushdown, and a precomputed active statement
+    /// region. Custom implementations default to `None` and fall back to
+    /// [`Self::complete`].
+    #[doc(hidden)]
+    fn complete_prepared_for_pipeline(
+        &self,
+        _sql: &str,
+        _cursor: usize,
+        _catalog: &CompletionCatalog,
+        _dialect: sqlly_lang::sqlmodel::Dialect,
+        _allowed_kinds: AllowedKindsMask,
+        _stmt_region: Option<std::ops::Range<usize>>,
+    ) -> Option<PreparedCompletion> {
+        None
+    }
 }
 
 /// The enriched completion pipeline behind
@@ -307,8 +325,32 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
     req: &CompletionRequest<'_>,
     hints: RankingHints<'_>,
 ) -> CompletionResponse {
-    let ctx =
-        CompletionContext::build(req.sql, req.cursor, req.trigger, req.manual, req.parameters);
+    // Built-in functions follow the connection's dialect (core completion
+    // offers SQL Server's), and an argument slot that takes fixed words
+    // (`DATEADD(|` → year, month, day, …) offers them first.
+    let dialect = req
+        .database_type
+        .map(|t| t.family())
+        .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
+
+    // Isolate the active statement region ONCE for the entire pipeline so
+    // context building, auto-trigger checks, core completion, and slot checks
+    // never re-lex or re-split the full document.
+    let cursor = req.cursor.min(req.sql.len());
+    let stmt_region = sqlly_intel::intellisense::statement_region(req.sql, cursor, dialect);
+    let stmt_start = stmt_region.start.min(req.sql.len());
+    let stmt_end = stmt_region.end.min(req.sql.len()).max(stmt_start);
+    let stmt_sql = &req.sql[stmt_start..stmt_end];
+    let rel_cursor = cursor.saturating_sub(stmt_start).min(stmt_sql.len());
+
+    let ctx = CompletionContext::build_in_region(
+        req.sql,
+        req.cursor,
+        req.trigger,
+        req.manual,
+        req.parameters,
+        stmt_region.clone(),
+    );
 
     // Hint completions: if the cursor is inside a recognized `--` hint
     // comment (result-layout canvas/placement or result-pivot grammar),
@@ -331,14 +373,6 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         };
     }
 
-    // Built-in functions follow the connection's dialect (core completion
-    // offers SQL Server's), and an argument slot that takes fixed words
-    // (`DATEADD(|` → year, month, day, …) offers them first.
-    let dialect = req
-        .database_type
-        .map(|t| t.family())
-        .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
-
     // Auto-trigger gate: suppress popup for automatic triggers that
     // don't make sense (line start, after *, completed keywords).
     if !req.manual
@@ -349,9 +383,9 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         // long as the slot offers more than the word itself. `CREATE TABLE▏`
         // offers only TABLE, so it closes as before.
         let keyword_starts_a_ddl_word = block == AutoTriggerBlock::CompletedKeyword
-            && sqlly_intel::intellisense::ddl_items(dialect, req.sql, req.cursor, req.catalog)
+            && sqlly_intel::intellisense::ddl_items(dialect, stmt_sql, rel_cursor, req.catalog)
                 .is_some_and(|items| {
-                    let typed = current_prefix(req.sql, req.cursor);
+                    let typed = current_prefix(stmt_sql, rel_cursor);
                     items
                         .iter()
                         .any(|item| !item.label.eq_ignore_ascii_case(typed))
@@ -376,85 +410,123 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
     // Right after a FROM source the in-scope columns are offered, each
     // writing the WHERE clause (feedback ifb_92d9). The cursor still reads
     // as a FROM-source intent, which would filter them out.
-    if sqlly_intel::intellisense::post_from_offers_columns(req.sql, req.cursor) {
+    if sqlly_intel::intellisense::post_from_offers_columns(stmt_sql, rel_cursor) {
         decision.allowed_kinds.insert(CompletionKind::Column);
     }
 
-    // Core completion from sqlly-intellisense.
-    let mut items = svc.complete(req.sql, req.cursor, req.catalog);
+    let mut allowed_mask = AllowedKindsMask::empty();
+    for &kind in &decision.allowed_kinds {
+        allowed_mask.insert(kind);
+    }
 
-    if let Some(model) = req.model {
-        partitions::hide_child_partitions(
-            &mut items,
-            model,
-            dialect,
-            current_prefix(req.sql, req.cursor),
-        );
-    }
+    // Core completion from sqlly-intellisense (single-pass dialect-aware +
+    // policy pushdown when available, else fallback to `svc.complete`).
     let mut ddl_slot = false;
-    if let Some(system_names) = sqlly_intel::intellisense::at_at_items(dialect, req.sql, req.cursor)
-    {
-        // After `@@` only the dialect's system functions / variables make
-        // sense (feedback ifb_93e5).
-        items = system_names;
-        decision.allowed_kinds.insert(CompletionKind::Function);
-        decision.allowed_kinds.insert(CompletionKind::Parameter);
-    } else if let Some(settings) =
-        sqlly_intel::intellisense::set_statement_items(dialect, req.sql, req.cursor)
-    {
-        // After `SET ▏` / `ALTER SESSION SET ▏` / `PRAGMA ▏` only what the
-        // connection's engine can set applies — no functions, no tables —
-        // and a head the engine does not use is steered to the one it does
-        // (feedback ifb_0fbc).
-        items = settings;
-        decision.allowed_kinds = [CompletionKind::Keyword].into_iter().collect();
-    } else if let Some(returned) =
-        sqlly_intel::intellisense::return_items(dialect, req.sql, req.cursor)
-    {
-        // After `RETURN ▏` in a routine body: the variables and parameters
-        // in scope, then the few words RETURN takes on this engine — not
-        // the clause keywords of a query.
-        items = returned;
-        decision.allowed_kinds = [CompletionKind::Parameter, CompletionKind::Keyword]
-            .into_iter()
-            .collect();
-    } else if let Some(ddl) =
-        sqlly_intel::intellisense::ddl_items(dialect, req.sql, req.cursor, req.catalog)
-    {
-        // Inside a DDL head each slot takes one specific thing — the tables
-        // after `ALTER TABLE ▏`, the engine's types after a column name, a
-        // key's columns — and never a built-in function, a join condition
-        // or an EXEC snippet.
-        items = ddl;
-        decision.allowed_kinds = sqlly_intel::intellisense::DDL_KINDS.into_iter().collect();
-        ddl_slot = true;
+    let mut items = if let Some(prepared) = svc.complete_prepared_for_pipeline(
+        req.sql,
+        req.cursor,
+        req.catalog,
+        dialect,
+        allowed_mask,
+        Some(stmt_region),
+    ) {
+        let mut items = prepared.items;
+        if let Some(model) = req.model {
+            partitions::hide_child_partitions(&mut items, model, dialect, &ctx.prefix);
+        }
+        match prepared.outcome {
+            CompletionSlotOutcome::AtAt => {
+                decision.allowed_kinds.insert(CompletionKind::Function);
+                decision.allowed_kinds.insert(CompletionKind::Parameter);
+            }
+            CompletionSlotOutcome::SetStatement => {
+                decision.allowed_kinds = [CompletionKind::Keyword].into_iter().collect();
+            }
+            CompletionSlotOutcome::ReturnStatement => {
+                decision.allowed_kinds = [CompletionKind::Parameter, CompletionKind::Keyword]
+                    .into_iter()
+                    .collect();
+            }
+            CompletionSlotOutcome::Ddl => {
+                decision.allowed_kinds = sqlly_intel::intellisense::DDL_KINDS.into_iter().collect();
+                ddl_slot = true;
+            }
+            CompletionSlotOutcome::General => {}
+        }
+        items
     } else {
-        sqlly_intel::intellisense::replace_builtin_function_items(
-            &mut items,
-            dialect,
-            current_prefix(req.sql, req.cursor),
-        );
-        sqlly_intel::intellisense::retain_rowset_functions_in_table_slot(
-            &mut items, req.sql, req.cursor,
-        );
-    }
+        let mut items = svc.complete(req.sql, req.cursor, req.catalog);
+        if let Some(model) = req.model {
+            partitions::hide_child_partitions(&mut items, model, dialect, &ctx.prefix);
+        }
+        if let Some(system_names) =
+            sqlly_intel::intellisense::at_at_items(dialect, stmt_sql, rel_cursor)
+        {
+            items = system_names;
+            decision.allowed_kinds.insert(CompletionKind::Function);
+            decision.allowed_kinds.insert(CompletionKind::Parameter);
+        } else if let Some(mut settings) =
+            sqlly_intel::intellisense::set_statement_items(dialect, stmt_sql, rel_cursor)
+        {
+            if stmt_start > 0 {
+                for item in &mut settings {
+                    if let Some((s, e)) = &mut item.replace_span {
+                        *s += stmt_start;
+                        *e += stmt_start;
+                    }
+                }
+            }
+            items = settings;
+            decision.allowed_kinds = [CompletionKind::Keyword].into_iter().collect();
+        } else if let Some(returned) =
+            sqlly_intel::intellisense::return_items(dialect, req.sql, req.cursor)
+        {
+            items = returned;
+            decision.allowed_kinds = [CompletionKind::Parameter, CompletionKind::Keyword]
+                .into_iter()
+                .collect();
+        } else if let Some(mut ddl) =
+            sqlly_intel::intellisense::ddl_items(dialect, stmt_sql, rel_cursor, req.catalog)
+        {
+            if stmt_start > 0 {
+                for item in &mut ddl {
+                    if let Some((s, e)) = &mut item.replace_span {
+                        *s += stmt_start;
+                        *e += stmt_start;
+                    }
+                }
+            }
+            items = ddl;
+            decision.allowed_kinds = sqlly_intel::intellisense::DDL_KINDS.into_iter().collect();
+            ddl_slot = true;
+        } else {
+            sqlly_intel::intellisense::replace_builtin_function_items(
+                &mut items,
+                dialect,
+                &ctx.prefix,
+            );
+            sqlly_intel::intellisense::retain_rowset_functions_in_table_slot(
+                &mut items, stmt_sql, rel_cursor,
+            );
+        }
+        items
+    };
     let slot_values = if ddl_slot {
         Vec::new()
     } else {
-        sqlly_intel::intellisense::slot_value_items(dialect, req.sql, req.cursor)
+        sqlly_intel::intellisense::slot_value_items(dialect, stmt_sql, rel_cursor)
     };
     if !slot_values.is_empty() {
         decision.allowed_kinds.insert(CompletionKind::Keyword);
         items.extend(slot_values);
     }
 
-    // Merge stored-procedure EXEC declaration snippets (prefix-filtered only —
-    // empty prefix skips every procedure to avoid O(all procs) snippet work).
-    let prefix = current_prefix(req.sql, req.cursor).to_string();
-    if !prefix.is_empty() && !ddl_slot {
+    // Merge stored-procedure EXEC declaration snippets (prefix-filtered and
+    // gated on Procedure being allowed by policy).
+    if !ctx.prefix.is_empty() && !ddl_slot && decision.allows_kind(CompletionKind::Procedure) {
         for proc in req.procedures {
             let label = proc.display_name();
-            if let Some(fs) = qualified_object_score(&prefix, &label) {
+            if let Some(fs) = qualified_object_score(&ctx.prefix, &label) {
                 items.push(CompletionItem {
                     label,
                     insert_text: proc.declaration_snippet(),
@@ -538,7 +610,7 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         );
         let model_column = req
             .model
-            .and_then(|model| model_column(model, vc, &ctx.table_refs));
+            .and_then(|model| model_column(model, dialect, vc, &ctx.table_refs));
         if kind == ValueKind::Unknown
             && let Some(column) = model_column
         {
@@ -559,14 +631,16 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
     }
 
     let fk_related = joins::fk_related_table_keys(req.catalog, &ctx);
-    for item in &mut items {
-        if item.kind == CompletionKind::Table
-            && fk_related.contains(&item.label.to_ascii_lowercase())
-        {
-            if item.detail.is_empty() {
-                item.detail = "related via FK".to_string();
+    if !fk_related.is_empty() {
+        for item in &mut items {
+            if item.kind == CompletionKind::Table
+                && fk_related.contains(&item.label.to_ascii_lowercase())
+            {
+                if item.detail.is_empty() {
+                    item.detail = "related via FK".to_string();
+                }
+                item.score += 10;
             }
-            item.score += 10;
         }
     }
 
@@ -614,9 +688,12 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
 /// tables that has a column of that name. Names match case-insensitively.
 fn model_column<'m>(
     model: &'m sqlly_lang::sqlmodel::ModelSnapshot,
+    dialect: sqlly_lang::sqlmodel::Dialect,
     vc: &ValueContext,
     table_refs: &[TableRef],
 ) -> Option<&'m sqlly_lang::sqlmodel::ColumnDef> {
+    use sqlly_lang::sqlmodel::{ObjectRef, SqlName};
+
     let column = vc.column.as_deref()?;
     let candidates: Vec<(Option<&str>, &str)> = match vc.table.as_deref() {
         Some(table) => vec![(vc.schema.as_deref(), table)],
@@ -626,24 +703,21 @@ fn model_column<'m>(
             .collect(),
     };
     candidates.into_iter().find_map(|(schema, table)| {
-        model.objects().find_map(|entry| {
-            let name_matches = entry.reference.name.spelling().eq_ignore_ascii_case(table);
-            let schema_matches = schema.is_none_or(|schema| {
+        let reference = ObjectRef {
+            catalog: None,
+            namespace: schema.map(|s| SqlName::new(s, dialect, false)),
+            name: SqlName::new(table, dialect, false),
+        };
+        model
+            .resolve(&reference, None, None)
+            .into_iter()
+            .find_map(|entry| {
                 entry
-                    .reference
-                    .namespace
-                    .as_ref()
-                    .is_some_and(|ns| ns.spelling().eq_ignore_ascii_case(schema))
-            });
-            if !(name_matches && schema_matches) {
-                return None;
-            }
-            entry
-                .table()?
-                .columns
-                .iter()
-                .find(|c| c.name.spelling().eq_ignore_ascii_case(column))
-        })
+                    .table()?
+                    .columns
+                    .iter()
+                    .find(|c| c.name.spelling().eq_ignore_ascii_case(column))
+            })
     })
 }
 
@@ -680,6 +754,25 @@ impl IntellisenseService for DefaultIntellisense {
 
     fn default_snippets(&self) -> Vec<(String, String)> {
         default_snippets()
+    }
+
+    fn complete_prepared_for_pipeline(
+        &self,
+        sql: &str,
+        cursor: usize,
+        catalog: &CompletionCatalog,
+        dialect: sqlly_lang::sqlmodel::Dialect,
+        allowed_kinds: AllowedKindsMask,
+        stmt_region: Option<std::ops::Range<usize>>,
+    ) -> Option<PreparedCompletion> {
+        Some(complete_prepared(
+            sql,
+            cursor,
+            catalog,
+            dialect,
+            allowed_kinds,
+            stmt_region,
+        ))
     }
 }
 

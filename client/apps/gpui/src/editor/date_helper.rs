@@ -77,26 +77,23 @@ impl SqlEditor {
     ) -> Option<(DateColumnKind, Option<String>)> {
         let dialect = self.database_type.family();
         let prefs = self.editor_prefs.natural_dates;
-        let declared = self.services.as_ref().and_then(|services| {
+        let declared = self.services.as_ref().and_then(|_| {
             // Ask the value-context resolver as if the comparison were an
             // `=`: it maps aliases and bare names onto the FROM tables.
-            let probe = format!("{}{column} = ", &self.content[..at.min(self.content.len())]);
-            let req = CompletionRequest {
-                sql: &probe,
-                cursor: probe.len(),
-                trigger: IntelliSenseTriggerKind::ManualValueLookup,
-                manual: true,
-                catalog: &self.completion_catalog,
-                procedures: &self.completion_procedures,
-                rules: &self.completion_rules,
-                parameters: &[],
-                model: Some(&self.schema_snapshot),
-                database_type: Some(self.database_type),
-            };
-            let context = services
-                .intellisense
-                .complete_enriched_response(&req)
-                .value_context?;
+            // Slice to the active statement and build only `CompletionContext`
+            // instead of running full completion over the whole document.
+            let at = at.min(self.content.len());
+            let (base, _) = self.statement_slice_bounds(at);
+            let base = base.min(at);
+            let probe = format!("{}{column} = ", &self.content[base..at]);
+            let context = sqlly_services::intellisense::CompletionContext::build(
+                &probe,
+                probe.len(),
+                IntelliSenseTriggerKind::ManualValueLookup,
+                true,
+                &[],
+            )
+            .value_context?;
             sqlly_intel::modelengine::intellisense::column_type_for(
                 &self.schema_snapshot,
                 context.schema.as_deref(),
@@ -542,12 +539,120 @@ impl SqlEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_phrase;
+    use super::*;
 
     #[test]
     fn phrases_lose_quotes_and_spaces() {
         assert_eq!(clean_phrase("  'last wed at 3' "), "last wed at 3");
         assert_eq!(clean_phrase("\"november\""), "november");
         assert_eq!(clean_phrase("today"), "today");
+    }
+
+    #[gpui::test]
+    fn statement_slice_bounds_isolates_statements_and_gaps(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+        let sql = "SELECT 1;\nSELECT * FROM dbo.Orders WHERE OrderDate > ;\n-- trailing gap";
+        view.update(cx, |editor, cx| {
+            editor.set_text(sql, cx);
+            let first_semi = sql.find(';').unwrap();
+            let col_offset = sql.find("OrderDate").unwrap();
+            let gap_start = sql.find("-- trailing").unwrap();
+            let (base, end) = editor.statement_slice_bounds(col_offset);
+            assert!(
+                base > first_semi && base <= col_offset,
+                "expected slice starting after first statement, got {base}..{end}"
+            );
+            assert!(
+                end >= col_offset && end <= gap_start,
+                "expected slice ending before trailing comment, got {base}..{end}"
+            );
+
+            // Trailing comment after the last statement stays bounded to the
+            // trailing gap instead of falling back to the full buffer.
+            let gap_offset = gap_start + 2;
+            let (g_start, g_end) = editor.statement_slice_bounds(gap_offset);
+            assert!(g_start >= end && g_start <= gap_offset);
+            assert_eq!(g_end, sql.len());
+        });
+    }
+
+    #[gpui::test]
+    fn date_column_kind_resolves_scoped_statement_without_full_completion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use sqlly_lang::sqlmodel::{
+            ColumnDef, Dialect, Fidelity, IncompleteRegions, ModelSnapshot, ObjectBody,
+            ObjectFragment, ObjectKind, ObjectRef, Provenance, SqlName, TableBody, TypeRef,
+        };
+        use std::collections::BTreeSet;
+
+        let frag = ObjectFragment {
+            reference: ObjectRef::new(
+                None,
+                Some(SqlName::new("dbo", Dialect::SqlServer, false)),
+                SqlName::new("Orders", Dialect::SqlServer, false),
+            ),
+            kind: ObjectKind::Table,
+            dialect: Dialect::SqlServer,
+            body: ObjectBody::Table(TableBody {
+                columns: vec![
+                    ColumnDef {
+                        name: SqlName::new("OrderDate", Dialect::SqlServer, false),
+                        ty: Some(TypeRef::parse("date", Dialect::SqlServer)),
+                        nullable: Some(false),
+                        default: None,
+                        identity: false,
+                        generated: None,
+                        collation: None,
+                        ordinal: 0,
+                    },
+                    ColumnDef {
+                        name: SqlName::new("OrderId", Dialect::SqlServer, false),
+                        ty: Some(TypeRef::parse("int", Dialect::SqlServer)),
+                        nullable: Some(false),
+                        default: None,
+                        identity: true,
+                        generated: None,
+                        collation: None,
+                        ordinal: 1,
+                    },
+                ],
+                ..TableBody::default()
+            }),
+            provenance: Provenance::Database {
+                profile: "test".to_string(),
+            },
+            fidelity: Fidelity::Exact,
+            references: Vec::new(),
+        };
+        let (snapshot, _) = ModelSnapshot::empty().apply(
+            1,
+            vec![frag],
+            &BTreeSet::new(),
+            IncompleteRegions::default(),
+        );
+        let services = sqlly_services::Services::new();
+
+        let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+        let sql = "SELECT 1 FROM dbo.Other;\nSELECT * FROM dbo.Orders o WHERE o.OrderDate >= ";
+        view.update(cx, |editor, cx| {
+            editor.set_services(services.clone(), cx);
+            editor.set_schema_snapshot(std::sync::Arc::new(snapshot), cx);
+            editor.set_text(sql, cx);
+            editor.place_cursor(sql.len(), cx);
+            let helper = editor
+                .date_helper_at_cursor()
+                .expect("OrderDate is declared date");
+            assert_eq!(helper.column, "o.OrderDate");
+            assert_eq!(helper.type_label.as_deref(), Some("date"));
+            assert_eq!(helper.kind, DateColumnKind::Date);
+
+            // A declared non-date column in the same statement must not open the helper.
+            let non_date =
+                "SELECT 1 FROM dbo.Other;\nSELECT * FROM dbo.Orders o WHERE o.OrderId = ";
+            editor.set_text(non_date, cx);
+            editor.place_cursor(non_date.len(), cx);
+            assert!(editor.date_helper_at_cursor().is_none());
+        });
     }
 }

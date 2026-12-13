@@ -128,11 +128,14 @@ const RESERVED: &[&str] = &[
 /// `['name']` with quotes and backslashes escaped.
 pub fn quote_name(name: &str) -> String {
     let plain = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !RESERVED.contains(&name.to_ascii_lowercase().as_str());
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && name
+            .as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && !RESERVED.iter().any(|r| r.eq_ignore_ascii_case(name));
     if plain {
         // The shared quoter knows the operator words this list does not.
         sqlly_lang::kql::json_path::quote_identifier(name).into_owned()
@@ -187,19 +190,31 @@ struct Builder<'a> {
     replace_start: usize,
     cursor: usize,
     history: Option<&'a AcceptHistory>,
-    items: Vec<CompletionItem>,
+    /// `(item, weak)` pairs where `weak` marks items matched only mid-word
+    /// (plain substring): dropped when any other item matched the typed prefix
+    /// (start, word start, initials or a loose fuzzy run such as `se` for
+    /// `StormEvents`), so `Ev` lists the `Event…` columns, not `prev` or
+    /// `array_reverse`.
+    items: Vec<(CompletionItem, bool)>,
     seen: HashSet<(String, u8)>,
-    /// Items matched only mid-word (a plain substring): dropped when
-    /// any other item matched the typed prefix (start, word start, initials
-    /// or a loose fuzzy run such as `se` for `StormEvents`), so `Ev` lists the
-    /// `Event…` columns, not `prev` or `array_reverse`.
-    weak: HashSet<(String, u8)>,
     /// Whether any item matched at a word start (prefix, word prefix or
     /// initials).
     strong: bool,
 }
 
 impl Builder<'_> {
+    /// Returns `Some(tier)` when `label` matches the current prefix (`None`
+    /// tier when prefix is empty), or `None` when rejected. Calling this once
+    /// before formatting `insert`/`detail` and passing the tier into
+    /// [`Self::push_with_tier`] avoids running `object_match_tier` twice.
+    fn match_tier(&self, label: &str) -> Option<Option<MatchTier>> {
+        if self.prefix.is_empty() {
+            Some(None)
+        } else {
+            object_match_tier(&self.prefix, label).map(Some)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
@@ -210,79 +225,91 @@ impl Builder<'_> {
         base: i32,
         detail: String,
     ) {
-        // Matched once per item: the tier gives both the score and whether
-        // the match is a weak (mid-word) one.
-        let tier = if self.prefix.is_empty() {
-            None
-        } else {
-            match object_match_tier(&self.prefix, label) {
-                Some(tier) => Some(tier),
-                None => return,
-            }
+        let Some(tier) = self.match_tier(label) else {
+            return;
         };
+        self.push_with_tier(label, insert, kind, source, base, detail, tier);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_with_tier(
+        &mut self,
+        label: &str,
+        insert: String,
+        kind: CompletionKind,
+        source: CompletionSource,
+        base: i32,
+        detail: String,
+        tier: Option<MatchTier>,
+    ) {
         let bonus = tier.map_or(0, tier_bonus);
         if !self.seen.insert((label.to_string(), kind as u8)) {
             return;
         }
-        match tier {
-            Some(MatchTier::Substring) => {
-                self.weak.insert((label.to_string(), kind as u8));
+        let weak = match tier {
+            Some(MatchTier::Substring) => true,
+            Some(_) => {
+                self.strong = true;
+                false
             }
-            Some(_) => self.strong = true,
-            None => {}
-        }
+            None => false,
+        };
         let recent = self.history.map_or(0, |h| h.boost(label));
-        self.items.push(CompletionItem {
-            label: label.to_string(),
-            insert_text: insert,
-            kind,
-            source,
-            score: base + bonus + recent,
-            detail,
-            replace_span: Some((self.replace_start, self.cursor)),
-        });
-    }
-
-    /// Whether `label` can be listed for what is typed. The loops over the
-    /// whole function list and schema ask this before they format an item's
-    /// insert text and detail, so only the matches pay for those strings.
-    fn accepts(&self, label: &str) -> bool {
-        self.prefix.is_empty() || object_match_tier(&self.prefix, label).is_some()
+        self.items.push((
+            CompletionItem {
+                label: label.to_string(),
+                insert_text: insert,
+                kind,
+                source,
+                score: base + bonus + recent,
+                detail,
+                replace_span: Some((self.replace_start, self.cursor)),
+            },
+            weak,
+        ));
     }
 
     fn keyword(&mut self, word: &str, base: i32, detail: &str) {
+        let Some(tier) = self.match_tier(word) else {
+            return;
+        };
         let insert = if word.ends_with('=') || word.ends_with('(') {
             word.to_string()
         } else {
             format!("{word} ")
         };
-        self.push(
+        self.push_with_tier(
             word,
             insert,
             CompletionKind::Keyword,
             CompletionSource::Keyword,
             base,
             detail.to_string(),
+            tier,
         );
     }
 
     fn choices(&mut self, list: &[KeywordDoc]) {
         for (i, k) in list.iter().enumerate() {
-            self.push(
+            let Some(tier) = self.match_tier(k.name) else {
+                continue;
+            };
+            self.push_with_tier(
                 k.name,
                 k.name.to_string(),
                 CompletionKind::Keyword,
                 CompletionSource::Builtin,
                 100 - i as i32,
                 k.doc.to_string(),
+                tier,
             );
         }
     }
 
     fn column(&mut self, col: &ScopeColumn, base: i32, exact: bool) {
-        if !self.accepts(&col.name) {
+        let Some(tier) = self.match_tier(&col.name) else {
             return;
-        }
+        };
         let mut detail = col.ty.name().to_string();
         match &col.origin {
             ColumnOrigin::Table { table, .. } => {
@@ -303,13 +330,14 @@ impl Builder<'_> {
             detail.push_str(" · inferred");
             base -= 5;
         }
-        self.push(
+        self.push_with_tier(
             &col.name,
             quote_name(&col.name),
             CompletionKind::Column,
             CompletionSource::Inferred,
             base,
             detail,
+            tier,
         );
     }
 
@@ -324,31 +352,34 @@ impl Builder<'_> {
         strict: bool,
         serialized: bool,
     ) {
-        for f in &vocabulary().functions {
+        let vocab = vocabulary();
+        for (f, &returns) in vocab.functions.iter().zip(&vocab.function_return_types) {
             let aggregate = f.category == AGGREGATION_CATEGORY;
             if (aggregate && !aggregates) || (!aggregate && !scalars) {
                 continue;
             }
             // `prev()`, `row_number()` and the other window functions need a
             // serialized row set; elsewhere they are a run-time error.
-            if (f.category == WINDOW_CATEGORY && !serialized) || !self.accepts(&f.name) {
+            if f.category == WINDOW_CATEGORY && !serialized {
                 continue;
             }
+            let Some(tier) = self.match_tier(&f.name) else {
+                continue;
+            };
             let mut base = function_weight(&f.name)
                 + if aggregate {
                     aggregate_base
                 } else {
                     scalar_base
                 };
-            if let Some(want) = expect {
-                let returns = KqlType::parse(&f.signatures[0].returns);
-                if returns != KqlType::Unknown {
-                    let fits = returns == want || (returns.is_numeric() && want.is_numeric());
-                    if strict && !fits {
-                        continue;
-                    }
-                    base += if fits { 15 } else { -15 };
+            if let Some(want) = expect
+                && returns != KqlType::Unknown
+            {
+                let fits = returns == want || (returns.is_numeric() && want.is_numeric());
+                if strict && !fits {
+                    continue;
                 }
+                base += if fits { 15 } else { -15 };
             }
             let niladic = f.signatures.iter().all(|s| s.params.is_empty());
             let insert = if niladic {
@@ -358,22 +389,23 @@ impl Builder<'_> {
             };
             let (label, _) = f.label(0);
             let detail = format!("{label} → {}", f.signatures[0].returns);
-            self.push(
+            self.push_with_tier(
                 &f.name,
                 insert,
                 CompletionKind::Function,
                 CompletionSource::Builtin,
                 base,
                 detail,
+                tier,
             );
         }
     }
 
     fn tables(&mut self, schema: &KqlSchema, lets: &[(String, LetBinding)], base: i32) {
         for t in &schema.tables {
-            if !self.accepts(&t.name) {
+            let Some(tier) = self.match_tier(&t.name) else {
                 continue;
-            }
+            };
             let (kind, detail) = match t.kind {
                 KqlEntityKind::Function => (
                     CompletionKind::Function,
@@ -388,24 +420,29 @@ impl Builder<'_> {
                 (KqlEntityKind::Function, _) => format!("{}()", quote_name(&t.name)),
                 _ => quote_name(&t.name),
             };
-            self.push(
+            self.push_with_tier(
                 &t.name,
                 insert,
                 kind,
                 CompletionSource::LiveMetadata,
                 base,
                 detail,
+                tier,
             );
         }
         for (name, binding) in lets {
             if matches!(binding, LetBinding::Tabular(_) | LetBinding::Function) {
-                self.push(
+                let Some(tier) = self.match_tier(name) else {
+                    continue;
+                };
+                self.push_with_tier(
                     name,
                     quote_name(name),
                     CompletionKind::Table,
                     CompletionSource::Inferred,
                     base + 5,
                     "let".to_string(),
+                    tier,
                 );
             }
         }
@@ -414,18 +451,22 @@ impl Builder<'_> {
     fn scalar_lets(&mut self, lets: &[(String, LetBinding)], base: i32) {
         for (name, binding) in lets {
             if let LetBinding::Scalar(ty) = binding {
+                let Some(tier) = self.match_tier(name) else {
+                    continue;
+                };
                 let detail = if ty.name().is_empty() {
                     "let".to_string()
                 } else {
                     format!("let · {}", ty.name())
                 };
-                self.push(
+                self.push_with_tier(
                     name,
                     quote_name(name),
                     CompletionKind::Parameter,
                     CompletionSource::Inferred,
                     base,
                     detail,
+                    tier,
                 );
             }
         }
@@ -452,7 +493,6 @@ pub fn complete_in_context(
         history: options.history,
         items: Vec::new(),
         seen: HashSet::new(),
-        weak: HashSet::new(),
         strong: false,
     };
     let mut out = KqlCompletion {
@@ -502,20 +542,19 @@ pub fn complete_in_context(
                 if op.snippet.is_empty() {
                     continue;
                 }
-                let label = snippet_label(&op.snippet);
-                if !b.accepts(&op.name) {
+                if b.match_tier(&op.name).is_none() {
                     continue;
                 }
-                let saved = std::mem::take(&mut b.prefix);
-                b.push(
+                let label = snippet_label(&op.snippet);
+                b.push_with_tier(
                     &label,
                     op.snippet.clone(),
                     CompletionKind::Snippet,
                     CompletionSource::Snippet,
                     40,
                     op.syntax.clone(),
+                    None,
                 );
-                b.prefix = saved;
             }
             reason = format!("operator after a pipe (stage {})", ctx.stage_index + 1);
         }
@@ -593,19 +632,39 @@ pub fn complete_in_context(
             out.values_sampled = sampled;
         }
     }
-    let mut items = b.items;
-    if b.strong {
-        items.retain(|i| !b.weak.contains(&(i.label.clone(), i.kind as u8)));
+    let mut items: Vec<CompletionItem> = b
+        .items
+        .into_iter()
+        .filter_map(|(item, weak)| (!(b.strong && weak)).then_some(item))
+        .collect();
+    // Best score first, ties by name ignoring case (allocation-free ASCII fast
+    // path). Partition to MAX_ITEMS before sorting when the catalog is large.
+    let cmp = |a: &CompletionItem, b: &CompletionItem| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| cmp_label_ignore_case(&a.label, &b.label))
+    };
+    if items.len() > MAX_ITEMS {
+        items.select_nth_unstable_by(MAX_ITEMS, cmp);
+        items.truncate(MAX_ITEMS);
     }
-    // Best score first, ties by name ignoring case. The key is built once
-    // per item: every table ties on its base score, so a comparator that
-    // lower-cased both labels would allocate on nearly every comparison.
-    items.sort_by_cached_key(|i| (std::cmp::Reverse(i.score), i.label.to_lowercase()));
-    items.truncate(MAX_ITEMS);
+    items.sort_by(cmp);
     out.items = items;
     out.replace_start = ctx.replace_start;
     out.reason = reason;
     out
+}
+
+fn cmp_label_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a
+            .bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()));
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 fn snippet_label(snippet: &str) -> String {
@@ -717,7 +776,7 @@ fn value_completion(
             Some(values) => {
                 let items = value_items(slot, &values, cursor);
                 sampled = !items.is_empty();
-                b.items.extend(items);
+                b.items.extend(items.into_iter().map(|item| (item, false)));
             }
             None if options.allow_value_requests => pending = Some(req.clone()),
             None => {}
@@ -725,7 +784,7 @@ fn value_completion(
     }
     let saved = std::mem::take(&mut b.prefix);
     for item in template_items(slot, cursor) {
-        b.items.push(item);
+        b.items.push((item, false));
     }
     b.prefix = saved;
     if slot.quote.is_none() && !slot.list {

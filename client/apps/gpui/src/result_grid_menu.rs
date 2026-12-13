@@ -232,6 +232,8 @@ pub(crate) fn selection_export_data(
             pick_cols(pick_rows(rows, &row_keep), &col_keep)
         }
         Selection::Cells(cells) => {
+            let cell_set: std::collections::HashSet<(usize, usize)> =
+                cells.iter().copied().collect();
             let mut row_keep: Vec<usize> = cells.iter().map(|&(r, _)| r).collect();
             row_keep.sort_unstable();
             row_keep.dedup();
@@ -245,12 +247,104 @@ pub(crate) fn selection_export_data(
             let out_rows: Vec<Vec<CellValue>> = row_keep
                 .iter()
                 .map(|&r| {
+                    let row = rows.get(r);
                     col_keep
                         .iter()
                         .map(|&c| {
-                            if cells.contains(&(r, c)) {
-                                rows.get(r)
-                                    .and_then(|row| row.get(c).cloned())
+                            if cell_set.contains(&(r, c)) {
+                                row.and_then(|row| row.get(c).cloned())
+                                    .unwrap_or(CellValue::Null)
+                            } else {
+                                CellValue::Null
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            (cols, out_rows)
+        }
+    }
+}
+
+/// Borrowed counterpart to [`selection_export_data`] for real selections:
+/// clones only the selected rows/columns instead of cloning the full dataset
+/// first.
+fn selection_export_data_ref(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    selection: &sqlly_datatable::Selection,
+) -> (Vec<ResultColumn>, Vec<Vec<CellValue>>) {
+    use sqlly_datatable::Selection;
+
+    let pick_rows = |keep: &[usize]| -> Vec<Vec<CellValue>> {
+        keep.iter().filter_map(|&r| rows.get(r).cloned()).collect()
+    };
+    let pick_cols =
+        |src_rows: &[Vec<CellValue>], keep: &[usize]| -> (Vec<ResultColumn>, Vec<Vec<CellValue>>) {
+            let cols: Vec<ResultColumn> = keep
+                .iter()
+                .filter_map(|&c| columns.get(c).cloned())
+                .collect();
+            let out_rows = src_rows
+                .iter()
+                .map(|row| {
+                    keep.iter()
+                        .map(|&c| row.get(c).cloned().unwrap_or(CellValue::Null))
+                        .collect()
+                })
+                .collect();
+            (cols, out_rows)
+        };
+
+    match selection {
+        Selection::None | Selection::Cell(_, _) => (columns.to_vec(), rows.to_vec()),
+        Selection::Row(r) => (columns.to_vec(), pick_rows(&[*r])),
+        Selection::RowRange(r1, r2) => {
+            let (lo, hi) = (*r1.min(r2), *r1.max(r2));
+            let keep: Vec<usize> = (lo..=hi).collect();
+            (columns.to_vec(), pick_rows(&keep))
+        }
+        Selection::Rows(keep) => (columns.to_vec(), pick_rows(keep)),
+        Selection::Column(c) => pick_cols(rows, &[*c]),
+        Selection::Columns(keep) => pick_cols(rows, keep),
+        Selection::CellRange(r1, c1, r2, c2) => {
+            let (rlo, rhi) = (*r1.min(r2), *r1.max(r2));
+            let (clo, chi) = (*c1.min(c2), *c1.max(c2));
+            let cols: Vec<ResultColumn> = (clo..=chi)
+                .filter_map(|c| columns.get(c).cloned())
+                .collect();
+            let out_rows = (rlo..=rhi)
+                .filter_map(|r| rows.get(r))
+                .map(|row| {
+                    (clo..=chi)
+                        .map(|c| row.get(c).cloned().unwrap_or(CellValue::Null))
+                        .collect()
+                })
+                .collect();
+            (cols, out_rows)
+        }
+        Selection::Cells(cells) => {
+            let cell_set: std::collections::HashSet<(usize, usize)> =
+                cells.iter().copied().collect();
+            let mut row_keep: Vec<usize> = cells.iter().map(|&(r, _)| r).collect();
+            row_keep.sort_unstable();
+            row_keep.dedup();
+            let mut col_keep: Vec<usize> = cells.iter().map(|&(_, c)| c).collect();
+            col_keep.sort_unstable();
+            col_keep.dedup();
+            let cols: Vec<ResultColumn> = col_keep
+                .iter()
+                .filter_map(|&c| columns.get(c).cloned())
+                .collect();
+            let out_rows: Vec<Vec<CellValue>> = row_keep
+                .iter()
+                .map(|&r| {
+                    let row = rows.get(r);
+                    col_keep
+                        .iter()
+                        .map(|&c| {
+                            if cell_set.contains(&(r, c)) {
+                                row.and_then(|row| row.get(c).cloned())
                                     .unwrap_or(CellValue::Null)
                             } else {
                                 CellValue::Null
@@ -2150,10 +2244,16 @@ impl ResultGridMenuProvider {
         let all_rows =
             crate::result_cell_format::apply_export_masks(&all_columns, all_rows, &formatting);
         // The selection-narrowed scope (equal to the whole set when there is no
-        // real selection). Masks are already applied above, so narrowing the
-        // masked rows keeps them masked.
-        let selection = self.result_selection(state, cx);
-        let (columns, rows) = selection_export_data(&all_columns, all_rows.clone(), &selection);
+        // real selection). Avoid cloning the entire dataset when `whole_set` is
+        // true (the dialog reads `columns`/`rows` whenever `!has_selection`),
+        // and clone only the selected subset when a real selection is active.
+        let (columns, rows, all_columns, all_rows) = if whole_set {
+            (all_columns, all_rows, Vec::new(), Vec::new())
+        } else {
+            let selection = self.result_selection(state, cx);
+            let (columns, rows) = selection_export_data_ref(&all_columns, &all_rows, &selection);
+            (columns, rows, all_columns, all_rows)
+        };
         Some(ExportPayload {
             columns,
             rows,
@@ -3812,15 +3912,26 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     });
                     let columns = payload.columns;
                     let rows = payload.rows;
-                    // The grid workbook (formats, formulas, pivot sheet) is
-                    // assembled on the host; the write and launch run in the
-                    // background.
+                    // The workbook AST (formats, formulas, pivot) is gathered
+                    // on the host; XML/ZIP serialization, CSV rendering, file
+                    // write, and launch all run on the background executor.
                     self.defer_host(cx, move |view, cx| {
-                        view.prepare_excel_export(slot, cx);
-                        let built = view.spreadsheet_payload(slot, &prefs, &columns, &rows, cx);
                         #[cfg(not(target_arch = "wasm32"))]
                         {
-                            let task = crate::open_in_spreadsheet::spawn_open(cx, move || built);
+                            let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs)
+                                == ExportFormat::Xlsx
+                            {
+                                view.prepare_excel_export(slot, cx);
+                                let workbook = view.build_excel_workbook(slot, &columns, &rows, cx);
+                                crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook)
+                            } else {
+                                let db = view.source_db_type();
+                                crate::open_in_spreadsheet::spawn_open(cx, move || {
+                                    crate::open_in_spreadsheet::spreadsheet_bytes(
+                                        &prefs, db, &columns, &rows,
+                                    )
+                                })
+                            };
                             cx.spawn(async move |this, cx| {
                                 if let Err(message) = task.await {
                                     let _ = this.update(cx, |view, cx| {
@@ -3833,11 +3944,15 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         // Browser build: the workbook downloads (see
                         // `open_in_spreadsheet::download`).
                         #[cfg(target_arch = "wasm32")]
-                        if let Some((bytes, format)) = built
-                            && let Err(message) =
-                                crate::open_in_spreadsheet::download(&bytes, format)
                         {
-                            view.note_export_write_failed_messages(message, cx);
+                            view.prepare_excel_export(slot, cx);
+                            let built = view.spreadsheet_payload(slot, &prefs, &columns, &rows, cx);
+                            if let Some((bytes, format)) = built
+                                && let Err(message) =
+                                    crate::open_in_spreadsheet::download(&bytes, format)
+                            {
+                                view.note_export_write_failed_messages(message, cx);
+                            }
                         }
                     });
                 }

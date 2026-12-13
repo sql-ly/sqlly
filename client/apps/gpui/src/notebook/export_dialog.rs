@@ -863,7 +863,11 @@ impl NotebookExportDialog {
     }
 
     pub fn set_options(&mut self, change: impl FnOnce(&mut ExportOptions), cx: &mut Context<Self>) {
+        let before = self.options.clone();
         change(&mut self.options);
+        if self.options == before {
+            return;
+        }
         self.stage = Stage::Options;
         self.consented = false;
         self.refresh_preview();
@@ -889,7 +893,15 @@ impl NotebookExportDialog {
 
     pub fn confirm_sensitive(&mut self, cx: &mut Context<Self>) {
         self.consented = true;
-        self.refresh_preview();
+        // Consent only changes the authorization decision; reuse the already
+        // rendered preview bytes instead of re-rendering heavy reports.
+        if let Some(Ok(preview)) = &mut self.preview
+            && matches!(preview.decision, ExportDecision::NeedsConfirmation(_))
+        {
+            preview.decision = ExportDecision::Allowed;
+        } else {
+            self.refresh_preview();
+        }
         self.stage = Stage::Options;
         self.choose_path_and_write(cx);
     }
@@ -916,7 +928,12 @@ impl NotebookExportDialog {
             let Ok(Ok(Some(path))) = rx.await else {
                 return;
             };
-            let result = write_files(&path, &preview.files);
+            let write_path = path.clone();
+            let files = preview.files.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { write_files(&write_path, &files) })
+                .await;
             this.update(cx, |this, cx| {
                 let error = result.as_ref().err().map(|e| e.to_string());
                 super::trust::audit(&export_audit_event(

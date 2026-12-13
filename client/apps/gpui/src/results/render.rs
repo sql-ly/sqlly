@@ -442,15 +442,20 @@ impl Render for ResultsView {
         let messages_count = self.messages.len();
         let active_grid = self.grid_entity_for_slot(self.active_tab);
 
-        // Collect all grid views for stacked/canvas modes.
-        let all_grids: Vec<(usize, String, Option<Entity<SqllyDataTable>>, bool)> = (0..tabs_count)
-            .map(|i| {
-                let label = self.result_set_label(i);
-                let grid = self.grid_entity_for_slot(i);
-                let collapsed = self.collapsed_cards.get(i).copied().unwrap_or(false);
-                (i, label, grid, collapsed)
-            })
-            .collect();
+        // Collect all grid views only for stacked/canvas modes.
+        let all_grids: Vec<(usize, String, Option<Entity<SqllyDataTable>>, bool)> =
+            if layout_mode != LayoutMode::Tabbed {
+                (0..tabs_count)
+                    .map(|i| {
+                        let label = self.result_set_label(i);
+                        let grid = self.grid_entity_for_slot(i);
+                        let collapsed = self.collapsed_cards.get(i).copied().unwrap_or(false);
+                        (i, label, grid, collapsed)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         div()
             .key_context("ResultsPane")
@@ -981,7 +986,7 @@ impl Render for ResultsView {
             })
             .when(self.results_chrome_visible(), |d| {
                 d.child({
-                    let fmt = self.formatting.clone().unwrap_or_default();
+                    let fmt = self.formatting_ref();
                     div()
                         .debug_selector(|| "results-status-bar".to_string())
                         .flex()
@@ -1000,7 +1005,11 @@ impl Render for ResultsView {
                             let this = cx.entity();
                             let count_state = self.total_row_counts.get(&slot).cloned();
                             let show_link = self.total_count_link_visible(slot);
-                            let sql = self.query_sql.clone().unwrap_or_default();
+                            let sql = if show_link {
+                                self.query_sql.clone().unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
                             let failed_msg = match &count_state {
                                 Some(TotalCount::Failed(msg)) => Some(msg.clone()),
                                 _ => None,
@@ -1010,7 +1019,7 @@ impl Render for ResultsView {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(Theme::scaled(8.0)))
-                                .child(self.result_count_label(slot, &fmt))
+                                .child(self.result_count_label(slot, fmt))
                                 .when(self.query_changed_since_run, |row| {
                                     row.child(
                                         div().text_color(Theme::text_dim()).child(
@@ -3288,7 +3297,7 @@ impl ResultsView {
     }
 
     fn masked_toolbar_chip(&self, entity: Entity<ResultsView>) -> Option<gpui::AnyElement> {
-        if self.masked_columns(self.active_tab).is_empty() {
+        if !self.has_masked_columns(self.active_tab) {
             return None;
         }
         // The app's own icon set (not an emoji) so the chip matches every

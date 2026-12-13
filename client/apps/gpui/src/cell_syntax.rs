@@ -79,9 +79,13 @@ pub fn structured_hint(db: Option<DatabaseType>, column: &ResultColumn) -> Optio
 /// The grid's text styler for "Syntax-color structured values in cells".
 #[derive(Debug)]
 pub struct StructuredCellStyler {
-    /// Lowercased column name → hint (the grid matches names
-    /// case-insensitively elsewhere too).
-    columns: HashMap<String, StructuredHint>,
+    /// Exact column name → hint (checked first without allocating).
+    exact: HashMap<String, StructuredHint>,
+    /// Preserved entries for zero-alloc ASCII case-insensitive fallback on small
+    /// column sets.
+    entries: Vec<(String, StructuredHint)>,
+    /// Lowercased column name → hint (fallback for non-ASCII or wide sets).
+    lowercase: HashMap<String, StructuredHint>,
     palette: SyntaxPalette,
 }
 
@@ -92,20 +96,39 @@ impl StructuredCellStyler {
         columns: &[ResultColumn],
         palette: SyntaxPalette,
     ) -> Option<Self> {
-        let mut map = HashMap::new();
+        let mut exact = HashMap::new();
+        let mut entries = Vec::new();
+        let mut lowercase = HashMap::new();
         for column in columns {
             if let Some(hint) = structured_hint(db, column) {
-                map.entry(column.name.to_lowercase()).or_insert(hint);
+                let lower = column.name.to_lowercase();
+                if let std::collections::hash_map::Entry::Vacant(slot) = lowercase.entry(lower) {
+                    slot.insert(hint);
+                    exact.insert(column.name.clone(), hint);
+                    entries.push((column.name.clone(), hint));
+                }
             }
         }
-        (!map.is_empty()).then_some(Self {
-            columns: map,
+        (!lowercase.is_empty()).then_some(Self {
+            exact,
+            entries,
+            lowercase,
             palette,
         })
     }
 
     fn hint(&self, column: &str) -> Option<StructuredHint> {
-        self.columns.get(&column.to_lowercase()).copied()
+        if let Some(&hint) = self.exact.get(column) {
+            return Some(hint);
+        }
+        if column.is_ascii() && self.entries.len() <= 32 {
+            return self
+                .entries
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(column))
+                .map(|(_, hint)| *hint);
+        }
+        self.lowercase.get(&column.to_lowercase()).copied()
     }
 }
 

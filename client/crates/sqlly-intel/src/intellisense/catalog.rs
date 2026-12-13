@@ -1,3 +1,7 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use sqlly_core::ObjectKind;
 use sqlly_lang::fsmodel::{
     FileSourceRef, FileSourcedSqlNode, FunctionSqlNode, NamedSqlNode, OperationSqlNode,
@@ -67,6 +71,7 @@ fn filesystem_schemas_from_snapshot(
     entries.sort_by_key(|e| e.id);
 
     let mut schemas: Vec<SchemaSqlNode> = Vec::new();
+    let mut schema_indices: HashMap<String, usize> = HashMap::new();
     for entry in entries {
         let Provenance::File {
             path, content_hash, ..
@@ -80,12 +85,12 @@ fn filesystem_schemas_from_snapshot(
             .as_ref()
             .map(|n| n.spelling().to_string())
             .unwrap_or_else(|| "dbo".to_string());
-        let idx = match schemas
-            .iter()
-            .position(|s| s.node.name.eq_ignore_ascii_case(&schema_name))
-        {
+        let schema_key = schema_name.to_ascii_lowercase();
+        let idx = match schema_indices.get(&schema_key).copied() {
             Some(i) => i,
             None => {
+                let i = schemas.len();
+                schema_indices.insert(schema_key, i);
                 schemas.push(SchemaSqlNode {
                     node: NamedSqlNode::new(SqlNodeKind::Schema, None, None, schema_name.clone()),
                     tables: Vec::new(),
@@ -94,7 +99,7 @@ fn filesystem_schemas_from_snapshot(
                     types: Vec::new(),
                     procedures: Vec::new(),
                 });
-                schemas.len() - 1
+                i
             }
         };
         let source = FileSourceRef {
@@ -286,8 +291,10 @@ impl CompletionCatalog {
     /// extracted from the typed `ObjectBody`.
     pub fn from_model_snapshot(snapshot: &sqlly_lang::sqlmodel::ModelSnapshot) -> Self {
         let mut databases: Vec<String> = Vec::new();
+        let mut seen_databases: HashSet<String> = HashSet::new();
         let mut schemas: Vec<String> = Vec::new();
-        let mut objects: Vec<CompletionObject> = Vec::new();
+        let mut seen_schemas: HashSet<String> = HashSet::new();
+        let mut objects: Vec<CompletionObject> = Vec::with_capacity(snapshot.len());
 
         for entry in snapshot.objects() {
             let database = entry
@@ -303,12 +310,12 @@ impl CompletionCatalog {
             let name = entry.reference.name.spelling().to_string();
 
             if let Some(db) = &database
-                && !databases.iter().any(|d| d.eq_ignore_ascii_case(db))
+                && seen_databases.insert(db.to_ascii_lowercase())
             {
                 databases.push(db.clone());
             }
             if let Some(sc) = &schema
-                && !schemas.iter().any(|s| s.eq_ignore_ascii_case(sc))
+                && seen_schemas.insert(sc.to_ascii_lowercase())
             {
                 schemas.push(sc.clone());
             }
@@ -346,11 +353,10 @@ impl CompletionCatalog {
 
     pub fn from_snapshot(snapshot: &SymbolSnapshot) -> Self {
         let mut schemas = snapshot.live.schemas.clone();
+        let mut seen_schemas: HashSet<String> =
+            schemas.iter().map(|s| s.to_ascii_lowercase()).collect();
         for schema in &snapshot.filesystem_schemas {
-            if !schemas
-                .iter()
-                .any(|item| item.eq_ignore_ascii_case(&schema.node.name))
-            {
+            if seen_schemas.insert(schema.node.name.to_ascii_lowercase()) {
                 schemas.push(schema.node.name.clone());
             }
         }
@@ -361,6 +367,309 @@ impl CompletionCatalog {
             filesystem_schemas: snapshot.filesystem_schemas.clone(),
             snippets: crate::intellisense::complete::default_snippets(),
         }
+    }
+
+    /// Lazily-built, fingerprint-cached secondary index over `self.objects`
+    /// providing O(1) schema/name/FK lookups, 64-bit ASCII bitmasks, and
+    /// deduplicated unscoped columns without changing [`CompletionCatalog`]'s
+    /// public struct fields.
+    pub fn index(&self) -> Arc<CatalogIndex> {
+        let fp = catalog_fingerprint(&self.objects);
+        CATALOG_INDEX_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some(pos) = cache.iter().position(|(k, _)| *k == fp) {
+                let entry = cache.remove(pos);
+                let idx = entry.1.clone();
+                cache.push(entry);
+                return idx;
+            }
+            let built = Arc::new(CatalogIndex::build(&self.objects));
+            if cache.len() >= CATALOG_INDEX_CACHE_CAP {
+                cache.remove(0);
+            }
+            cache.push((fp, built.clone()));
+            built
+        })
+    }
+}
+
+const CATALOG_INDEX_CACHE_CAP: usize = 8;
+
+thread_local! {
+    static CATALOG_INDEX_CACHE: RefCell<Vec<(u64, Arc<CatalogIndex>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn object_stamp(obj: &CompletionObject) -> u64 {
+    let schema_mix = match &obj.schema {
+        Some(s) => (s.as_ptr() as u64).rotate_left(13) ^ (s.len() as u64),
+        None => 0x9e37_79b9_7f4a_7c15,
+    };
+    let mut s = (obj.name.as_ptr() as u64).wrapping_add((obj.name.len() as u64).rotate_left(32))
+        ^ schema_mix
+        ^ (obj.columns.as_ptr() as u64).rotate_left(7)
+        ^ (obj.columns.len() as u64).rotate_left(41)
+        ^ (obj.foreign_keys.as_ptr() as u64).rotate_left(19)
+        ^ (obj.foreign_keys.len() as u64).rotate_left(53);
+    if !obj.foreign_keys.is_empty() {
+        for fk in &obj.foreign_keys {
+            s = s.rotate_left(5)
+                ^ (fk.target_schema.as_ptr() as u64)
+                ^ (fk.target_table.as_ptr() as u64).rotate_left(17)
+                ^ ((fk.target_schema.len() as u64) << 32)
+                ^ (fk.target_table.len() as u64);
+        }
+    }
+    s
+}
+
+fn catalog_fingerprint(objects: &[CompletionObject]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h0 = (objects.as_ptr() as u64).wrapping_mul(K);
+    let mut h1 = (objects.len() as u64).wrapping_mul(K).wrapping_add(1);
+    let mut h2 = 0x9e37_79b9_7f4a_7c15u64;
+    let mut h3 = 0xcbf2_9ce4_8422_2325u64;
+
+    let (chunks, rem) = objects.as_chunks::<4>();
+    for chunk in chunks {
+        h0 = h0.rotate_left(5).wrapping_add(object_stamp(&chunk[0]));
+        h1 = h1.rotate_left(5).wrapping_add(object_stamp(&chunk[1]));
+        h2 = h2.rotate_left(5).wrapping_add(object_stamp(&chunk[2]));
+        h3 = h3.rotate_left(5).wrapping_add(object_stamp(&chunk[3]));
+    }
+    for obj in rem {
+        h0 = h0.rotate_left(5).wrapping_add(object_stamp(obj));
+    }
+    let mut h = h0
+        ^ h1.rotate_left(17).wrapping_mul(K)
+        ^ h2.rotate_left(31).wrapping_mul(K)
+        ^ h3.rotate_left(47).wrapping_mul(K);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
+}
+
+/// Secondary indexes over [`CompletionCatalog::objects`], built lazily once
+/// per catalog snapshot and reused across keystrokes.
+#[derive(Debug)]
+pub struct CatalogIndex {
+    /// lowercased schema -> indices into `catalog.objects`
+    by_schema: HashMap<String, Vec<usize>>,
+    /// stripped-plain lowercased schema -> indices (only for schemas with
+    /// non-alphanumeric/underscore chars such as spaces or hyphens).
+    by_schema_stripped: HashMap<String, Vec<usize>>,
+    /// lowercased bare object name -> indices into `catalog.objects`
+    by_name: HashMap<String, Vec<usize>>,
+    /// stripped-plain lowercased bare name -> indices (only for objects with
+    /// non-alphanumeric/underscore chars such as `Order Details`).
+    by_name_stripped: HashMap<String, Vec<usize>>,
+    /// (lowercased schema, lowercased bare name) -> indices into `catalog.objects`
+    by_schema_name: HashMap<(String, String), Vec<usize>>,
+    /// (lowercased target_schema, lowercased target_table) -> (source_obj_idx, fk_idx)
+    inbound_fks: HashMap<(String, String), Vec<(usize, usize)>>,
+    /// lowercased target_table -> (source_obj_idx, fk_idx) for FKs with empty `target_schema`
+    inbound_fks_bare: HashMap<String, Vec<(usize, usize)>>,
+    /// lowercased target_table -> (source_obj_idx, fk_idx) for ALL FKs (when target has no schema)
+    inbound_fks_by_table: HashMap<String, Vec<(usize, usize)>>,
+    /// Per-object 64-bit ASCII char mask for `schema.name` (or `name` if no schema).
+    object_qualified_masks: Vec<u64>,
+    /// Per-object 64-bit ASCII char mask for bare `name` only.
+    object_name_masks: Vec<u64>,
+    /// Deduplicated unique bare column names (exact spelling) paired with
+    /// their 64-bit ASCII char mask, for unscoped `SELECT ` completion.
+    unique_columns: Vec<(String, u64)>,
+}
+
+fn stripped_plain_lower(s: &str) -> Option<String> {
+    if s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    Some(
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect(),
+    )
+}
+
+impl CatalogIndex {
+    fn build(objects: &[CompletionObject]) -> Self {
+        use crate::intellisense::score::label_ascii_mask;
+
+        let n = objects.len();
+        let mut by_schema: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_schema_stripped: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::with_capacity(n);
+        let mut by_name_stripped: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_schema_name: HashMap<(String, String), Vec<usize>> = HashMap::with_capacity(n);
+        let mut inbound_fks: HashMap<(String, String), Vec<(usize, usize)>> = HashMap::new();
+        let mut inbound_fks_bare: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut inbound_fks_by_table: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut object_qualified_masks = Vec::with_capacity(n);
+        let mut object_name_masks = Vec::with_capacity(n);
+        let mut seen_columns: HashSet<&str> = HashSet::new();
+        let mut unique_columns: Vec<(String, u64)> = Vec::new();
+
+        let dot_mask = 1u64 << 37;
+        for (idx, obj) in objects.iter().enumerate() {
+            let name_lower = obj.name.to_ascii_lowercase();
+            let name_mask = label_ascii_mask(&obj.name);
+            if let Some(stripped) = stripped_plain_lower(&obj.name) {
+                by_name_stripped.entry(stripped).or_default().push(idx);
+            }
+            let qual_mask = match obj.schema.as_deref() {
+                Some(schema) => {
+                    let schema_lower = schema.to_ascii_lowercase();
+                    by_schema.entry(schema_lower.clone()).or_default().push(idx);
+                    if let Some(stripped) = stripped_plain_lower(schema) {
+                        by_schema_stripped.entry(stripped).or_default().push(idx);
+                    }
+                    by_schema_name
+                        .entry((schema_lower, name_lower.clone()))
+                        .or_default()
+                        .push(idx);
+                    let sm = label_ascii_mask(schema);
+                    if sm == u64::MAX || name_mask == u64::MAX {
+                        u64::MAX
+                    } else {
+                        sm | dot_mask | name_mask
+                    }
+                }
+                None => name_mask,
+            };
+            by_name.entry(name_lower).or_default().push(idx);
+            object_qualified_masks.push(qual_mask);
+            object_name_masks.push(name_mask);
+
+            for (fk_idx, fk) in obj.foreign_keys.iter().enumerate() {
+                let target_table_lower = fk.target_table.to_ascii_lowercase();
+                inbound_fks_by_table
+                    .entry(target_table_lower.clone())
+                    .or_default()
+                    .push((idx, fk_idx));
+                if fk.target_schema.is_empty() {
+                    inbound_fks_bare
+                        .entry(target_table_lower)
+                        .or_default()
+                        .push((idx, fk_idx));
+                } else {
+                    inbound_fks
+                        .entry((fk.target_schema.to_ascii_lowercase(), target_table_lower))
+                        .or_default()
+                        .push((idx, fk_idx));
+                }
+            }
+
+            for col in &obj.columns {
+                if seen_columns.insert(col.as_str()) {
+                    unique_columns.push((col.clone(), label_ascii_mask(col)));
+                }
+            }
+        }
+
+        Self {
+            by_schema,
+            by_schema_stripped,
+            by_name,
+            by_name_stripped,
+            by_schema_name,
+            inbound_fks,
+            inbound_fks_bare,
+            inbound_fks_by_table,
+            object_qualified_masks,
+            object_name_masks,
+            unique_columns,
+        }
+    }
+
+    #[inline]
+    fn lookup_str<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
+        if key.len() <= 128 && key.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf.iter_mut().zip(key.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let s = std::str::from_utf8(&buf[..key.len()]).unwrap_or("");
+            map.get(s)
+        } else {
+            map.get(&key.to_ascii_lowercase())
+        }
+    }
+
+    pub fn by_schema(&self, schema: &str) -> &[usize] {
+        Self::lookup_str(&self.by_schema, schema)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn by_schema_stripped(&self, schema: &str) -> &[usize] {
+        if self.by_schema_stripped.is_empty() {
+            return &[];
+        }
+        Self::lookup_str(&self.by_schema_stripped, schema)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn by_name(&self, name: &str) -> &[usize] {
+        Self::lookup_str(&self.by_name, name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn by_name_stripped(&self, name: &str) -> &[usize] {
+        if self.by_name_stripped.is_empty() {
+            return &[];
+        }
+        Self::lookup_str(&self.by_name_stripped, name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn by_schema_name(&self, schema: &str, name: &str) -> &[usize] {
+        self.by_schema_name
+            .get(&(schema.to_ascii_lowercase(), name.to_ascii_lowercase()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn inbound_fks(&self, schema: &str, table: &str) -> &[(usize, usize)] {
+        self.inbound_fks
+            .get(&(schema.to_ascii_lowercase(), table.to_ascii_lowercase()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn inbound_fks_bare(&self, table: &str) -> &[(usize, usize)] {
+        Self::lookup_str(&self.inbound_fks_bare, table)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn inbound_fks_by_table(&self, table: &str) -> &[(usize, usize)] {
+        Self::lookup_str(&self.inbound_fks_by_table, table)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn object_qualified_mask(&self, idx: usize) -> u64 {
+        self.object_qualified_masks
+            .get(idx)
+            .copied()
+            .unwrap_or(u64::MAX)
+    }
+
+    #[inline]
+    pub fn object_name_mask(&self, idx: usize) -> u64 {
+        self.object_name_masks.get(idx).copied().unwrap_or(u64::MAX)
+    }
+
+    #[inline]
+    pub fn unique_columns(&self) -> &[(String, u64)] {
+        &self.unique_columns
     }
 }
 

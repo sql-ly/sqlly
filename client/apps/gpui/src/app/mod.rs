@@ -980,6 +980,10 @@ pub struct AppView {
     result_cache_prefs: crate::preferences::ResultCachePreferences,
     /// Lazily-opened per-tab version stores, keyed by store key (file-path
     /// hash for file-backed tabs, tab id for untitled tabs).
+    /// Cached `(active_engine, tabs_signature, chrome_revision)` for
+    /// [`Self::sync_plan_capture_gate`] so steady frames skip rebuilding
+    /// localized `PlanCaptureGate` strings on every render.
+    last_plan_gate_sync: Option<(Option<sqlly_lang::sqlmodel::DatabaseType>, u64, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
     history_stores: std::collections::HashMap<String, crate::query_version_history::VersionStore>,
     /// Per-window random id mixed into untitled-tab store keys, so two windows
@@ -1636,6 +1640,7 @@ impl AppView {
             query_history_prefs: crate::preferences::QueryHistoryPreferences::load(),
             #[cfg(not(target_arch = "wasm32"))]
             result_cache_prefs: crate::preferences::ResultCachePreferences::load(),
+            last_plan_gate_sync: None,
             #[cfg(not(target_arch = "wasm32"))]
             history_stores: std::collections::HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -3332,10 +3337,7 @@ impl AppView {
             }
             crate::results::ResultsViewEvent::QueryCompleted => {
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.attach_run_results(&results, cx);
-                    self.cache_run_results(&results, cx);
-                }
+                self.persist_completed_run_results(&results, cx);
                 // `-- sqlly map: open=auto` / `-- sqlly view: map`.
                 let mapped = results.clone();
                 cx.defer(move |cx| crate::map_view::auto_open(&mapped, cx));
@@ -7876,16 +7878,28 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         let history_off = !self.query_history_prefs.enabled;
         #[cfg(not(target_arch = "wasm32"))]
-        results.update(cx, |rv, _cx| {
-            rv.bind_output_panels(history_panel.clone(), ddl_panel.clone());
-            rv.set_history_off(history_off);
-            rv.set_pane_maximized(maximized);
-        });
+        if results.read(cx).needs_output_panel_sync(
+            &history_panel,
+            &ddl_panel,
+            history_off,
+            maximized,
+        ) {
+            results.update(cx, |rv, _cx| {
+                rv.bind_output_panels(history_panel.clone(), ddl_panel.clone());
+                rv.set_history_off(history_off);
+                rv.set_pane_maximized(maximized);
+            });
+        }
         #[cfg(target_arch = "wasm32")]
-        results.update(cx, |rv, _cx| {
-            rv.bind_output_panels(ddl_panel.clone());
-            rv.set_pane_maximized(maximized);
-        });
+        if results
+            .read(cx)
+            .needs_output_panel_sync(&ddl_panel, maximized)
+        {
+            results.update(cx, |rv, _cx| {
+                rv.bind_output_panels(ddl_panel.clone());
+                rv.set_pane_maximized(maximized);
+            });
+        }
 
         // --- Results divider (horizontal PaneDivider between editor and results) ---
         let this = cx.entity();
@@ -8595,25 +8609,18 @@ impl Render for AppView {
             self.same_buffer_view = None;
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let (history_panel, _history_panel_width) = match self.active_tab() {
-            Some(tab) => (tab.history_panel.clone(), tab.history_panel_width),
-            None => (None, 300.0),
-        };
         let sql_to_kql_view = self.active_tab().and_then(|tab| tab.sql_to_kql.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let extent_xray_view = self.active_tab().and_then(|tab| tab.extent_xray.clone());
         #[cfg(target_arch = "wasm32")]
         let extent_xray_view: Option<gpui::AnyView> = None;
-        let (results, ddl_view, security_simulator, ddl_panel) = match self.active_tab() {
+        let (ddl_view, security_simulator) = match self.active_tab() {
             Some(tab) => (
-                Some(tab.results.clone()),
                 tab.ddl_view.clone(),
                 tab.security_simulator
                     .clone()
                     .map(gpui::AnyView::from)
                     .or_else(|| tab.fabric_studio.clone().map(gpui::AnyView::from)),
-                tab.ddl_panel.clone(),
             ),
             // Connected with every query tab closed: fall through to the
             // normal workbench layout so the server explorer, status bar, and
@@ -8621,7 +8628,7 @@ impl Render for AppView {
             // the "no query open" nudge. The early return below is reserved
             // for the disconnected welcome canvas, which owns the whole
             // window.
-            None if self.active_profile.is_some() => (None, None, None, None),
+            None if self.active_profile.is_some() => (None, None),
             None => {
                 tracing::trace!(
                     modal = modal.is_some(),
@@ -8697,20 +8704,9 @@ impl Render for AppView {
             }
         };
 
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(results) = &results {
-            let history_off = !self.query_history_prefs.enabled;
-            results.update(cx, |rv, _cx| {
-                rv.bind_output_panels(history_panel.clone(), ddl_panel.clone());
-                rv.set_history_off(history_off);
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(results) = &results {
-            results.update(cx, |rv, _cx| {
-                rv.bind_output_panels(ddl_panel.clone());
-            });
-        }
+        // Output panels (`history_panel`, `ddl_panel`, `history_off`,
+        // `pane_maximized`) are synced inside `render_pane_stack` only when
+        // they change, avoiding a duplicate per-frame `results.update`.
 
         // The welcome canvas owns the central column while the app is
         // disconnected AND the active tab is untouched — never run, seed

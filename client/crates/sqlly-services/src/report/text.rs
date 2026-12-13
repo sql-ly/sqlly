@@ -1,28 +1,121 @@
 //! Escaping and link checks shared by the markup renderers.
 
+use std::borrow::Cow;
+
+/// Single-pass bulk-slice XML/HTML escaper. Handles ASCII markup specials,
+/// XML 1.0 illegal control characters (`< 0x20` other than `\t`/`\n`/`\r`),
+/// and Unicode noncharacters `U+FFFE` / `U+FFFF` (`0xEF 0xBF 0xBE/BF`).
+#[inline]
+fn write_markup_escaped(out: &mut String, text: &str, apos: &str) {
+    let bytes = text.as_bytes();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let replacement = match b {
+            b'&' => Some("&amp;"),
+            b'<' => Some("&lt;"),
+            b'>' => Some("&gt;"),
+            b'"' => Some("&quot;"),
+            b'\'' => Some(apos),
+            0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F => Some(""),
+            0xEF if i + 2 < bytes.len()
+                && bytes[i + 1] == 0xBF
+                && (bytes[i + 2] == 0xBE || bytes[i + 2] == 0xBF) =>
+            {
+                out.push_str(&text[last..i]);
+                i += 3;
+                last = i;
+                continue;
+            }
+            _ => None,
+        };
+        if let Some(rep) = replacement {
+            out.push_str(&text[last..i]);
+            out.push_str(rep);
+            i += 1;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+}
+
+#[inline]
+fn needs_markup_escape(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'&' | b'<' | b'>' | b'"' | b'\'' | 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F => {
+                return true;
+            }
+            0xEF if i + 2 < bytes.len()
+                && bytes[i + 1] == 0xBF
+                && (bytes[i + 2] == 0xBE || bytes[i + 2] == 0xBF) =>
+            {
+                return true;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Appends XML-escaped `text` directly into `out` without allocating an
+/// intermediate `String`.
+#[inline]
+pub fn write_xml_escaped(out: &mut String, text: &str) {
+    write_markup_escaped(out, text, "&apos;");
+}
+
+/// Appends HTML-escaped `text` (`'` as `&#39;`) directly into `out` without
+/// allocating an intermediate `String`.
+#[inline]
+pub fn write_html_escaped(out: &mut String, text: &str) {
+    write_markup_escaped(out, text, "&#39;");
+}
+
+/// Zero-allocation XML escape when `text` contains no characters needing
+/// escaping or stripping.
+#[inline]
+pub fn xml_escape_cow(text: &str) -> Cow<'_, str> {
+    if !needs_markup_escape(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    write_xml_escaped(&mut out, text);
+    Cow::Owned(out)
+}
+
+/// Zero-allocation HTML escape when `text` contains no characters needing
+/// escaping or stripping.
+#[inline]
+pub fn html_escape_cow(text: &str) -> Cow<'_, str> {
+    if !needs_markup_escape(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    write_html_escaped(&mut out, text);
+    Cow::Owned(out)
+}
+
 /// Escapes XML special characters (`&` `<` `>` `"` `'`), so the result is
 /// safe in element content and in quoted attributes of XML, SVG and HTML.
 /// Control characters XML 1.0 forbids are dropped.
 pub fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            '\t' | '\n' | '\r' => out.push(ch),
-            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
-            _ => out.push(ch),
-        }
-    }
+    write_xml_escaped(&mut out, text);
     out
 }
 
 /// HTML escaping; `'` becomes `&#39;` because `&apos;` is not HTML 4.
 pub fn html_escape(text: &str) -> String {
-    xml_escape(text).replace("&apos;", "&#39;")
+    let mut out = String::with_capacity(text.len());
+    write_html_escaped(&mut out, text);
+    out
 }
 
 /// A link target safe to emit: `http(s)`, `mailto` and in-page anchors.
@@ -197,6 +290,9 @@ mod tests {
         );
         assert_eq!(html_escape("it's"), "it&#39;s");
         assert_eq!(xml_escape("a\u{0}b\u{7}c"), "abc");
+        assert_eq!(xml_escape("a\u{FFFE}b\u{FFFF}c\t\n\r"), "abc\t\n\r");
+        assert!(matches!(xml_escape_cow("plain UTF-8 🐘"), Cow::Borrowed(_)));
+        assert!(matches!(html_escape_cow("it's"), Cow::Owned(_)));
     }
 
     #[test]

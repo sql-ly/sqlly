@@ -63,7 +63,6 @@ pub(super) fn parse_uncached(text: &str, hash: u64) -> Parsed {
         .filter(|t| !t.kind.is_trivia())
         .cloned()
         .collect();
-    let script = parse_script(text);
     let mut statements = Vec::new();
     let mut depth = 0i32;
     let mut first = 0usize;
@@ -72,12 +71,7 @@ pub(super) fn parse_uncached(text: &str, hash: u64) -> Parsed {
         if first >= last_excl {
             return;
         }
-        let start = toks[first].start;
-        let kind = script
-            .statements
-            .iter()
-            .find(|s| s.start == start)
-            .map_or(StatementKind::Tabular, |s| s.kind);
+        let kind = classify_statement(text, &toks[first..last_excl]);
         statements.push(StatementSpan {
             kind,
             first,
@@ -106,5 +100,49 @@ pub(super) fn parse_uncached(text: &str, hash: u64) -> Parsed {
         all,
         toks,
         statements,
+    }
+}
+
+/// Mirror `sqlly_lang::kql::pipeline::parse_script`'s statement classification
+/// directly on the already-lexed significant tokens, avoiding a second full
+/// `lex(text)` and avoiding O(S^2) lookup by start offset.
+fn classify_statement(text: &str, stmt_toks: &[Token]) -> StatementKind {
+    let mut stray = false;
+    let mut iter = stmt_toks.iter();
+    while let Some(t) = iter.next() {
+        match t.kind {
+            TokenKind::Dot => {
+                if !stray || iter.next().is_some_and(|n| n.kind == TokenKind::Ident) {
+                    return StatementKind::Command;
+                }
+                break;
+            }
+            TokenKind::Op | TokenKind::Unknown => stray = true,
+            _ => break,
+        }
+    }
+    let head = &stmt_toks[0];
+    if head.kind != TokenKind::Ident {
+        return StatementKind::Tabular;
+    }
+    let next_is_ident = stmt_toks.get(1).is_some_and(|t| t.kind == TokenKind::Ident);
+    if !next_is_ident {
+        return StatementKind::Tabular;
+    }
+    let word = head.text(text);
+    if word.eq_ignore_ascii_case("let") {
+        StatementKind::Let
+    } else if word.eq_ignore_ascii_case("set") {
+        StatementKind::Set
+    } else if word.eq_ignore_ascii_case("declare") {
+        StatementKind::Declare
+    } else if word.eq_ignore_ascii_case("alias") {
+        StatementKind::Alias
+    } else if word.eq_ignore_ascii_case("restrict") {
+        StatementKind::Restrict
+    } else if word.eq_ignore_ascii_case("pattern") {
+        StatementKind::Pattern
+    } else {
+        StatementKind::Tabular
     }
 }

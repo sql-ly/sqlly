@@ -192,17 +192,17 @@ fn keep_touching(tokens: &[Token<'_>], i: usize) -> bool {
 /// Push the separator owed before `next`: nothing at a line start or when the
 /// pair joins tightly, otherwise a single space.
 fn separate(out: &mut String, next: &Token<'_>) {
-    let Some(prev) = out.chars().next_back() else {
+    let Some(&prev) = out.as_bytes().last() else {
         return;
     };
-    if prev == '\n' {
+    if prev == b'\n' {
         return;
     }
     let tight_before = matches!(
         next.kind,
         TokenKind::Comma | TokenKind::RParen | TokenKind::Semicolon | TokenKind::Dot
     ) || (next.kind == TokenKind::Operator && next.text == "]");
-    let tight_after = matches!(prev, '(' | '.' | '[');
+    let tight_after = matches!(prev, b'(' | b'.' | b'[');
     if !tight_before && !tight_after {
         out.push(' ');
     }

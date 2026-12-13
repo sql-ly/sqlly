@@ -87,18 +87,11 @@ impl SortSpec {
     /// Stable order of `indices` by `keys[1..]` (last key first, so the first
     /// secondary dominates).
     pub fn order_secondary(&self, rows: &[Vec<CellValue>], indices: &mut [usize]) {
+        if indices.len() <= 1 {
+            return;
+        }
         for key in self.secondaries().iter().rev() {
-            indices.sort_by(|&a, &b| {
-                let left = rows.get(a).and_then(|row| row.get(key.column));
-                let right = rows.get(b).and_then(|row| row.get(key.column));
-                let ord = match (left, right) {
-                    (Some(l), Some(r)) => compare_cells(l, r),
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                };
-                if key.descending { ord.reverse() } else { ord }
-            });
+            sort_indices_by_column(rows, indices, key.column, key.descending);
         }
     }
 
@@ -123,6 +116,173 @@ impl SortSpec {
 
     pub fn is_valid_for(&self, column_count: usize) -> bool {
         self.keys.iter().all(|k| k.column < column_count)
+    }
+}
+
+/// Stable sort of `indices` by `column` using pre-extracted contiguous sort
+/// keys (typed fast paths for homogeneous Integer/Decimal/Text/Date/Boolean
+/// columns, with a contiguous-pointer generic fallback for mixed or ragged
+/// columns). Using the input position `pos` as the tie-breaker preserves
+/// stability without double pointer-chasing into `rows[idx][column]`.
+fn sort_indices_by_column(
+    rows: &[Vec<CellValue>],
+    indices: &mut [usize],
+    column: usize,
+    descending: bool,
+) {
+    let first_non_null = indices.iter().find_map(|&idx| {
+        let cell = rows.get(idx)?.get(column)?;
+        (!matches!(cell, CellValue::None)).then_some(cell)
+    });
+
+    let Some(sample) = first_non_null else {
+        // Every cell is either None or missing; check if any are missing (which
+        // sort before CellValue::None in the generic comparator).
+        let any_missing = indices
+            .iter()
+            .any(|&idx| rows.get(idx).and_then(|r| r.get(column)).is_none());
+        if !any_missing {
+            return;
+        }
+        sort_generic_by_column(rows, indices, column, descending);
+        return;
+    };
+
+    let done = match sample {
+        CellValue::Integer(_) => try_sort_typed(
+            rows,
+            indices,
+            column,
+            descending,
+            |c| match c {
+                CellValue::Integer(v) => Some(*v),
+                _ => None,
+            },
+            Ord::cmp,
+        ),
+        CellValue::Decimal(_) => try_sort_typed(
+            rows,
+            indices,
+            column,
+            descending,
+            |c| match c {
+                CellValue::Decimal(v) => Some(*v),
+                _ => None,
+            },
+            f64::total_cmp,
+        ),
+        CellValue::Date(_) => try_sort_typed(
+            rows,
+            indices,
+            column,
+            descending,
+            |c| match c {
+                CellValue::Date(v) => Some(*v),
+                _ => None,
+            },
+            Ord::cmp,
+        ),
+        CellValue::Boolean(_) => try_sort_typed(
+            rows,
+            indices,
+            column,
+            descending,
+            |c| match c {
+                CellValue::Boolean(v) => Some(*v),
+                _ => None,
+            },
+            Ord::cmp,
+        ),
+        CellValue::Text(_) => try_sort_typed(
+            rows,
+            indices,
+            column,
+            descending,
+            |c| match c {
+                CellValue::Text(s) => Some(s.as_str()),
+                _ => None,
+            },
+            Ord::cmp,
+        ),
+        CellValue::ExactDecimal(_) | CellValue::None => false,
+    };
+
+    if !done {
+        sort_generic_by_column(rows, indices, column, descending);
+    }
+}
+
+fn try_sort_typed<'a, T: Copy>(
+    rows: &'a [Vec<CellValue>],
+    indices: &mut [usize],
+    column: usize,
+    descending: bool,
+    extract: impl Fn(&'a CellValue) -> Option<T>,
+    cmp_val: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> bool {
+    let mut present: Vec<(T, usize, usize)> = Vec::with_capacity(indices.len());
+    let mut nones: Vec<usize> = Vec::new();
+    for (pos, &idx) in indices.iter().enumerate() {
+        let Some(cell) = rows.get(idx).and_then(|row| row.get(column)) else {
+            return false;
+        };
+        if matches!(cell, CellValue::None) {
+            nones.push(idx);
+        } else if let Some(v) = extract(cell) {
+            present.push((v, pos, idx));
+        } else {
+            return false;
+        }
+    }
+    if descending {
+        present.sort_unstable_by(|a, b| cmp_val(&b.0, &a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut out = 0;
+        for (_, _, idx) in present {
+            indices[out] = idx;
+            out += 1;
+        }
+        for idx in nones {
+            indices[out] = idx;
+            out += 1;
+        }
+    } else {
+        present.sort_unstable_by(|a, b| cmp_val(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut out = 0;
+        for idx in nones {
+            indices[out] = idx;
+            out += 1;
+        }
+        for (_, _, idx) in present {
+            indices[out] = idx;
+            out += 1;
+        }
+    }
+    true
+}
+
+fn sort_generic_by_column(
+    rows: &[Vec<CellValue>],
+    indices: &mut [usize],
+    column: usize,
+    descending: bool,
+) {
+    let mut keyed: Vec<(Option<&CellValue>, usize, usize)> = indices
+        .iter()
+        .enumerate()
+        .map(|(pos, &idx)| (rows.get(idx).and_then(|row| row.get(column)), pos, idx))
+        .collect();
+    keyed.sort_unstable_by(|a, b| {
+        let ord = match (a.0, b.0) {
+            (Some(l), Some(r)) => compare_cells(l, r),
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+        };
+        let ord = if descending { ord.reverse() } else { ord };
+        ord.then_with(|| a.1.cmp(&b.1))
+    });
+    for (dst, (_, _, idx)) in indices.iter_mut().zip(keyed) {
+        *dst = idx;
     }
 }
 
@@ -212,5 +372,45 @@ mod tests {
         let mut indices = vec![2, 1, 0];
         spec.order_secondary(&rows, &mut indices);
         assert_eq!(indices, vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn order_secondary_typed_fast_paths_preserve_null_order_and_stability() {
+        let rows = vec![
+            vec![CellValue::Integer(10), CellValue::Decimal(2.5)],
+            vec![CellValue::None, CellValue::Decimal(1.0)],
+            vec![CellValue::Integer(10), CellValue::None],
+            vec![CellValue::Integer(-5), CellValue::Decimal(2.5)],
+            vec![CellValue::None, CellValue::Decimal(3.0)],
+        ];
+        // Ascending: None rows stay in original relative order [1, 4], then -5 [3], then 10 [0, 2].
+        let asc = SortSpec {
+            keys: vec![key(9, false), key(0, false)],
+        };
+        let mut idx = vec![0, 1, 2, 3, 4];
+        asc.order_secondary(&rows, &mut idx);
+        assert_eq!(idx, vec![1, 4, 3, 0, 2]);
+
+        // Descending: 10 [0, 2] (stable), then -5 [3], then None [1, 4] (stable).
+        let desc = SortSpec {
+            keys: vec![key(9, false), key(0, true)],
+        };
+        let mut idx = vec![0, 1, 2, 3, 4];
+        desc.order_secondary(&rows, &mut idx);
+        assert_eq!(idx, vec![0, 2, 3, 1, 4]);
+
+        // Mixed numeric (Integer + Decimal) falls back to compare_cells cleanly.
+        let mixed = vec![
+            vec![CellValue::Decimal(1.5)],
+            vec![CellValue::Integer(2)],
+            vec![CellValue::None],
+            vec![CellValue::Integer(1)],
+        ];
+        let spec = SortSpec {
+            keys: vec![key(9, false), key(0, false)],
+        };
+        let mut idx = vec![0, 1, 2, 3];
+        spec.order_secondary(&mixed, &mut idx);
+        assert_eq!(idx, vec![2, 3, 0, 1]);
     }
 }

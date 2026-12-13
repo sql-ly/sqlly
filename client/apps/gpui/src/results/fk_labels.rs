@@ -7,7 +7,7 @@ use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_services::Services;
 use sqlly_services::row_editing::{RowEditOpenOutcome, RowEditOpenRequest};
 
-use crate::column_layout::{self, single_table_target};
+use crate::column_layout;
 use crate::fk_labels::{LabelledFk, labelled_fks, plan_requests};
 use crate::grid_bridge::apply_fk_value_labels;
 use sqlly_datatable::SqllyDataTable;
@@ -58,11 +58,11 @@ impl ResultsView {
     }
 
     pub(super) fn fk_labels_enabled(&self) -> bool {
-        self.formatting_or_load().show_fk_labels
+        self.formatting_ref().show_fk_labels
     }
 
     pub(super) fn fk_label_mode(&self) -> crate::preferences::FkLabelMode {
-        self.formatting_or_load().fk_label_mode
+        self.formatting_ref().fk_label_mode
     }
 
     fn fk_label_overrides(&self, slot: usize) -> HashMap<String, String> {
@@ -128,7 +128,7 @@ impl ResultsView {
         while self.applied_layouts.len() <= slot {
             self.applied_layouts.push(None);
         }
-        let sig = column_layout::signature_for(&self.result_sets[slot].columns);
+        let sig = self.column_signature_for_slot(slot);
         let mut layout = self
             .applied_layouts
             .get(slot)
@@ -172,6 +172,7 @@ impl ResultsView {
         let mut prefs = self.formatting_or_load();
         prefs.show_fk_labels = enabled;
         self.formatting = Some(prefs.clone());
+        self.invalidate_mask_cache();
         crate::preferences::PreferencesStore::new().set_result_formatting(prefs);
         if enabled {
             for slot in 0..self.result_sets.len() {
@@ -188,10 +189,7 @@ impl ResultsView {
         if !self.fk_labels_enabled() || self.layout_scope.is_none() {
             return false;
         }
-        let Some(sql) = self.query_sql.clone() else {
-            return false;
-        };
-        if single_table_target(&sql).is_none() {
+        if !self.query_meta_has_single_table() {
             return false;
         }
         let Some(rs) = self.result_sets.get(slot) else {
@@ -209,12 +207,12 @@ impl ResultsView {
         if !self.fk_labels_enabled() || self.layout_scope.is_none() {
             return false;
         }
+        if !self.query_meta_has_single_table() {
+            return false;
+        }
         let Some(sql) = self.query_sql.clone() else {
             return false;
         };
-        if single_table_target(&sql).is_none() {
-            return false;
-        }
         let Some(profile) = self.fk_label_profile.clone() else {
             return false;
         };
@@ -315,18 +313,18 @@ impl ResultsView {
         if state.generation != generation {
             return;
         }
-        let rows = self
+        let rows: &[Vec<CellValue>] = self
             .result_sets
             .get(slot)
-            .map(|rs| rs.rows.clone())
-            .unwrap_or_default();
+            .map(|rs| rs.rows.as_slice())
+            .unwrap_or(&[]);
         let mut batches = Vec::new();
         for fk in &state.fks {
             let prefix = format!(
                 "{}|{}|{}",
                 fk.referenced.schema, fk.referenced.table, fk.key_column
             );
-            for request in plan_requests(fk, &rows, &self.fk_label_cache) {
+            for request in plan_requests(fk, rows, &self.fk_label_cache) {
                 batches.push((prefix.clone(), request));
             }
         }
@@ -380,6 +378,24 @@ impl ResultsView {
         apply_fk_value_labels(config, &state.fks, rows, &mut self.fk_label_cache, mode);
     }
 
+    pub(super) fn apply_fk_labels_to_config_from_slot(
+        &mut self,
+        config: &mut sqlly_datatable::GridConfig,
+        slot: usize,
+    ) {
+        let mode = self.fk_label_mode().to_datatable();
+        let Some(state) = self.fk_labels_by_slot.get(slot).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if state.fks.is_empty() {
+            return;
+        }
+        let Some(rs) = self.result_sets.get(slot) else {
+            return;
+        };
+        apply_fk_value_labels(config, &state.fks, &rs.rows, &mut self.fk_label_cache, mode);
+    }
+
     /// Rebuild `slot`'s grid config (FK labels, header tooltips, ...) and
     /// push it to the live grid.
     pub(super) fn refresh_fk_label_paint(&mut self, slot: usize, cx: &mut Context<Self>) {
@@ -407,9 +423,15 @@ impl ResultsView {
         let Some(columns) = self.result_sets.get(slot).map(|rs| rs.columns.clone()) else {
             return;
         };
-        let rows = self.owned_rows_for_grid(slot, cx);
+        let has_active_fks = self
+            .fk_labels_by_slot
+            .get(slot)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|s| !s.fks.is_empty());
         let mut config = self.grid_config_for_columns(slot, &columns);
-        self.apply_fk_labels_to_config(&mut config, slot, &rows);
+        if has_active_fks {
+            self.apply_fk_labels_to_config_from_slot(&mut config, slot);
+        }
         let state = grid.read(cx).state.clone();
         let marker = self.grid_marker_width_of(slot, state.read(cx));
         super::align_config_to_marker(&mut config, marker);

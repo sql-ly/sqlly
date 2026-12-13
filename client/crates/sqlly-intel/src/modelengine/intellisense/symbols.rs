@@ -5,13 +5,16 @@
 use super::context::{CursorContext, POST_FROM_JOIN_KEYWORDS, cursor_context, parse_object_ref};
 use super::fuzzy;
 use super::joins::fk_join_candidates;
-use super::scoring::qualified_object_score;
 use super::set_options;
 use super::types::{CompletionItem, CompletionItemKind, CompletionRequest, Completions};
-use sqlly_lang::sqlmodel::{Dialect, ModelSnapshot, ObjectKind, ObjectRef, Span, SqlName};
+use crate::intellisense::score::PreparedQuery;
+use sqlly_lang::sqlmodel::{
+    Dialect, ModelSnapshot, ObjectEntry, ObjectKind, ObjectRef, Span, SqlName,
+};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 const SYMBOL_LIMIT: usize = 200;
 
@@ -20,12 +23,173 @@ const SYMBOL_LIMIT: usize = 200;
 /// FROM source (`WHERE` leads).
 const CLAUSE_KEYWORD_BOOST: i32 = 10_000;
 
-pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Completions {
-    let ctx = cursor_context(&req.text, req.cursor);
-    // (item, match score) pairs; sorted by score then label at the end.
-    let mut items: Vec<(CompletionItem, i32)> = Vec::new();
+/// Shift a statement-relative span back to document-absolute coordinates.
+#[inline]
+fn shift_span(span: Span, base: usize) -> Span {
+    Span::new(span.start + base, span.end + base)
+}
 
-    let match_score = |name: &SqlName, prefix: &str| fuzzy::score(prefix, name.spelling());
+/// Zero-allocation lexicographical comparison of two [`ObjectRef`] display
+/// strings (`[catalog.][namespace.]name`), matching `a.display().cmp(&b.display())`.
+fn cmp_object_ref_display_bytes(a: &ObjectRef, b: &ObjectRef) -> Ordering {
+    fn bytes_iter(r: &ObjectRef) -> impl Iterator<Item = u8> + '_ {
+        let cat = r
+            .catalog
+            .as_ref()
+            .into_iter()
+            .flat_map(|c| c.spelling().bytes().chain(std::iter::once(b'.')));
+        let ns = r
+            .namespace
+            .as_ref()
+            .into_iter()
+            .flat_map(|n| n.spelling().bytes().chain(std::iter::once(b'.')));
+        cat.chain(ns).chain(r.name.spelling().bytes())
+    }
+    bytes_iter(a).cmp(bytes_iter(b))
+}
+
+fn cmp_ref_vs_str(r: &ObjectRef, s: &str) -> Ordering {
+    let cat = r
+        .catalog
+        .as_ref()
+        .into_iter()
+        .flat_map(|c| c.spelling().bytes().chain(std::iter::once(b'.')));
+    let ns = r
+        .namespace
+        .as_ref()
+        .into_iter()
+        .flat_map(|n| n.spelling().bytes().chain(std::iter::once(b'.')));
+    cat.chain(ns)
+        .chain(r.name.spelling().bytes())
+        .cmp(s.bytes())
+}
+
+/// Candidate held before top-K partitioning: catalog objects defer allocating
+/// their full [`CompletionItem`] (`display()`, `format!("{:?}")`, clause insert
+/// text, etc.) until after `select_nth_unstable_by(SYMBOL_LIMIT)` selects the
+/// winners.
+enum Candidate<'a> {
+    Ready(Box<CompletionItem>),
+    SchemaDot {
+        entry: &'a Arc<ObjectEntry>,
+        schema: &'a str,
+        replace: Span,
+    },
+    ObjectName {
+        entry: &'a Arc<ObjectEntry>,
+        replace: Span,
+    },
+    AfterSelectList {
+        entry: &'a Arc<ObjectEntry>,
+        replace: Span,
+    },
+}
+
+impl<'a> Candidate<'a> {
+    fn cmp_label(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Candidate::Ready(a), Candidate::Ready(b)) => a.label.cmp(&b.label),
+            (Candidate::Ready(a), b) => match b.object_ref() {
+                Some(r) => cmp_ref_vs_str(r, &a.label).reverse(),
+                None => Ordering::Equal,
+            },
+            (a, Candidate::Ready(b)) => match a.object_ref() {
+                Some(r) => cmp_ref_vs_str(r, &b.label),
+                None => Ordering::Equal,
+            },
+            (a, b) => match (a.object_ref(), b.object_ref()) {
+                (Some(ra), Some(rb)) => cmp_object_ref_display_bytes(ra, rb),
+                _ => Ordering::Equal,
+            },
+        }
+    }
+
+    #[inline]
+    fn object_ref(&self) -> Option<&'a ObjectRef> {
+        match self {
+            Candidate::Ready(_) => None,
+            Candidate::SchemaDot { entry, .. }
+            | Candidate::ObjectName { entry, .. }
+            | Candidate::AfterSelectList { entry, .. } => Some(&entry.reference),
+        }
+    }
+
+    fn materialize(self, full_text: &str, indent_unit: Option<&str>) -> CompletionItem {
+        match self {
+            Candidate::Ready(item) => *item,
+            Candidate::SchemaDot {
+                entry,
+                schema,
+                replace,
+            } => {
+                let name = entry.reference.name.spelling();
+                let mut item = CompletionItem::symbol(
+                    entry.reference.display(),
+                    name.to_string(),
+                    kind_to_item(entry.kind),
+                );
+                item.detail = Some(format!("{:?}", entry.kind));
+                item.replace_span = Some(replace);
+                item.tentative = !entry.fidelity.is_exact();
+                item.name = name.to_string();
+                item.schema = Some(schema.to_string());
+                item
+            }
+            Candidate::ObjectName { entry, replace } => {
+                let display = entry.reference.display();
+                let mut item =
+                    CompletionItem::symbol(display.clone(), display, kind_to_item(entry.kind));
+                item.detail = Some(format!("{:?}", entry.kind));
+                item.replace_span = Some(replace);
+                item.tentative = !entry.fidelity.is_exact();
+                item.name = entry.reference.name.spelling().to_string();
+                item.schema = entry
+                    .reference
+                    .namespace
+                    .as_ref()
+                    .map(|n| n.spelling().to_string());
+                item
+            }
+            Candidate::AfterSelectList { entry, replace } => {
+                let display = entry.reference.display();
+                let unit = indent_unit.unwrap_or("    ");
+                let insert = crate::intellisense::clause_insert_text(
+                    full_text,
+                    replace.start,
+                    "FROM",
+                    &display,
+                    unit,
+                );
+                let mut item = CompletionItem::symbol(display, insert, kind_to_item(entry.kind));
+                item.detail = Some(crate::intellisense::FROM_CLAUSE_DETAIL.into());
+                item.replace_span = Some(replace);
+                item.tentative = !entry.fidelity.is_exact();
+                item.name = entry.reference.name.spelling().to_string();
+                item.schema = entry
+                    .reference
+                    .namespace
+                    .as_ref()
+                    .map(|n| n.spelling().to_string());
+                item
+            }
+        }
+    }
+}
+
+pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Completions {
+    // Isolate the active statement region once so cursor-context detection,
+    // SQL parsing, FK joins and scope columns never re-lex or re-parse an
+    // entire multi-statement script.
+    let region = crate::intellisense::statement_region(&req.text, req.cursor, req.dialect);
+    let stmt_text = &req.text[region.start..region.end];
+    let rel_cursor = req.cursor.saturating_sub(region.start);
+    let ctx = cursor_context(stmt_text, rel_cursor);
+
+    // (insertion_order, candidate, match_score) triples; partitioned to top
+    // SYMBOL_LIMIT before full CompletionItem materialization.
+    let mut candidates: Vec<(usize, Candidate<'_>, i32)> = Vec::new();
+    let mut next_order = 0usize;
+    let mut indent_unit: Option<String> = None;
 
     match &ctx {
         CursorContext::AliasDot {
@@ -33,12 +197,14 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // Find the table the alias maps to via slot/source analysis, scoped
             // to the cursor's own statement so a prior statement's alias of the
             // same name does not resolve here.
-            let tree = sqlly_lang::sqlparse::parse(&req.text, req.dialect);
+            let tree = sqlly_lang::sqlparse::parse(stmt_text, req.dialect);
             let cursor_stmt =
-                super::scope::cursor_statement_index(&tree, &req.text, req.cursor, req.dialect);
+                super::scope::cursor_statement_index(&tree, stmt_text, rel_cursor, req.dialect);
             // A non-catalog source whose columns the parser knows (the
             // `distance` of a VECTOR_SEARCH result alias).
             let derived = tree.derived_sources.iter().find(|d| {
@@ -47,16 +213,17 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             });
             if let Some(derived) = derived {
                 for column in &derived.columns {
-                    if let Some(score) = fuzzy::score(prefix, column) {
+                    if let Some(score) = pq.score_bare(column) {
                         let mut item = CompletionItem::symbol(
                             column.clone(),
                             column.clone(),
                             CompletionItemKind::Column,
                         );
-                        item.replace_span = Some(*replace);
+                        item.replace_span = Some(replace);
                         item.alias = Some(alias.clone());
                         item.why = Some(Cow::Borrowed("alias"));
-                        items.push((item, score));
+                        candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                        next_order += 1;
                     }
                 }
             }
@@ -113,14 +280,14 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                         .as_ref()
                         .map(|n| n.spelling().to_string());
                     for col in columns {
-                        if let Some(score) = match_score(&col.name, prefix) {
+                        if let Some(score) = pq.score_bare(col.name.spelling()) {
                             let mut item = CompletionItem::symbol(
                                 col.name.spelling().to_string(),
                                 col.name.spelling().to_string(),
                                 CompletionItemKind::Column,
                             );
                             item.detail = col.ty.as_ref().map(|t| t.native.clone());
-                            item.replace_span = Some(*replace);
+                            item.replace_span = Some(replace);
                             item.tentative = tentative;
                             item.r#type = col.ty.as_ref().map(|t| t.native.clone());
                             item.parent = Some(parent_name.clone());
@@ -128,7 +295,8 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                             item.schema = parent_schema.clone();
                             item.alias = Some(alias.clone());
                             item.why = Some(Cow::Borrowed("alias"));
-                            items.push((item, score));
+                            candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                            next_order += 1;
                         }
                     }
                 }
@@ -140,22 +308,11 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
-            // Schema-qualified object names (`FROM HR.<prefix>`): only objects
-            // in `schema`, matched against the *bare* name (the schema is already
-            // committed by the explicit `schema.` qualifier). Every fuzzy tier
-            // applies, so the list is a contains search ranked prefix, then
-            // camel/word-start, then plain substring.
-            for entry in snapshot.objects() {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
+            // O(1) namespace bucket lookup instead of scanning all snapshot objects.
+            for entry in snapshot.objects_in_namespace(schema) {
                 if !kinds.contains(&entry.kind) {
-                    continue;
-                }
-                let in_schema = entry
-                    .reference
-                    .namespace
-                    .as_ref()
-                    .map(|ns| ns.spelling().eq_ignore_ascii_case(schema))
-                    .unwrap_or(false);
-                if !in_schema {
                     continue;
                 }
                 let name = entry.reference.name.spelling();
@@ -165,24 +322,19 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                     // Every tier down to contains: `dbo.ev` offers everything
                     // with `ev` in its name, prefix and word-start hits first
                     // (feedback ifb_2ff4).
-                    fuzzy::score(prefix, name)
+                    pq.score_bare(name)
                 };
                 let Some(score) = score else { continue };
-                // The schema (`Sales.`) is already in the buffer, so the label
-                // shows the fully-qualified name for clarity while the insert is
-                // the bare object name; with the name-only `replace` span this
-                // yields `Sales.SalesOrder` without duplicating the schema.
-                let mut item = CompletionItem::symbol(
-                    entry.reference.display(),
-                    name.to_string(),
-                    kind_to_item(entry.kind),
-                );
-                item.detail = Some(format!("{:?}", entry.kind));
-                item.replace_span = Some(*replace);
-                item.tentative = !entry.fidelity.is_exact();
-                item.name = name.to_string();
-                item.schema = Some(schema.clone());
-                items.push((item, score));
+                candidates.push((
+                    next_order,
+                    Candidate::SchemaDot {
+                        entry,
+                        schema: schema.as_str(),
+                        replace,
+                    },
+                    score,
+                ));
+                next_order += 1;
             }
         }
         CursorContext::ObjectName {
@@ -190,32 +342,29 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
+            let replace = shift_span(*replace, region.start);
             // FK-based join candidates, boosted above plain table names.
-            items.extend(fk_join_candidates(req, snapshot, prefix, *replace));
+            for (item, score) in
+                fk_join_candidates(req, stmt_text, rel_cursor, snapshot, prefix, replace)
+            {
+                candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                next_order += 1;
+            }
 
+            let pq = PreparedQuery::new(prefix);
+            let mut display_buf = String::new();
             for entry in snapshot.objects() {
+                if !kinds.contains(&entry.kind) {
+                    continue;
+                }
                 // Unqualified object names are matched against the *qualified*
                 // display (`Sales.SalesOrder`) so a schema-spanning acronym like
                 // `SSO` (S-ales, S-ales, O-rder) resolves, while still excluding
                 // unrelated objects whose word-starts don't line up.
-                if kinds.contains(&entry.kind)
-                    && let Some(score) = qualified_object_score(prefix, &entry.reference.display())
-                {
-                    let mut item = CompletionItem::symbol(
-                        entry.reference.display(),
-                        entry.reference.display(),
-                        kind_to_item(entry.kind),
-                    );
-                    item.detail = Some(format!("{:?}", entry.kind));
-                    item.replace_span = Some(*replace);
-                    item.tentative = !entry.fidelity.is_exact();
-                    item.name = entry.reference.name.spelling().to_string();
-                    item.schema = entry
-                        .reference
-                        .namespace
-                        .as_ref()
-                        .map(|n| n.spelling().to_string());
-                    items.push((item, score));
+                let score = score_entry_qualified(&pq, entry, &mut display_buf);
+                if let Some(score) = score {
+                    candidates.push((next_order, Candidate::ObjectName { entry, replace }, score));
+                    next_order += 1;
                 }
             }
         }
@@ -225,31 +374,37 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
-            items.extend(set_option_items(
-                req.dialect,
-                *head,
-                *head_span,
-                prefix,
-                *replace,
-            ));
+            let head_span = shift_span(*head_span, region.start);
+            let replace = shift_span(*replace, region.start);
+            for (item, score) in set_option_items(req.dialect, *head, head_span, prefix, replace) {
+                candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                next_order += 1;
+            }
         }
         CursorContext::AfterPredicate {
             keywords,
             prefix,
             replace,
         } => {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // Only a connector or the next clause can follow a finished
             // test, in their listed order (see feedback ifb_6f67).
             for (rank, kw) in keywords.iter().enumerate() {
-                if let Some(score) = fuzzy::score(prefix, kw) {
+                if let Some(score) = pq.score_bare(kw) {
                     let mut item = CompletionItem::symbol(
                         (*kw).to_string(),
                         (*kw).to_string(),
                         CompletionItemKind::Keyword,
                     );
                     item.detail = Some("keyword".into());
-                    item.replace_span = Some(*replace);
-                    items.push((item, CLAUSE_KEYWORD_BOOST - rank as i32 + score));
+                    item.replace_span = Some(replace);
+                    candidates.push((
+                        next_order,
+                        Candidate::Ready(Box::new(item)),
+                        CLAUSE_KEYWORD_BOOST - rank as i32 + score,
+                    ));
+                    next_order += 1;
                 }
             }
         }
@@ -258,50 +413,45 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // The clause keywords lead, in their listed order (FROM, then
             // INTO), ahead of every table.
             for (rank, kw) in keywords.iter().enumerate() {
-                if let Some(score) = fuzzy::score(prefix, kw) {
+                if let Some(score) = pq.score_bare(kw) {
                     let mut item = CompletionItem::symbol(
                         (*kw).to_string(),
                         (*kw).to_string(),
                         CompletionItemKind::Keyword,
                     );
                     item.detail = Some("keyword".into());
-                    item.replace_span = Some(*replace);
-                    items.push((item, CLAUSE_KEYWORD_BOOST - rank as i32 + score));
+                    item.replace_span = Some(replace);
+                    candidates.push((
+                        next_order,
+                        Candidate::Ready(Box::new(item)),
+                        CLAUSE_KEYWORD_BOOST - rank as i32 + score,
+                    ));
+                    next_order += 1;
                 }
             }
             // Then the table-like objects, filtered exactly as after `FROM`,
-            // each inserting the whole `FROM⏎⇥<name>` clause.
-            let unit = crate::intellisense::infer_indent_unit(&req.text);
+            // each inserting the whole `FROM⏎⇥<name>` clause (materialized only
+            // for top-K winners).
+            indent_unit = Some(crate::intellisense::infer_indent_unit(&req.text));
+            let mut display_buf = String::new();
             for entry in snapshot.objects() {
                 if !matches!(entry.kind, ObjectKind::Table | ObjectKind::View) {
                     continue;
                 }
-                let display = entry.reference.display();
-                let Some(score) = qualified_object_score(prefix, &display) else {
+                let Some(score) = score_entry_qualified(&pq, entry, &mut display_buf) else {
                     continue;
                 };
-                let insert = crate::intellisense::clause_insert_text(
-                    &req.text,
-                    replace.start,
-                    "FROM",
-                    &display,
-                    &unit,
-                );
-                let mut item =
-                    CompletionItem::symbol(display.clone(), insert, kind_to_item(entry.kind));
-                item.detail = Some(crate::intellisense::FROM_CLAUSE_DETAIL.into());
-                item.replace_span = Some(*replace);
-                item.tentative = !entry.fidelity.is_exact();
-                item.name = entry.reference.name.spelling().to_string();
-                item.schema = entry
-                    .reference
-                    .namespace
-                    .as_ref()
-                    .map(|n| n.spelling().to_string());
-                items.push((item, score));
+                candidates.push((
+                    next_order,
+                    Candidate::AfterSelectList { entry, replace },
+                    score,
+                ));
+                next_order += 1;
             }
         }
         CursorContext::PostFromTable {
@@ -311,10 +461,14 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
+            let rel_replace = *replace;
+            let replace = shift_span(rel_replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // JOIN keywords are only meaningful when the present table(s)
             // participate in a foreign-key relationship. Probe with an empty
             // prefix so the FK check is independent of the keyword being typed.
-            let has_fks = !fk_join_candidates(req, snapshot, "", *replace).is_empty();
+            let has_fks =
+                !fk_join_candidates(req, stmt_text, rel_cursor, snapshot, "", replace).is_empty();
             // WHERE always leads (feedback ifb_92d9). GROUP BY follows it when
             // the select list aggregates, or when there are no JOIN keywords
             // to surface ahead of it.
@@ -331,7 +485,7 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             }
 
             for kw in kws {
-                if let Some(base) = fuzzy::score(prefix, kw) {
+                if let Some(base) = pq.score_bare(kw) {
                     let boost = match kw {
                         "WHERE" => 2000,
                         "GROUP BY" if group_by_first => 1000,
@@ -343,8 +497,13 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                         CompletionItemKind::Keyword,
                     );
                     item.detail = Some("keyword".into());
-                    item.replace_span = Some(*replace);
-                    items.push((item, CLAUSE_KEYWORD_BOOST + base + boost));
+                    item.replace_span = Some(replace);
+                    candidates.push((
+                        next_order,
+                        Candidate::Ready(Box::new(item)),
+                        CLAUSE_KEYWORD_BOOST + base + boost,
+                    ));
+                    next_order += 1;
                 }
             }
 
@@ -354,12 +513,13 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             if *offer_columns {
                 let parse_text = format!(
                     "{}{}{}",
-                    &req.text[..replace.start],
-                    " ".repeat(replace.end - replace.start),
-                    &req.text[replace.end..]
+                    &stmt_text[..rel_replace.start],
+                    " ".repeat(rel_replace.end - rel_replace.start),
+                    &stmt_text[rel_replace.end..]
                 );
                 let unit = crate::intellisense::infer_indent_unit(&req.text);
-                for (mut item, score) in scope_columns(req, snapshot, &parse_text, prefix, *replace)
+                for (mut item, score) in
+                    scope_columns(req, snapshot, &parse_text, rel_cursor, prefix, replace)
                 {
                     item.insert_text = crate::intellisense::clause_insert_text(
                         &req.text,
@@ -369,7 +529,8 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                         &unit,
                     );
                     item.detail = Some(crate::intellisense::WHERE_CLAUSE_DETAIL.into());
-                    items.push((item, score));
+                    candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                    next_order += 1;
                 }
             }
         }
@@ -378,46 +539,53 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             replace,
             columns_only,
         } => {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // In an ORDER BY / GROUP BY item list no object name is legal, so
             // the catalog half of this context is skipped entirely and only
             // the in-scope columns below are offered.
-            for entry in snapshot.objects().filter(|_| !*columns_only) {
-                if let Some(score) = match_score(&entry.reference.name, prefix) {
-                    let mut item = CompletionItem::symbol(
-                        entry.reference.display(),
-                        entry.reference.display(),
-                        kind_to_item(entry.kind),
-                    );
-                    item.detail = Some(format!("{:?}", entry.kind));
-                    item.replace_span = Some(*replace);
-                    item.tentative = !entry.fidelity.is_exact();
-                    item.name = entry.reference.name.spelling().to_string();
-                    item.schema = entry
-                        .reference
-                        .namespace
-                        .as_ref()
-                        .map(|n| n.spelling().to_string());
-                    items.push((item, score));
+            if !*columns_only {
+                for entry in snapshot.objects() {
+                    if let Some(score) = pq.score_bare(entry.reference.name.spelling()) {
+                        candidates.push((
+                            next_order,
+                            Candidate::ObjectName { entry, replace },
+                            score,
+                        ));
+                        next_order += 1;
+                    }
                 }
             }
 
-            items.extend(scope_columns(req, snapshot, &req.text, prefix, *replace));
+            for (item, score) in
+                scope_columns(req, snapshot, stmt_text, rel_cursor, prefix, replace)
+            {
+                candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                next_order += 1;
+            }
 
             // Inside a GROUP BY list the select-list columns it still needs
             // lead, marked required (feedback ifb_75bd).
             for label in
-                crate::intellisense::required_group_by_labels(&req.text, req.cursor, prefix)
+                crate::intellisense::required_group_by_labels(stmt_text, rel_cursor, prefix)
             {
-                items.retain(|(item, _)| !item.label.eq_ignore_ascii_case(&label));
+                candidates.retain(|(_, c, _)| match c {
+                    Candidate::Ready(item) => !item.label.eq_ignore_ascii_case(&label),
+                    other => other
+                        .object_ref()
+                        .is_none_or(|r| !r.display().eq_ignore_ascii_case(&label)),
+                });
                 let mut item =
                     CompletionItem::symbol(label.clone(), label, CompletionItemKind::Column);
                 item.detail = Some(crate::intellisense::REQUIRED_GROUP_BY_DETAIL.into());
-                item.replace_span = Some(*replace);
+                item.replace_span = Some(replace);
                 item.why = Some(Cow::Borrowed("required"));
-                items.push((
-                    item,
+                candidates.push((
+                    next_order,
+                    Candidate::Ready(Box::new(item)),
                     crate::intellisense::clause_insert::REQUIRED_GROUP_BY_SCORE,
                 ));
+                next_order += 1;
             }
         }
         CursorContext::ExecArg {
@@ -425,6 +593,8 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
             prefix,
             replace,
         } => {
+            let replace = shift_span(*replace, region.start);
+            let pq = PreparedQuery::new(prefix);
             // Complete the declared parameters of the routine being EXEC'd.
             let reference = parse_object_ref(proc, req.dialect);
             if let Some(entry) = snapshot
@@ -456,14 +626,14 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                     .map(|n| n.spelling().to_string());
                 for param in &routine.params {
                     let pname = param.name.spelling();
-                    if let Some(score) = fuzzy::score(prefix, pname) {
+                    if let Some(score) = pq.score_bare(pname) {
                         let mut item = CompletionItem::symbol(
                             pname.to_string(),
                             pname.to_string(),
                             CompletionItemKind::Parameter,
                         );
                         item.detail = param.ty.as_ref().map(|t| t.native.clone());
-                        item.replace_span = Some(*replace);
+                        item.replace_span = Some(replace);
                         item.tentative = tentative;
                         item.name = pname.to_string();
                         item.r#type = param.ty.as_ref().map(|t| t.native.clone());
@@ -471,7 +641,8 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
                         item.parent_type = Some(parent_kind);
                         item.schema = parent_schema.clone();
                         item.why = Some(Cow::Borrowed("parameter"));
-                        items.push((item, score));
+                        candidates.push((next_order, Candidate::Ready(Box::new(item)), score));
+                        next_order += 1;
                     }
                 }
             }
@@ -480,28 +651,51 @@ pub fn complete_symbols(req: &CompletionRequest, snapshot: &ModelSnapshot) -> Co
 
     // Best match first; ties alphabetical, then insertion order (the final
     // tie-break makes the order total, reproducing the previous stable sort
-    // exactly). Only the returned page is fully sorted: on large catalogs the
-    // top SYMBOL_LIMIT is partitioned out in O(n) first instead of sorting
-    // every candidate.
-    let mut indexed: Vec<(usize, (CompletionItem, i32))> = items.into_iter().enumerate().collect();
-    fn cmp(a: &(usize, (CompletionItem, i32)), b: &(usize, (CompletionItem, i32))) -> Ordering {
-        b.1.1
-            .cmp(&a.1.1)
-            .then_with(|| a.1.0.label.cmp(&b.1.0.label))
+    // exactly). Only the returned page is fully sorted and materialized: on
+    // large catalogs the top SYMBOL_LIMIT is partitioned out in O(n) first.
+    fn cmp(a: &(usize, Candidate<'_>, i32), b: &(usize, Candidate<'_>, i32)) -> Ordering {
+        b.2.cmp(&a.2)
+            .then_with(|| a.1.cmp_label(&b.1))
             .then_with(|| a.0.cmp(&b.0))
     }
-    let truncated = indexed.len() > SYMBOL_LIMIT;
+    let truncated = candidates.len() > SYMBOL_LIMIT;
     if truncated {
-        indexed.select_nth_unstable_by(SYMBOL_LIMIT, cmp);
-        indexed.truncate(SYMBOL_LIMIT);
+        candidates.select_nth_unstable_by(SYMBOL_LIMIT, cmp);
+        candidates.truncate(SYMBOL_LIMIT);
     }
-    indexed.sort_by(cmp);
+    candidates.sort_by(cmp);
     Completions {
-        items: indexed.into_iter().map(|(_, (item, _))| item).collect(),
+        items: candidates
+            .into_iter()
+            .map(|(_, c, _)| c.materialize(&req.text, indent_unit.as_deref()))
+            .collect(),
         truncated,
         snapshot_generation: snapshot.generation,
         slot_note: None,
     }
+}
+
+/// Score an `ObjectEntry` against `pq` reusing `buf` instead of allocating a
+/// fresh `display()` String per candidate.
+fn score_entry_qualified(
+    pq: &PreparedQuery<'_>,
+    entry: &ObjectEntry,
+    buf: &mut String,
+) -> Option<i32> {
+    if !pq.searches_schema() {
+        return pq.score_qualified(entry.reference.name.spelling());
+    }
+    buf.clear();
+    if let Some(c) = &entry.reference.catalog {
+        buf.push_str(c.spelling());
+        buf.push('.');
+    }
+    if let Some(n) = &entry.reference.namespace {
+        buf.push_str(n.spelling());
+        buf.push('.');
+    }
+    buf.push_str(entry.reference.name.spelling());
+    pq.score_qualified(buf.as_str())
 }
 
 /// The completions after a session-settings statement head (feedback
@@ -582,6 +776,7 @@ fn scope_columns(
     req: &CompletionRequest,
     snapshot: &ModelSnapshot,
     parse_text: &str,
+    rel_cursor: usize,
     prefix: &str,
     replace: Span,
 ) -> Vec<(CompletionItem, i32)> {
@@ -596,7 +791,7 @@ fn scope_columns(
     // Columns come only from the cursor's own statement — a previous
     // statement's FROM tables are out of scope.
     let cursor_stmt =
-        super::scope::cursor_statement_index(&tree, parse_text, req.cursor, req.dialect);
+        super::scope::cursor_statement_index(&tree, parse_text, rel_cursor, req.dialect);
     let mut seen: HashSet<String> = HashSet::new();
     for u in &tree.references {
         if !super::scope::use_in_scope(u.statement_index, cursor_stmt) {

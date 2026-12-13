@@ -16,7 +16,9 @@ use super::format::format_cell;
 use super::labels::ReportLabels;
 use super::markdown::{self, Align, Inline, MdBlock};
 use super::svg::{self, scene::to_svg};
-use super::text::{Anchors, html_escape as esc, png_is_acceptable, svg_is_unsafe};
+use super::text::{
+    Anchors, html_escape as esc, png_is_acceptable, svg_is_unsafe, write_html_escaped,
+};
 use super::theme::{DARK, LIGHT, ReportTheme};
 use super::{RenderOptions, ReportFormat, plan};
 
@@ -306,25 +308,40 @@ impl Writer<'_> {
         }
         self.out.push_str("</tr></thead>\n<tbody>\n");
         let shown = t.shown_rows(self.doc.meta.layout.table_row_cap);
+        self.out.reserve(shown * t.columns.len().max(1) * 24);
+        let mut itoa_buf = itoa::Buffer::new();
         for row in &t.rows[..shown] {
             self.out.push_str("<tr>");
             for (i, (column, kind)) in t.columns.iter().zip(&kinds).enumerate() {
                 let value = row.get(i).unwrap_or(&CellValue::Null);
-                let text = format_cell(value, *kind, &column.format);
-                let mut classes = Vec::new();
-                if kind.is_right_aligned() {
-                    classes.push("num");
-                }
-                if matches!(value, CellValue::Null) {
-                    classes.push("null");
-                }
-                let class = if classes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" class=\"{}\"", classes.join(" "))
+                let is_null = matches!(value, CellValue::Null);
+                let td_open = match (kind.is_right_aligned(), is_null) {
+                    (false, false) => "<td>",
+                    (true, false) => "<td class=\"num\">",
+                    (false, true) => "<td class=\"null\">",
+                    (true, true) => "<td class=\"num null\">",
                 };
-                self.out
-                    .push_str(&format!("<td{class}>{}</td>", esc(&text)));
+                self.out.push_str(td_open);
+                match value {
+                    CellValue::Null => {}
+                    CellValue::Bool(b) => {
+                        self.out.push_str(if *b { "true" } else { "false" });
+                    }
+                    CellValue::I64(n) if column.format.is_default() => {
+                        self.out.push_str(itoa_buf.format(*n));
+                    }
+                    CellValue::String(s)
+                        if !kind.is_numeric()
+                            && (!kind.is_temporal() || column.format.date.is_none()) =>
+                    {
+                        write_html_escaped(&mut self.out, s);
+                    }
+                    _ => {
+                        let text = format_cell(value, *kind, &column.format);
+                        write_html_escaped(&mut self.out, &text);
+                    }
+                }
+                self.out.push_str("</td>");
             }
             self.out.push_str("</tr>\n");
         }

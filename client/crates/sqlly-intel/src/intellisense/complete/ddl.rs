@@ -68,10 +68,23 @@ pub fn ddl_items(
     cursor: usize,
     catalog: &CompletionCatalog,
 ) -> Option<Vec<CompletionItem>> {
-    let cursor = cursor.min(sql.len());
-    let prefix = current_prefix(sql, cursor);
+    ddl_items_in_statement(dialect, sql, cursor, sql, cursor, catalog)
+}
+
+/// Like [`ddl_items`], scanning only `stmt_sql` for the DDL head while
+/// preserving full-script access for script-wide `DROP TABLE` temp tables.
+pub(crate) fn ddl_items_in_statement(
+    dialect: Dialect,
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
+    catalog: &CompletionCatalog,
+) -> Option<Vec<CompletionItem>> {
+    let cursor = rel_cursor.min(stmt_sql.len());
+    let prefix = current_prefix(stmt_sql, cursor);
     let prefix_start = cursor - prefix.len();
-    let (scanned, _) = statement_tokens(sql, cursor);
+    let (scanned, _) = statement_tokens(stmt_sql, cursor);
     let first = scanned.first()?;
     if first.kind != ScanTokenKind::Word || !is_head_word(first.text.as_str()) {
         return None;
@@ -90,14 +103,16 @@ pub fn ddl_items(
     let last_end = tokens.last()?.end;
     let cx = Cx {
         dialect,
-        sql,
+        sql: stmt_sql,
+        full_sql,
+        full_cursor: full_cursor.min(full_sql.len()),
         prefix,
         prefix_start,
         catalog,
-        fresh_line: sql[last_end..prefix_start].contains('\n'),
+        fresh_line: stmt_sql[last_end..prefix_start].contains('\n'),
     };
     let offer = analyze(&cx, &tokens, 0)?;
-    Some(build(&cx, cursor, offer))
+    Some(build(&cx, offer))
 }
 
 fn is_head_word(word: &str) -> bool {
@@ -119,6 +134,8 @@ struct Tok<'a> {
 struct Cx<'a> {
     dialect: Dialect,
     sql: &'a str,
+    full_sql: &'a str,
+    full_cursor: usize,
     prefix: &'a str,
     prefix_start: usize,
     catalog: &'a CompletionCatalog,
@@ -1964,7 +1981,7 @@ impl ObjectSink<'_> {
     }
 }
 
-fn build(cx: &Cx<'_>, cursor: usize, offer: Offer) -> Vec<CompletionItem> {
+fn build(cx: &Cx<'_>, offer: Offer) -> Vec<CompletionItem> {
     reset_push_cap_state();
     let prefix = cx.prefix;
     let mut items = Vec::new();
@@ -2048,7 +2065,7 @@ fn build(cx: &Cx<'_>, cursor: usize, offer: Offer) -> Vec<CompletionItem> {
         }
     }
     if offer.script_tables {
-        add_script_table_drop_items(&mut items, cx.sql, cursor, prefix);
+        add_script_table_drop_items(&mut items, cx.full_sql, cx.full_cursor, prefix);
     }
     if offer.databases {
         for database in &cx.catalog.databases {

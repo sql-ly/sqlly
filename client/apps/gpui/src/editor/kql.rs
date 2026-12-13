@@ -362,9 +362,13 @@ impl SqlEditor {
     }
 
     fn kql_complete_now(&self) -> KqlCompletion {
-        // Read under the lock for the length of the call, not cloned: this
-        // runs on every keystroke and the history grows with use.
-        let history = self.accept_history.lock().ok();
+        // Snapshot the Arc under the lock (O(1)) so the mutex is never held
+        // across completion work.
+        let history = self
+            .accept_history
+            .lock()
+            .ok()
+            .map(|guard| Arc::clone(&guard));
         let mut options = KqlCompletionOptions::new(&self.kql.schema);
         options.history = history.as_deref();
         options.values = Some(&self.kql.values);
@@ -374,14 +378,60 @@ impl SqlEditor {
     }
 
     /// Open (or refresh) the KQL completion popup at the caret, and ask the
-    /// app to sample values when the caret is in a value position.
+    /// app to sample values when the caret is in a value position. Runs KQL
+    /// completion on the background executor with a generation guard so large
+    /// scripts or schemas never block the UI thread.
     pub(super) fn trigger_kql_completions(
         &mut self,
         trigger: IntelliSenseTriggerKind,
         manual: bool,
         cx: &mut Context<Self>,
     ) {
-        let response = self.kql_complete_now();
+        self.completion_generation = self.completion_generation.wrapping_add(1);
+        let generation = self.completion_generation;
+        let text = self.content.clone();
+        let cursor = self.cursor;
+        let schema = self.kql.schema.clone();
+        let values = self.kql.values.clone();
+        let accept_history = self.accept_history.clone();
+        let weak_self = cx.weak_entity();
+        let async_cx = cx.to_async();
+        cx.spawn(async move |_this, _cx| {
+            let response = async_cx
+                .background_executor()
+                .spawn(async move {
+                    let history = accept_history.lock().ok().map(|guard| Arc::clone(&guard));
+                    let mut options = KqlCompletionOptions::new(&schema);
+                    options.history = history.as_deref();
+                    options.values = Some(&values);
+                    // Sampling needs a connected tab with a schema behind it.
+                    options.allow_value_requests = !schema.is_empty();
+                    service().complete(&text, cursor, options)
+                })
+                .await;
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |editor, cx| {
+                    if editor.completion_generation != generation
+                        || editor.cursor != cursor
+                        || !editor.database_type.is_kql()
+                    {
+                        return;
+                    }
+                    editor.apply_kql_completion_response(response, trigger, manual, cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn apply_kql_completion_response(
+        &mut self,
+        response: KqlCompletion,
+        trigger: IntelliSenseTriggerKind,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
         let typed = response.replace_start < self.cursor;
         if !manual
             && !typed
@@ -769,12 +819,11 @@ impl SqlEditor {
     ) {
         use sqlly_lang::kql::format::{FormatError, format_kql};
         let range = super::utf8_safe_edit_range(&self.content, range);
-        let target = self.content[range.clone()].to_string();
-        // `-- sqlly` directive lines are comments to KQL: format them as
-        // `//` comments, then put their `--` back.
-        let masked = sqlly_lang::kql::directives::normalize(&target);
-        let formatted = match format_kql(&masked) {
-            Ok(formatted) => restore_sqlly_directives(&target, &formatted),
+        let target = &self.content[range.clone()];
+        // `format_kql` normalizes `-- sqlly` directive lines internally while
+        // emitting their original text verbatim.
+        let formatted = match format_kql(target) {
+            Ok(formatted) => formatted,
             Err(error) => {
                 if trigger == super::format_decline::FormatTrigger::Command {
                     let message = match error {
@@ -953,42 +1002,6 @@ fn map_caret_through_format(before: &str, formatted: &str) -> usize {
     formatted.len()
 }
 
-/// Turn the formatted `// sqlly` comments that were `-- sqlly` directive
-/// lines in `original` back into directives, in order. A `// sqlly` comment
-/// the user wrote stays a `//` comment.
-fn restore_sqlly_directives(original: &str, formatted: &str) -> String {
-    let directives: Vec<String> = original
-        .lines()
-        .filter(|l| sqlly_lang::kql::directives::is_directive_line(l))
-        .map(|l| l.trim().to_string())
-        .collect();
-    if directives.is_empty() {
-        return formatted.to_string();
-    }
-    let mut next = directives.iter().peekable();
-    let mut out = String::with_capacity(formatted.len());
-    for (i, line) in formatted.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let trimmed = line.trim();
-        let restored = next
-            .peek()
-            .filter(|d| d.get(2..) == trimmed.get(2..) && trimmed.starts_with("//"))
-            .is_some();
-        if restored {
-            let indent = line.len() - line.trim_start().len();
-            out.push_str(&line[..indent]);
-            out.push_str("--");
-            out.push_str(&line.trim_start()[2..]);
-            next.next();
-        } else {
-            out.push_str(line);
-        }
-    }
-    out
-}
-
 /// Whether the caret is in (or at either end of) a finding's span: the
 /// token there may still be being typed.
 fn caret_in(d: &KqlDiagnostic, caret: usize) -> bool {
@@ -1089,6 +1102,9 @@ mod tests {
                 false,
                 cx,
             );
+        });
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
             let labels: Vec<&str> = editor
                 .completions
                 .iter()
@@ -1130,11 +1146,13 @@ mod tests {
                     cx,
                 );
             }
+        });
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
             // Nothing is sent while the debounce runs.
             assert_eq!(editor.kql_pending_values(), 0);
             assert!(editor.kql_sample_waiting());
         });
-        cx.run_until_parked();
         assert!(requests.borrow().is_empty(), "debounced");
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(
@@ -1166,6 +1184,9 @@ mod tests {
                 false,
                 cx,
             );
+        });
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
             assert_eq!(editor.kql_pending_values(), 0);
             let labels: Vec<&str> = editor
                 .completions
@@ -1532,9 +1553,32 @@ mod tests {
             assert!(editor.kql_command_mode());
         });
         assert_eq!(
-            restore_sqlly_directives("-- sqlly a\n// sqlly b\nT", "// sqlly a\n// sqlly b\nT"),
-            "-- sqlly a\n// sqlly b\nT"
+            sqlly_lang::kql::format::format_kql("-- sqlly a\n// sqlly b\nT").as_deref(),
+            Ok("-- sqlly a\n// sqlly b\nT")
         );
+    }
+
+    #[gpui::test]
+    fn stale_async_kql_completion_is_discarded_after_edit(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = kusto_editor(cx, "StormEvents | project State | where ");
+        view.update(cx, |editor, cx| {
+            editor.trigger_completions_with_kind(
+                IntelliSenseTriggerKind::AutomaticTyping,
+                false,
+                cx,
+            );
+            // Move caret and close before the background pass finishes.
+            editor.place_cursor(0, cx);
+            editor.close_completions(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |editor, _| {
+            assert!(
+                !editor.completion_visible,
+                "stale KQL completion must not reopen popup after caret moved"
+            );
+            assert!(editor.completions.is_empty());
+        });
     }
 
     #[gpui::test]

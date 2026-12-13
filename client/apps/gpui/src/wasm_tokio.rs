@@ -186,12 +186,28 @@ pub mod sync {
             }
         }
 
+        pub mod error {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TryRecvError {
+                Empty,
+                Disconnected,
+            }
+        }
+
         pub struct Receiver<T>(futures::channel::mpsc::UnboundedReceiver<T>);
 
         impl<T> Receiver<T> {
             pub async fn recv(&mut self) -> Option<T> {
                 use futures::StreamExt;
                 self.0.next().await
+            }
+
+            pub fn try_recv(&mut self) -> Result<T, error::TryRecvError> {
+                match self.0.try_next() {
+                    Ok(Some(value)) => Ok(value),
+                    Ok(None) => Err(error::TryRecvError::Disconnected),
+                    Err(_) => Err(error::TryRecvError::Empty),
+                }
             }
         }
     }

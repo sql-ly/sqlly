@@ -84,10 +84,18 @@ impl ShapeProbe {
 pub(super) struct ShapeCache {
     pub(super) probe: Option<ShapeProbe>,
     /// Per-line shaped text. Keys may carry a `\u{0}`-separated inlay signature after the line text.
-    pub(super) map: std::collections::HashMap<String, (crate::tab_map::TabMap, ShapedLine)>,
+    /// Wrapped in `Rc` so cache hits copy two pointers instead of cloning a ~3 KB `ShapedLine` + `TabMap`.
+    pub(super) map: std::collections::HashMap<
+        String,
+        (std::rc::Rc<crate::tab_map::TabMap>, std::rc::Rc<ShapedLine>),
+    >,
     /// Shaped gutter labels (`"1"`, `"2"`, …). Same probe as `map`, so a
     /// font/size/theme change drops both.
-    pub(super) gutter: std::collections::HashMap<String, ShapedLine>,
+    pub(super) gutter: std::collections::HashMap<String, std::rc::Rc<ShapedLine>>,
+    /// Per-editor-entity `(first_line, Rc::as_ptr(&shaped)...)` snapshot of what
+    /// was last pushed into `SqlEditor::last_layout`, so steady-state repaints
+    /// skip rebuilding `Vec<ShapedLine>` and `Vec<TabMap>`.
+    pub(super) last_layout_sig: std::collections::HashMap<gpui::EntityId, (usize, Vec<usize>)>,
 }
 
 impl ShapeCache {
@@ -96,28 +104,39 @@ impl ShapeCache {
         if self.probe.as_ref() != Some(probe) {
             self.map.clear();
             self.gutter.clear();
+            self.last_layout_sig.clear();
             self.probe = Some(probe.clone());
         }
     }
 
-    pub(super) fn get(&self, line: &str) -> Option<(crate::tab_map::TabMap, ShapedLine)> {
-        self.map.get(line).cloned()
+    pub(super) fn get(
+        &self,
+        line: &str,
+    ) -> Option<(std::rc::Rc<crate::tab_map::TabMap>, std::rc::Rc<ShapedLine>)> {
+        self.map
+            .get(line)
+            .map(|(m, s)| (std::rc::Rc::clone(m), std::rc::Rc::clone(s)))
     }
 
-    pub(super) fn insert(&mut self, line: &str, value: (crate::tab_map::TabMap, ShapedLine)) {
+    pub(super) fn insert(
+        &mut self,
+        line: &str,
+        value: (std::rc::Rc<crate::tab_map::TabMap>, std::rc::Rc<ShapedLine>),
+    ) {
         // Backstop against unbounded growth on huge documents; a clear just
         // re-shapes the next frame's visible lines.
         if self.map.len() >= 4096 {
             self.map.clear();
+            self.last_layout_sig.clear();
         }
         self.map.insert(line.to_string(), value);
     }
 
-    pub(super) fn get_gutter(&self, label: &str) -> Option<ShapedLine> {
-        self.gutter.get(label).cloned()
+    pub(super) fn get_gutter(&self, label: &str) -> Option<std::rc::Rc<ShapedLine>> {
+        self.gutter.get(label).map(std::rc::Rc::clone)
     }
 
-    pub(super) fn insert_gutter(&mut self, label: &str, shaped: ShapedLine) {
+    pub(super) fn insert_gutter(&mut self, label: &str, shaped: std::rc::Rc<ShapedLine>) {
         if self.gutter.len() >= 4096 {
             self.gutter.clear();
         }

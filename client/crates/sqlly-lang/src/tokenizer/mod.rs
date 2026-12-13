@@ -83,7 +83,7 @@ impl SqlTokenizer for SimpleSqlTokenizer {
 
 pub fn tokenize(sql: &str) -> Vec<Token<'_>> {
     let bytes = sql.as_bytes();
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(sql.len() / 4);
     let mut i = 0;
 
     while i < bytes.len() {
@@ -196,6 +196,10 @@ pub fn tokenize(sql: &str) -> Vec<Token<'_>> {
 
 pub fn parse_diagnostics(sql: &str) -> Vec<String> {
     let tokens = tokenize(sql);
+    parse_diagnostics_from_tokens(&tokens)
+}
+
+pub(crate) fn parse_diagnostics_from_tokens(tokens: &[Token<'_>]) -> Vec<String> {
     let mut stack = Vec::new();
     for token in tokens
         .iter()

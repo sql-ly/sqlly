@@ -1,15 +1,18 @@
 //! The plain single-sheet `.xlsx` export (port of Swift's
 //! `ResultSetExporter.excelXLSX`): one worksheet registered as a native
 //! Excel Table (ListObject) with banded rows and an auto-filter header,
-//! zipped with the built-in STORE writer.
+//! zipped with the built-in DEFLATE/STORE writer.
+
+use std::io::{self, Write};
 
 use sqlly_core::{CellValue, ResultColumn};
 
+use super::zip::ZipWriter;
 use super::{excel_column_label, sanitize_excel_name, unique_column_names};
-use crate::report::format::{ColumnKind, non_finite_text, numeric_literal};
-use crate::report::text::xml_escape;
-
-use super::zip::zip_archive;
+use crate::report::format::{
+    ColumnKind, non_finite_text, numeric_literal, write_finite_f64, write_hex_bytes,
+};
+use crate::report::text::{write_xml_escaped, xml_escape};
 
 /// [`excel_xlsx_with`] classifying numeric columns by their declared type.
 pub fn excel_xlsx(
@@ -34,6 +37,22 @@ pub fn excel_xlsx_with(
     table_name: &str,
     is_numeric: impl Fn(Option<&ResultColumn>) -> bool,
 ) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_plain_xlsx_stream(&mut out, columns, rows, sheet_name, table_name, is_numeric)
+        .expect("writing to Vec<u8> cannot fail");
+    out
+}
+
+/// Streams a plain single-sheet `.xlsx` workbook directly into `out` via
+/// [`ZipWriter`], avoiding duplicate archive buffers.
+pub fn write_plain_xlsx_stream<W: Write>(
+    out: W,
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    sheet_name: &str,
+    table_name: &str,
+    is_numeric: impl Fn(Option<&ResultColumn>) -> bool,
+) -> io::Result<()> {
     let column_names = unique_column_names(columns);
     let has_table = !column_names.is_empty();
     let row_count = rows.len();
@@ -48,46 +67,30 @@ pub fn excel_xlsx_with(
         .map(|i| is_numeric(columns.get(i)))
         .collect();
 
-    let mut parts: Vec<(String, Vec<u8>)> = vec![
-        (
-            "[Content_Types].xml".to_string(),
-            xml_bytes(&content_types_xml(has_table)),
-        ),
-        ("_rels/.rels".to_string(), xml_bytes(&root_rels_xml())),
-        (
-            "xl/workbook.xml".to_string(),
-            xml_bytes(&workbook_xml(safe_sheet)),
-        ),
-        (
-            "xl/_rels/workbook.xml.rels".to_string(),
-            xml_bytes(&workbook_rels_xml()),
-        ),
-        (
-            "xl/worksheets/sheet1.xml".to_string(),
-            xml_bytes(&worksheet_xml(
-                &numeric,
-                &column_names,
-                rows,
-                &table_ref,
-                has_table,
-            )),
-        ),
-    ];
-    if has_table {
-        parts.push((
-            "xl/worksheets/_rels/sheet1.xml.rels".to_string(),
-            xml_bytes(&worksheet_rels_xml()),
-        ));
-        parts.push((
-            "xl/tables/table1.xml".to_string(),
-            xml_bytes(&table_xml(&column_names, &table_ref, table_name)),
-        ));
+    let mut zw = ZipWriter::new(out);
+    zw.write_entry(
+        "[Content_Types].xml",
+        content_types_xml(has_table).as_bytes(),
+    )?;
+    zw.write_entry("_rels/.rels", root_rels_xml().as_bytes())?;
+    zw.write_entry("xl/workbook.xml", workbook_xml(safe_sheet).as_bytes())?;
+    zw.write_entry("xl/_rels/workbook.xml.rels", workbook_rels_xml().as_bytes())?;
+    {
+        let sheet = worksheet_xml(&numeric, &column_names, rows, &table_ref, has_table);
+        zw.write_entry("xl/worksheets/sheet1.xml", sheet.as_bytes())?;
     }
-    zip_archive(&parts)
-}
-
-fn xml_bytes(text: &str) -> Vec<u8> {
-    text.as_bytes().to_vec()
+    if has_table {
+        zw.write_entry(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            worksheet_rels_xml().as_bytes(),
+        )?;
+        zw.write_entry(
+            "xl/tables/table1.xml",
+            table_xml(&column_names, &table_ref, table_name).as_bytes(),
+        )?;
+    }
+    zw.finish()?;
+    Ok(())
 }
 
 const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
@@ -138,27 +141,44 @@ fn worksheet_xml(
     table_ref: &str,
     has_table: bool,
 ) -> String {
-    let mut xml = XML_DECLARATION.to_string();
+    let ncols = column_names.len();
+    let col_letters: Vec<String> = (1..=ncols).map(excel_column_label).collect();
+    let mut xml = String::with_capacity(rows.len() * ncols.max(1) * 40 + ncols * 64 + 512);
+    xml.push_str(XML_DECLARATION);
     xml.push_str("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
     let dim = if has_table { table_ref } else { "A1" };
-    xml.push_str(&format!("<dimension ref=\"{}\"/>", dim));
+    xml.push_str("<dimension ref=\"");
+    xml.push_str(dim);
+    xml.push_str("\"/>");
     xml.push_str("<sheetData>");
     if has_table {
         xml.push_str("<row r=\"1\">");
-        for (index, name) in column_names.iter().enumerate() {
-            xml.push_str(&inline_string_cell(
-                &format!("{}1", excel_column_label(index + 1)),
-                name,
-            ));
+        for (col_letter, name) in col_letters.iter().zip(column_names.iter()) {
+            write_inline_string_cell(&mut xml, col_letter, "1", name);
         }
         xml.push_str("</row>");
+        let mut row_buf = itoa::Buffer::new();
+        let mut val_itoa = itoa::Buffer::new();
+        let mut ryu_buf = ryu::Buffer::new();
         for (row_index, row) in rows.iter().enumerate() {
             let row_number = row_index + 2;
-            xml.push_str(&format!("<row r=\"{}\">", row_number));
-            for (col_index, is_numeric) in numeric.iter().enumerate() {
-                let value = row.get(col_index).unwrap_or(&CellValue::Null);
-                let cell_ref = format!("{}{}", excel_column_label(col_index + 1), row_number);
-                xml.push_str(&cell_xml(&cell_ref, value, *is_numeric));
+            let row_str = row_buf.format(row_number);
+            xml.push_str("<row r=\"");
+            xml.push_str(row_str);
+            xml.push_str("\">");
+            for (col_index, &is_numeric) in numeric.iter().enumerate() {
+                let Some(value) = row.get(col_index) else {
+                    continue;
+                };
+                write_cell_xml(
+                    &mut xml,
+                    &col_letters[col_index],
+                    row_str,
+                    value,
+                    is_numeric,
+                    &mut val_itoa,
+                    &mut ryu_buf,
+                );
             }
             xml.push_str("</row>");
         }
@@ -171,45 +191,82 @@ fn worksheet_xml(
     xml
 }
 
-/// One `<c>` element. `numeric_column` says the column's declared type is
-/// numeric, which lets a string cell (decimal/money arrive as text) be written
-/// as a number instead of an inline string.
-fn cell_xml(ref_id: &str, value: &CellValue, numeric_column: bool) -> String {
+/// Writes one `<c>` element directly into `out`. `numeric_column` says the
+/// column's declared type is numeric, which lets a string cell (decimal/money
+/// arrive as text) be written as a number instead of an inline string.
+#[inline]
+fn write_cell_xml(
+    out: &mut String,
+    col_letter: &str,
+    row_str: &str,
+    value: &CellValue,
+    numeric_column: bool,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
     match value {
-        CellValue::Null => String::new(),
+        CellValue::Null => {}
         CellValue::Bool(flag) => {
-            format!(
-                "<c r=\"{}\" t=\"b\"><v>{}</v></c>",
-                ref_id,
-                if *flag { 1 } else { 0 }
-            )
+            out.push_str("<c r=\"");
+            out.push_str(col_letter);
+            out.push_str(row_str);
+            out.push_str(if *flag {
+                "\" t=\"b\"><v>1</v></c>"
+            } else {
+                "\" t=\"b\"><v>0</v></c>"
+            });
         }
         CellValue::I64(number) => {
-            format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number)
+            out.push_str("<c r=\"");
+            out.push_str(col_letter);
+            out.push_str(row_str);
+            out.push_str("\"><v>");
+            out.push_str(itoa_buf.format(*number));
+            out.push_str("</v></c>");
         }
         // Excel has no infinity or NaN number, so those are written as the
         // text `Infinity` / `-Infinity` / `NaN` rather than dropped.
         CellValue::F64(number) => match non_finite_text(*number) {
-            Some(text) => inline_string_cell(ref_id, text),
-            None => format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number),
+            Some(text) => write_inline_string_cell(out, col_letter, row_str, text),
+            None => {
+                out.push_str("<c r=\"");
+                out.push_str(col_letter);
+                out.push_str(row_str);
+                out.push_str("\"><v>");
+                write_finite_f64(out, ryu_buf, *number);
+                out.push_str("</v></c>");
+            }
         },
         CellValue::String(text) => match numeric_column.then(|| numeric_literal(text)).flatten() {
-            Some(number) => format!("<c r=\"{}\"><v>{}</v></c>", ref_id, number),
-            None => inline_string_cell(ref_id, text),
+            Some(number) => {
+                out.push_str("<c r=\"");
+                out.push_str(col_letter);
+                out.push_str(row_str);
+                out.push_str("\"><v>");
+                out.push_str(number);
+                out.push_str("</v></c>");
+            }
+            None => write_inline_string_cell(out, col_letter, row_str, text),
         },
         CellValue::Bytes(bytes) => {
-            let hex: String = bytes.iter().map(|b| format!("{:02X}", b)).collect();
-            inline_string_cell(ref_id, &format!("0x{}", hex))
+            out.push_str("<c r=\"");
+            out.push_str(col_letter);
+            out.push_str(row_str);
+            out.push_str("\" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+            write_hex_bytes(out, bytes, usize::MAX);
+            out.push_str("</t></is></c>");
         }
     }
 }
 
-fn inline_string_cell(ref_id: &str, text: &str) -> String {
-    format!(
-        "<c r=\"{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-        ref_id,
-        xml_escape(text)
-    )
+#[inline]
+fn write_inline_string_cell(out: &mut String, col_letter: &str, row_str: &str, text: &str) {
+    out.push_str("<c r=\"");
+    out.push_str(col_letter);
+    out.push_str(row_str);
+    out.push_str("\" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+    write_xml_escaped(out, text);
+    out.push_str("</t></is></c>");
 }
 
 fn table_xml(column_names: &[String], table_ref: &str, table_name: &str) -> String {
@@ -438,5 +495,51 @@ mod tests {
         let r = row(&[CellValue::String("00014".into())]);
         let xml = worksheet_xml(&numeric(&n), &["result".to_string()], &[r], "A1:A2", true);
         assert!(xml.contains("<v>00014</v>"), "{xml}");
+    }
+
+    #[test]
+    fn large_plain_xlsx_deflates_and_reads_back_with_calamine() {
+        use calamine::{Data, Reader, Xlsx};
+        use std::io::Cursor;
+
+        let c = vec![
+            col("id", "int"),
+            col("score", "float"),
+            col("name", "varchar"),
+            col("blob", "varbinary"),
+        ];
+        let rows: Vec<Vec<CellValue>> = (0..300)
+            .map(|i| {
+                row(&[
+                    CellValue::I64(i),
+                    CellValue::F64(i as f64 + 0.5),
+                    CellValue::String(format!("row <{i}> & \"quoted\"")),
+                    CellValue::Bytes(vec![0xDE, 0xAD, (i & 0xFF) as u8]),
+                ])
+            })
+            .collect();
+        let bytes = excel_xlsx(&c, &rows, "Data", "DataTable");
+        let sheet_xml = super::super::zip::unzip_entry(&bytes, "xl/worksheets/sheet1.xml")
+            .expect("sheet1.xml inflates");
+        assert!(
+            bytes.len() * 3 < sheet_xml.len(),
+            "expected DEFLATE compression: {} bytes archive vs {} bytes XML",
+            bytes.len(),
+            sheet_xml.len()
+        );
+        let mut wb: Xlsx<_> = Xlsx::new(Cursor::new(bytes)).expect("valid xlsx");
+        let range = wb.worksheet_range("Data").expect("Data sheet");
+        assert_eq!(range.height(), 301);
+        assert_eq!(range.get_value((1, 0)), Some(&Data::Float(0.0)));
+        assert_eq!(range.get_value((1, 1)), Some(&Data::Float(0.5)));
+        assert_eq!(
+            range.get_value((1, 2)),
+            Some(&Data::String("row <0> & \"quoted\"".into()))
+        );
+        assert_eq!(
+            range.get_value((1, 3)),
+            Some(&Data::String("0xDEAD00".into()))
+        );
+        assert_eq!(range.get_value((300, 0)), Some(&Data::Float(299.0)));
     }
 }

@@ -49,12 +49,13 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             self.cur.advance();
         }
 
-        let kind_word = self.cur.peek()?.text.to_ascii_lowercase();
-        match kind_word.as_str() {
+        let kind_text = self.cur.peek()?.text;
+        let mut buf = [0u8; 24];
+        match super::support::ascii_lower_bytes(kind_text, &mut buf) {
             // `ALTER TABLE` mutates an existing table; it is not a table
             // definition, so don't model it as one (its body is `ADD/DROP/…`,
             // not a column list). Leave it Opaque. `CREATE TABLE` structures.
-            "table" if !is_alter => {
+            Some(b"table") if !is_alter => {
                 self.cur.advance();
                 if self.cur.eat_keyword("if") {
                     self.cur.eat_keyword("not");
@@ -62,15 +63,16 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 }
                 self.parse_create_table(start)
             }
-            "view" | "materialized" => {
+            Some(b"view" | b"materialized") => {
+                let is_materialized = kind_text.eq_ignore_ascii_case("materialized");
                 self.cur.advance();
-                if kind_word == "materialized" {
+                if is_materialized {
                     self.cur.eat_keyword("view");
                 }
                 self.parse_create_view(start)
             }
-            "procedure" | "proc" | "function" => {
-                let kind = if kind_word == "function" {
+            Some(b"procedure" | b"proc" | b"function") => {
+                let kind = if kind_text.eq_ignore_ascii_case("function") {
                     ObjectKind::Function
                 } else {
                     ObjectKind::Procedure
@@ -81,6 +83,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             _ => {
                 // CREATE/ALTER we don't structure: index, sequence, trigger,
                 // ALTER TABLE, …
+                let kind_word = kind_text.to_ascii_lowercase();
                 let mut end = start;
                 while let Some(t) = self.cur.advance() {
                     end = t.span.end;
@@ -164,15 +167,17 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         fk_spans: &mut Vec<(ObjectRef, Span)>,
     ) {
         // Table-level constraint?
-        let head = match self.cur.peek() {
-            Some(t) => t.text.to_ascii_lowercase(),
-            None => return,
-        };
-        match head.as_str() {
-            "constraint" | "primary" | "foreign" | "unique" | "check" => {
+        let mut buf = [0u8; 24];
+        match self
+            .cur
+            .peek()
+            .and_then(|t| super::support::ascii_lower_bytes(t.text, &mut buf))
+        {
+            Some(b"constraint" | b"primary" | b"foreign" | b"unique" | b"check") => {
                 self.parse_table_constraint(body, grab_bag, fk_spans);
                 return;
             }
+            None if self.cur.peek().is_none() => return,
             _ => {}
         }
 
@@ -240,23 +245,23 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             {
                 break;
             }
-            let word = t.text.to_ascii_lowercase();
-            match word.as_str() {
-                "not" => {
+            let mut mod_buf = [0u8; 24];
+            match super::support::ascii_lower_bytes(t.text, &mut mod_buf) {
+                Some(b"not") => {
                     self.cur.advance();
                     if self.cur.eat_keyword("null") {
                         col.nullable = Some(false);
                     }
                 }
-                "null" => {
+                Some(b"null") => {
                     self.cur.advance();
                     col.nullable = Some(true);
                 }
-                "default" => {
+                Some(b"default") => {
                     self.cur.advance();
                     col.default = Some(self.capture_expression_text());
                 }
-                "identity" | "auto_increment" | "autoincrement" => {
+                Some(b"identity" | b"auto_increment" | b"autoincrement") => {
                     self.cur.advance();
                     col.identity = true;
                     // IDENTITY(1,1)
@@ -269,7 +274,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         self.skip_balanced_parens();
                     }
                 }
-                "primary" => {
+                Some(b"primary") => {
                     self.cur.advance();
                     self.cur.eat_keyword("key");
                     body.primary_key = Some(KeyDef {
@@ -277,14 +282,14 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         columns: vec![col.name.clone()],
                     });
                 }
-                "unique" => {
+                Some(b"unique") => {
                     self.cur.advance();
                     body.unique_keys.push(KeyDef {
                         name: None,
                         columns: vec![col.name.clone()],
                     });
                 }
-                "references" => {
+                Some(b"references") => {
                     self.cur.advance();
                     if let Some((target, span)) = self.parse_object_ref() {
                         let target_columns = self.parse_paren_name_list().unwrap_or_default();
@@ -297,7 +302,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         fk_spans.push((target, span));
                     }
                 }
-                "check" => {
+                Some(b"check") => {
                     self.cur.advance();
                     let expr = self.capture_paren_text();
                     body.checks.push(CheckDef {
@@ -305,18 +310,18 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         expression: expr,
                     });
                 }
-                "collate" => {
+                Some(b"collate") => {
                     self.cur.advance();
                     if let Some(t) = self.cur.advance() {
                         col.collation = Some(t.text.to_string());
                     }
                 }
-                "constraint" => {
+                Some(b"constraint") => {
                     // Named inline constraint: consume name, loop handles rest.
                     self.cur.advance();
                     self.cur.advance();
                 }
-                "generated" => {
+                Some(b"generated") => {
                     self.cur.advance();
                     col.generated = Some(self.capture_expression_text());
                 }
@@ -343,12 +348,12 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         {
             name = Some(SqlName::new(t.ident_text(), self.dialect, t.ident_quoted()));
         }
-        let head = match self.cur.peek() {
-            Some(t) => t.text.to_ascii_lowercase(),
-            None => return,
+        let Some(head_text) = self.cur.peek().map(|t| t.text) else {
+            return;
         };
-        match head.as_str() {
-            "primary" => {
+        let mut cbuf = [0u8; 24];
+        match super::support::ascii_lower_bytes(head_text, &mut cbuf) {
+            Some(b"primary") => {
                 self.cur.advance();
                 self.cur.eat_keyword("key");
                 while self
@@ -362,12 +367,12 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 let columns = self.parse_paren_name_list().unwrap_or_default();
                 body.primary_key = Some(KeyDef { name, columns });
             }
-            "unique" => {
+            Some(b"unique") => {
                 self.cur.advance();
                 let columns = self.parse_paren_name_list().unwrap_or_default();
                 body.unique_keys.push(KeyDef { name, columns });
             }
-            "foreign" => {
+            Some(b"foreign") => {
                 self.cur.advance();
                 self.cur.eat_keyword("key");
                 let columns = self.parse_paren_name_list().unwrap_or_default();
@@ -390,7 +395,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     self.cur.advance();
                 }
             }
-            "check" => {
+            Some(b"check") => {
                 self.cur.advance();
                 let expr = self.capture_paren_text();
                 body.checks.push(CheckDef {
@@ -513,15 +518,19 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             let mut mode = ParamMode::In;
             let mut t = t;
             loop {
-                let w = t.text.to_ascii_lowercase();
-                let is_mode = matches!(w.as_str(), "in" | "out" | "inout")
+                let is_in = t.text.eq_ignore_ascii_case("in");
+                let is_out = t.text.eq_ignore_ascii_case("out");
+                let is_inout = t.text.eq_ignore_ascii_case("inout");
+                let is_mode = (is_in || is_out || is_inout)
                     // …but only when another word follows (else it's the name).
                     && self.cur.peek_n(1).map(|n| n.is_word()).unwrap_or(false);
                 if is_mode {
-                    mode = match w.as_str() {
-                        "out" => ParamMode::Out,
-                        "inout" => ParamMode::InOut,
-                        _ => ParamMode::In,
+                    mode = if is_out {
+                        ParamMode::Out
+                    } else if is_inout {
+                        ParamMode::InOut
+                    } else {
+                        ParamMode::In
                     };
                     self.cur.advance();
                     t = match self.cur.peek() {
@@ -551,24 +560,19 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 if !parenthesized && is_routine_body_start(&t) {
                     break;
                 }
-                let w = t.text.to_ascii_lowercase();
                 if t.kind == TokenKind::Operator && t.text == "=" {
                     self.cur.advance();
                     default = Some(self.capture_expression_text());
                     continue;
                 }
-                match w.as_str() {
-                    "output" | "out" => {
-                        mode = ParamMode::Out;
-                        self.cur.advance();
-                    }
-                    "default" => {
-                        self.cur.advance();
-                        default = Some(self.capture_expression_text());
-                    }
-                    _ => {
-                        self.cur.advance();
-                    }
+                if t.text.eq_ignore_ascii_case("output") || t.text.eq_ignore_ascii_case("out") {
+                    mode = ParamMode::Out;
+                    self.cur.advance();
+                } else if t.text.eq_ignore_ascii_case("default") {
+                    self.cur.advance();
+                    default = Some(self.capture_expression_text());
+                } else {
+                    self.cur.advance();
                 }
             }
             body.params.push(ParamDef {

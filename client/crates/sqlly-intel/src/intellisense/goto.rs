@@ -331,40 +331,43 @@ fn lookup_named<'a>(
     }
 }
 
-/// Look up a 1/2/3-part reference against catalog objects.
+/// Look up a 1/2/3-part reference against catalog objects using `CatalogIndex`.
 fn lookup_parts<'a>(
     catalog: &'a CompletionCatalog,
     parts: &[String],
     default_schema: &str,
     default_database: Option<&str>,
 ) -> Lookup<'a> {
-    let matches: Vec<&CompletionObject> = catalog
-        .objects
-        .iter()
-        .filter(|o| navigable(o))
-        .filter(|o| match parts {
-            [name] => o.name.eq_ignore_ascii_case(name),
-            [schema, name] => {
-                o.name.eq_ignore_ascii_case(name)
-                    && o.schema
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(schema))
-            }
-            [db, schema, name] => {
-                o.name.eq_ignore_ascii_case(name)
-                    && o.schema
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(schema))
+    let index = catalog.index();
+    let matches: Vec<&CompletionObject> = match parts {
+        [name] => index
+            .by_name(name)
+            .iter()
+            .map(|&idx| &catalog.objects[idx])
+            .filter(|o| navigable(o))
+            .collect(),
+        [schema, name] => index
+            .by_schema_name(schema, name)
+            .iter()
+            .map(|&idx| &catalog.objects[idx])
+            .filter(|o| navigable(o))
+            .collect(),
+        [db, schema, name] => index
+            .by_schema_name(schema, name)
+            .iter()
+            .map(|&idx| &catalog.objects[idx])
+            .filter(|o| {
+                navigable(o)
                     && match o.database.as_deref() {
                         Some(d) => d.eq_ignore_ascii_case(db),
                         // Objects without an explicit database belong to the
                         // active one; only match if the 3-part ref names it.
                         None => default_database.is_some_and(|d| d.eq_ignore_ascii_case(db)),
                     }
-            }
-            _ => false,
-        })
-        .collect();
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
 
     match matches.len() {
         0 => Lookup::None,

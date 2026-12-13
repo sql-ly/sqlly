@@ -235,19 +235,46 @@ pub fn numeric_literal(text: &str) -> Option<&str> {
 /// Significant digits in a numeric literal (leading zeros and the exponent
 /// do not count).
 pub fn significant_digits(literal: &str) -> usize {
-    let mantissa = literal
-        .split(['e', 'E'])
-        .next()
-        .unwrap_or(literal)
-        .trim_start_matches(['-', '+']);
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let trimmed = digits.trim_start_matches('0');
-    let trimmed = if mantissa.contains('.') {
-        trimmed.trim_end_matches('0')
+    let bytes = literal.as_bytes();
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'e' || b == b'E')
+        .unwrap_or(bytes.len());
+    let mut mantissa = &bytes[..end];
+    while let Some((&b, rest)) = mantissa.split_first() {
+        if b == b'-' || b == b'+' {
+            mantissa = rest;
+        } else {
+            break;
+        }
+    }
+    let has_dot = mantissa.contains(&b'.');
+    let mut count = 0usize;
+    let mut trailing_zeros = 0usize;
+    let mut seen_nonzero = false;
+    for &b in mantissa {
+        if !b.is_ascii_digit() {
+            continue;
+        }
+        if !seen_nonzero {
+            if b == b'0' {
+                continue;
+            }
+            seen_nonzero = true;
+        }
+        count += 1;
+        if b == b'0' {
+            trailing_zeros += 1;
+        } else {
+            trailing_zeros = 0;
+        }
+    }
+    let sig = if has_dot {
+        count - trailing_zeros
     } else {
-        trimmed
+        count
     };
-    trimmed.len().max(1)
+    sig.max(1)
 }
 
 /// The value of a cell as a number, when the column is numeric (or the
@@ -512,16 +539,26 @@ pub fn non_finite_text(n: f64) -> Option<&'static str> {
     }
 }
 
-/// A float as an engine literal. Infinity and NaN use the engine's own form
-/// where its float type can hold them; where it cannot (SQL Server, MySQL,
-/// MariaDB and the rest, and NaN on SQLite, which stores it as NULL) the
-/// literal is `NULL` with a comment naming the lost value, so the script
-/// still runs and says what it dropped. Shared by the results INSERT export
-/// and the built-in database dump.
-pub fn float_sql_literal(db: sqlly_lang::sqlmodel::DatabaseType, v: f64) -> String {
+/// Appends a finite `f64` using `ryu` in shortest round-trip form, stripping a
+/// redundant `.0` suffix so integer-valued floats match `f64::to_string()`.
+#[inline]
+pub fn write_finite_f64(out: &mut String, ryu_buf: &mut ryu::Buffer, n: f64) {
+    let s = ryu_buf.format_finite(n);
+    out.push_str(s.strip_suffix(".0").unwrap_or(s));
+}
+
+/// Appends `v` as an engine SQL float literal directly into `out` without
+/// allocating an intermediate `String`.
+pub fn write_float_sql_literal(
+    out: &mut String,
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    v: f64,
+    ryu_buf: &mut ryu::Buffer,
+) {
     use sqlly_lang::sqlmodel::DatabaseType::*;
     let Some(text) = non_finite_text(v) else {
-        return v.to_string();
+        write_finite_f64(out, ryu_buf, v);
+        return;
     };
     match db {
         Postgres
@@ -533,24 +570,56 @@ pub fn float_sql_literal(db: sqlly_lang::sqlmodel::DatabaseType, v: f64) -> Stri
         | CloudSqlPostgres
         | Neon
         | Supabase
-        | WarehousePg => format!("'{text}'::float8"),
-        DuckDb | Databricks => format!("CAST('{text}' AS DOUBLE)"),
+        | WarehousePg => {
+            out.push('\'');
+            out.push_str(text);
+            out.push_str("'::float8");
+        }
+        DuckDb | Databricks => {
+            out.push_str("CAST('");
+            out.push_str(text);
+            out.push_str("' AS DOUBLE)");
+        }
         // Snowflake and Spanner spell the special values `inf` / `-inf` / `nan`.
-        Snowflake => format!("CAST('{}' AS FLOAT)", short_non_finite(v)),
-        Spanner => format!("CAST('{}' AS FLOAT64)", short_non_finite(v)),
-        ClickHouse => short_non_finite(v).to_string(),
-        Oracle => if v.is_nan() {
+        Snowflake => {
+            out.push_str("CAST('");
+            out.push_str(short_non_finite(v));
+            out.push_str("' AS FLOAT)");
+        }
+        Spanner => {
+            out.push_str("CAST('");
+            out.push_str(short_non_finite(v));
+            out.push_str("' AS FLOAT64)");
+        }
+        ClickHouse => out.push_str(short_non_finite(v)),
+        Oracle => out.push_str(if v.is_nan() {
             "BINARY_DOUBLE_NAN"
         } else if v > 0.0 {
             "BINARY_DOUBLE_INFINITY"
         } else {
             "-BINARY_DOUBLE_INFINITY"
-        }
-        .to_string(),
+        }),
         // 9e999 overflows to the REAL infinity when SQLite parses it.
-        Sqlite | LibSql if !v.is_nan() => if v > 0.0 { "9e999" } else { "-9e999" }.to_string(),
-        _ => format!("NULL /* {text} */"),
+        Sqlite | LibSql if !v.is_nan() => out.push_str(if v > 0.0 { "9e999" } else { "-9e999" }),
+        _ => {
+            out.push_str("NULL /* ");
+            out.push_str(text);
+            out.push_str(" */");
+        }
     }
+}
+
+/// A float as an engine literal. Infinity and NaN use the engine's own form
+/// where its float type can hold them; where it cannot (SQL Server, MySQL,
+/// MariaDB and the rest, and NaN on SQLite, which stores it as NULL) the
+/// literal is `NULL` with a comment naming the lost value, so the script
+/// still runs and says what it dropped. Shared by the results INSERT export
+/// and the built-in database dump.
+pub fn float_sql_literal(db: sqlly_lang::sqlmodel::DatabaseType, v: f64) -> String {
+    let mut out = String::with_capacity(24);
+    let mut ryu_buf = ryu::Buffer::new();
+    write_float_sql_literal(&mut out, db, v, &mut ryu_buf);
+    out
 }
 
 /// `inf` / `-inf` / `nan`, the special-value spelling ClickHouse, Snowflake
@@ -742,15 +811,33 @@ fn valid_strftime(pattern: &str) -> bool {
     StrftimeItems::new(pattern).all(|item| !matches!(item, Item::Error))
 }
 
-pub fn hex_bytes(bytes: &[u8], max: usize) -> String {
-    let mut text = String::with_capacity(2 + bytes.len().min(max) * 2);
-    text.push_str("0x");
-    for b in bytes.iter().take(max) {
-        text.push_str(&format!("{b:02X}"));
+/// Appends `"0x"` followed by uppercase hex for up to `max` bytes (and `…` if
+/// truncated) directly into `out` using a 16-byte lookup table with zero
+/// intermediate allocations.
+pub fn write_hex_bytes(out: &mut String, bytes: &[u8], max: usize) {
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    let shown = bytes.len().min(max);
+    out.reserve(2 + shown * 2 + usize::from(bytes.len() > max) * 3);
+    out.push_str("0x");
+    let mut buf = [0u8; 128];
+    for chunk in bytes[..shown].chunks(64) {
+        for (i, &b) in chunk.iter().enumerate() {
+            buf[i * 2] = HEX_UPPER[(b >> 4) as usize];
+            buf[i * 2 + 1] = HEX_UPPER[(b & 0x0F) as usize];
+        }
+        out.push_str(
+            std::str::from_utf8(&buf[..chunk.len() * 2]).expect("ASCII hex digits are valid UTF-8"),
+        );
     }
     if bytes.len() > max {
-        text.push('…');
+        out.push('…');
     }
+}
+
+pub fn hex_bytes(bytes: &[u8], max: usize) -> String {
+    let shown = bytes.len().min(max);
+    let mut text = String::with_capacity(2 + shown * 2 + usize::from(bytes.len() > max) * 3);
+    write_hex_bytes(&mut text, bytes, max);
     text
 }
 

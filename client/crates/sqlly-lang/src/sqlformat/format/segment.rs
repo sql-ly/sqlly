@@ -2,13 +2,16 @@
 //! [`Statement`]s, finding [`Clause`] boundaries inside a query block, and
 //! the comma/CASE/alias scanning helpers the emitters share.
 
-use super::casing::word_in;
+use std::ops::Range;
+
+use super::casing::{fold_ascii_lower, word_in_sorted};
 use super::tree::{Item, Node, is_word, word_text};
 use crate::sqllex::{CommentShape, NumberShape, Token, TokenKind};
 use crate::sqlmodel::{Dialect, Span};
 
 pub(super) struct Statement<'a> {
-    pub(super) items: Vec<Item<'a>>,
+    /// Contiguous slice range into the run's `items` buffer.
+    pub(super) range: Range<usize>,
     pub(super) semicolon: Option<Item<'a>>,
     /// The T-SQL `GO` batch separator that ends this statement, if any.
     pub(super) separator: Option<BatchSeparator<'a>>,
@@ -29,7 +32,8 @@ pub(super) struct BatchSeparator<'a> {
     /// tokens; it stays on the line of the statement it ends.
     pub(super) custom: Option<String>,
     pub(super) count: Option<Item<'a>>,
-    pub(super) trailing_comments: Vec<Item<'a>>,
+    /// Index range into the run's `items` buffer for comments trailing `GO`.
+    pub(super) trailing_comments: Range<usize>,
 }
 
 /// Split the item stream into statements at `;` and at batch-separator
@@ -41,7 +45,7 @@ pub(super) fn split_statements_items<'a>(
 ) -> Vec<Statement<'a>> {
     let batch_separators = matches!(dialect, Dialect::SqlServer | Dialect::Oracle);
     let mut out: Vec<Statement<'a>> = Vec::new();
-    let mut cur: Vec<Item<'a>> = Vec::new();
+    let mut cur_start = 0usize;
     let mut depth = 0usize;
     let mut i = 0usize;
     // The delimiter a MySQL `DELIMITER xx` line put in force.
@@ -49,7 +53,7 @@ pub(super) fn split_statements_items<'a>(
     while i < items.len() {
         let item = &items[i];
         if dialect == Dialect::MySql {
-            if cur.is_empty()
+            if cur_start == i
                 && (i == 0 || item.newlines_before > 0)
                 && is_word(&item.tok, "delimiter")
             {
@@ -63,7 +67,7 @@ pub(super) fn split_statements_items<'a>(
                     .collect();
                 custom = (!text.is_empty() && text != ";").then_some(text);
                 out.push(Statement {
-                    items: items[i..end].to_vec(),
+                    range: i..end,
                     semicolon: None,
                     separator: None,
                     src_start: item.tok.span.start,
@@ -72,6 +76,7 @@ pub(super) fn split_statements_items<'a>(
                 });
                 depth = 0;
                 i = end;
+                cur_start = end;
                 continue;
             }
             if let Some(delimiter) = &custom
@@ -81,23 +86,24 @@ pub(super) fn split_statements_items<'a>(
                     go: *item,
                     custom: Some(delimiter.clone()),
                     count: None,
-                    trailing_comments: Vec::new(),
+                    trailing_comments: 0..0,
                 };
                 match out.last_mut() {
-                    Some(prev) if cur.is_empty() && prev.separator.is_none() && !prev.verbatim => {
+                    Some(prev) if cur_start == i && prev.separator.is_none() && !prev.verbatim => {
                         prev.separator = Some(separator);
                     }
                     _ => {
+                        let cur = &items[cur_start..i];
                         let src_start = cur
                             .first()
-                            .map(|i| i.tok.span.start)
+                            .map(|it| it.tok.span.start)
                             .unwrap_or(item.tok.span.start);
                         let src_end = cur
                             .last()
-                            .map(|i| i.tok.span.end)
+                            .map(|it| it.tok.span.end)
                             .unwrap_or(item.tok.span.start);
                         out.push(Statement {
-                            items: std::mem::take(&mut cur),
+                            range: cur_start..i,
                             semicolon: None,
                             separator: Some(separator),
                             src_start,
@@ -108,24 +114,25 @@ pub(super) fn split_statements_items<'a>(
                 }
                 depth = 0;
                 i = end;
+                cur_start = end;
                 continue;
             }
         }
         // A client-tool line (sqlcmd `:r`, psql `\d`, `COPY` data rows)
         // between statements stands alone, as written.
         if depth == 0 && item.tok.kind == TokenKind::Comment(CommentShape::ClientLine) {
-            if !cur.is_empty() {
+            if cur_start < i {
                 out.push(Statement {
-                    src_start: cur[0].tok.span.start,
-                    src_end: cur[cur.len() - 1].tok.span.end,
-                    items: std::mem::take(&mut cur),
+                    src_start: items[cur_start].tok.span.start,
+                    src_end: items[i - 1].tok.span.end,
+                    range: cur_start..i,
                     semicolon: None,
                     separator: None,
                     verbatim: false,
                 });
             }
             out.push(Statement {
-                items: vec![*item],
+                range: i..i + 1,
                 semicolon: None,
                 separator: None,
                 src_start: item.tok.span.start,
@@ -133,15 +140,17 @@ pub(super) fn split_statements_items<'a>(
                 verbatim: true,
             });
             i += 1;
+            cur_start = i;
             continue;
         }
         if item.tok.kind == TokenKind::Semicolon {
-            let src_start = cur
-                .first()
-                .map(|i| i.tok.span.start)
-                .unwrap_or(item.tok.span.start);
+            let src_start = if cur_start < i {
+                items[cur_start].tok.span.start
+            } else {
+                item.tok.span.start
+            };
             out.push(Statement {
-                items: std::mem::take(&mut cur),
+                range: cur_start..i,
                 semicolon: Some(*item),
                 separator: None,
                 src_start,
@@ -150,36 +159,46 @@ pub(super) fn split_statements_items<'a>(
             });
             depth = 0;
             i += 1;
+            cur_start = i;
             continue;
         }
         if batch_separators
             && depth == 0
-            && let Some(end) = go_separator_end(items, i, &cur, dialect)
+            && let Some(end) = go_separator_end(items, i, &items[cur_start..i], dialect)
         {
-            let mut tail = items[i + 1..end].iter().copied().peekable();
-            let count = tail.next_if(|t| matches!(t.tok.kind, TokenKind::Number(_)));
+            let mut comment_start = i + 1;
+            let count = if comment_start < end
+                && matches!(items[comment_start].tok.kind, TokenKind::Number(_))
+            {
+                let c = items[comment_start];
+                comment_start += 1;
+                Some(c)
+            } else {
+                None
+            };
             let separator = BatchSeparator {
                 go: *item,
                 custom: None,
                 count,
-                trailing_comments: tail.collect(),
+                trailing_comments: comment_start..end,
             };
             match out.last_mut() {
                 // `SELECT 1;` then `GO`: the separator closes that statement.
-                Some(prev) if cur.is_empty() && prev.separator.is_none() => {
+                Some(prev) if cur_start == i && prev.separator.is_none() => {
                     prev.separator = Some(separator);
                 }
                 _ => {
+                    let cur = &items[cur_start..i];
                     let src_start = cur
                         .first()
-                        .map(|i| i.tok.span.start)
+                        .map(|it| it.tok.span.start)
                         .unwrap_or(item.tok.span.start);
                     let src_end = cur
                         .last()
-                        .map(|i| i.tok.span.end)
+                        .map(|it| it.tok.span.end)
                         .unwrap_or(item.tok.span.start);
                     out.push(Statement {
-                        items: std::mem::take(&mut cur),
+                        range: cur_start..i,
                         semicolon: None,
                         separator: Some(separator),
                         src_start,
@@ -190,6 +209,7 @@ pub(super) fn split_statements_items<'a>(
             }
             depth = 0;
             i = end;
+            cur_start = end;
             continue;
         }
         match item.tok.kind {
@@ -197,14 +217,13 @@ pub(super) fn split_statements_items<'a>(
             TokenKind::RParen => depth = depth.saturating_sub(1),
             _ => {}
         }
-        cur.push(*item);
         i += 1;
     }
-    if !cur.is_empty() {
-        let src_start = cur.first().map(|i| i.tok.span.start).unwrap_or(0);
-        let src_end = cur.last().map(|i| i.tok.span.end).unwrap_or(0);
+    if cur_start < items.len() {
+        let src_start = items[cur_start].tok.span.start;
+        let src_end = items[items.len() - 1].tok.span.end;
         out.push(Statement {
-            items: cur,
+            range: cur_start..items.len(),
             semicolon: None,
             separator: None,
             src_start,
@@ -233,42 +252,43 @@ fn custom_delimiter_end(items: &[Item<'_>], i: usize, delimiter: &str) -> Option
 
 /// Words after which the statement still needs an operand, so a `GO` line
 /// following them is a column/alias named `go`, not a batch separator.
-const OPERAND_EXPECTED_AFTER: &[&str] = &[
-    "select", "distinct", "top", "from", "join", "where", "and", "or", "not", "by", "as", "set",
-    "into", "having", "when", "then", "else", "in", "like", "between", "is", "case", "values",
-    "update", "exec", "execute",
+/// Sorted lowercase.
+pub(super) const OPERAND_EXPECTED_AFTER: &[&str] = &[
+    "and", "as", "between", "by", "case", "distinct", "else", "exec", "execute", "from", "having",
+    "in", "into", "is", "join", "like", "not", "or", "select", "set", "then", "top", "update",
+    "values", "when", "where",
 ];
 
 /// Words that can only continue a statement, never begin one — a `GO` line
-/// right before them is part of the statement.
-const CONTINUATION_WORDS: &[&str] = &[
-    "from",
-    "where",
-    "as",
+/// right before them is part of the statement. Sorted lowercase.
+pub(super) const CONTINUATION_WORDS: &[&str] = &[
     "and",
-    "or",
-    "join",
-    "inner",
-    "left",
-    "right",
-    "full",
-    "cross",
-    "outer",
-    "on",
-    "group",
-    "order",
-    "having",
-    "union",
-    "intersect",
-    "except",
-    "then",
-    "when",
-    "else",
-    "is",
-    "in",
-    "like",
+    "as",
     "between",
+    "cross",
+    "else",
+    "except",
+    "from",
+    "full",
+    "group",
+    "having",
+    "in",
+    "inner",
+    "intersect",
     "into",
+    "is",
+    "join",
+    "left",
+    "like",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "right",
+    "then",
+    "union",
+    "when",
+    "where",
 ];
 
 /// When `items[i]` starts a T-SQL `GO` batch-separator line, the index just
@@ -322,7 +342,7 @@ fn go_separator_end(
         && (matches!(
             prev.tok.kind,
             TokenKind::Comma | TokenKind::Operator | TokenKind::Dot | TokenKind::LParen
-        ) || word_text(&prev.tok).is_some_and(|w| word_in(OPERAND_EXPECTED_AFTER, w)))
+        ) || word_text(&prev.tok).is_some_and(|w| word_in_sorted(OPERAND_EXPECTED_AFTER, w)))
     {
         return None;
     }
@@ -334,7 +354,7 @@ fn go_separator_end(
             TokenKind::Comma | TokenKind::Dot | TokenKind::RParen => true,
             // `:setvar`/`:r` sqlcmd commands may follow a GO line.
             TokenKind::Operator => !next.tok.text.starts_with(':'),
-            _ => word_text(&next.tok).is_some_and(|w| word_in(CONTINUATION_WORDS, w)),
+            _ => word_text(&next.tok).is_some_and(|w| word_in_sorted(CONTINUATION_WORDS, w)),
         };
         if continues {
             return None;
@@ -343,16 +363,8 @@ fn go_separator_end(
     Some(end)
 }
 
-/// True when `items` contains a `GO` batch-separator line — a strong T-SQL
-/// signal for dialect auto-detection.
-pub(super) fn has_batch_separator(items: &[Item<'_>]) -> bool {
-    split_statements_items(items, Dialect::SqlServer)
-        .iter()
-        .any(|s| s.separator.is_some())
-}
-
 /// `-- formatter:off` / `/* formatter: on */` (prefix configurable). Returns
-/// `Some(false)` for off, `Some(true)` for on.
+/// `Some(false)` for off, `Some(true)` for on. Zero heap allocations.
 pub(super) fn control_comment_state(text: &str, prefix: &str) -> Option<bool> {
     let inner = if let Some(rest) = text.strip_prefix("--") {
         rest
@@ -363,17 +375,21 @@ pub(super) fn control_comment_state(text: &str, prefix: &str) -> Option<bool> {
     } else {
         return None;
     };
-    let lower = inner.trim().to_ascii_lowercase();
-    let prefix = prefix.trim().to_ascii_lowercase();
-    if prefix.is_empty() {
+    let inner = inner.trim();
+    let prefix = prefix.trim();
+    if prefix.is_empty() || inner.len() < prefix.len() || !inner.is_char_boundary(prefix.len()) {
         return None;
     }
-    let rest = lower.strip_prefix(&prefix)?;
-    let rest = rest.trim_start_matches([':', ' ']).trim();
-    match rest {
-        "off" | "disable" => Some(false),
-        "on" | "enable" => Some(true),
-        _ => None,
+    if !inner[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = inner[prefix.len()..].trim_start_matches([':', ' ']).trim();
+    if rest.eq_ignore_ascii_case("off") || rest.eq_ignore_ascii_case("disable") {
+        Some(false)
+    } else if rest.eq_ignore_ascii_case("on") || rest.eq_ignore_ascii_case("enable") {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -484,25 +500,32 @@ struct BlockShape {
 }
 
 /// Words that put the following `INTO` in an INSERT/MERGE-style target
-/// phrase (or PostgreSQL's `SELECT INTO target …` prefix form).
+/// phrase (or PostgreSQL's `SELECT INTO target …` prefix form). Sorted lowercase.
 const NOT_AN_INTO_CLAUSE_AFTER: &[&str] = &[
-    "insert", "ignore", "replace", "merge", "upsert", "select", "distinct", "all",
+    "all", "distinct", "ignore", "insert", "merge", "replace", "select", "upsert",
 ];
 
 /// True when `nodes[i]` starts a new major clause at the top level of a
 /// query block.
-fn clause_start(nodes: &[Node<'_>], i: usize, shape: BlockShape) -> Option<ClauseKind> {
+fn clause_start(
+    nodes: &[Node<'_>],
+    i: usize,
+    shape: BlockShape,
+    only_comments_before: bool,
+) -> Option<ClauseKind> {
     let Node::Tok(item) = &nodes[i] else {
         return None;
     };
     let w = word_text(&item.tok)?;
-    let next_word = |k: usize| -> Option<String> {
+    let mut buf = [0u8; 16];
+    let lower = fold_ascii_lower(w, &mut buf)?;
+    let next_word = |k: usize| -> Option<&str> {
         nodes[i + 1..]
             .iter()
             .filter(|n| !n.is_comment())
             .nth(k)
             .and_then(|n| match n {
-                Node::Tok(it) => word_text(&it.tok).map(|w| w.to_ascii_lowercase()),
+                Node::Tok(it) => word_text(&it.tok),
                 _ => None,
             })
     };
@@ -512,34 +535,40 @@ fn clause_start(nodes: &[Node<'_>], i: usize, shape: BlockShape) -> Option<Claus
             _ => None,
         }
     };
-    let only_comments_before = nodes[..i].iter().all(|n| n.is_comment());
-    let kind = match w.to_ascii_lowercase().as_str() {
+    let kind = match lower {
         "select" => ClauseKind::Select,
         "from" if shape.in_fetch => return None,
         "from" => ClauseKind::From,
         "into"
             if shape.into_targets
-                && !prev_word().is_some_and(|p| word_in(NOT_AN_INTO_CLAUSE_AFTER, p))
-                && !prev_word().is_some_and(|p| p.eq_ignore_ascii_case("collect"))
-                && !matches!(next_word(0).as_deref(), Some("outfile" | "dumpfile")) =>
+                && !prev_word().is_some_and(|p| {
+                    word_in_sorted(NOT_AN_INTO_CLAUSE_AFTER, p) || p.eq_ignore_ascii_case("collect")
+                })
+                && !next_word(0).is_some_and(|n| {
+                    n.eq_ignore_ascii_case("outfile") || n.eq_ignore_ascii_case("dumpfile")
+                }) =>
         {
             ClauseKind::Into
         }
         "bulk"
             if shape.into_targets
-                && next_word(0).as_deref() == Some("collect")
-                && next_word(1).as_deref() == Some("into") =>
+                && next_word(0).is_some_and(|n| n.eq_ignore_ascii_case("collect"))
+                && next_word(1).is_some_and(|n| n.eq_ignore_ascii_case("into")) =>
         {
             ClauseKind::Into
         }
         "where" => ClauseKind::Where,
-        "group" if next_word(0).as_deref() == Some("by") => ClauseKind::GroupBy,
+        "group" if next_word(0).is_some_and(|n| n.eq_ignore_ascii_case("by")) => {
+            ClauseKind::GroupBy
+        }
         "having" => ClauseKind::Having,
         // Snowflake / BigQuery / Databricks `QUALIFY`: a condition on window
         // results, laid out like HAVING. Only when it reads as a clause
         // (see `mark_context_keywords`), never for a column named qualify.
         "qualify" if item.is_context_keyword => ClauseKind::Having,
-        "order" if next_word(0).as_deref() == Some("by") => ClauseKind::OrderBy,
+        "order" if next_word(0).is_some_and(|n| n.eq_ignore_ascii_case("by")) => {
+            ClauseKind::OrderBy
+        }
         "limit" | "offset" | "fetch" => ClauseKind::LimitOffset,
         "with" if only_comments_before => ClauseKind::With,
         "union" | "intersect" | "except" | "minus" => ClauseKind::SetOp,
@@ -571,24 +600,27 @@ fn clause_start(nodes: &[Node<'_>], i: usize, shape: BlockShape) -> Option<Claus
 
 pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, 'n>> {
     let first_word = nodes.iter().find_map(|n| match n {
-        Node::Tok(i) if !matches!(i.tok.kind, TokenKind::Comment(_)) => {
-            word_text(&i.tok).map(|w| w.to_ascii_lowercase())
-        }
+        Node::Tok(i) if !matches!(i.tok.kind, TokenKind::Comment(_)) => word_text(&i.tok),
         _ => None,
     });
-    let first_word = first_word.as_deref();
+    let is_first = |w: &str| first_word.is_some_and(|f| f.eq_ignore_ascii_case(w));
     let shape = BlockShape {
-        in_update: first_word == Some("update"),
-        in_merge: first_word == Some("merge"),
-        in_fetch: first_word == Some("fetch"),
-        into_targets: matches!(first_word, Some("select" | "with" | "fetch")),
+        in_update: is_first("update"),
+        in_merge: is_first("merge"),
+        in_fetch: is_first("fetch"),
+        into_targets: is_first("select") || is_first("with") || is_first("fetch"),
     };
 
     // CASE…END spans may contain WHEN/ELSE words that must not be treated as
     // clause starts (MERGE) — track case depth.
     let mut case_depth = 0usize;
+    let mut seen_non_comment = false;
     let mut boundaries: Vec<(usize, ClauseKind)> = Vec::new();
     for i in 0..nodes.len() {
+        let only_comments_before = !seen_non_comment;
+        if !nodes[i].is_comment() {
+            seen_non_comment = true;
+        }
         if nodes[i].is_word("case") {
             case_depth += 1;
             continue;
@@ -600,7 +632,7 @@ pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, '
         if case_depth > 0 {
             continue;
         }
-        if let Some(kind) = clause_start(nodes, i, shape) {
+        if let Some(kind) = clause_start(nodes, i, shape, only_comments_before) {
             // A directly-preceding comment run belongs to this clause.
             let mut start = i;
             let floor = boundaries.last().map(|&(b, _)| b + 1).unwrap_or(0);
@@ -622,7 +654,7 @@ pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, '
         boundaries.insert(0, (0, ClauseKind::Other));
     }
 
-    let mut clauses = Vec::new();
+    let mut clauses = Vec::with_capacity(boundaries.len());
     for (bi, &(start, kind)) in boundaries.iter().enumerate() {
         let end = boundaries
             .get(bi + 1)
@@ -673,6 +705,8 @@ pub(super) fn find_case_end(nodes: &[Node], start: usize) -> usize {
     nodes.len()
 }
 
+const NOT_BARE_ALIAS: &[&str] = &["asc", "desc", "false", "not", "null", "true"];
+
 /// Index of the token starting the alias tail of a select-list element:
 /// the `AS`, or a bare trailing identifier directly after an expression.
 pub(super) fn find_alias_pos(elem: &[Node]) -> Option<usize> {
@@ -696,10 +730,7 @@ pub(super) fn find_alias_pos(elem: &[Node]) -> Option<usize> {
     if end >= 2
         && let Node::Tok(last) = &elem[end - 1]
         && matches!(last.tok.kind, TokenKind::Ident(_))
-        && !word_in(
-            &["asc", "desc", "null", "not", "true", "false"],
-            last.tok.text,
-        )
+        && !word_in_sorted(NOT_BARE_ALIAS, last.tok.text)
     {
         if let Node::Tok(prev) = &elem[end - 2] {
             if !matches!(
@@ -714,4 +745,29 @@ pub(super) fn find_alias_pos(elem: &[Node]) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_sorted_tables_are_strictly_sorted_and_lowercase() {
+        for table in [
+            OPERAND_EXPECTED_AFTER,
+            CONTINUATION_WORDS,
+            NOT_AN_INTO_CLAUSE_AFTER,
+            NOT_BARE_ALIAS,
+        ] {
+            assert!(
+                table.windows(2).all(|w| w[0] < w[1]),
+                "table not strictly sorted: {:?}",
+                table.windows(2).find(|w| w[0] >= w[1])
+            );
+            assert!(
+                table.iter().all(|w| *w == w.to_ascii_lowercase()),
+                "table contains non-lowercase entry"
+            );
+        }
+    }
 }

@@ -66,40 +66,79 @@ pub fn save_rules(rules: &[ConditionalRule]) {
     TEST_RULES.with(|store| *store.borrow_mut() = rules.to_vec());
 }
 
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+type CachedRules = Option<(std::path::PathBuf, Vec<ConditionalRule>)>;
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+static RULES_CACHE: std::sync::OnceLock<parking_lot::RwLock<CachedRules>> =
+    std::sync::OnceLock::new();
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+fn rules_cache() -> &'static parking_lot::RwLock<CachedRules> {
+    RULES_CACHE.get_or_init(|| parking_lot::RwLock::new(None))
+}
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
+static RULES_CACHE: std::sync::OnceLock<parking_lot::RwLock<Option<Vec<ConditionalRule>>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
+fn rules_cache() -> &'static parking_lot::RwLock<Option<Vec<ConditionalRule>>> {
+    RULES_CACHE.get_or_init(|| parking_lot::RwLock::new(None))
+}
+
 /// Every persisted rule, in declaration order (first match wins per column).
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 pub fn load_rules() -> Vec<ConditionalRule> {
-    std::fs::read_to_string(rules_path())
+    let path = rules_path();
+    if let Some((cached_path, rules)) = rules_cache().read().as_ref()
+        && *cached_path == path
+    {
+        return rules.clone();
+    }
+    let rules = std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str::<RulesFile>(&text).ok())
         .map(|file| file.rules)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    *rules_cache().write() = Some((path, rules.clone()));
+    rules
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
 pub fn load_rules() -> Vec<ConditionalRule> {
-    crate::host_storage::load_text(crate::host_storage::StorageArea::Data, RULES_FILE_NAME)
-        .and_then(|text| serde_json::from_str::<RulesFile>(&text).ok())
-        .map(|file| file.rules)
-        .unwrap_or_default()
+    if let Some(rules) = rules_cache().read().as_ref() {
+        return rules.clone();
+    }
+    let rules =
+        crate::host_storage::load_text(crate::host_storage::StorageArea::Data, RULES_FILE_NAME)
+            .and_then(|text| serde_json::from_str::<RulesFile>(&text).ok())
+            .map(|file| file.rules)
+            .unwrap_or_default();
+    *rules_cache().write() = Some(rules.clone());
+    rules
 }
 
 #[cfg(all(not(test), not(target_arch = "wasm32")))]
 pub fn save_rules(rules: &[ConditionalRule]) {
+    let path = rules_path();
+    let owned = rules.to_vec();
     let file = RulesFile {
         version: 1,
-        rules: rules.to_vec(),
+        rules: owned.clone(),
     };
     if let Ok(text) = crate::config_version::to_string_pretty(&file) {
-        let _ = std::fs::write(rules_path(), text);
+        let _ = std::fs::write(&path, text);
     }
+    *rules_cache().write() = Some((path, owned));
 }
 
 #[cfg(all(not(test), target_arch = "wasm32"))]
 pub fn save_rules(rules: &[ConditionalRule]) {
+    let owned = rules.to_vec();
     let file = RulesFile {
         version: 1,
-        rules: rules.to_vec(),
+        rules: owned.clone(),
     };
     if let Ok(text) = crate::config_version::to_string_pretty(&file) {
         let _ = crate::host_storage::store_text(
@@ -108,6 +147,7 @@ pub fn save_rules(rules: &[ConditionalRule]) {
             &text,
         );
     }
+    *rules_cache().write() = Some(owned);
 }
 
 /// Human summary of one rule for the dialog's list.

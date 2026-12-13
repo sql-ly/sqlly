@@ -107,18 +107,65 @@ impl GraphSite {
 }
 
 /// Cheap pre-check: can `text` contain a graph site at all? Lets callers on
-/// hot paths skip the scan for ordinary SQL.
+/// hot paths skip statement splitting for ordinary SQL (including `WHEN
+/// MATCHED`, `match_id`, or `property_id` without `graph`).
 pub fn may_contain_graph(text: &str, host: Host) -> bool {
     match host {
         Host::Commands => contains_ci(text.as_bytes(), b"graph."),
-        Host::Sql(_) => {
-            let b = text.as_bytes();
-            contains_ci(b, b"graph_table")
-                || contains_ci(b, b"property")
-                || contains_ci(b, b"cypher")
-                || contains_ci(b, b"match")
+        Host::Sql(dialect) => may_contain_sql_graph(text.as_bytes(), Some(dialect)),
+    }
+}
+
+/// Cheap pre-check across all SQL dialects when the dialect is not yet known.
+pub(crate) fn may_contain_any_sql_graph(text: &str) -> bool {
+    may_contain_sql_graph(text.as_bytes(), None)
+}
+
+/// Single-pass whole-word scan for SQL graph triggers:
+/// - `graph_table` (any dialect)
+/// - both `property` and `graph` (DDL, any dialect)
+/// - `cypher` (PostgreSQL AGE, or unknown dialect)
+/// - whole-word `match` (SQL Server `MATCH(...)` or bare Cypher `MATCH`)
+fn may_contain_sql_graph(b: &[u8], dialect: Option<Dialect>) -> bool {
+    let check_cypher = dialect.is_none() || dialect == Some(Dialect::Postgres);
+    let mut saw_property = false;
+    let mut saw_graph = false;
+    let mut i = 0usize;
+    while i < b.len() {
+        if !is_word_byte(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < b.len() && is_word_byte(b[i]) {
+            i += 1;
+        }
+        let word = &b[start..i];
+        match word.len() {
+            5 => {
+                if word.eq_ignore_ascii_case(b"match") {
+                    return true;
+                }
+                if word.eq_ignore_ascii_case(b"graph") {
+                    if saw_property {
+                        return true;
+                    }
+                    saw_graph = true;
+                }
+            }
+            6 if check_cypher && word.eq_ignore_ascii_case(b"cypher") => return true,
+            8 if word.eq_ignore_ascii_case(b"property") => {
+                if saw_graph {
+                    return true;
+                }
+                saw_property = true;
+            }
+            11 if word.eq_ignore_ascii_case(b"graph_table") => return true,
+            _ => {}
         }
     }
+    false
 }
 
 /// Every graph site in `text`.
@@ -965,5 +1012,40 @@ mod tests {
                 let _ = site_at(s, c, host);
             }
         }
+    }
+
+    #[test]
+    fn may_contain_graph_skips_ordinary_sql_lookalikes() {
+        let merge_sql = "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET match_id = s.property_id";
+        for d in [
+            Dialect::Postgres,
+            Dialect::SqlServer,
+            Dialect::MySql,
+            Dialect::Oracle,
+            Dialect::Sqlite,
+        ] {
+            assert!(!may_contain_graph(merge_sql, Host::Sql(d)), "{d:?}");
+        }
+        assert!(!may_contain_any_sql_graph(merge_sql));
+        assert!(!may_contain_graph(
+            "SELECT cypher FROM notes",
+            Host::Sql(Dialect::SqlServer)
+        ));
+        assert!(may_contain_graph(
+            "SELECT * FROM cypher('g', $$ MATCH (n) RETURN n $$)",
+            Host::Sql(Dialect::Postgres)
+        ));
+        assert!(may_contain_graph(
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (t)",
+            PG
+        ));
+        assert!(may_contain_graph(
+            "SELECT * FROM GRAPH_TABLE (g MATCH (a) COLUMNS (a.id))",
+            PG
+        ));
+        assert!(may_contain_graph(
+            "SELECT 1 FROM a, b WHERE MATCH(a-(e)->b)",
+            Host::Sql(Dialect::SqlServer)
+        ));
     }
 }

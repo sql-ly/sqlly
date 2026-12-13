@@ -62,32 +62,52 @@ impl ExportOptions {
     }
 }
 
-/// Substitute `{schema}`, `{table}`, `{date}`, and `{format}` in `pattern`.
-/// Unknown `{tokens}` are left verbatim. Sanitized token values replace
-/// path separators and `[^A-Za-z0-9_.-]` with `_`.
+/// Apply line-break handling to `text`. Borrows with zero allocations whenever
+/// `mode == LineBreaks::Keep` or `text` contains no `\n`, `\r`, or `\t`.
 pub fn apply_line_breaks(text: &str, mode: LineBreaks) -> Cow<'_, str> {
     match mode {
         LineBreaks::Keep => Cow::Borrowed(text),
-        LineBreaks::Space => Cow::Owned(
-            text.chars()
-                .map(|c| match c {
-                    '\n' | '\r' | '\t' => ' ',
-                    other => other,
-                })
-                .collect(),
-        ),
-        LineBreaks::Escape => {
-            let mut out = String::with_capacity(text.len());
-            for ch in text.chars() {
-                match ch {
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    other => out.push(other),
-                }
+        LineBreaks::Space | LineBreaks::Escape => {
+            let bytes = text.as_bytes();
+            if memchr::memchr3(b'\n', b'\r', b'\t', bytes).is_none() {
+                return Cow::Borrowed(text);
             }
+            let extra = if mode == LineBreaks::Escape { 8 } else { 0 };
+            let mut out = String::with_capacity(text.len() + extra);
+            write_with_line_breaks(&mut out, text, mode);
             Cow::Owned(out)
         }
+    }
+}
+
+/// Write `text` directly into `out` with line-break handling applied, copying
+/// clean slices in bulk with zero intermediate allocations.
+#[inline]
+pub fn write_with_line_breaks(out: &mut String, text: &str, mode: LineBreaks) {
+    if mode == LineBreaks::Keep {
+        out.push_str(text);
+        return;
+    }
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = memchr::memchr3(b'\n', b'\r', b'\t', &bytes[start..]) {
+        let idx = start + rel;
+        if idx > start {
+            out.push_str(&text[start..idx]);
+        }
+        match mode {
+            LineBreaks::Space => out.push(' '),
+            LineBreaks::Escape => match bytes[idx] {
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                _ => out.push_str("\\t"),
+            },
+            LineBreaks::Keep => unreachable!(),
+        }
+        start = idx + 1;
+    }
+    if start < text.len() {
+        out.push_str(&text[start..]);
     }
 }
 
@@ -211,6 +231,23 @@ mod tests {
             Cow::Borrowed(b) => assert!(std::ptr::eq(b.as_ptr(), s.as_ptr())),
             Cow::Owned(_) => panic!("expected borrow"),
         }
+    }
+
+    #[test]
+    fn apply_line_breaks_space_and_escape_borrow_when_clean() {
+        let s = "plain ascii and unicode café";
+        for mode in [LineBreaks::Space, LineBreaks::Escape] {
+            match apply_line_breaks(s, mode) {
+                Cow::Borrowed(b) => assert!(std::ptr::eq(b.as_ptr(), s.as_ptr())),
+                Cow::Owned(_) => panic!("expected borrow for {mode:?}"),
+            }
+        }
+        let mut out = String::new();
+        write_with_line_breaks(&mut out, "a\nb\rc\td", LineBreaks::Space);
+        assert_eq!(out, "a b c d");
+        out.clear();
+        write_with_line_breaks(&mut out, "a\nb\rc\td", LineBreaks::Escape);
+        assert_eq!(out, "a\\nb\\rc\\td");
     }
 
     #[test]

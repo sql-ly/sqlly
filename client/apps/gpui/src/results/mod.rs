@@ -26,8 +26,9 @@ use crate::editor::{SqlEditor, ValidationDiagnostic};
 use crate::execution_plan_view::{ExecutionPlanView, ExecutionPlanViewEvent, PlanKind};
 use crate::gesture_interpreter::{self, ScrollDeltaAccumulator, ScrollDirection};
 use crate::grid_bridge::{
-    build_grid_config, build_grid_data, build_grid_data_owned_with_formats, build_grid_theme,
-    convert_cell, convert_rows_owned_with_formats, grid_cell_to_core,
+    build_grid_config, build_grid_data, build_grid_data_owned_with_formats,
+    build_grid_data_with_formats, build_grid_theme, convert_cell, convert_rows_with_formats,
+    grid_cell_to_core,
 };
 use crate::grid_filter_builder::{
     BuilderOp, ColumnTarget, Conjunction, FilterBuilderModel, FilterGroup, FilterRow, LayoutItem,
@@ -117,6 +118,11 @@ struct AutoSizeTrack {
     /// The width auto-sizing last set per column; `None` once something else
     /// sized it.
     applied: Vec<Option<f32>>,
+    /// Cached name-based default widths computed at `default_font_size`, so
+    /// layout-change checks never recompute `unicode_width` on every scroll.
+    default_widths: Vec<f32>,
+    /// `Theme::font_size()` when `default_widths` was populated.
+    default_font_size: f32,
     /// Cells a tab occupies when measuring values (the editor's tab width).
     tab_cells: usize,
 }
@@ -136,12 +142,15 @@ impl AutoSizeTrack {
         tab_cells: usize,
     ) -> Self {
         let carried = (previous.applied.len() == columns.len()).then_some(&previous.applied);
+        let default_font_size = Theme::font_size();
+        let mut default_widths = Vec::with_capacity(columns.len());
         let applied = columns
             .iter()
             .enumerate()
             .map(|(col, def)| {
-                let width = widths.get(col).copied().flatten()?;
                 let default = crate::grid_bridge::column_width_for_name(&def.name);
+                default_widths.push(default);
+                let width = widths.get(col).copied().flatten()?;
                 let managed = (width - default).abs() <= 0.5
                     || carried
                         .and_then(|applied| applied[col])
@@ -154,6 +163,8 @@ impl AutoSizeTrack {
             scanned: 0,
             widest: vec![0; columns.len()],
             applied,
+            default_widths,
+            default_font_size,
             tab_cells,
         }
     }
@@ -167,6 +178,50 @@ impl AutoSizeTrack {
             .flatten()
             .is_some_and(|applied| (width - applied).abs() <= 0.5)
     }
+
+    /// Name-based default width for `col`, using the cached measurement when
+    /// the interface font size is unchanged.
+    fn default_width_for(&self, col: usize, name: &str, current_font_size: f32) -> f32 {
+        if (self.default_font_size - current_font_size).abs() < f32::EPSILON
+            && let Some(&w) = self.default_widths.get(col)
+        {
+            return w;
+        }
+        crate::grid_bridge::column_width_for_name(name)
+    }
+}
+
+/// Cached SQL-level classifications derived from `(query_sql, source_db_type)`
+/// so `render()` and grid observers never re-tokenize SQL on every frame.
+struct CachedQueryMeta {
+    sql: String,
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    is_select_only: bool,
+    has_lock_block: bool,
+    single_table: Option<(Option<String>, String)>,
+    count_wrappable: bool,
+}
+
+/// Cached `ColumnLayoutKey` for `(layout_scope, query_sql)`.
+struct CachedLayoutKey {
+    scope: crate::column_layout::LayoutScope,
+    sql: String,
+    key: crate::column_layout::ColumnLayoutKey,
+}
+
+/// Lazily-initialized per-view caches for disk-loaded defaults, SQL metadata,
+/// layout keys, column signatures, and masking state. Bundled under the
+/// existing `masking_rules_fallback` `OnceCell` so struct-literal fixtures in
+/// tests stay untouched.
+#[derive(Default)]
+struct ResultsPerfCache {
+    masking_rules_fallback: std::cell::OnceCell<MaskingRules>,
+    formatting_fallback: std::cell::OnceCell<ResultFormattingPreferences>,
+    editor_tab_cells: std::cell::OnceCell<usize>,
+    query_meta: std::cell::RefCell<Option<CachedQueryMeta>>,
+    layout_key: std::cell::RefCell<Option<CachedLayoutKey>>,
+    column_signatures: std::cell::RefCell<Vec<Option<crate::column_layout::ColumnSignature>>>,
+    has_masked_columns: std::cell::RefCell<Vec<Option<bool>>>,
 }
 
 /// Re-size the columns a `width=…dp` directive sized at `old_font` to the
@@ -917,10 +972,10 @@ pub struct ResultsView {
     historical_banner: Option<String>,
     pub(crate) formatting: Option<ResultFormattingPreferences>,
     masking_rules: Option<MaskingRules>,
-    /// Disk-loaded rules used while `masking_rules` is unset. Loaded once:
-    /// `effective_formatting_for_slot` runs on render paths, and reading the
-    /// rules file on every frame showed up in scroll profiles.
-    masking_rules_fallback: std::cell::OnceCell<MaskingRules>,
+    /// Lazily-initialized per-view caches (disk-loaded masking/formatting/editor
+    /// fallbacks, SQL classifications, layout key, column signatures, masking
+    /// presence). Loaded once: render and observer paths run every frame.
+    masking_rules_fallback: std::cell::OnceCell<ResultsPerfCache>,
     /// Footer selection stats per slot, memoized on the grid selection they
     /// were computed from. Render asks every frame; a whole-column selection
     /// otherwise re-clones and re-aggregates every value per frame.
@@ -1892,6 +1947,22 @@ fn typed_cell_text(value: &CellValue) -> String {
     }
 }
 
+/// Append a preview truncation marker to a grid cell in place.
+fn apply_truncation_marker_to_cell(cell: &mut sqlly_datatable::CellValue, marker: &str) {
+    match cell {
+        sqlly_datatable::CellValue::Text(s) => s.push_str(marker),
+        sqlly_datatable::CellValue::None => {}
+        // The grid's cell value carries display text only as `Text`, so a cut
+        // number, date or boolean is shown as its text plus the marker (which
+        // also drops its numeric alignment and sort, fittingly for a value
+        // that's only a preview).
+        other => {
+            let shown = crate::result_grid_menu::format_grid_cell_text(other);
+            *other = sqlly_datatable::CellValue::Text(shown + marker);
+        }
+    }
+}
+
 /// Visible-order rows from `GridState`: honour sort/filter `display_indices`
 /// when present, otherwise the result set (or the grid's own data when the
 /// result set's `rows` vec is empty).
@@ -2662,6 +2733,8 @@ impl ResultsView {
         self.slot_commands.clear();
         self.next_command = 0;
         self.query_sql = Some(sql.to_string());
+        self.invalidate_query_meta_cache();
+        self.invalidate_mask_cache();
         self.query_changed_since_run = false;
         self.format_hints = crate::query_format::parse(sql);
         self.grid_directives = crate::grid_directive::parse(sql);
@@ -2715,10 +2788,67 @@ impl ResultsView {
         self.auto_refresh_secs
     }
 
+    fn perf_cache(&self) -> &ResultsPerfCache {
+        self.masking_rules_fallback
+            .get_or_init(ResultsPerfCache::default)
+    }
+
+    fn invalidate_query_meta_cache(&self) {
+        if let Some(cache) = self.masking_rules_fallback.get() {
+            *cache.query_meta.borrow_mut() = None;
+            *cache.layout_key.borrow_mut() = None;
+        }
+    }
+
+    pub(super) fn invalidate_mask_cache(&self) {
+        if let Some(cache) = self.masking_rules_fallback.get() {
+            cache.has_masked_columns.borrow_mut().clear();
+        }
+    }
+
+    fn invalidate_column_signature_cache(&self) {
+        if let Some(cache) = self.masking_rules_fallback.get() {
+            cache.column_signatures.borrow_mut().clear();
+        }
+    }
+
+    fn with_query_meta<R>(&self, f: impl FnOnce(&CachedQueryMeta) -> R) -> Option<R> {
+        let sql = self.query_sql.as_deref()?;
+        let db = self.source_db_type();
+        let cache = self.perf_cache();
+        {
+            let borrow = cache.query_meta.borrow();
+            if let Some(meta) = borrow.as_ref()
+                && meta.db == db
+                && meta.sql == sql
+            {
+                return Some(f(meta));
+            }
+        }
+        let meta = CachedQueryMeta {
+            sql: sql.to_string(),
+            db,
+            is_select_only: sqlly_intel::query::safety::classify_select_only(sql).select_only,
+            has_lock_block: !crate::sqlly_directive::lock_blocks(sql).is_empty(),
+            single_table: crate::column_layout::single_table_target(sql),
+            count_wrappable: crate::count_query::count_wrapper_sql(db, sql).is_ok(),
+        };
+        let result = f(&meta);
+        *cache.query_meta.borrow_mut() = Some(meta);
+        Some(result)
+    }
+
+    pub(super) fn query_meta_has_lock_block(&self) -> bool {
+        self.with_query_meta(|m| m.has_lock_block).unwrap_or(false)
+    }
+
+    pub(super) fn query_meta_has_single_table(&self) -> bool {
+        self.with_query_meta(|m| m.single_table.is_some())
+            .unwrap_or(false)
+    }
+
     fn last_sql_is_select_only(&self) -> bool {
-        self.query_sql
-            .as_deref()
-            .is_some_and(|sql| sqlly_intel::query::safety::classify_select_only(sql).select_only)
+        self.with_query_meta(|m| m.is_select_only).unwrap_or(false)
     }
 
     pub fn set_total_row_count(&mut self, slot: usize, count: TotalCount, cx: &mut Context<Self>) {
@@ -2757,10 +2887,7 @@ impl ResultsView {
         if rs.columns.is_empty() {
             return false;
         }
-        let Some(sql) = self.query_sql.as_deref() else {
-            return false;
-        };
-        if crate::count_query::count_wrapper_sql(self.source_db_type(), sql).is_err() {
+        if !self.with_query_meta(|m| m.count_wrappable).unwrap_or(false) {
             return false;
         }
         let spill_backed = matches!(self.spill_backings.get(slot), Some(Some(_)));
@@ -3841,6 +3968,22 @@ impl ResultsView {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_history_off(&mut self, off: bool) {
         self.history_off = off;
+    }
+
+    pub(crate) fn needs_output_panel_sync(
+        &self,
+        #[cfg(not(target_arch = "wasm32"))] history: &Option<
+            Entity<crate::history_panel::HistoryPanelView>,
+        >,
+        ddl: &Option<Entity<crate::ddl_viewer::DdlViewerView>>,
+        #[cfg(not(target_arch = "wasm32"))] history_off: bool,
+        maximized: bool,
+    ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.history_panel != *history || self.history_off != history_off {
+            return true;
+        }
+        self.ddl_panel != *ddl || self.pane_maximized != maximized
     }
 
     pub fn set_pane_maximized(&mut self, maximized: bool) {
@@ -5037,17 +5180,28 @@ impl ResultsView {
         self.result_sets.get(index)
     }
 
+    /// Borrowed formatting prefs for this view, falling back to a lazily
+    /// loaded snapshot of the persisted defaults (read from disk at most once).
+    pub(crate) fn formatting_ref(&self) -> &ResultFormattingPreferences {
+        match &self.formatting {
+            Some(fmt) => fmt,
+            None => self
+                .perf_cache()
+                .formatting_fallback
+                .get_or_init(ResultFormattingPreferences::load),
+        }
+    }
+
     /// Formatting prefs for this view, falling back to the persisted defaults.
     /// The grid menu lives in another module and cannot read the private field.
     pub(crate) fn formatting_or_load(&self) -> ResultFormattingPreferences {
-        self.formatting
-            .clone()
-            .unwrap_or_else(ResultFormattingPreferences::load)
+        self.formatting_ref().clone()
     }
 
     fn masking_rules_or_load(&self) -> MaskingRules {
         self.masking_rules.clone().unwrap_or_else(|| {
-            self.masking_rules_fallback
+            self.perf_cache()
+                .masking_rules_fallback
                 .get_or_init(MaskingRules::load)
                 .clone()
         })
@@ -5088,12 +5242,12 @@ impl ResultsView {
 
     pub fn set_masking_overrides(&mut self, overrides: MaskingOverrides) {
         self.masking_overrides = overrides;
+        self.invalidate_mask_cache();
     }
 
     fn query_table_name(&self) -> Option<String> {
-        self.query_sql()
-            .and_then(crate::column_layout::single_table_target)
-            .map(|(_, table)| table)
+        self.with_query_meta(|m| m.single_table.as_ref().map(|(_, table)| table.clone()))
+            .flatten()
     }
 
     fn revealed_for_slot(&self, slot: usize) -> HashSet<usize> {
@@ -5297,6 +5451,7 @@ impl ResultsView {
         if let Some(set) = self.suggested_mask_accepted.get_mut(slot) {
             set.extend(targets);
         }
+        self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
 
@@ -5339,6 +5494,7 @@ impl ResultsView {
         }
         crate::preferences::PreferencesStore::new().set_masking_rules(rules.clone());
         self.masking_rules = Some(rules);
+        self.invalidate_mask_cache();
         self.rebuild_all_grids_from_source(cx);
     }
 
@@ -5392,16 +5548,31 @@ impl ResultsView {
         self.apply_cell_reveals(slot, first_source_row, &mut data.rows, cx);
     }
 
+    pub(super) fn has_masked_columns(&self, slot: usize) -> bool {
+        let cache = self.perf_cache();
+        if let Some(Some(cached)) = cache.has_masked_columns.borrow().get(slot).copied() {
+            return cached;
+        }
+        let has = !self.masked_columns(slot).is_empty();
+        let mut guard = cache.has_masked_columns.borrow_mut();
+        while guard.len() <= slot {
+            guard.push(None);
+        }
+        guard[slot] = Some(has);
+        has
+    }
+
     pub(crate) fn masked_columns(&self, slot: usize) -> Vec<usize> {
         let Some(rs) = self.result_sets.get(slot) else {
             return Vec::new();
         };
         let fmt = self.effective_formatting_for_slot(slot);
+        let revealed = self.revealed.get(slot);
         rs.columns
             .iter()
             .enumerate()
             .filter(|(i, column)| {
-                !self.revealed_for_slot(slot).contains(i)
+                !revealed.is_some_and(|set| set.contains(i))
                     && fmt
                         .column_overrides
                         .get(&column.name)
@@ -5420,6 +5591,7 @@ impl ResultsView {
     /// `result_grid_menu::on_action`).
     fn rebuild_slot_from_source(&mut self, slot: usize, cx: &mut Context<Self>) {
         self.invalidate_selection_stats();
+        self.invalidate_mask_cache();
         if self.result_sets.get(slot).is_none() {
             return;
         }
@@ -5427,19 +5599,38 @@ impl ResultsView {
             self.ensure_grid_for_slot(slot, cx);
             return;
         };
-        let columns = self.result_sets[slot].columns.clone();
-        let rows = self.owned_rows_for_grid(slot, cx);
-        let format_hints = self.format_hints.clone();
         let effective = self.effective_formatting_for_slot(slot);
-        let mut data = build_grid_data_owned_with_formats(
-            self.classification_db(),
-            &columns,
-            rows,
-            &format_hints,
-            Some(&effective),
-        )
+        let mut data = match self.visible_source_indices(slot, cx) {
+            Some(indices) => {
+                self.set_source_index_map(slot, Some(Arc::new(indices.clone())));
+                let rs = &self.result_sets[slot];
+                let rows: Vec<Vec<CellValue>> = indices
+                    .iter()
+                    .filter_map(|&i| rs.rows.get(i).cloned())
+                    .collect();
+                build_grid_data_owned_with_formats(
+                    self.classification_db(),
+                    &rs.columns,
+                    rows,
+                    &self.format_hints,
+                    Some(&effective),
+                )
+            }
+            None => {
+                self.set_source_index_map(slot, None);
+                let rs = &self.result_sets[slot];
+                build_grid_data_with_formats(
+                    self.classification_db(),
+                    &rs.columns,
+                    &rs.rows,
+                    &self.format_hints,
+                    Some(&effective),
+                )
+            }
+        }
         .unwrap_or_else(|_| {
-            build_grid_data(self.classification_db(), &columns, &[])
+            let columns = &self.result_sets[slot].columns;
+            build_grid_data(self.classification_db(), columns, &[])
                 .unwrap_or_else(|_| sqlly_datatable::GridData::new(vec![], vec![]).expect("empty"))
         });
         self.apply_truncation_markers(slot, 0, &mut data.rows);
@@ -5477,7 +5668,11 @@ impl ResultsView {
         let Some(columns) = self.result_sets.get(slot).map(|rs| rs.columns.clone()) else {
             return;
         };
-        let cap = self.formatting_or_load().auto_size_max_chars;
+        let cap = self.formatting_ref().auto_size_max_chars;
+        let tab_cells = *self.perf_cache().editor_tab_cells.get_or_init(|| {
+            usize::try_from(crate::preferences::EditorPreferences::load().spaces_per_tab())
+                .unwrap_or(crate::grid_bridge::DEFAULT_TAB_CELLS)
+        });
         let state = view.read(cx).state.clone();
         let state_id = state.entity_id();
         let track = self.auto_size.entry(slot).or_default();
@@ -5489,9 +5684,6 @@ impl ResultsView {
                     .map(|col| s.data.columns.get(col + marker).map(|c| c.width))
                     .collect()
             };
-            let tab_cells =
-                usize::try_from(crate::preferences::EditorPreferences::load().spaces_per_tab())
-                    .unwrap_or(crate::grid_bridge::DEFAULT_TAB_CELLS);
             *track = AutoSizeTrack::seed(state_id, &columns, &widths, track, tab_cells);
         }
         state.update(cx, |s, cx| {
@@ -5503,17 +5695,34 @@ impl ResultsView {
                 track.scanned = rows;
             }
             let end = rows.min(MAX_MEASURED_ROWS);
-            for row in &s.data.rows[track.scanned.min(end)..end] {
-                for (col, widest) in track.widest.iter_mut().enumerate() {
-                    let Some(cell) = row.get(col + marker) else {
-                        continue;
-                    };
-                    let fmt = &s.resolved_formats[col + marker];
-                    let text = sqlly_datatable::format::format_cell(cell, fmt).0;
-                    *widest = (*widest).max(crate::grid_bridge::widest_value_cells(
-                        [text.as_str()],
-                        track.tab_cells,
-                    ));
+            let start = track.scanned.min(end);
+            // Only measure columns that are still auto-managed and below cap.
+            let active_cols: Vec<usize> = (0..columns.len())
+                .filter(|&col| {
+                    track.applied[col].is_some() && (cap == 0 || track.widest[col] < cap as usize)
+                })
+                .collect();
+            if start < end && !active_cols.is_empty() {
+                let mut scratch = String::with_capacity(64);
+                for row in &s.data.rows[start..end] {
+                    for &col in &active_cols {
+                        if cap > 0 && track.widest[col] >= cap as usize {
+                            continue;
+                        }
+                        let Some(cell) = row.get(col + marker) else {
+                            continue;
+                        };
+                        let fmt = &s.resolved_formats[col + marker];
+                        scratch.clear();
+                        sqlly_datatable::format::format_cell_into(cell, fmt, &mut scratch);
+                        let measured = crate::grid_bridge::widest_value_cells(
+                            [scratch.as_str()],
+                            track.tab_cells,
+                        );
+                        if measured > track.widest[col] {
+                            track.widest[col] = measured;
+                        }
+                    }
                 }
             }
             track.scanned = track.scanned.max(end);
@@ -5539,7 +5748,6 @@ impl ResultsView {
                 track.applied[col] = Some(width);
             }
             if changed {
-                s.recompute();
                 cx.notify();
             }
         });
@@ -5550,6 +5758,7 @@ impl ResultsView {
         if let Some(set) = self.revealed.get_mut(slot) {
             set.insert(col);
         }
+        self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
 
@@ -5564,6 +5773,7 @@ impl ResultsView {
         if let Some(set) = self.revealed_cells.get_mut(slot) {
             set.insert((source_row, col));
         }
+        self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
 
@@ -5575,6 +5785,7 @@ impl ResultsView {
         if let Some(set) = self.revealed_cells.get_mut(slot) {
             set.clear();
         }
+        self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
 
@@ -5585,6 +5796,7 @@ impl ResultsView {
         if let Some(set) = self.revealed.get_mut(slot) {
             set.extend(cols);
         }
+        self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
 
@@ -7546,13 +7758,11 @@ impl ResultsView {
                 cx.notify();
             });
         } else {
-            state_entity.update(cx, |state, cx| {
+            state_entity.update(cx, |state, _cx| {
                 for filter in state.filters.iter_mut() {
                     filter.predicate = sqlly_datatable::FilterPredicate::None;
                 }
                 state.filter_panel = None;
-                state.recompute();
-                cx.notify();
             });
             if slot < self.client_filter.len() {
                 self.client_filter[slot] = Some(tree);
@@ -9856,6 +10066,7 @@ impl ResultsView {
     pub fn set_formatting(&mut self, fmt: ResultFormattingPreferences, cx: &mut Context<Self>) {
         self.formatting = Some(fmt);
         self.invalidate_selection_stats();
+        self.invalidate_mask_cache();
         for i in 0..self.result_sets.len() {
             if self.grid_views.get(i).is_some_and(|g| g.is_some()) {
                 self.rebuild_slot_from_source(i, cx);
@@ -10147,10 +10358,8 @@ impl ResultsView {
         self.sort_specs[slot].set_primary(grid_sort);
         self.sort_specs[slot].remove(column);
         let primary = self.sort_specs[slot].primary();
-        state.update(cx, |s, cx| {
+        state.update(cx, |s, _cx| {
             s.sort = primary;
-            s.recompute();
-            cx.notify();
         });
         self.rebuild_slot_from_source(slot, cx);
         self.note_possible_layout_change(slot, cx);
@@ -10218,45 +10427,123 @@ impl ResultsView {
                 cx.notify();
                 return;
             }
-            let (bytes, truncated) = if format.is_binary() {
-                self.prepare_excel_export(self.active_tab, cx);
-                match self.export_bytes_capped(format, result_export::EXPORT_MAX_ROWS, cx) {
-                    Some((bytes, truncated)) => (Some(bytes), truncated),
-                    None => (None, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if self.active_result_set().is_none() {
+                    return;
                 }
-            } else {
-                match self.export_string_capped(format, result_export::EXPORT_MAX_ROWS, cx) {
-                    Some((text, truncated)) => (Some(text.into_bytes()), truncated),
-                    None => (None, false),
-                }
-            };
-            if truncated {
-                self.note_truncated_export(window, cx);
-            }
-            if bytes.is_some() {
-                self.note_preview_cells_in_export(self.active_tab, cx);
-            }
-            if let Some(bytes) = bytes {
                 let ext = format.extension();
                 let filename = format!("results.{}", ext);
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
-                    cx.spawn_in(window, async move |this, cx| {
-                        if let Ok(Ok(Some(path))) = rx.await
-                            && let Err(message) = write_export_bytes(&path, &bytes, false)
-                        {
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                this.note_export_write_failed(message, window, cx);
-                            });
+                // Prompt for the save path BEFORE heavy export rendering / XLSX
+                // building so cancelling does zero work, then run rendering and
+                // disk I/O off the UI thread.
+                let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(path))) = rx.await else {
+                        return;
+                    };
+                    let work = this.update_in(cx, |this, window, cx| {
+                        let slot = this.active_tab;
+                        if format == ExportFormat::Xlsx {
+                            this.prepare_excel_export(slot, cx);
+                            let (bytes, truncated) = this.export_bytes_capped(
+                                format,
+                                result_export::EXPORT_MAX_ROWS,
+                                cx,
+                            )?;
+                            if truncated {
+                                this.note_truncated_export(window, cx);
+                            }
+                            this.note_preview_cells_in_export(slot, cx);
+                            return Some(Ok(bytes));
                         }
-                    })
-                    .detach();
+                        let rs = this.active_result_set()?;
+                        let columns = rs.columns.clone();
+                        let (rows, truncated) = this.visible_rows_for_slot_capped(
+                            slot,
+                            result_export::EXPORT_MAX_ROWS,
+                            cx,
+                        );
+                        let prefs = this.effective_formatting_for_slot(slot);
+                        let db = this.source_db_type();
+                        if truncated {
+                            this.note_truncated_export(window, cx);
+                        }
+                        this.note_preview_cells_in_export(slot, cx);
+                        Some(Err((columns, rows, prefs, db)))
+                    });
+                    let Ok(Some(payload)) = work else {
+                        return;
+                    };
+                    let write_result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let bytes = match payload {
+                                Ok(bytes) => bytes,
+                                Err((columns, rows, prefs, db)) => {
+                                    let rows = crate::result_cell_format::apply_export_masks(
+                                        &columns, rows, &prefs,
+                                    );
+                                    if format.is_binary() {
+                                        let Some(bytes) =
+                                            export_bytes_for_format(format, &columns, &rows)
+                                        else {
+                                            return Ok(());
+                                        };
+                                        bytes
+                                    } else {
+                                        let opts =
+                                            crate::export_options::ExportOptions::default_for(
+                                                format,
+                                            );
+                                        let Some(text) = export_text_for_format_with(
+                                            format, db, &columns, &rows, &opts,
+                                        ) else {
+                                            return Ok(());
+                                        };
+                                        text.into_bytes()
+                                    }
+                                }
+                            };
+                            write_export_bytes(&path, &bytes, false)
+                        })
+                        .await;
+                    if let Err(message) = write_result {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.note_export_write_failed(message, window, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            // Browser build: no save dialog — the file downloads.
+            #[cfg(target_arch = "wasm32")]
+            {
+                let (bytes, truncated) = if format.is_binary() {
+                    self.prepare_excel_export(self.active_tab, cx);
+                    match self.export_bytes_capped(format, result_export::EXPORT_MAX_ROWS, cx) {
+                        Some((bytes, truncated)) => (Some(bytes), truncated),
+                        None => (None, false),
+                    }
+                } else {
+                    match self.export_string_capped(format, result_export::EXPORT_MAX_ROWS, cx) {
+                        Some((text, truncated)) => (Some(text.into_bytes()), truncated),
+                        None => (None, false),
+                    }
+                };
+                if truncated {
+                    self.note_truncated_export(window, cx);
                 }
-                // Browser build: no save dialog — the file downloads.
-                #[cfg(target_arch = "wasm32")]
-                if let Err(message) = crate::browser_download::download_bytes(&filename, &bytes) {
-                    self.note_export_write_failed(message, window, cx);
+                if bytes.is_some() {
+                    self.note_preview_cells_in_export(self.active_tab, cx);
+                }
+                if let Some(bytes) = bytes {
+                    let ext = format.extension();
+                    let filename = format!("results.{}", ext);
+                    if let Err(message) = crate::browser_download::download_bytes(&filename, &bytes)
+                    {
+                        self.note_export_write_failed(message, window, cx);
+                    }
                 }
             }
         } else {
@@ -10500,19 +10787,40 @@ impl ResultsView {
                 return;
             }
             let prefs = crate::preferences::ExportPreferences::load();
-            let Some((columns, rows, truncated)) = self.spreadsheet_rows_for_active(cx) else {
+            let Some(rs) = self.active_result_set() else {
                 let msg = self.push_export_empty_message(cx);
                 window.push_notification(gpui_component::notification::Notification::info(msg), cx);
                 cx.notify();
                 return;
             };
+            let columns = rs.columns.clone();
+            let (rows, truncated) = self.visible_rows_for_slot_capped(
+                self.active_tab,
+                result_export::EXPORT_MAX_ROWS,
+                cx,
+            );
+            let formatting = self.effective_formatting_for_slot(self.active_tab);
             if truncated {
                 self.note_truncated_export(window, cx);
             }
             self.note_preview_cells_in_export(self.active_tab, cx);
-            self.prepare_excel_export(self.active_tab, cx);
-            let built = self.spreadsheet_payload(self.active_tab, &prefs, &columns, &rows, cx);
-            let task = crate::open_in_spreadsheet::spawn_open(cx, move || built);
+            let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs)
+                == ExportFormat::Xlsx
+            {
+                self.prepare_excel_export(self.active_tab, cx);
+                let masked =
+                    crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
+                let built =
+                    self.spreadsheet_payload(self.active_tab, &prefs, &columns, &masked, cx);
+                crate::open_in_spreadsheet::spawn_open(cx, move || built)
+            } else {
+                let db = self.source_db_type();
+                crate::open_in_spreadsheet::spawn_open(cx, move || {
+                    let masked =
+                        crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
+                    crate::open_in_spreadsheet::spreadsheet_bytes(&prefs, db, &columns, &masked)
+                })
+            };
             cx.spawn_in(window, async move |this, cx| {
                 let result = task.await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
@@ -10868,9 +11176,9 @@ impl ResultsView {
             return None;
         }
         let effective = self.effective_formatting_for_slot(slot);
-        let grid_rows = convert_rows_owned_with_formats(
+        let grid_rows = convert_rows_with_formats(
             self.classification_db(),
-            rs.rows.clone(),
+            &rs.rows,
             &rs.columns,
             &self.format_hints,
             Some(&effective),
@@ -10916,76 +11224,9 @@ impl ResultsView {
         Some(indices)
     }
 
-    fn owned_rows_for_grid(&mut self, slot: usize, cx: &gpui::App) -> Vec<Vec<CellValue>> {
-        match self.visible_source_indices(slot, cx) {
-            Some(indices) => {
-                self.set_source_index_map(slot, Some(Arc::new(indices.clone())));
-                let rs = match self.result_sets.get(slot) {
-                    Some(rs) => rs,
-                    None => return Vec::new(),
-                };
-                indices
-                    .iter()
-                    .filter_map(|&i| rs.rows.get(i).cloned())
-                    .collect()
-            }
-            None => {
-                self.set_source_index_map(slot, None);
-                self.result_sets
-                    .get(slot)
-                    .map(|rs| rs.rows.clone())
-                    .unwrap_or_default()
-            }
-        }
-    }
-
     /// Selection-aggregate stats text for the active grid's current selection.
     pub fn selection_stats_text(&self, cx: &gpui::App) -> Option<String> {
-        let rs = self.active_result_set()?;
-        let view = self.grid_views.get(self.active_tab)?.as_ref()?;
-        let state = view.read(cx).state.read(cx);
-        let sel = &state.selection;
-        let slot = self.active_tab;
-        let row_count = if matches!(self.spill_backings.get(slot), Some(Some(_))) {
-            0
-        } else {
-            self.row_count_for_slot(slot)
-        };
-        let (col, row_range) = selection_column_and_rows(sel, row_count)?;
-        let column = rs.columns.get(col)?;
-        self.memoized_selection_stats(slot, sel, row_count, || {
-            if self.selection_rows_unloaded(slot, row_range.clone(), cx) {
-                return None;
-            }
-            let values: Vec<CellValue> = row_range
-                .filter_map(|ri| {
-                    self.source_row_for_slot(slot, ri, cx)
-                        .and_then(|r| r.get(col).cloned())
-                })
-                .collect();
-            if values.is_empty() {
-                return None;
-            }
-            let kind = infer_result_kind_for(self.classification_db(), Some(column));
-            let prefs = self.effective_formatting_for_slot(slot);
-            selection_stats::footer(&values, kind, &prefs)
-        })
-    }
-
-    /// Whether a selection on a spill-backed slot reaches rows the browser's
-    /// pager has not loaded: those get no stats rather than partial ones.
-    /// Always `false` on the desktop, where the pager reads the file.
-    fn selection_rows_unloaded(
-        &self,
-        slot: usize,
-        rows: std::ops::Range<usize>,
-        cx: &gpui::App,
-    ) -> bool {
-        cfg!(target_arch = "wasm32")
-            && matches!(self.spill_backings.get(slot), Some(Some(_)))
-            && rows
-                .into_iter()
-                .any(|row| self.source_row_for_slot(slot, row, cx).is_none())
+        self.selection_stats_text_for_slot(self.active_tab, cx)
     }
 
     /// Per-card selection stats for a specific result-set slot (used by
@@ -10996,7 +11237,8 @@ impl ResultsView {
         let view = self.grid_views.get(slot)?.as_ref()?;
         let state = view.read(cx).state.read(cx);
         let sel = &state.selection;
-        let row_count = if matches!(self.spill_backings.get(slot), Some(Some(_))) {
+        let spill_backing = self.spill_backings.get(slot).and_then(|b| b.as_ref());
+        let row_count = if spill_backing.is_some() {
             0
         } else {
             self.row_count_for_slot(slot)
@@ -11004,15 +11246,46 @@ impl ResultsView {
         let (col, row_range) = selection_column_and_rows(sel, row_count)?;
         let column = rs.columns.get(col)?;
         self.memoized_selection_stats(slot, sel, row_count, || {
-            if self.selection_rows_unloaded(slot, row_range.clone(), cx) {
-                return None;
-            }
-            let values: Vec<CellValue> = row_range
-                .filter_map(|ri| {
-                    self.source_row_for_slot(slot, ri, cx)
-                        .and_then(|r| r.get(col).cloned())
-                })
-                .collect();
+            let values: Vec<CellValue> = if let Some(backing) = spill_backing {
+                let end = row_range.end.min(backing.total);
+                if row_range.start >= end {
+                    return None;
+                }
+                let expected = end - row_range.start;
+                // Read the contiguous selection range in a single page call
+                // instead of seeking row by row.
+                let page = backing.pager.borrow_mut().page(row_range.start, expected);
+                if cfg!(target_arch = "wasm32") && page.len() < expected {
+                    return None;
+                }
+                page.into_iter()
+                    .filter_map(|mut row| {
+                        if col < row.len() {
+                            Some(std::mem::replace(&mut row[col], CellValue::Null))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else if !rs.rows.is_empty() {
+                // Borrow each source row directly and clone only the selected
+                // column cell (instead of cloning all 20-30 columns per row).
+                row_range
+                    .filter_map(|ri| {
+                        rs.rows
+                            .get(self.source_index(slot, ri))
+                            .and_then(|r| r.get(col))
+                            .cloned()
+                    })
+                    .collect()
+            } else {
+                row_range
+                    .filter_map(|ri| {
+                        self.grid_source_row(slot, ri, cx)
+                            .and_then(|r| r.get(col).cloned())
+                    })
+                    .collect()
+            };
             if values.is_empty() {
                 return None;
             }
@@ -11024,6 +11297,9 @@ impl ResultsView {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.result_sets.clear();
+        self.invalidate_column_signature_cache();
+        self.invalidate_mask_cache();
+        self.invalidate_selection_stats();
         self.revealed.clear();
         self.revealed_cells.clear();
         self.column_profiles.clear();
@@ -11139,7 +11415,10 @@ impl ResultsView {
     /// Record the engine behind the connection this view's next results come
     /// from, so result-driven SQL generation speaks that engine's dialect.
     pub fn set_source_db_type(&mut self, db: sqlly_lang::sqlmodel::DatabaseType) {
-        self.source_db_type = Some(db);
+        if self.source_db_type != Some(db) {
+            self.source_db_type = Some(db);
+            self.invalidate_query_meta_cache();
+        }
     }
 
     /// The engine the shown results came from, when one is known; `None`
@@ -11154,7 +11433,10 @@ impl ResultsView {
     /// engine-independently, which beats reading them as whatever the tab
     /// is connected to now.
     pub fn set_results_engine(&mut self, db: Option<sqlly_lang::sqlmodel::DatabaseType>) {
-        self.source_db_type = db;
+        if self.source_db_type != db {
+            self.source_db_type = db;
+            self.invalidate_query_meta_cache();
+        }
     }
 
     /// The engine columns and cells are classified by (grid kinds, the
@@ -11165,7 +11447,12 @@ impl ResultsView {
     }
 
     pub fn set_layout_scope(&mut self, scope: Option<crate::column_layout::LayoutScope>) {
-        self.layout_scope = scope;
+        if self.layout_scope != scope {
+            self.layout_scope = scope;
+            if let Some(cache) = self.masking_rules_fallback.get() {
+                *cache.layout_key.borrow_mut() = None;
+            }
+        }
     }
 
     /// The connection + database these results came from, for value-format
@@ -11240,12 +11527,151 @@ impl ResultsView {
     fn layout_key_for_slot(&self, _slot: usize) -> Option<crate::column_layout::ColumnLayoutKey> {
         let scope = self.layout_scope.as_ref()?;
         let sql = self.query_sql.as_ref()?;
-        Some(crate::column_layout::key_for(
-            &scope.server,
-            &scope.database,
-            &scope.default_schema,
-            sql,
-        ))
+        let cache = self.perf_cache();
+        {
+            let borrow = cache.layout_key.borrow();
+            if let Some(entry) = borrow.as_ref()
+                && entry.scope == *scope
+                && entry.sql == *sql
+            {
+                return Some(entry.key.clone());
+            }
+        }
+        let key = if let Some((schema, table)) =
+            self.with_query_meta(|m| m.single_table.clone()).flatten()
+        {
+            crate::column_layout::ColumnLayoutKey::Table {
+                server: scope.server.trim().to_lowercase(),
+                database: scope.database.trim().to_lowercase(),
+                schema: schema
+                    .unwrap_or_else(|| scope.default_schema.clone())
+                    .to_lowercase(),
+                table: table.to_lowercase(),
+            }
+        } else {
+            crate::column_layout::key_for(
+                &scope.server,
+                &scope.database,
+                &scope.default_schema,
+                sql,
+            )
+        };
+        *cache.layout_key.borrow_mut() = Some(CachedLayoutKey {
+            scope: scope.clone(),
+            sql: sql.clone(),
+            key: key.clone(),
+        });
+        Some(key)
+    }
+
+    pub(super) fn column_signature_for_slot(
+        &self,
+        slot: usize,
+    ) -> crate::column_layout::ColumnSignature {
+        let Some(rs) = self.result_sets.get(slot) else {
+            return crate::column_layout::ColumnSignature(Vec::new());
+        };
+        let cache = self.perf_cache();
+        {
+            let borrow = cache.column_signatures.borrow();
+            if let Some(Some(sig)) = borrow.get(slot)
+                && sig.0.len() == rs.columns.len()
+                && sig
+                    .0
+                    .iter()
+                    .zip(&rs.columns)
+                    .all(|((n, t), c)| n == &c.name && t == &c.data_type)
+            {
+                return sig.clone();
+            }
+        }
+        let sig = crate::column_layout::signature_for(&rs.columns);
+        let mut guard = cache.column_signatures.borrow_mut();
+        while guard.len() <= slot {
+            guard.push(None);
+        }
+        guard[slot] = Some(sig.clone());
+        sig
+    }
+
+    /// Zero-allocation check whether `state`'s live column layout (widths,
+    /// order, hidden, frozen, sort, and column signature) still equals
+    /// `self.applied_layouts[slot]`. Scroll, hover, and selection observers
+    /// hit this fast path and return in O(columns) with zero heap allocations
+    /// and zero SQL tokenization.
+    fn layout_matches_applied(&self, slot: usize, state: &Entity<GridState>, cx: &App) -> bool {
+        let Some(prev) = self.applied_layouts.get(slot).and_then(|l| l.as_ref()) else {
+            return false;
+        };
+        let Some(rs) = self.result_sets.get(slot) else {
+            return false;
+        };
+        if prev.version != 1 || prev.signature.0.len() != rs.columns.len() {
+            return false;
+        }
+        if !prev
+            .signature
+            .0
+            .iter()
+            .zip(&rs.columns)
+            .all(|((n, t), c)| n == &c.name && t == &c.data_type)
+        {
+            return false;
+        }
+        let grid = state.read(cx);
+        let marker =
+            grid_marker_width(&grid.data.columns, rs.columns.len()).min(grid.data.columns.len());
+        if prev.frozen != grid.frozen_columns().saturating_sub(marker) {
+            return false;
+        }
+        let result_cols = &grid.data.columns[marker..];
+        if prev.widths.len() != result_cols.len() {
+            return false;
+        }
+        let track = self
+            .auto_size
+            .get(&slot)
+            .filter(|t| t.state_id == Some(state.entity_id()));
+        let current_font = Theme::font_size();
+        for (col, (grid_col, &prev_w)) in result_cols.iter().zip(&prev.widths).enumerate() {
+            let effective_w = if let Some(track) = track
+                && track.manages(col, grid_col.width)
+            {
+                track.default_width_for(col, &rs.columns[col].name, current_font)
+            } else {
+                grid_col.width
+            };
+            if effective_w != prev_w {
+                return false;
+            }
+        }
+        let order_matches = grid
+            .column_order()
+            .iter()
+            .filter_map(|idx| idx.checked_sub(marker))
+            .eq(prev.order.iter().copied());
+        if !order_matches {
+            return false;
+        }
+        if prev.order.len() == result_cols.len() {
+            if !prev.hidden.is_empty() {
+                return false;
+            }
+        } else {
+            let col_order = grid.column_order();
+            let hidden_matches = (0..result_cols.len())
+                .filter(|&c| !col_order.contains(&(c + marker)))
+                .eq(prev.hidden.iter().copied());
+            if !hidden_matches {
+                return false;
+            }
+        }
+        let empty_sort = SortSpec::default();
+        let sort = self.sort_specs.get(slot).unwrap_or(&empty_sort);
+        sort.keys
+            .iter()
+            .filter_map(|k| k.column.checked_sub(marker).map(|c| (c, k.descending)))
+            .eq(prev.sort.keys.iter().map(|k| (k.column, k.descending)))
     }
 
     fn layout_store(&mut self) -> &mut crate::column_layout::ColumnLayoutStore {
@@ -11277,7 +11703,7 @@ impl ResultsView {
         let Some(key) = self.layout_key_for_slot(slot) else {
             return;
         };
-        let sig = crate::column_layout::signature_for(&self.result_sets[slot].columns);
+        let sig = self.column_signature_for_slot(slot);
         let marker = self.grid_marker_width_of(slot, state.read(cx));
         if let Some(layout) = self.layout_store().layout_for(&key, &sig) {
             let layout = layout.clone();
@@ -11321,8 +11747,8 @@ impl ResultsView {
         let Some(rs) = self.result_sets.get(slot) else {
             return;
         };
-        let sig = crate::column_layout::signature_for(&rs.columns);
         let n = rs.columns.len();
+        let sig = self.column_signature_for_slot(slot);
         // The grid about to be built carries the marker column exactly when
         // edits are staged on this slot.
         let marker = self.marker_offset(slot) as isize;
@@ -11336,22 +11762,28 @@ impl ResultsView {
     }
 
     fn note_possible_layout_change(&mut self, slot: usize, cx: &mut Context<Self>) {
-        if self.layout_key_for_slot(slot).is_none() {
+        if self.layout_scope.is_none() || self.query_sql.is_none() {
+            return;
+        }
+        // A stale GridState observer can fire after a new run cleared
+        // `result_sets` (e.g. hovering a detached results window mid-run).
+        if self.result_sets.get(slot).is_none() {
+            return;
+        }
+        let Some(Some(grid)) = self.grid_views.get(slot) else {
+            return;
+        };
+        let state = grid.read(cx).state.clone();
+        // Fast path: 99.9% of GridState notifications are scroll/hover/selection
+        // changes; check live state against `applied_layouts[slot]` with zero
+        // allocations and zero SQL parsing.
+        if self.layout_matches_applied(slot, &state, cx) {
             return;
         }
         while self.layout_save_generation.len() <= slot {
             self.layout_save_generation.push(0);
         }
-        // A stale GridState observer can fire after a new run cleared
-        // `result_sets` (e.g. hovering a detached results window mid-run).
-        let Some(rs) = self.result_sets.get(slot) else {
-            return;
-        };
-        let sig = crate::column_layout::signature_for(&rs.columns);
-        let Some(Some(grid)) = self.grid_views.get(slot) else {
-            return;
-        };
-        let state = grid.read(cx).state.clone();
+        let sig = self.column_signature_for_slot(slot);
         let current = self.capture_layout_for_slot(slot, &state, &sig, cx);
         if self.applied_layouts.get(slot).and_then(|l| l.as_ref()) == Some(&current) {
             return;
@@ -11376,10 +11808,10 @@ impl ResultsView {
         let Some(key) = self.layout_key_for_slot(slot) else {
             return;
         };
-        let Some(rs) = self.result_sets.get(slot) else {
+        if self.result_sets.get(slot).is_none() {
             return;
-        };
-        let sig = crate::column_layout::signature_for(&rs.columns);
+        }
+        let sig = self.column_signature_for_slot(slot);
         let Some(Some(grid)) = self.grid_views.get(slot) else {
             return;
         };
@@ -11424,9 +11856,10 @@ impl ResultsView {
             .get(&slot)
             .filter(|track| track.state_id == Some(state.entity_id()))
         {
+            let current_font = Theme::font_size();
             for (col, (width, def)) in layout.widths.iter_mut().zip(columns).enumerate() {
                 if track.manages(col, *width) {
-                    *width = crate::grid_bridge::column_width_for_name(&def.name);
+                    *width = track.default_width_for(col, &def.name, current_font);
                 }
             }
         }
@@ -11598,19 +12031,16 @@ impl ResultsView {
         pivot: bool,
         cx: &App,
     ) -> Option<(Vec<ResultColumn>, Vec<Vec<CellValue>>, bool)> {
-        let (columns, rs_rows) = if pivot {
-            self.pivot_export_table(slot, cx)?
-        } else {
-            let rs = self.result_set_at(slot)?;
-            (rs.columns.clone(), rs.rows.clone())
-        };
         if pivot {
+            let (columns, rs_rows) = self.pivot_export_table(slot, cx)?;
             let mut rows = rows_from_grid_state(state, &rs_rows, |idx| idx);
             if rows.is_empty() {
                 rows = rs_rows;
             }
             return Some((columns, rows, false));
         }
+        let rs = self.result_set_at(slot)?;
+        let columns = rs.columns.clone();
         let mut spill_truncated = false;
         let rows = if let Some((rows, truncated)) =
             self.spill_rows_for_export(slot, result_export::EXPORT_MAX_ROWS)
@@ -11619,7 +12049,7 @@ impl ResultsView {
             rows
         } else {
             let mut rows =
-                rows_from_grid_state(state, &rs_rows, |idx| self.source_index(slot, idx));
+                rows_from_grid_state(state, &rs.rows, |idx| self.source_index(slot, idx));
             if rows.is_empty() {
                 rows = self.resident_source_rows_for_slot(slot, cx);
             }
@@ -11641,6 +12071,128 @@ impl ResultsView {
             return;
         };
         let state_entity = grid.read(cx).state.clone();
+        // O(1) fast path for single-cell copy: read and mask just the one
+        // selected cell instead of deferring a 100k-row spill read or cloning
+        // the entire result set.
+        enum SingleCellCopy {
+            NotSingleCell,
+            MarkerOnly,
+            Hydrate { source_row: usize, col: usize },
+            Ready { text: String },
+            NeedsSpillPrefix,
+        }
+        let single_outcome = {
+            let state = state_entity.read(cx);
+            if matches!(state.selection, sqlly_datatable::Selection::Cell(..)) {
+                let marker = self.grid_marker_width_of(slot, state);
+                let selection = selection_in_result_columns(&state.selection, marker);
+                match selection {
+                    sqlly_datatable::Selection::Cell(row, col) => {
+                        let source_row = self.source_row_index_for_grid(slot, row, state);
+                        if self.truncated_cell(slot, source_row, col).is_some() {
+                            SingleCellCopy::Hydrate { source_row, col }
+                        } else if let Some(rs) = self.result_set_at(slot) {
+                            let cell_opt = if let Some(Some(backing)) =
+                                self.spill_backings.get(slot)
+                            {
+                                let abs_row =
+                                    state.window.map_or(row, |w| w.offset.saturating_add(row));
+                                if abs_row >= backing.total {
+                                    Some(None)
+                                } else {
+                                    match backing.pager.borrow_mut().row(abs_row) {
+                                        Some(mut r) => Some(if col < r.len() {
+                                            Some(std::mem::replace(&mut r[col], CellValue::Null))
+                                        } else {
+                                            None
+                                        }),
+                                        // On wasm32 an unloaded spill page falls back to
+                                        // `defer_until_spill_prefixes`.
+                                        None if cfg!(target_arch = "wasm32") => None,
+                                        None => Some(None),
+                                    }
+                                }
+                            } else {
+                                let data_row = if !state.display_indices.is_empty() {
+                                    state.display_indices.get(row).copied()
+                                } else if state.data.rows.is_empty() {
+                                    Some(row)
+                                } else {
+                                    None
+                                };
+                                let cell = data_row.and_then(|dr| {
+                                    if !rs.rows.is_empty() {
+                                        rs.rows
+                                            .get(self.source_index(slot, dr))
+                                            .and_then(|r| r.get(col))
+                                            .cloned()
+                                    } else {
+                                        state
+                                            .data
+                                            .rows
+                                            .get(dr)
+                                            .and_then(|r| r.get(col + marker))
+                                            .map(grid_cell_to_core)
+                                    }
+                                });
+                                Some(cell)
+                            };
+                            match cell_opt {
+                                None => SingleCellCopy::NeedsSpillPrefix,
+                                Some(cell) => {
+                                    let prefs = self.effective_formatting_for_slot(slot);
+                                    let masked = cell.map(|c| {
+                                        if prefs.exports_masked
+                                            && let Some(col_def) = rs.columns.get(col)
+                                            && let Some(mask_fmt) = prefs
+                                                .column_overrides
+                                                .get(&col_def.name)
+                                                .filter(|f| f.kind == ResultKind::Mask)
+                                            && let Some(transformed) =
+                                                crate::result_cell_format::display_transform(
+                                                    &c, mask_fmt,
+                                                )
+                                        {
+                                            transformed
+                                        } else {
+                                            c
+                                        }
+                                    });
+                                    let text = masked
+                                        .as_ref()
+                                        .map(result_export::cell_display)
+                                        .unwrap_or_default();
+                                    SingleCellCopy::Ready { text }
+                                }
+                            }
+                        } else {
+                            SingleCellCopy::MarkerOnly
+                        }
+                    }
+                    _ => SingleCellCopy::MarkerOnly,
+                }
+            } else {
+                SingleCellCopy::NotSingleCell
+            }
+        };
+        match single_outcome {
+            SingleCellCopy::MarkerOnly => return,
+            SingleCellCopy::Hydrate { source_row, col } => {
+                self.request_cell_hydration(
+                    slot,
+                    source_row,
+                    col,
+                    crate::cell_hydration::HydratePurpose::Copy,
+                    cx,
+                );
+                return;
+            }
+            SingleCellCopy::Ready { text } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            SingleCellCopy::NotSingleCell | SingleCellCopy::NeedsSpillPrefix => {}
+        }
         // A windowed result's rows are read from disk in the background first.
         let limit = result_export::EXPORT_MAX_ROWS;
         let weak = cx.weak_entity();
@@ -12152,6 +12704,8 @@ impl ResultsView {
                     row_count_hint: 0,
                     ..Default::default()
                 });
+                self.invalidate_column_signature_cache();
+                self.invalidate_mask_cache();
                 if let Some(clock) = self.command_clock.take() {
                     // Set N arrives when its command has finished, so the
                     // time since the last set or skipped command (or the
@@ -12222,7 +12776,13 @@ impl ResultsView {
             }
             QueryEvent::TruncatedCells { index, cells } => {
                 self.record_first_response();
-                if let Some(slot) = self.result_sets.iter().position(|r| r.index == index) {
+                let Some(slot) = self.result_sets.iter().position(|r| r.index == index) else {
+                    return;
+                };
+                let mut newly_truncated: Vec<(usize, usize, String)> =
+                    Vec::with_capacity(cells.len());
+                let mut had_duplicate = false;
+                {
                     let plan = self.computed_plans.get(slot).and_then(|p| p.as_ref());
                     let rs = &mut self.result_sets[slot];
                     for mut cell in cells {
@@ -12233,10 +12793,99 @@ impl ResultsView {
                                 None => continue,
                             }
                         }
-                        rs.truncated.insert((cell.row, cell.column), cell);
+                        let key = (cell.row, cell.column);
+                        let marker = crate::cell_hydration::truncated_marker(&cell);
+                        if rs.truncated.insert(key, cell).is_some() {
+                            had_duplicate = true;
+                        } else {
+                            newly_truncated.push((key.0, key.1, marker));
+                        }
                     }
                 }
-                if let Some(slot) = self.result_sets.iter().position(|r| r.index == index) {
+                if self.spill_drill_shown(slot) || (newly_truncated.is_empty() && !had_duplicate) {
+                    return;
+                }
+                let Some(Some(view)) = self.grid_views.get(slot).cloned() else {
+                    return;
+                };
+                let has_index_map = self
+                    .source_index_map
+                    .get(slot)
+                    .and_then(|m| m.as_ref())
+                    .is_some();
+                if had_duplicate || has_index_map {
+                    self.rebuild_slot_from_source(slot, cx);
+                    return;
+                }
+                let col_count = self.result_sets[slot].columns.len();
+                let synced = self.synced_rows.get(slot).copied().unwrap_or(0);
+                let state = view.read(cx).state.clone();
+                let needs_fallback = state.update(cx, |s, cx| {
+                    let marker_width = grid_marker_width(&s.data.columns, col_count);
+                    let mut patched_any = false;
+                    let mut non_text_changed = false;
+                    if let Some(window) = s.window {
+                        for (source_row, col, marker) in &newly_truncated {
+                            let Some(grid_row) = source_row.checked_sub(window.offset) else {
+                                continue;
+                            };
+                            if let Some(cell) = s
+                                .data
+                                .rows
+                                .get_mut(grid_row)
+                                .and_then(|r| r.get_mut(*col + marker_width))
+                            {
+                                if !matches!(
+                                    cell,
+                                    sqlly_datatable::CellValue::Text(_)
+                                        | sqlly_datatable::CellValue::None
+                                ) {
+                                    non_text_changed = true;
+                                }
+                                apply_truncation_marker_to_cell(cell, marker);
+                                patched_any = true;
+                            }
+                        }
+                    } else {
+                        if s.data.rows.len() != synced {
+                            return true;
+                        }
+                        for (source_row, col, marker) in &newly_truncated {
+                            if *source_row >= synced {
+                                // Not yet appended by `refresh_grid_data`; it will
+                                // pick up `rs.truncated` when appended.
+                                continue;
+                            }
+                            let Some(cell) = s
+                                .data
+                                .rows
+                                .get_mut(*source_row)
+                                .and_then(|r| r.get_mut(*col + marker_width))
+                            else {
+                                return true;
+                            };
+                            if !matches!(
+                                cell,
+                                sqlly_datatable::CellValue::Text(_)
+                                    | sqlly_datatable::CellValue::None
+                            ) {
+                                non_text_changed = true;
+                            }
+                            apply_truncation_marker_to_cell(cell, marker);
+                            patched_any = true;
+                        }
+                    }
+                    if patched_any {
+                        if non_text_changed
+                            && (s.sort.is_some() || s.filters.iter().any(|f| f.is_active()))
+                        {
+                            s.recompute();
+                        }
+                        cx.notify();
+                    }
+                    false
+                });
+                if needs_fallback {
                     self.rebuild_slot_from_source(slot, cx);
                 }
             }
@@ -12527,19 +13176,7 @@ impl ResultsView {
                 // read "this is only a preview" from the text, and a cut
                 // cell with no marker would offer a filter on the preview.
                 let marker = crate::cell_hydration::truncated_marker(meta);
-                match cell {
-                    sqlly_datatable::CellValue::Text(s) => s.push_str(&marker),
-                    sqlly_datatable::CellValue::None => {}
-                    // The grid's cell value carries display text only as
-                    // `Text`, so a cut number, date or boolean is shown as
-                    // its text plus the marker (which also drops its numeric
-                    // alignment and sort, fittingly for a value that's only a
-                    // preview).
-                    other => {
-                        let shown = crate::result_grid_menu::format_grid_cell_text(other);
-                        *other = sqlly_datatable::CellValue::Text(shown + &marker);
-                    }
-                }
+                apply_truncation_marker_to_cell(cell, &marker);
             }
         }
     }
@@ -13578,15 +14215,38 @@ impl ResultsView {
         self.preload_directive_sort(slot);
         let format_hints = self.format_hints.clone();
         let columns = self.result_sets[slot].columns.clone();
-        let owned_rows = self.owned_rows_for_grid(slot, cx);
         let effective = self.effective_formatting_for_slot(slot);
-        let mut data = build_grid_data_owned_with_formats(
-            self.classification_db(),
-            &columns,
-            owned_rows.clone(),
-            &format_hints,
-            Some(&effective),
-        )
+        let mut config = self.grid_config_for_columns(slot, &columns);
+        let mut data = match self.visible_source_indices(slot, cx) {
+            Some(indices) => {
+                self.set_source_index_map(slot, Some(Arc::new(indices.clone())));
+                let owned_rows: Vec<Vec<CellValue>> = indices
+                    .iter()
+                    .filter_map(|&i| self.result_sets[slot].rows.get(i).cloned())
+                    .collect();
+                // Apply FK labels before moving `owned_rows` into `GridData`
+                // so we never double-clone the result rows.
+                self.apply_fk_labels_to_config(&mut config, slot, &owned_rows);
+                build_grid_data_owned_with_formats(
+                    self.classification_db(),
+                    &columns,
+                    owned_rows,
+                    &format_hints,
+                    Some(&effective),
+                )
+            }
+            None => {
+                self.set_source_index_map(slot, None);
+                self.apply_fk_labels_to_config_from_slot(&mut config, slot);
+                build_grid_data_with_formats(
+                    self.classification_db(),
+                    &columns,
+                    &self.result_sets[slot].rows,
+                    &format_hints,
+                    Some(&effective),
+                )
+            }
+        }
         .unwrap_or_else(|_| {
             build_grid_data(self.classification_db(), &columns, &[])
                 .unwrap_or_else(|_| sqlly_datatable::GridData::new(vec![], vec![]).expect("empty"))
@@ -13598,8 +14258,6 @@ impl ResultsView {
             data = self.overlay_pending_markers_on_grid_data(slot, &columns, data);
         }
         let tints = self.pending_row_backgrounds(slot, &data);
-        let mut config = self.grid_config_for_columns(slot, &columns);
-        self.apply_fk_labels_to_config(&mut config, slot, &owned_rows);
         // Overrides are per result column; the marker column shifts them.
         align_config_to_marker(&mut config, usize::from(marker_active));
         let theme = build_grid_theme();
@@ -13796,23 +14454,20 @@ impl ResultsView {
         if rows_len <= already {
             return;
         }
-        let pending = self.result_sets[slot_idx].rows[already..].to_vec();
+        let pending_len = rows_len - already;
+        let columns_len = self.result_sets[slot_idx].columns.len();
 
         let state = view.read(cx).state.clone();
-        let columns = self.result_sets[slot_idx].columns.clone();
-        let format_hints = self.format_hints.clone();
-        let pending_len = pending.len();
         let effective = self.effective_formatting_for_slot(slot_idx);
-        let mut grid_rows = crate::grid_bridge::convert_rows_owned_with_formats(
+        let mut grid_rows = crate::grid_bridge::convert_rows_with_formats(
             self.classification_db(),
-            pending,
-            &columns,
-            &format_hints,
+            &self.result_sets[slot_idx].rows[already..],
+            &self.result_sets[slot_idx].columns,
+            &self.format_hints,
             Some(&effective),
         );
         self.apply_truncation_markers(slot_idx, already, &mut grid_rows);
         self.apply_cell_reveals(slot_idx, already, &mut grid_rows, cx);
-        let columns_len = columns.len();
 
         // Fast path (v1.5.0): when the grid's row count agrees with our sync
         // watermark, append the converted batch in place via

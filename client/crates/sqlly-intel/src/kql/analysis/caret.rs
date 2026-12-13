@@ -126,12 +126,13 @@ pub struct Located {
 /// Finds the pipeline and stage holding `cursor`, descending into nested
 /// tabular groups.
 pub fn locate(env: &Env<'_>, parsed: &Parsed, cursor: usize) -> Option<Located> {
-    let st = parsed
+    let st_pos = parsed
         .statements
-        .iter()
-        .rev()
-        .find(|s| s.region_start <= cursor && cursor <= s.region_end.max(s.region_start))
-        .copied();
+        .partition_point(|s| s.region_start <= cursor);
+    let st = st_pos
+        .checked_sub(1)
+        .map(|i| parsed.statements[i])
+        .filter(|s| cursor <= s.region_end.max(s.region_start));
     let (first, end, region_start, region_end, statement) = match st {
         Some(st) => {
             let statement = (env.toks[st.first].start, env.toks[st.last - 1].end);
@@ -171,9 +172,10 @@ pub fn locate(env: &Env<'_>, parsed: &Parsed, cursor: usize) -> Option<Located> 
     let mut implicit_input: Option<Scope> = None;
     let mut nesting = 0;
     loop {
-        let stage = stages
-            .iter()
-            .position(|s| s.region_start <= cursor && cursor <= s.region_end)
+        let stage_pos = stages.partition_point(|s| s.region_start <= cursor);
+        let stage = stage_pos
+            .checked_sub(1)
+            .filter(|&i| cursor <= stages[i].region_end)
             .unwrap_or(stages.len() - 1);
         let span = &stages[stage];
         // The innermost open bracket before the caret inside this stage.
@@ -270,20 +272,24 @@ pub fn cursor_context(text: &str, cursor: usize, schema: &KqlSchema) -> CursorCo
     ctx.lets.sort_by(|a, b| a.0.cmp(&b.0));
 
     // Inside a comment: nothing. Inside a number: nothing.
+    let at_idx = parsed.all.partition_point(|t| t.end < cursor);
     let at = parsed
         .all
-        .iter()
-        .find(|t| t.start < cursor && cursor <= t.end);
+        .get(at_idx)
+        .filter(|t| t.start < cursor && cursor <= t.end);
     if let Some(t) = at
         && (t.kind == TokenKind::Comment || (t.kind == TokenKind::Number && cursor < t.end))
     {
         return ctx;
     }
     // A management command or set statement is not a query.
-    if let Some(st) = parsed
+    let st_pos = parsed
         .statements
-        .iter()
-        .find(|s| s.region_start <= cursor && cursor <= s.region_end)
+        .partition_point(|s| s.region_start <= cursor);
+    if let Some(st) = st_pos
+        .checked_sub(1)
+        .map(|i| &parsed.statements[i])
+        .filter(|s| cursor <= s.region_end)
         && !matches!(st.kind, StatementKind::Tabular | StatementKind::Let)
     {
         return ctx;

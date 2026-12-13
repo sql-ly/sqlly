@@ -96,12 +96,9 @@ fn categorize(data_type: &str) -> TypeCategory {
 }
 
 /// Rows with the text cells of numeric columns converted to typed numbers.
-/// Decimal and money arrive as text from the TDS driver, and the PostgreSQL
-/// and MySQL text protocols deliver every value as text; the generated code
-/// declares those fields as numbers, so their literals must be numbers too,
-/// not quoted strings. Text that is not a plain numeric literal is left
-/// alone. Exact decimals go through `f64` here because the generated field
-/// type is a double anyway.
+/// Retained for direct unit testing; `generate` performs the same conversion
+/// on the fly without cloning the row matrix.
+#[cfg(test)]
 fn typed_numeric_rows(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> Vec<Vec<CellValue>> {
     let numeric: Vec<bool> = columns
         .iter()
@@ -132,6 +129,7 @@ fn typed_numeric_rows(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> Vec<
 
 /// `text` as an `I64` when it is an integer literal that fits, as a finite
 /// `F64` when it is any other plain numeric literal, `None` otherwise.
+#[cfg(test)]
 fn typed_numeric_cell(text: &str) -> Option<CellValue> {
     let literal = crate::result_cell_format::numeric_literal(text)?;
     if let Ok(n) = literal.parse::<i64>() {
@@ -144,11 +142,47 @@ fn typed_numeric_cell(text: &str) -> Option<CellValue> {
         .map(CellValue::F64)
 }
 
-/// A single record field: sanitized identifier, type bucket, nullability.
+/// Borrowed view of a cell after on-the-fly numeric text coercion (zero clones).
+enum ResolvedCell<'a> {
+    Null,
+    Bool(bool),
+    I64(i64),
+    F64(f64),
+    Str(&'a str),
+    Bytes(&'a [u8]),
+}
+
+#[inline]
+fn resolve_cell<'a>(value: &'a CellValue, is_numeric: bool) -> ResolvedCell<'a> {
+    match value {
+        CellValue::Null => ResolvedCell::Null,
+        CellValue::Bool(b) => ResolvedCell::Bool(*b),
+        CellValue::I64(n) => ResolvedCell::I64(*n),
+        CellValue::F64(v) => ResolvedCell::F64(*v),
+        CellValue::Bytes(b) => ResolvedCell::Bytes(b),
+        CellValue::String(s) => {
+            if is_numeric && let Some(literal) = crate::result_cell_format::numeric_literal(s) {
+                if let Ok(n) = literal.parse::<i64>() {
+                    return ResolvedCell::I64(n);
+                }
+                if let Ok(v) = literal.parse::<f64>()
+                    && v.is_finite()
+                {
+                    return ResolvedCell::F64(v);
+                }
+            }
+            ResolvedCell::Str(s)
+        }
+    }
+}
+
+/// A single record field: sanitized identifier, type bucket, nullability, and
+/// precomputed numeric flag for on-the-fly numeric text coercion.
 struct Field {
     ident: String,
     cat: TypeCategory,
     nullable: bool,
+    is_numeric: bool,
 }
 
 /// Builds the field list for a result set: unique sanitized identifiers, type
@@ -163,93 +197,134 @@ fn fields_for(columns: &[ResultColumn], rows: &[Vec<CellValue>], case: IdentCase
             .map(|col| sanitize_ident(&col.name, case))
             .collect(),
     );
+    let mut nullable: Vec<bool> = columns.iter().map(|c| c.nullable).collect();
+    let mut unresolved: Vec<usize> = (0..columns.len()).filter(|&i| !nullable[i]).collect();
+    if !unresolved.is_empty() {
+        for row in rows {
+            unresolved.retain(|&i| {
+                let needs_null = match row.get(i) {
+                    Some(CellValue::Null) | None => true,
+                    Some(CellValue::F64(v)) => !v.is_finite(),
+                    _ => false,
+                };
+                if needs_null {
+                    nullable[i] = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if unresolved.is_empty() {
+                break;
+            }
+        }
+    }
     columns
         .iter()
         .zip(idents)
         .enumerate()
         .map(|(i, (col, ident))| {
-            let needs_null = rows.iter().any(|r| match r.get(i) {
-                Some(CellValue::Null) | None => true,
-                Some(CellValue::F64(v)) => !v.is_finite(),
-                _ => false,
-            });
+            let cat = categorize(&col.data_type);
             Field {
                 ident,
-                cat: categorize(&col.data_type),
-                nullable: col.nullable || needs_null,
+                cat,
+                nullable: nullable[i],
+                is_numeric: matches!(cat, TypeCategory::Int | TypeCategory::Float),
             }
         })
         .collect()
 }
 
-/// C-style string escaping, valid in every supported language.
-fn escape_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
+/// Writes a double-quoted C-style escaped string directly into `out`, copying
+/// clean slices in bulk. When `escape_dollar` is true (Kotlin, PHP), `$` is
+/// escaped as `\$` so interpolated string literals stay plain data.
+#[inline]
+fn write_quoted_string(out: &mut String, s: &str, escape_dollar: bool) {
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let repl = match b {
+            b'\\' => "\\\\",
+            b'"' => "\\\"",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            b'$' if escape_dollar => "\\$",
+            _ => continue,
+        };
+        if i > start {
+            out.push_str(&s[start..i]);
         }
+        out.push_str(repl);
+        start = i + 1;
     }
-    out
+    if start < s.len() {
+        out.push_str(&s[start..]);
+    }
+    out.push('"');
 }
 
-fn quoted(s: &str) -> String {
-    format!("\"{}\"", escape_string(s))
-}
-
-/// Renders a float with a guaranteed decimal point so it stays a float
-/// literal in languages with separate int/float syntax.
-fn float_text(v: f64) -> String {
-    let s = v.to_string();
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        s
-    } else {
-        format!("{}.0", s)
+/// Writes a finite float with a guaranteed decimal point (or exponent) so it
+/// stays a float literal in languages with separate int/float syntax.
+#[inline]
+fn write_float_literal(out: &mut String, ryu_buf: &mut ryu::Buffer, v: f64) {
+    let s = ryu_buf.format_finite(v);
+    out.push_str(s);
+    if !s
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'.' | b'e' | b'E'))
+    {
+        out.push_str(".0");
     }
 }
 
-fn hex_string(bytes: &[u8]) -> String {
-    format!(
-        "0x{}",
-        bytes
-            .iter()
-            .map(|b| format!("{:02X}", b))
-            .collect::<String>()
-    )
+/// Appends a `"0x..."` quoted uppercase hex literal directly into `out`.
+#[inline]
+fn write_quoted_hex(out: &mut String, bytes: &[u8]) {
+    out.push('"');
+    crate::result_export::write_hex_prefixed(out, bytes);
+    out.push('"');
 }
 
-/// Literal shared by C#, JavaScript, TypeScript, Kotlin, Swift, Java, and
-/// PHP: `null` for NULL, an optional suffix on integer literals (`"L"` for
-/// Java/Kotlin longs), plain booleans, quoted strings, hex for bytes.
-fn base_literal(value: &CellValue, int_suffix: &str) -> String {
-    match value {
-        CellValue::Null => "null".to_string(),
-        CellValue::Bool(b) => b.to_string(),
-        CellValue::I64(n) => format!("{}{}", n, int_suffix),
-        CellValue::F64(v) => {
+/// Writes a literal shared by C#, JavaScript, TypeScript, Kotlin, Swift, Java,
+/// Python, C++, and PHP directly into `out` with zero intermediate allocations.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn write_literal(
+    out: &mut String,
+    cell: ResolvedCell<'_>,
+    null_lit: &str,
+    true_lit: &str,
+    false_lit: &str,
+    int_suffix: &str,
+    escape_dollar: bool,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match cell {
+        ResolvedCell::Null => out.push_str(null_lit),
+        ResolvedCell::Bool(b) => out.push_str(if b { true_lit } else { false_lit }),
+        ResolvedCell::I64(n) => {
+            out.push_str(itoa_buf.format(n));
+            out.push_str(int_suffix);
+        }
+        ResolvedCell::F64(v) => {
             if v.is_finite() {
-                float_text(*v)
+                write_float_literal(out, ryu_buf, v);
             } else {
-                "null".to_string()
+                out.push_str(null_lit);
             }
         }
-        CellValue::String(s) => quoted(s),
-        CellValue::Bytes(b) => quoted(&hex_string(b)),
+        ResolvedCell::Str(s) => write_quoted_string(out, s, escape_dollar),
+        // Hex bytes (`0x[0-9A-F]*`) never contain `$` or escape characters.
+        ResolvedCell::Bytes(b) => write_quoted_hex(out, b),
     }
 }
 
-/// [`base_literal`] for languages whose double-quoted strings interpolate
-/// `$name` / `${expr}` / `{$expr}` (Kotlin, PHP): every `$` is escaped as
-/// `\$`, so a database value stays text instead of becoming an expression
-/// that runs with the generated code. Only string literals can contain `$`
-/// (numbers, booleans, and hex bytes never do).
-fn interpolation_safe_literal(value: &CellValue, int_suffix: &str) -> String {
-    base_literal(value, int_suffix).replace('$', "\\$")
+fn estimate_capacity(col_count: usize, row_count: usize) -> usize {
+    256 + row_count.saturating_mul(col_count.saturating_mul(20) + 24)
 }
 
 /// Generates the full code snippet for `language` from a result set.
@@ -262,7 +337,6 @@ pub fn generate(
     if columns.is_empty() {
         return String::new();
     }
-    let rows = &typed_numeric_rows(columns, rows);
     match language {
         CodeLanguage::CSharp => csharp(columns, rows),
         CodeLanguage::Python => python(columns, rows),
@@ -278,303 +352,388 @@ pub fn generate(
     }
 }
 
-fn csharp_type(f: &Field) -> String {
-    let base = match f.cat {
+fn csharp_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "long",
         TypeCategory::Float => "double",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "string",
-    };
-    if f.nullable {
-        format!("{}?", base)
-    } else {
-        base.to_string()
     }
 }
 
 fn csharp(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Pascal);
-    let mut out = String::from("// C# export — record type + data array.\npublic record Row(\n");
-    let params: Vec<String> = fields
-        .iter()
-        .map(|f| format!("    {} {}", csharp_type(f), f.ident))
-        .collect();
-    out.push_str(&params.join(",\n"));
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str("// C# export — record type + data array.\npublic record Row(\n");
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str("    ");
+        out.push_str(csharp_base_type(f.cat));
+        if f.nullable {
+            out.push('?');
+        }
+        out.push(' ');
+        out.push_str(&f.ident);
+    }
     out.push_str("\n);\n\nvar rows = new Row[]\n{");
     for row in rows {
-        let args: Vec<String> = (0..fields.len())
-            .map(|i| base_literal(row.get(i).unwrap_or(&CellValue::Null), ""))
-            .collect();
-        out.push_str(&format!("\n    new Row({}),", args.join(", ")));
+        out.push_str("\n    new Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "null",
+                "true",
+                "false",
+                "",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("),");
     }
     out.push_str("\n};\n");
     out
 }
 
-fn python_type(f: &Field) -> String {
-    let base = match f.cat {
+fn python_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "int",
         TypeCategory::Float => "float",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "str",
-    };
-    if f.nullable {
-        format!("Optional[{}]", base)
-    } else {
-        base.to_string()
-    }
-}
-
-fn python_literal(value: &CellValue) -> String {
-    match value {
-        CellValue::Null => "None".to_string(),
-        CellValue::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        other => base_literal(other, ""),
     }
 }
 
 fn python(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Snake);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "# Python export — dataclass + list of rows.\nfrom dataclasses import dataclass\nfrom typing import Optional\n\n@dataclass\nclass Row:\n",
     );
     for f in &fields {
-        out.push_str(&format!("    {}: {}\n", f.ident, python_type(f)));
+        out.push_str("    ");
+        out.push_str(&f.ident);
+        out.push_str(": ");
+        if f.nullable {
+            out.push_str("Optional[");
+            out.push_str(python_base_type(f.cat));
+            out.push_str("]\n");
+        } else {
+            out.push_str(python_base_type(f.cat));
+            out.push('\n');
+        }
     }
     out.push_str("\nrows = [");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}={}",
-                    f.ident,
-                    python_literal(row.get(i).unwrap_or(&CellValue::Null))
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n    Row({}),", args.join(", ")));
+        out.push_str("\n    Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push('=');
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "None",
+                "True",
+                "False",
+                "",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("),");
     }
     out.push_str("\n]\n");
     out
 }
 
-fn rust_type(f: &Field) -> String {
-    let base = match f.cat {
+fn rust_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "i64",
         TypeCategory::Float => "f64",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "String",
-    };
-    if f.nullable {
-        format!("Option<{}>", base)
-    } else {
-        base.to_string()
     }
 }
 
-fn rust_literal(value: &CellValue, f: &Field) -> String {
-    if *value == CellValue::Null {
-        return "None".to_string();
-    }
-    let inner = match value {
-        CellValue::Bool(b) => b.to_string(),
-        CellValue::I64(n) => n.to_string(),
-        CellValue::F64(v) => {
-            if v.is_finite() {
-                float_text(*v)
-            } else {
-                return "None".to_string();
-            }
+#[inline]
+fn write_rust_literal(
+    out: &mut String,
+    cell: ResolvedCell<'_>,
+    nullable: bool,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match cell {
+        ResolvedCell::Null => {
+            out.push_str("None");
+            return;
         }
-        CellValue::String(s) => format!("{}.to_string()", quoted(s)),
-        CellValue::Bytes(b) => format!("{}.to_string()", quoted(&hex_string(b))),
-        CellValue::Null => unreachable!(),
-    };
-    if f.nullable {
-        format!("Some({})", inner)
-    } else {
-        inner
+        ResolvedCell::F64(v) if !v.is_finite() => {
+            out.push_str("None");
+            return;
+        }
+        _ => {}
+    }
+    if nullable {
+        out.push_str("Some(");
+    }
+    match cell {
+        ResolvedCell::Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        ResolvedCell::I64(n) => out.push_str(itoa_buf.format(n)),
+        ResolvedCell::F64(v) => write_float_literal(out, ryu_buf, v),
+        ResolvedCell::Str(s) => {
+            write_quoted_string(out, s, false);
+            out.push_str(".to_string()");
+        }
+        ResolvedCell::Bytes(b) => {
+            write_quoted_hex(out, b);
+            out.push_str(".to_string()");
+        }
+        ResolvedCell::Null => unreachable!(),
+    }
+    if nullable {
+        out.push(')');
     }
 }
 
 fn rust(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Snake);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "// Rust export — struct + Vec of rows.\n#[derive(Debug, Clone)]\n#[allow(dead_code)]\nstruct Row {\n",
     );
     for f in &fields {
-        out.push_str(&format!("    {}: {},\n", f.ident, rust_type(f)));
+        out.push_str("    ");
+        out.push_str(&f.ident);
+        out.push_str(": ");
+        if f.nullable {
+            out.push_str("Option<");
+            out.push_str(rust_base_type(f.cat));
+            out.push_str(">,\n");
+        } else {
+            out.push_str(rust_base_type(f.cat));
+            out.push_str(",\n");
+        }
     }
     out.push_str("}\n\nlet rows = vec![");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}: {}",
-                    f.ident,
-                    rust_literal(row.get(i).unwrap_or(&CellValue::Null), f)
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n    Row {{ {} }},", args.join(", ")));
+        out.push_str("\n    Row { ");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(": ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_rust_literal(&mut out, cell, f.nullable, &mut itoa_buf, &mut ryu_buf);
+        }
+        out.push_str(" },");
     }
     out.push_str("\n];\n");
     out
 }
 
+fn js_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
+        TypeCategory::Int | TypeCategory::Float => "number",
+        TypeCategory::Bool => "boolean",
+        TypeCategory::Text => "string",
+    }
+}
+
 fn javascript(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    out.push_str(
         "// JavaScript export — JSDoc-typed record + array.\n/**\n * @typedef {Object} Row\n",
     );
     for f in &fields {
-        let ty = match f.cat {
-            TypeCategory::Int | TypeCategory::Float => "number",
-            TypeCategory::Bool => "boolean",
-            TypeCategory::Text => "string",
-        };
-        let ty = if f.nullable {
-            format!("{}|null", ty)
-        } else {
-            ty.to_string()
-        };
-        out.push_str(&format!(" * @property {{{}}} {}\n", ty, f.ident));
+        out.push_str(" * @property {");
+        out.push_str(js_base_type(f.cat));
+        if f.nullable {
+            out.push_str("|null");
+        }
+        out.push_str("} ");
+        out.push_str(&f.ident);
+        out.push('\n');
     }
     out.push_str(" */\n\n/** @type {Row[]} */\nconst rows = [");
-    out.push_str(&js_object_rows(&fields, rows));
+    write_js_object_rows(&mut out, &fields, rows);
     out
 }
 
 fn typescript(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out =
-        String::from("// TypeScript export — interface + typed array.\ninterface Row {\n");
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    out.push_str("// TypeScript export — interface + typed array.\ninterface Row {\n");
     for f in &fields {
-        let ty = match f.cat {
-            TypeCategory::Int | TypeCategory::Float => "number",
-            TypeCategory::Bool => "boolean",
-            TypeCategory::Text => "string",
-        };
-        let ty = if f.nullable {
-            format!("{} | null", ty)
-        } else {
-            ty.to_string()
-        };
-        out.push_str(&format!("  {}: {};\n", f.ident, ty));
+        out.push_str("  ");
+        out.push_str(&f.ident);
+        out.push_str(": ");
+        out.push_str(js_base_type(f.cat));
+        if f.nullable {
+            out.push_str(" | null");
+        }
+        out.push_str(";\n");
     }
     out.push_str("}\n\nconst rows: Row[] = [");
-    out.push_str(&js_object_rows(&fields, rows));
+    write_js_object_rows(&mut out, &fields, rows);
     out
 }
 
 /// Shared object-literal rows for JavaScript and TypeScript, including the
 /// closing `];`.
-fn js_object_rows(fields: &[Field], rows: &[Vec<CellValue>]) -> String {
-    let mut out = String::new();
+fn write_js_object_rows(out: &mut String, fields: &[Field], rows: &[Vec<CellValue>]) {
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}: {}",
-                    f.ident,
-                    base_literal(row.get(i).unwrap_or(&CellValue::Null), "")
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n  {{ {} }},", args.join(", ")));
+        out.push_str("\n  { ");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(": ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                out,
+                cell,
+                "null",
+                "true",
+                "false",
+                "",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str(" },");
     }
     out.push_str("\n];\n");
-    out
 }
 
-fn kotlin_type(f: &Field) -> String {
-    let base = match f.cat {
+fn kotlin_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "Long",
         TypeCategory::Float => "Double",
         TypeCategory::Bool => "Boolean",
         TypeCategory::Text => "String",
-    };
-    if f.nullable {
-        format!("{}?", base)
-    } else {
-        base.to_string()
     }
 }
 
 fn kotlin(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out = String::from("// Kotlin export — data class + list.\ndata class Row(\n");
-    let params: Vec<String> = fields
-        .iter()
-        .map(|f| format!("    val {}: {}", f.ident, kotlin_type(f)))
-        .collect();
-    out.push_str(&params.join(",\n"));
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str("// Kotlin export — data class + list.\ndata class Row(\n");
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str("    val ");
+        out.push_str(&f.ident);
+        out.push_str(": ");
+        out.push_str(kotlin_base_type(f.cat));
+        if f.nullable {
+            out.push('?');
+        }
+    }
     out.push_str("\n)\n\nval rows = listOf(");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{} = {}",
-                    f.ident,
-                    interpolation_safe_literal(row.get(i).unwrap_or(&CellValue::Null), "L")
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n    Row({}),", args.join(", ")));
+        out.push_str("\n    Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(" = ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "null",
+                "true",
+                "false",
+                "L",
+                true,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("),");
     }
     out.push_str("\n)\n");
     out
 }
 
-fn swift_type(f: &Field) -> String {
-    let base = match f.cat {
+fn swift_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "Int",
         TypeCategory::Float => "Double",
         TypeCategory::Bool => "Bool",
         TypeCategory::Text => "String",
-    };
-    if f.nullable {
-        format!("{}?", base)
-    } else {
-        base.to_string()
-    }
-}
-
-fn swift_literal(value: &CellValue) -> String {
-    match value {
-        CellValue::Null => "nil".to_string(),
-        other => base_literal(other, ""),
     }
 }
 
 fn swift(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out = String::from("// Swift export — struct + array.\nstruct Row {\n");
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str("// Swift export — struct + array.\nstruct Row {\n");
     for f in &fields {
-        out.push_str(&format!("    let {}: {}\n", f.ident, swift_type(f)));
+        out.push_str("    let ");
+        out.push_str(&f.ident);
+        out.push_str(": ");
+        out.push_str(swift_base_type(f.cat));
+        if f.nullable {
+            out.push('?');
+        }
+        out.push('\n');
     }
     out.push_str("}\n\nlet rows: [Row] = [");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}: {}",
-                    f.ident,
-                    swift_literal(row.get(i).unwrap_or(&CellValue::Null))
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n    Row({}),", args.join(", ")));
+        out.push_str("\n    Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(": ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "nil",
+                "true",
+                "false",
+                "",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("),");
     }
     out.push_str("\n]\n");
     out
@@ -591,78 +750,113 @@ fn java_type(f: &Field) -> &'static str {
 
 fn java(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "// Java export — record + List of rows.\nimport java.util.List;\n\npublic class ResultRows {\n    public record Row(",
     );
-    let params: Vec<String> = fields
-        .iter()
-        .map(|f| format!("{} {}", java_type(f), f.ident))
-        .collect();
-    out.push_str(&params.join(", "));
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(java_type(f));
+        out.push(' ');
+        out.push_str(&f.ident);
+    }
     out.push_str(") {}\n\n    public static final List<Row> ROWS = List.of(");
     // Unlike the other languages' collection literals, Java's method-call
-    // argument list rejects a trailing comma — join instead of appending.
-    let entries: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let args: Vec<String> = (0..fields.len())
-                .map(|i| base_literal(row.get(i).unwrap_or(&CellValue::Null), "L"))
-                .collect();
-            format!("\n        new Row({})", args.join(", "))
-        })
-        .collect();
-    out.push_str(&entries.join(","));
+    // argument list rejects a trailing comma.
+    for (ri, row) in rows.iter().enumerate() {
+        if ri > 0 {
+            out.push(',');
+        }
+        out.push_str("\n        new Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "null",
+                "true",
+                "false",
+                "L",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push(')');
+    }
     out.push_str("\n    );\n}\n");
     out
 }
 
-fn go_type(f: &Field) -> String {
-    let base = match f.cat {
+fn go_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "int64",
         TypeCategory::Float => "float64",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "string",
-    };
-    if f.nullable {
-        format!("*{}", base)
-    } else {
-        base.to_string()
     }
 }
 
-fn go_literal(value: &CellValue, f: &Field) -> String {
-    if *value == CellValue::Null {
-        return "nil".to_string();
-    }
-    let inner = match value {
-        CellValue::Bool(b) => b.to_string(),
-        CellValue::I64(n) => n.to_string(),
-        CellValue::F64(v) => {
-            if v.is_finite() {
-                float_text(*v)
-            } else {
-                return "nil".to_string();
-            }
+#[inline]
+fn write_go_literal(
+    out: &mut String,
+    cell: ResolvedCell<'_>,
+    nullable: bool,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match cell {
+        ResolvedCell::Null => {
+            out.push_str("nil");
+            return;
         }
-        CellValue::String(s) => quoted(s),
-        CellValue::Bytes(b) => quoted(&hex_string(b)),
-        CellValue::Null => unreachable!(),
-    };
-    if f.nullable {
-        format!("ptr({})", inner)
-    } else {
-        inner
+        ResolvedCell::F64(v) if !v.is_finite() => {
+            out.push_str("nil");
+            return;
+        }
+        _ => {}
+    }
+    if nullable {
+        out.push_str("ptr(");
+    }
+    match cell {
+        ResolvedCell::Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        ResolvedCell::I64(n) => out.push_str(itoa_buf.format(n)),
+        ResolvedCell::F64(v) => write_float_literal(out, ryu_buf, v),
+        ResolvedCell::Str(s) => write_quoted_string(out, s, false),
+        ResolvedCell::Bytes(b) => write_quoted_hex(out, b),
+        ResolvedCell::Null => unreachable!(),
+    }
+    if nullable {
+        out.push(')');
     }
 }
 
 fn go(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Pascal);
     let needs_ptr = fields.iter().any(|f| f.nullable);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "// Go export — struct type + slice of rows.\npackage main\n\ntype Row struct {\n",
     );
     for f in &fields {
-        out.push_str(&format!("\t{} {}\n", f.ident, go_type(f)));
+        out.push('\t');
+        out.push_str(&f.ident);
+        out.push(' ');
+        if f.nullable {
+            out.push('*');
+        }
+        out.push_str(go_base_type(f.cat));
+        out.push('\n');
     }
     out.push_str("}\n");
     if needs_ptr {
@@ -670,99 +864,128 @@ fn go(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     }
     out.push_str("\nvar rows = []Row{");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}: {}",
-                    f.ident,
-                    go_literal(row.get(i).unwrap_or(&CellValue::Null), f)
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n\t{{{}}},", args.join(", ")));
+        out.push_str("\n\t{");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(": ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_go_literal(&mut out, cell, f.nullable, &mut itoa_buf, &mut ryu_buf);
+        }
+        out.push_str("},");
     }
     out.push_str("\n}\n");
     out
 }
 
-fn php_type(f: &Field) -> String {
-    let base = match f.cat {
+fn php_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "int",
         TypeCategory::Float => "float",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "string",
-    };
-    if f.nullable {
-        format!("?{}", base)
-    } else {
-        base.to_string()
     }
 }
 
 fn php(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Camel);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "<?php\n// PHP export — class + array of rows (named arguments, PHP 8+).\n\nclass Row {\n    public function __construct(\n",
     );
     for f in &fields {
-        out.push_str(&format!("        public {} ${},\n", php_type(f), f.ident));
+        out.push_str("        public ");
+        if f.nullable {
+            out.push('?');
+        }
+        out.push_str(php_base_type(f.cat));
+        out.push_str(" $");
+        out.push_str(&f.ident);
+        out.push_str(",\n");
     }
     out.push_str("    ) {}\n}\n\n/** @var Row[] */\n$rows = [");
     for row in rows {
-        let args: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                format!(
-                    "{}: {}",
-                    f.ident,
-                    interpolation_safe_literal(row.get(i).unwrap_or(&CellValue::Null), "")
-                )
-            })
-            .collect();
-        out.push_str(&format!("\n    new Row({}),", args.join(", ")));
+        out.push_str("\n    new Row(");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&f.ident);
+            out.push_str(": ");
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "null",
+                "true",
+                "false",
+                "",
+                true,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("),");
     }
     out.push_str("\n];\n");
     out
 }
 
-fn cpp_type(f: &Field) -> String {
-    let base = match f.cat {
+fn cpp_base_type(cat: TypeCategory) -> &'static str {
+    match cat {
         TypeCategory::Int => "int64_t",
         TypeCategory::Float => "double",
         TypeCategory::Bool => "bool",
         TypeCategory::Text => "std::string",
-    };
-    if f.nullable {
-        format!("std::optional<{}>", base)
-    } else {
-        base.to_string()
-    }
-}
-
-fn cpp_literal(value: &CellValue) -> String {
-    match value {
-        CellValue::Null => "std::nullopt".to_string(),
-        other => base_literal(other, ""),
     }
 }
 
 fn cpp(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
     let fields = fields_for(columns, rows, IdentCase::Snake);
-    let mut out = String::from(
+    let mut out = String::with_capacity(estimate_capacity(fields.len(), rows.len()));
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(
         "// C++ export — struct + vector of rows.\n#include <cstdint>\n#include <optional>\n#include <string>\n#include <vector>\n\nstruct Row {\n",
     );
     for f in &fields {
-        out.push_str(&format!("    {} {};\n", cpp_type(f), f.ident));
+        out.push_str("    ");
+        if f.nullable {
+            out.push_str("std::optional<");
+            out.push_str(cpp_base_type(f.cat));
+            out.push('>');
+        } else {
+            out.push_str(cpp_base_type(f.cat));
+        }
+        out.push(' ');
+        out.push_str(&f.ident);
+        out.push_str(";\n");
     }
     out.push_str("};\n\nconst std::vector<Row> rows = {");
     for row in rows {
-        let args: Vec<String> = (0..fields.len())
-            .map(|i| cpp_literal(row.get(i).unwrap_or(&CellValue::Null)))
-            .collect();
-        out.push_str(&format!("\n    {{{}}},", args.join(", ")));
+        out.push_str("\n    {");
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let cell = resolve_cell(row.get(i).unwrap_or(&CellValue::Null), f.is_numeric);
+            write_literal(
+                &mut out,
+                cell,
+                "std::nullopt",
+                "true",
+                "false",
+                "",
+                false,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str("},");
     }
     out.push_str("\n};\n");
     out

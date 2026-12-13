@@ -42,19 +42,21 @@ pub(crate) fn fk_related_table_keys(
     if !matches!(
         ctx.intent,
         IntelliSenseIntent::FromSource | IntelliSenseIntent::JoinSource
-    ) {
+    ) || ctx.table_refs.is_empty()
+    {
         return keys;
     }
 
+    let index = catalog.index();
     for table_ref in &ctx.table_refs {
-        let Some(object) = resolve_ref(catalog, table_ref) else {
+        let Some(object) = resolve_ref(catalog, &index, table_ref) else {
             continue;
         };
         let from_schema = object.schema.as_deref().unwrap_or_default().to_lowercase();
         let from_name = object.name.to_lowercase();
 
         for fk in &object.foreign_keys {
-            let (to_schema, to_table) = resolve_fk_target(catalog, fk);
+            let (to_schema, to_table) = resolve_fk_target(catalog, &index, fk);
             keys.insert(format!(
                 "{}.{}",
                 to_schema.to_lowercase(),
@@ -62,12 +64,14 @@ pub(crate) fn fk_related_table_keys(
             ));
         }
 
-        for obj in &catalog.objects {
-            if obj.kind != ObjectKind::Table {
-                continue;
-            }
-            for fk in &obj.foreign_keys {
-                let (target_schema, target_table) = resolve_fk_target(catalog, fk);
+        let mut visit_inbound = |pairs: &[(usize, usize)]| {
+            for &(obj_idx, fk_idx) in pairs {
+                let obj = &catalog.objects[obj_idx];
+                if obj.kind != ObjectKind::Table {
+                    continue;
+                }
+                let fk = &obj.foreign_keys[fk_idx];
+                let (target_schema, target_table) = resolve_fk_target(catalog, &index, fk);
                 if target_schema.eq_ignore_ascii_case(&from_schema)
                     && target_table.eq_ignore_ascii_case(&from_name)
                 {
@@ -75,6 +79,12 @@ pub(crate) fn fk_related_table_keys(
                     keys.insert(format!("{}.{}", obj_schema, obj.name.to_lowercase()));
                 }
             }
+        };
+        if !from_schema.is_empty() {
+            visit_inbound(index.inbound_fks(&from_schema, &from_name));
+            visit_inbound(index.inbound_fks_bare(&from_name));
+        } else {
+            visit_inbound(index.inbound_fks_bare(&from_name));
         }
     }
 
@@ -204,12 +214,18 @@ fn join_source_candidates(
     let hint = join_hint(ctx.intent, prefix);
     let mut items = Vec::new();
 
+    if ctx.table_refs.is_empty() {
+        return items;
+    }
+    let index = catalog.index();
     let mut present: Vec<PresentTable> = Vec::new();
+    let mut present_obj_indices: Vec<usize> = Vec::new();
     let mut used_aliases: HashSet<String> = HashSet::new();
     for table_ref in &ctx.table_refs {
-        let Some(object) = resolve_ref(catalog, table_ref) else {
+        let Some(obj_idx) = resolve_ref_index(catalog, &index, table_ref) else {
             continue;
         };
+        let object = &catalog.objects[obj_idx];
         let reference = table_ref
             .alias
             .clone()
@@ -219,6 +235,7 @@ fn join_source_candidates(
             name: object.name.to_lowercase(),
             reference,
         });
+        present_obj_indices.push(obj_idx);
         if let Some(alias) = &table_ref.alias {
             used_aliases.insert(alias.to_lowercase());
         }
@@ -229,8 +246,33 @@ fn join_source_candidates(
 
     let present_keys: HashSet<String> = present.iter().map(|p| p.key()).collect();
 
-    for obj in &catalog.objects {
-        if obj.kind != ObjectKind::Table {
+    // Collect only objects that can possibly participate in an outbound or
+    // inbound FK with a present table (O(R * deg) instead of O(N)), sorted by
+    // catalog index to preserve exact deterministic emission order.
+    let mut candidate_indices: Vec<usize> = Vec::new();
+    for &idx in &present_obj_indices {
+        if catalog.objects[idx].kind == ObjectKind::Table
+            && !catalog.objects[idx].foreign_keys.is_empty()
+        {
+            candidate_indices.push(idx);
+        }
+    }
+    for p in &present {
+        if !p.schema.is_empty() {
+            for &(obj_idx, _) in index.inbound_fks(&p.schema, &p.name) {
+                candidate_indices.push(obj_idx);
+            }
+        }
+        for &(obj_idx, _) in index.inbound_fks_bare(&p.name) {
+            candidate_indices.push(obj_idx);
+        }
+    }
+    candidate_indices.sort_unstable();
+    candidate_indices.dedup();
+
+    for obj_idx in candidate_indices {
+        let obj = &catalog.objects[obj_idx];
+        if obj.kind != ObjectKind::Table || obj.foreign_keys.is_empty() {
             continue;
         }
         let from_schema = obj.schema.as_deref().unwrap_or_default().to_lowercase();
@@ -241,7 +283,7 @@ fn join_source_candidates(
         // A composite FK is one suggestion joining every column pair with
         // AND (in key-column order), like the model engine's join builder.
         for key in FkRelation::group(&obj.foreign_keys) {
-            let (to_schema, to_table) = resolve_fk_target(catalog, key[0]);
+            let (to_schema, to_table) = resolve_fk_target(catalog, &index, key[0]);
             let to_key = format!("{}.{}", to_schema.to_lowercase(), to_table.to_lowercase());
             let to_qualified = if to_schema.is_empty() {
                 to_table.clone()
@@ -345,34 +387,47 @@ fn join_source_candidates(
     items
 }
 
-/// Resolves a statement table ref against the catalog: name must match, and
-/// when the ref is schema-qualified the schema must match too. Port of the
-/// Swift `resolve(_:in:)`.
+/// Resolves a statement table ref against the catalog via [`CatalogIndex`]:
+/// name must match, and when the ref is schema-qualified the schema must match
+/// too. Port of the Swift `resolve(_:in:)`.
+fn resolve_ref_index(
+    _catalog: &CompletionCatalog,
+    index: &sqlly_intel::intellisense::CatalogIndex,
+    table_ref: &TableRef,
+) -> Option<usize> {
+    match table_ref.schema.as_deref() {
+        Some(ref_schema) => index
+            .by_schema_name(ref_schema, &table_ref.name)
+            .first()
+            .copied(),
+        None => index.by_name(&table_ref.name).first().copied(),
+    }
+}
+
 fn resolve_ref<'a>(
     catalog: &'a CompletionCatalog,
+    index: &sqlly_intel::intellisense::CatalogIndex,
     table_ref: &TableRef,
 ) -> Option<&'a CompletionObject> {
-    catalog.objects.iter().find(|object| {
-        object.name.eq_ignore_ascii_case(&table_ref.name)
-            && match (&table_ref.schema, &object.schema) {
-                (Some(ref_schema), Some(obj_schema)) => obj_schema.eq_ignore_ascii_case(ref_schema),
-                (Some(_), None) => false,
-                (None, _) => true,
-            }
-    })
+    resolve_ref_index(catalog, index, table_ref).map(|idx| &catalog.objects[idx])
 }
 
 /// The display side of an FK target. DDL-derived FKs may carry an empty
-/// target schema; resolve it through the catalog so present-table matching
-/// and the suggestion label both use the real qualified name.
-fn resolve_fk_target(catalog: &CompletionCatalog, fk: &FkRelation) -> (String, String) {
+/// target schema; resolve it through the catalog index so present-table
+/// matching and the suggestion label both use the real qualified name.
+fn resolve_fk_target(
+    catalog: &CompletionCatalog,
+    index: &sqlly_intel::intellisense::CatalogIndex,
+    fk: &FkRelation,
+) -> (String, String) {
     if !fk.target_schema.is_empty() {
         return (fk.target_schema.clone(), fk.target_table.clone());
     }
-    if let Some(object) = catalog
-        .objects
+    if let Some(object) = index
+        .by_name(&fk.target_table)
         .iter()
-        .find(|o| o.kind == ObjectKind::Table && o.name.eq_ignore_ascii_case(&fk.target_table))
+        .map(|&idx| &catalog.objects[idx])
+        .find(|o| o.kind == ObjectKind::Table)
     {
         return (
             object.schema.clone().unwrap_or_default(),
@@ -557,16 +612,13 @@ fn find_table<'a>(
     catalog: &'a CompletionCatalog,
     qtable: &TableRef,
 ) -> Option<&'a CompletionObject> {
-    catalog.objects.iter().find(|o| {
-        o.kind == ObjectKind::Table
-            && o.name.eq_ignore_ascii_case(&qtable.name)
-            && o.schema.as_deref().is_some_and(|s| {
-                qtable
-                    .schema
-                    .as_deref()
-                    .is_some_and(|qs| s.eq_ignore_ascii_case(qs))
-            })
-    })
+    let schema = qtable.schema.as_deref()?;
+    let index = catalog.index();
+    index
+        .by_schema_name(schema, &qtable.name)
+        .iter()
+        .map(|&idx| &catalog.objects[idx])
+        .find(|o| o.kind == ObjectKind::Table)
 }
 
 #[cfg(test)]

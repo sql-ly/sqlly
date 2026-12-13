@@ -125,6 +125,15 @@ pub(crate) fn qualified_score(
 }
 
 fn ci_starts_with_joined(head: &str, tail: &str, needle: &str) -> bool {
+    if head.is_ascii() && tail.is_ascii() && needle.is_ascii() {
+        let (hb, tb, nb) = (head.as_bytes(), tail.as_bytes(), needle.as_bytes());
+        if hb.len() + tb.len() < nb.len() {
+            return false;
+        }
+        let split = nb.len().min(hb.len());
+        return hb[..split].eq_ignore_ascii_case(&nb[..split])
+            && tb[..nb.len() - split].eq_ignore_ascii_case(&nb[split..]);
+    }
     let mut h = head
         .chars()
         .chain(tail.chars())
@@ -140,16 +149,36 @@ fn ci_starts_with_joined(head: &str, tail: &str, needle: &str) -> bool {
 }
 
 fn ci_starts_with(hay: &str, needle: &str) -> bool {
+    if hay.is_ascii() && needle.is_ascii() {
+        let (h, n) = (hay.as_bytes(), needle.as_bytes());
+        return h.len() >= n.len() && h[..n.len()].eq_ignore_ascii_case(n);
+    }
     ci_starts_with_joined(hay, "", needle)
 }
 
 fn ci_contains(hay: &str, needle: &str) -> bool {
     if hay.is_ascii() && needle.is_ascii() {
         let (h, n) = (hay.as_bytes(), needle.as_bytes());
-        return n.is_empty()
-            || (h.len() >= n.len()
-                && h.windows(n.len())
-                    .any(|w| w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b))));
+        if n.is_empty() {
+            return true;
+        }
+        if h.len() < n.len() {
+            return false;
+        }
+        let first_lo = n[0].to_ascii_lowercase();
+        let first_hi = n[0].to_ascii_uppercase();
+        let end = h.len() - n.len();
+        let mut i = 0;
+        while i <= end {
+            let b = h[i];
+            if (b == first_lo || b == first_hi)
+                && h[i + 1..i + n.len()].eq_ignore_ascii_case(&n[1..])
+            {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
     }
     hay.to_lowercase().contains(&needle.to_lowercase())
 }

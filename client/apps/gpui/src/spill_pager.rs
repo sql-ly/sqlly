@@ -195,6 +195,40 @@ impl SpillRowPager {
         }
     }
 
+    /// Visits a contiguous range `[offset, offset+len)` of typed rows clamped
+    /// to available rows, reusing a single row buffer when there are no
+    /// computed columns. Returns `(rows_visited, stopped_early)` or `None` on
+    /// I/O error.
+    pub fn visit_range(
+        &mut self,
+        offset: usize,
+        len: usize,
+        mut f: impl FnMut(&[CellValue]) -> bool,
+    ) -> Option<(usize, bool)> {
+        if let Some(window) = self.computed.clone() {
+            let page = window.page(offset, len, |start, n| {
+                self.reader.page(start, n).unwrap_or_default()
+            });
+            let count = page.len();
+            for row in &page {
+                if !f(row) {
+                    return Some((count, true));
+                }
+            }
+            return Some((count, false));
+        }
+        let mut stopped = false;
+        let visited = self
+            .reader
+            .visit_range(offset, len, |row| {
+                if !stopped && !f(row) {
+                    stopped = true;
+                }
+            })
+            .ok()?;
+        Some((visited, stopped))
+    }
+
     #[allow(dead_code)]
     /// Typed access to a single cell. The spill format stores typed cells, so
     /// no display-text coercion is involved; the column descriptor is no
@@ -401,5 +435,52 @@ mod tests {
         std::fs::write(&path, b"this is not a spill file").unwrap();
         assert!(SpillRowPager::open(&path).is_none());
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn pager_visit_range_scans_and_stops_early() {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "gpui_spill_visit_{}_{}.bin",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut w = sqlly_core::SpillWriter::create(&path).unwrap();
+        for i in 0..50i64 {
+            w.append(&[CellValue::I64(i)]).unwrap();
+        }
+        w.finish().unwrap();
+
+        let mut pager = SpillRowPager::open(&path).expect("pager opens");
+        let mut seen = Vec::new();
+        let (visited, stopped) = pager
+            .visit_range(10, 15, |row| {
+                if let Some(CellValue::I64(v)) = row.first() {
+                    seen.push(*v);
+                }
+                true
+            })
+            .expect("visit_range succeeds");
+        assert_eq!(visited, 15);
+        assert!(!stopped);
+        assert_eq!(seen, (10..25i64).collect::<Vec<_>>());
+
+        let mut early = Vec::new();
+        let (_, stopped) = pager
+            .visit_range(0, 50, |row| {
+                if let Some(CellValue::I64(v)) = row.first() {
+                    early.push(*v);
+                }
+                early.len() < 5
+            })
+            .expect("visit_range early stop");
+        assert!(stopped);
+        assert_eq!(early, vec![0, 1, 2, 3, 4]);
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(format!("{}.idx", path.display())).ok();
     }
 }

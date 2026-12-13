@@ -19,7 +19,7 @@ pub(super) const EDITOR_SCROLL_PAST_END_LINES: usize = 5;
 pub struct PaintLine {
     absolute_line: usize,
     display_line: usize,
-    shaped: ShapedLine,
+    shaped: std::rc::Rc<ShapedLine>,
 }
 
 /// Ranged prepaint state: only the visible lines (+ overscan) are shaped.
@@ -629,8 +629,11 @@ impl Element for EditorElement {
         );
 
         let mut paint_lines: Vec<PaintLine> = Vec::with_capacity(vrange.len());
-        let mut layouts: Vec<ShapedLine> = Vec::with_capacity(vrange.len());
-        let mut tab_maps: Vec<crate::tab_map::TabMap> = Vec::with_capacity(vrange.len());
+        let mut shaped_refs: Vec<std::rc::Rc<ShapedLine>> = Vec::with_capacity(vrange.len());
+        let mut map_refs: Vec<std::rc::Rc<crate::tab_map::TabMap>> =
+            Vec::with_capacity(vrange.len());
+        let mut current_ptrs: Vec<usize> = Vec::with_capacity(vrange.len());
+        let mut any_overlay = false;
 
         let dialect = self.editor.read(cx).database_type().family();
         // Per-line block-comment depth for the whole document, so a `/* … */`
@@ -742,7 +745,9 @@ impl Element for EditorElement {
             let (map, shaped) = if let Some(hit) = cached {
                 hit
             } else {
-                let map = crate::tab_map::TabMap::with_inlays(line_text, tab_width, &inlays);
+                let map = std::rc::Rc::new(crate::tab_map::TabMap::with_inlays(
+                    line_text, tab_width, &inlays,
+                ));
                 let mut runs = if markdown {
                     super::markdown_syntax::runs(line_text, &font, comment_entry.is_inside())
                 } else {
@@ -797,24 +802,27 @@ impl Element for EditorElement {
                     );
                 }
                 let expanded = map.expand_runs(&runs);
-                let shaped = window.text_system().shape_line(
+                let shaped = std::rc::Rc::new(window.text_system().shape_line(
                     SharedString::from(map.display().to_string()),
                     font_size,
                     &expanded,
                     None,
-                );
+                ));
                 if !has_overlay {
-                    self.editor
-                        .read(cx)
-                        .shape_cache
-                        .borrow_mut()
-                        .insert(cache_key, (map.clone(), shaped.clone()));
+                    self.editor.read(cx).shape_cache.borrow_mut().insert(
+                        cache_key,
+                        (std::rc::Rc::clone(&map), std::rc::Rc::clone(&shaped)),
+                    );
                 }
                 (map, shaped)
             };
 
-            tab_maps.push(map);
-            layouts.push(shaped.clone());
+            if has_overlay {
+                any_overlay = true;
+            }
+            current_ptrs.push(std::rc::Rc::as_ptr(&shaped) as usize);
+            map_refs.push(map);
+            shaped_refs.push(std::rc::Rc::clone(&shaped));
             paint_lines.push(PaintLine {
                 absolute_line,
                 display_line,
@@ -822,11 +830,34 @@ impl Element for EditorElement {
             });
         }
 
+        let editor_id = self.editor.entity_id();
+        let layout_unchanged = !any_overlay && {
+            let editor = self.editor.read(cx);
+            editor.last_layout_first_line == vrange.start
+                && editor.last_layout.len() == current_ptrs.len()
+                && editor
+                    .shape_cache
+                    .borrow()
+                    .last_layout_sig
+                    .get(&editor_id)
+                    .is_some_and(|(first, ptrs)| *first == vrange.start && *ptrs == current_ptrs)
+        };
         self.editor.update(cx, |editor, cx| {
             let scrolled = editor.last_bounds.map(|last| last.origin) != Some(bounds.origin);
-            editor.last_layout = layouts;
-            editor.last_layout_first_line = vrange.start;
-            editor.last_tab_maps = std::rc::Rc::new(tab_maps);
+            if !layout_unchanged {
+                editor.last_layout = shaped_refs.iter().map(|s| (**s).clone()).collect();
+                editor.last_layout_first_line = vrange.start;
+                editor.last_tab_maps =
+                    std::rc::Rc::new(map_refs.iter().map(|m| (**m).clone()).collect());
+                let mut cache = editor.shape_cache.borrow_mut();
+                if any_overlay {
+                    cache.last_layout_sig.remove(&editor_id);
+                } else {
+                    cache
+                        .last_layout_sig
+                        .insert(editor_id, (vrange.start, current_ptrs));
+                }
+            }
             editor.last_bounds = Some(bounds);
             // The content moved under a drag's stationary pointer
             // (auto-scroll, mouse wheel): what it selects to changed.
@@ -1173,7 +1204,7 @@ impl Element for EditorElement {
                 // The cursor's line number reads in full ink; it is shaped
                 // on its own so the cache keeps holding the dim one.
                 let line_num = if current_line == Some(line_idx) {
-                    window.text_system().shape_line(
+                    std::rc::Rc::new(window.text_system().shape_line(
                         line_num_str.clone(),
                         font_size,
                         &[TextRun {
@@ -1185,7 +1216,7 @@ impl Element for EditorElement {
                             strikethrough: None,
                         }],
                         None,
-                    )
+                    ))
                 } else if let Some(shaped) = self
                     .editor
                     .read(cx)
@@ -1195,7 +1226,7 @@ impl Element for EditorElement {
                 {
                     shaped
                 } else {
-                    let shaped = window.text_system().shape_line(
+                    let shaped = std::rc::Rc::new(window.text_system().shape_line(
                         line_num_str.clone(),
                         font_size,
                         &[TextRun {
@@ -1207,12 +1238,12 @@ impl Element for EditorElement {
                             strikethrough: None,
                         }],
                         None,
-                    );
+                    ));
                     self.editor
                         .read(cx)
                         .shape_cache
                         .borrow_mut()
-                        .insert_gutter(line_num_str.as_ref(), shaped.clone());
+                        .insert_gutter(line_num_str.as_ref(), std::rc::Rc::clone(&shaped));
                     shaped
                 };
                 let _ = line_num.paint(

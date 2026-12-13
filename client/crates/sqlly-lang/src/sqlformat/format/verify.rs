@@ -6,56 +6,47 @@ use super::casing::is_keyword_anywhere;
 use crate::sqlformat::prefs::{IdentifierQuoting, SqlFormattingPreferences};
 use crate::sqllex::{CommentShape, Token, TokenKind};
 
-fn normalize_ws(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// Token-content equivalence between input and output under the transforms
-/// `prefs` permits.
+/// `prefs` permits. Streams directly over both token slices with zero heap
+/// allocations.
 pub(super) fn tokens_equivalent(
     orig: &[Token],
     new: &[Token],
     prefs: &SqlFormattingPreferences,
 ) -> bool {
-    let a: Vec<&Token> = orig
+    let mut ai = orig
         .iter()
-        .filter(|t| !matches!(t.kind, TokenKind::Whitespace))
-        .collect();
-    let b: Vec<&Token> = new
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace));
+    let mut bi = new
         .iter()
-        .filter(|t| !matches!(t.kind, TokenKind::Whitespace))
-        .collect();
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace));
 
     let paren_inserts_allowed = prefs.parenthesize_mixed_boolean_logic;
-    // Per input token: it sits next to a `.` (a qualifier or member of a
-    // dotted name), which proves a word is a name.
-    let dotted: Vec<bool> = (0..a.len())
-        .map(|i| {
-            let is_dot = |t: Option<&&Token>| t.is_some_and(|t| t.kind == TokenKind::Dot);
-            let prev = a[..i]
-                .iter()
-                .rev()
-                .find(|t| !matches!(t.kind, TokenKind::Comment(_)));
-            let next = a[i + 1..]
-                .iter()
-                .find(|t| !matches!(t.kind, TokenKind::Comment(_)));
-            is_dot(prev) || is_dot(next)
-        })
-        .collect();
+    let mut prev_non_comment_was_dot = false;
+    let mut cur_a = ai.next();
+    let mut cur_b = bi.next();
 
-    let mut i = 0usize;
-    let mut j = 0usize;
     loop {
-        match (a.get(i), b.get(j)) {
+        match (cur_a, cur_b) {
             (Some(ta), Some(tb)) => {
-                if token_matches(ta, tb, prefs, dotted[i]) {
-                    i += 1;
-                    j += 1;
+                let is_dotted = || {
+                    prev_non_comment_was_dot
+                        || ai
+                            .clone()
+                            .find(|t| !matches!(t.kind, TokenKind::Comment(_)))
+                            .is_some_and(|t| t.kind == TokenKind::Dot)
+                };
+                if token_matches(ta, tb, prefs, is_dotted) {
+                    if !matches!(ta.kind, TokenKind::Comment(_)) {
+                        prev_non_comment_was_dot = ta.kind == TokenKind::Dot;
+                    }
+                    cur_a = ai.next();
+                    cur_b = bi.next();
                     continue;
                 }
                 if paren_inserts_allowed && matches!(tb.kind, TokenKind::LParen | TokenKind::RParen)
                 {
-                    j += 1;
+                    cur_b = bi.next();
                     continue;
                 }
                 return false;
@@ -63,7 +54,7 @@ pub(super) fn tokens_equivalent(
             (None, Some(tb)) => {
                 if paren_inserts_allowed && matches!(tb.kind, TokenKind::LParen | TokenKind::RParen)
                 {
-                    j += 1;
+                    cur_b = bi.next();
                     continue;
                 }
                 return false;
@@ -88,11 +79,16 @@ fn same_lines(a: &str, b: &str) -> bool {
 /// `ROWS BETWEEN "unbounded" …`) turns grammar into a column reference, the
 /// one corruption a case-insensitive text comparison cannot see. Mirrors
 /// `Formatter::is_proven_name`.
-fn quoting_proves_name(a: &Token, dotted: bool) -> bool {
-    dotted || (a.kind != TokenKind::Keyword && !is_keyword_anywhere(a.text))
+fn quoting_proves_name(a: &Token, is_dotted: impl FnOnce() -> bool) -> bool {
+    is_dotted() || (a.kind != TokenKind::Keyword && !is_keyword_anywhere(a.text))
 }
 
-fn token_matches(a: &Token, b: &Token, prefs: &SqlFormattingPreferences, dotted: bool) -> bool {
+fn token_matches(
+    a: &Token,
+    b: &Token,
+    prefs: &SqlFormattingPreferences,
+    is_dotted: impl FnOnce() -> bool,
+) -> bool {
     use TokenKind::*;
     match (a.kind, b.kind) {
         // Template tags and client-tool lines are kept byte for byte; only
@@ -103,7 +99,7 @@ fn token_matches(a: &Token, b: &Token, prefs: &SqlFormattingPreferences, dotted:
         }
         (Comment(_), Comment(_)) => {
             if prefs.format_inside_block_comments {
-                normalize_ws(a.text) == normalize_ws(b.text)
+                a.text.split_whitespace().eq(b.text.split_whitespace())
             } else {
                 // A multi-line comment moves with the code around it, so the
                 // whitespace at either end of its lines may differ.
@@ -125,7 +121,7 @@ fn token_matches(a: &Token, b: &Token, prefs: &SqlFormattingPreferences, dotted:
                 prefs.identifier_quoting,
                 IdentifierQuoting::PreserveExisting
             );
-            if b.ident_quoted() && !(quoting_may_change && quoting_proves_name(a, dotted)) {
+            if b.ident_quoted() && !(quoting_may_change && quoting_proves_name(a, is_dotted)) {
                 false
             } else if quoting_may_change {
                 a.ident_text().eq_ignore_ascii_case(&b.ident_text())
@@ -140,7 +136,7 @@ fn token_matches(a: &Token, b: &Token, prefs: &SqlFormattingPreferences, dotted:
             );
             if quoting_may_change {
                 let added_quotes = !a.ident_quoted() && b.ident_quoted();
-                (!added_quotes || quoting_proves_name(a, dotted))
+                (!added_quotes || quoting_proves_name(a, is_dotted))
                     && a.ident_text().eq_ignore_ascii_case(&b.ident_text())
             } else if a.ident_quoted() || b.ident_quoted() {
                 a.text == b.text

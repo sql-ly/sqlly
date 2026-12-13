@@ -208,47 +208,67 @@ pub(crate) fn is_routine_body_start(t: &Token<'_>) -> bool {
         || t.keyword_eq("language")
 }
 
+/// Stack-fold short ASCII keywords to lowercase bytes without heap allocation.
+/// Returns `None` if `text` is longer than `buf` (cannot match any short SQL
+/// keyword). Non-ASCII UTF-8 bytes are left unchanged and never match ASCII
+/// byte literals.
+#[inline]
+pub(crate) fn ascii_lower_bytes<'b>(text: &str, buf: &'b mut [u8; 24]) -> Option<&'b [u8]> {
+    let bytes = text.as_bytes();
+    if bytes.len() > buf.len() {
+        return None;
+    }
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    Some(&buf[..bytes.len()])
+}
+
 pub(crate) fn is_clause_keyword(text: &str) -> bool {
+    let mut buf = [0u8; 24];
+    let Some(lower) = ascii_lower_bytes(text, &mut buf) else {
+        return false;
+    };
     matches!(
-        text.to_ascii_lowercase().as_str(),
-        "where"
-            | "set"
-            | "join"
-            | "inner"
-            | "left"
-            | "right"
-            | "full"
-            | "cross"
-            | "on"
-            | "group"
-            | "order"
-            | "having"
-            | "union"
-            | "limit"
-            | "offset"
-            | "returning"
-            | "values"
-            | "as"
-            | "from"
-            | "output"
-            | "using"
-            | "with"
-            | "for"
-            | "when"
-            | "then"
-            | "only"
-            | "lateral"
-            | "tablesample"
-            | "pivot"
-            | "unpivot"
-            | "use"
-            | "force"
-            | "ignore"
-            | "window"
-            | "except"
-            | "intersect"
-            | "fetch"
-            | "option"
+        lower,
+        b"where"
+            | b"set"
+            | b"join"
+            | b"inner"
+            | b"left"
+            | b"right"
+            | b"full"
+            | b"cross"
+            | b"on"
+            | b"group"
+            | b"order"
+            | b"having"
+            | b"union"
+            | b"limit"
+            | b"offset"
+            | b"returning"
+            | b"values"
+            | b"as"
+            | b"from"
+            | b"output"
+            | b"using"
+            | b"with"
+            | b"for"
+            | b"when"
+            | b"then"
+            | b"only"
+            | b"lateral"
+            | b"tablesample"
+            | b"pivot"
+            | b"unpivot"
+            | b"use"
+            | b"force"
+            | b"ignore"
+            | b"window"
+            | b"except"
+            | b"intersect"
+            | b"fetch"
+            | b"option"
     )
 }
 
@@ -257,37 +277,41 @@ pub(crate) fn is_clause_keyword(text: &str) -> bool {
 /// `TRIM(LEADING 'x' FROM s)`, `OVERLAY(x PLACING y FROM 2)`). Scanning into
 /// their parens would misread the argument after FROM as a table source.
 pub(crate) fn is_keyword_arg_function(text: &str) -> bool {
-    matches!(
-        text.to_ascii_lowercase().as_str(),
-        "extract" | "substring" | "trim" | "overlay"
-    )
+    text.eq_ignore_ascii_case("extract")
+        || text.eq_ignore_ascii_case("substring")
+        || text.eq_ignore_ascii_case("trim")
+        || text.eq_ignore_ascii_case("overlay")
 }
 
 /// T-SQL legacy table hints: `FROM t (NOLOCK)` without WITH. A parenthesized
 /// group after a source name is a table hint when it opens with one of these;
 /// otherwise the name is a table-valued function call.
 pub(crate) fn is_tsql_table_hint(text: &str) -> bool {
+    let mut buf = [0u8; 24];
+    let Some(lower) = ascii_lower_bytes(text, &mut buf) else {
+        return false;
+    };
     matches!(
-        text.to_ascii_lowercase().as_str(),
-        "nolock"
-            | "readuncommitted"
-            | "updlock"
-            | "xlock"
-            | "holdlock"
-            | "serializable"
-            | "readcommitted"
-            | "readcommittedlock"
-            | "repeatableread"
-            | "rowlock"
-            | "paglock"
-            | "tablock"
-            | "tablockx"
-            | "readpast"
-            | "snapshot"
-            | "forceseek"
-            | "forcescan"
-            | "noexpand"
-            | "index"
+        lower,
+        b"nolock"
+            | b"readuncommitted"
+            | b"updlock"
+            | b"xlock"
+            | b"holdlock"
+            | b"serializable"
+            | b"readcommitted"
+            | b"readcommittedlock"
+            | b"repeatableread"
+            | b"rowlock"
+            | b"paglock"
+            | b"tablock"
+            | b"tablockx"
+            | b"readpast"
+            | b"snapshot"
+            | b"forceseek"
+            | b"forcescan"
+            | b"noexpand"
+            | b"index"
     )
 }
 
@@ -298,11 +322,12 @@ pub(crate) fn looks_like_column_start(t: &Token<'_>, next: Option<&Token<'_>>) -
     if !t.is_word() {
         return false;
     }
-    let w = t.text.to_ascii_lowercase();
-    if matches!(
-        w.as_str(),
-        "constraint" | "primary" | "foreign" | "unique" | "check"
-    ) {
+    if t.text.eq_ignore_ascii_case("constraint")
+        || t.text.eq_ignore_ascii_case("primary")
+        || t.text.eq_ignore_ascii_case("foreign")
+        || t.text.eq_ignore_ascii_case("unique")
+        || t.text.eq_ignore_ascii_case("check")
+    {
         return true;
     }
     match next {

@@ -331,6 +331,7 @@ pub use sqlly_services::report::format::numeric_literal;
 /// digits of a `String` cell that `numeric_literal` accepts when the column
 /// is numeric, `None` otherwise. Typed `I64`/`F64` cells never come through
 /// here — callers render those directly.
+#[allow(dead_code)]
 pub fn numeric_text_in_column<'a>(column: Option<&ResultColumn>, text: &'a str) -> Option<&'a str> {
     if column_is_numeric(column) {
         numeric_literal(text)

@@ -839,11 +839,13 @@ fn xlsx_keeps_values_and_types_exactly() {
 fn xlsx_guards_formula_text_with_the_quote_prefix() {
     let (workbook, _) = xlsx::report::report_workbook(&fixture(), &opts());
     let bytes = xlsx::write(&workbook);
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("quotePrefix=\"1\""));
-    assert!(!text.contains("<f>HYPERLINK"));
+    let styles = xlsx::zip::unzip_entry(&bytes, "xl/styles.xml").expect("styles.xml");
+    let sheet4 = xlsx::zip::unzip_entry(&bytes, "xl/worksheets/sheet4.xml").expect("sheet4.xml");
+    assert!(styles.contains("quotePrefix=\"1\""), "{styles}");
+    assert!(!sheet4.contains("<f>HYPERLINK"), "{sheet4}");
+    let raw = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("xl/media/image1.png"),
+        raw.contains("xl/media/image1.png"),
         "chart pictures are embedded"
     );
 }

@@ -110,41 +110,88 @@ async fn write_drill_file(
         tracing::warn!(source, "drill-through could not create its spill file");
         return DrillOutcome::Failed;
     };
+    let plan = crate::grid_bridge::CellConversionPlan::new(
+        conversion.db,
+        &conversion.columns,
+        &conversion.format_hints,
+        Some(&conversion.formatting),
+    );
+    let mut grid_row: Vec<sqlly_datatable::CellValue> =
+        Vec::with_capacity(conversion.columns.len());
     let mut offset = 0usize;
     let mut kept = 0usize;
-    while offset < total {
-        if cancel.load(Ordering::Relaxed) {
-            return DrillOutcome::Cancelled;
-        }
-        let len = DRILL_PAGE_ROWS.min(total - offset);
-        let Some(page) = crate::spill_pager::read_spill_rows(source.to_string(), offset, len).await
-        else {
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(mut pager) = crate::spill_pager::SpillRowPager::open(source) else {
             tracing::warn!(source, "drill-through could not read the spill");
             return DrillOutcome::Failed;
         };
-        if page.len() < len {
-            tracing::warn!(source, offset, "drill-through read a short spill page");
-            return DrillOutcome::Failed;
-        }
-        let grid_rows = crate::grid_bridge::convert_rows_with_formats(
-            conversion.db,
-            &page,
-            &conversion.columns,
-            &conversion.format_hints,
-            Some(&conversion.formatting),
-        );
-        for (core_row, grid_row) in page.iter().zip(&grid_rows) {
-            if drill.matches(grid_row) {
-                if let Err(error) = writer.append(core_row) {
-                    tracing::warn!(%error, "drill-through could not write a row");
-                    return DrillOutcome::Failed;
-                }
-                kept += 1;
+        while offset < total {
+            if cancel.load(Ordering::Relaxed) {
+                return DrillOutcome::Cancelled;
             }
+            let len = DRILL_PAGE_ROWS.min(total - offset);
+            let mut write_failed = false;
+            let Some((visited, _)) = pager.visit_range(offset, len, |core_row| {
+                plan.convert_row_into(core_row, &mut grid_row);
+                if drill.matches(&grid_row) {
+                    if let Err(error) = writer.append(core_row) {
+                        tracing::warn!(%error, "drill-through could not write a row");
+                        write_failed = true;
+                        return false;
+                    }
+                    kept += 1;
+                }
+                true
+            }) else {
+                tracing::warn!(source, "drill-through could not read the spill");
+                return DrillOutcome::Failed;
+            };
+            if write_failed {
+                return DrillOutcome::Failed;
+            }
+            if visited < len {
+                tracing::warn!(source, offset, "drill-through read a short spill page");
+                return DrillOutcome::Failed;
+            }
+            offset += len;
+            progress.store(offset, Ordering::Relaxed);
         }
-        offset += len;
-        progress.store(offset, Ordering::Relaxed);
     }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        while offset < total {
+            if cancel.load(Ordering::Relaxed) {
+                return DrillOutcome::Cancelled;
+            }
+            let len = DRILL_PAGE_ROWS.min(total - offset);
+            let Some(page) =
+                crate::spill_pager::read_spill_rows(source.to_string(), offset, len).await
+            else {
+                tracing::warn!(source, "drill-through could not read the spill");
+                return DrillOutcome::Failed;
+            };
+            if page.len() < len {
+                tracing::warn!(source, offset, "drill-through read a short spill page");
+                return DrillOutcome::Failed;
+            }
+            for core_row in &page {
+                plan.convert_row_into(core_row, &mut grid_row);
+                if drill.matches(&grid_row) {
+                    if let Err(error) = writer.append(core_row) {
+                        tracing::warn!(%error, "drill-through could not write a row");
+                        return DrillOutcome::Failed;
+                    }
+                    kept += 1;
+                }
+            }
+            offset += len;
+            progress.store(offset, Ordering::Relaxed);
+        }
+    }
+
     match writer.finish() {
         Ok(path) => DrillOutcome::Written { path, rows: kept },
         Err(error) => {

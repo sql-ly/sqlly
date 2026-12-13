@@ -30,15 +30,18 @@ use sqlly_lang::sqlmodel::Dialect;
 use crate::intellisense::builtins::builtins;
 use crate::intellisense::catalog::SymbolSnapshot;
 use crate::intellisense::score::{
-    finalize_completion_items, push_match, push_scored, qualified_column_score,
-    qualified_object_score, qualified_object_score_qualified, reset_push_cap_state,
+    PreparedQuery, finalize_completion_items, push_match, push_scored, qualified_column_score,
+    qualified_object_score, reset_push_cap_state,
 };
 use crate::intellisense::types::{
     CompletionCatalog, CompletionItem, CompletionKind, CompletionSource,
 };
 
 pub use context::{at_drop_table_name, join_awaiting_on, join_condition_without_on};
-pub(crate) use context::{detect_clause_context, looks_like_keyword, query_table_refs};
+pub(crate) use context::{
+    detect_clause_context, looks_like_keyword, query_table_refs, query_table_refs_in_statement,
+};
+use ddl::ddl_items_in_statement;
 pub use ddl::{DDL_KINDS, ddl_items};
 use dotted::{DottedPrefix, add_dotted_items};
 use filesystem::add_filesystem_items;
@@ -48,36 +51,143 @@ use query_local::{
     add_query_local_items, add_script_table_drop_items, alias_context, has_matching_query_refs,
 };
 pub use return_statement::return_items;
+use return_statement::return_items_in_statement;
 pub use text::current_prefix;
 use text::previous_word;
 
+/// Bitmask of [`CompletionKind`]s allowed by policy, enabling pushdown into
+/// [`complete_prepared`] so disallowed kinds (such as thousands of tables in
+/// `WHERE` / `ORDER BY` / `GROUP BY` / `HAVING` / `ValueLiteral` / `Parameter`)
+/// are never scored or materialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowedKindsMask(u32);
+
+impl AllowedKindsMask {
+    pub const ALL: Self = Self(u32::MAX);
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    pub fn insert(&mut self, kind: CompletionKind) {
+        self.0 |= 1u32 << (kind as u32);
+    }
+
+    #[inline]
+    pub const fn allows(self, kind: CompletionKind) -> bool {
+        (self.0 & (1u32 << (kind as u32))) != 0
+    }
+}
+
+/// Which path inside [`complete_prepared`] produced the items, so the services
+/// pipeline avoids re-running dedicated slot detectors or re-replacing builtin
+/// functions a second time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionSlotOutcome {
+    General,
+    AtAt,
+    SetStatement,
+    ReturnStatement,
+    Ddl,
+}
+
+/// Result of [`complete_prepared`].
+pub struct PreparedCompletion {
+    pub items: Vec<CompletionItem>,
+    pub outcome: CompletionSlotOutcome,
+}
+
 pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<CompletionItem> {
+    complete_prepared(
+        sql,
+        cursor,
+        catalog,
+        Dialect::SqlServer,
+        AllowedKindsMask::ALL,
+        None,
+    )
+    .items
+}
+
+/// Statement-scoped, dialect-aware, policy-pushdown completion entry point.
+///
+/// Computes (or reuses) `statement_region(sql, cursor, dialect)` ONCE so all
+/// statement-local analyses operate on the active statement slice instead of
+/// re-lexing and re-splitting the entire script 15–25× per keystroke, while
+/// preserving script-wide features (temp tables, declared `@parameters`, and
+/// `DROP TABLE` script tables).
+pub fn complete_prepared(
+    sql: &str,
+    cursor: usize,
+    catalog: &CompletionCatalog,
+    dialect: Dialect,
+    allowed_kinds: AllowedKindsMask,
+    stmt_region: Option<std::ops::Range<usize>>,
+) -> PreparedCompletion {
     reset_push_cap_state();
+    let cursor = cursor.min(sql.len());
+    let region =
+        stmt_region.unwrap_or_else(|| crate::intellisense::statement_region(sql, cursor, dialect));
+    let stmt_start = region.start.min(sql.len());
+    let stmt_end = region.end.min(sql.len()).max(stmt_start);
+    let stmt_sql = &sql[stmt_start..stmt_end];
+    let rel_cursor = cursor.saturating_sub(stmt_start).min(stmt_sql.len());
+
     // Preserve original case: the fuzzy ranker uses interior capitals
     // (camelCase chunks) to detect explicit camel intent (`SaOr`, `SSO`).
     // Lowercasing here would erase that signal.
-    let prefix = current_prefix(sql, cursor).to_string();
-    if let Some(items) = at_at_items(Dialect::SqlServer, sql, cursor) {
-        return items;
+    let prefix = current_prefix(stmt_sql, rel_cursor).to_string();
+    if let Some(items) = at_at_items(dialect, stmt_sql, rel_cursor) {
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::AtAt,
+        };
     }
-    // After a session-settings head (`SET ▏`) only the settable names apply;
-    // callers that know the connection's dialect swap in its own list (see
-    // feedback ifb_0fbc).
-    if let Some(items) = crate::intellisense::set_statement_items(Dialect::SqlServer, sql, cursor) {
-        return items;
+    // After a session-settings head (`SET ▏`) only the settable names apply.
+    if let Some(mut items) = crate::intellisense::set_statement_items(dialect, stmt_sql, rel_cursor)
+    {
+        if stmt_start > 0 {
+            for item in &mut items {
+                if let Some((s, e)) = &mut item.replace_span {
+                    *s += stmt_start;
+                    *e += stmt_start;
+                }
+            }
+        }
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::SetStatement,
+        };
     }
     // A DDL head (`ALTER TABLE ▏`, a column's type, a key's column list)
     // takes one specific thing per slot — never the query path's functions.
-    if let Some(items) = ddl_items(Dialect::SqlServer, sql, cursor, catalog) {
-        return items;
+    if let Some(mut items) =
+        ddl_items_in_statement(dialect, sql, cursor, stmt_sql, rel_cursor, catalog)
+    {
+        if stmt_start > 0 {
+            for item in &mut items {
+                if let Some((s, e)) = &mut item.replace_span {
+                    *s += stmt_start;
+                    *e += stmt_start;
+                }
+            }
+        }
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::Ddl,
+        };
     }
     // `RETURN ▏` hands back a variable or a parameter, never a clause.
-    if let Some(items) = return_items(Dialect::SqlServer, sql, cursor) {
-        return items;
+    if let Some(items) = return_items_in_statement(dialect, sql, cursor, stmt_sql, rel_cursor) {
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::ReturnStatement,
+        };
     }
-    let previous = previous_word(sql, cursor).to_ascii_uppercase();
-    let ctx = clause_context_through_calls(sql, cursor);
-    let query_refs = query_table_refs(sql, cursor);
+    let previous = previous_word(stmt_sql, rel_cursor).to_ascii_uppercase();
+    let ctx = clause_context_through_calls(stmt_sql, rel_cursor);
+    let query_refs = query_table_refs_in_statement(stmt_sql, rel_cursor, sql);
     let strict_scope = ctx.is_column_expecting() && has_matching_query_refs(&query_refs, catalog);
     let mut items = Vec::new();
 
@@ -86,11 +196,23 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // inserts that write the FROM clause, and nothing else — above all no
     // columns. See feedback ifb_9f91.
     if !prefix.contains('.')
-        && let Some(keywords) = crate::intellisense::after_select_list_keywords(sql, cursor)
+        && let Some(keywords) =
+            crate::intellisense::after_select_list_keywords(stmt_sql, rel_cursor)
     {
-        add_after_select_list_items(&mut items, sql, cursor, catalog, &prefix, &keywords);
+        add_after_select_list_items(
+            &mut items,
+            sql,
+            cursor,
+            catalog,
+            &prefix,
+            &keywords,
+            allowed_kinds,
+        );
         finalize_completion_items(&mut items);
-        return items;
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::General,
+        };
     }
 
     // Just after a complete WHERE / HAVING / ON test: only AND / OR and the
@@ -101,21 +223,26 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     if !prefix.contains('.')
         && prefix != "@"
         && let Some(keywords) =
-            crate::modelengine::intellisense::after_predicate_keywords(sql, cursor)
+            crate::modelengine::intellisense::after_predicate_keywords(stmt_sql, rel_cursor)
     {
-        for (rank, keyword) in keywords.iter().enumerate() {
-            push_match(
-                &mut items,
-                keyword,
-                keyword,
-                CompletionKind::Keyword,
-                CompletionSource::Keyword,
-                100 - rank as i32,
-                &prefix,
-            );
+        if allowed_kinds.allows(CompletionKind::Keyword) {
+            for (rank, keyword) in keywords.iter().enumerate() {
+                push_match(
+                    &mut items,
+                    keyword,
+                    keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    100 - rank as i32,
+                    &prefix,
+                );
+            }
         }
         finalize_completion_items(&mut items);
-        return items;
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::General,
+        };
     }
 
     // Right after a FROM source (`FROM t⏎wh▏`): WHERE leads the clause
@@ -123,12 +250,18 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // clause — no tables, views or routines. A word on the table's own line
     // with no alias yet is left to the alias slot below. See feedback ifb_92d9.
     if !prefix.contains('.')
-        && let Some(clause) = crate::modelengine::intellisense::post_from_clause(sql, cursor)
+        && let Some(clause) =
+            crate::modelengine::intellisense::post_from_clause(stmt_sql, rel_cursor)
         && clause.offer_columns
     {
-        add_post_from_items(&mut items, sql, cursor, catalog, &prefix, clause);
+        add_post_from_items(
+            &mut items, sql, cursor, stmt_sql, rel_cursor, catalog, &prefix, clause,
+        );
         finalize_completion_items(&mut items);
-        return items;
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::General,
+        };
     }
 
     // A table reference can be followed by an alias (`FROM Schema.Table a`).
@@ -137,25 +270,44 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // follow a table reference (the JOIN family, then WHERE / GROUP BY /
     // ORDER BY). Handle that state before any other resolution so the alias
     // token is not mistaken for an object or column prefix.
-    match alias_context(sql, cursor) {
-        AliasContext::Defining => return items,
+    match alias_context(stmt_sql, rel_cursor) {
+        AliasContext::Defining => {
+            return PreparedCompletion {
+                items,
+                outcome: CompletionSlotOutcome::General,
+            };
+        }
         AliasContext::After => {
-            for (keyword, score) in POST_TABLE_KEYWORDS {
-                push_match(
-                    &mut items,
-                    keyword,
-                    keyword,
-                    CompletionKind::Keyword,
-                    CompletionSource::Keyword,
-                    *score,
-                    &prefix,
-                );
+            if allowed_kinds.allows(CompletionKind::Keyword) {
+                for (keyword, score) in POST_TABLE_KEYWORDS {
+                    push_match(
+                        &mut items,
+                        keyword,
+                        keyword,
+                        CompletionKind::Keyword,
+                        CompletionSource::Keyword,
+                        *score,
+                        &prefix,
+                    );
+                }
+                items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
             }
-            items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
-            return items;
+            return PreparedCompletion {
+                items,
+                outcome: CompletionSlotOutcome::General,
+            };
         }
         AliasContext::None => {}
     }
+
+    let allow_param = allowed_kinds.allows(CompletionKind::Parameter);
+    let allow_column = allowed_kinds.allows(CompletionKind::Column);
+    let allow_table = allowed_kinds.allows(CompletionKind::Table);
+    let allow_keyword = allowed_kinds.allows(CompletionKind::Keyword);
+    let allow_function = allowed_kinds.allows(CompletionKind::Function);
+    let allow_database = allowed_kinds.allows(CompletionKind::Database);
+    let allow_schema = allowed_kinds.allows(CompletionKind::Schema);
+    let allow_snippet = allowed_kinds.allows(CompletionKind::Snippet);
 
     // Dotted, multi-part identifiers (`schema.`, `schema.table.`,
     // `db.schema.table.`, or the lateral `table.column` short form) have a
@@ -164,97 +316,147 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
     // noise that would otherwise drown the relevant suggestions. Parameter
     // member access (`@x.`) is not an object path, so it is excluded here.
     if let Some(dotted) = DottedPrefix::parse(&prefix) {
-        add_query_local_items(&mut items, sql, cursor, catalog, &prefix);
-        add_dotted_items(&mut items, catalog, &dotted);
+        let index = catalog.index();
+        add_query_local_items(
+            &mut items,
+            sql,
+            cursor,
+            stmt_sql,
+            rel_cursor,
+            catalog,
+            &prefix,
+            allow_param,
+            allow_column,
+        );
+        add_dotted_items(&mut items, catalog, &index, &dotted);
         finalize_completion_items(&mut items);
-        return items;
+        return PreparedCompletion {
+            items,
+            outcome: CompletionSlotOutcome::General,
+        };
     }
 
-    add_query_local_items(&mut items, sql, cursor, catalog, &prefix);
+    add_query_local_items(
+        &mut items,
+        sql,
+        cursor,
+        stmt_sql,
+        rel_cursor,
+        catalog,
+        &prefix,
+        allow_param,
+        allow_column,
+    );
     // A statement's own CTEs are FROM / JOIN sources (feedback ifb_b360),
     // and after `DROP TABLE` the tables the script creates are what gets
     // dropped (feedback ifb_416b).
-    if ctx.is_table_expecting() {
-        add_cte_source_items(&mut items, sql, cursor, &prefix);
+    if allow_table && ctx.is_table_expecting() {
+        add_cte_source_items(&mut items, stmt_sql, rel_cursor, &prefix);
     }
-    let drop_table = at_drop_table_name(sql, cursor);
-    if drop_table {
+    let drop_table = at_drop_table_name(stmt_sql, rel_cursor);
+    if allow_table && drop_table {
         add_script_table_drop_items(&mut items, sql, cursor, &prefix);
     }
-    if ctx == context::ClauseContext::JoinOn {
-        add_join_key_items(&mut items, sql, cursor, &query_refs, catalog, &prefix);
+    if allow_column && ctx == context::ClauseContext::JoinOn {
+        add_join_key_items(
+            &mut items,
+            stmt_sql,
+            rel_cursor,
+            &query_refs,
+            catalog,
+            &prefix,
+        );
     }
     // Where a statement certainly starts — after a routine's `AS`, a
     // `BEGIN`, or with nothing before it — no clause is open: the columns
     // and expression words a clause would take, and the clause keywords
     // themselves (FROM, WHERE, JOIN, GROUP BY, ORDER BY), make no sense.
-    let head = statement_head(sql, cursor, &prefix);
+    let head = statement_head(sql, cursor, stmt_sql, rel_cursor, &prefix);
     let certain_start = head == StatementHead::Certain;
     if ctx.is_column_expecting() && !certain_start {
-        add_columns_from_query_tables(&mut items, &query_refs, catalog, &prefix);
-        for keyword in EXPR_KEYWORDS {
-            push_match(
-                &mut items,
-                keyword,
-                keyword,
-                CompletionKind::Keyword,
-                CompletionSource::Keyword,
-                12,
-                &prefix,
-            );
+        if allow_column {
+            add_columns_from_query_tables(&mut items, &query_refs, catalog, &prefix);
         }
-    }
-
-    for keyword in KEYWORDS {
-        if certain_start && CLAUSE_KEYWORDS.contains(keyword) {
-            continue;
-        }
-        push_match(
-            &mut items,
-            keyword,
-            keyword,
-            CompletionKind::Keyword,
-            CompletionSource::Keyword,
-            10,
-            &prefix,
-        );
-    }
-    // A statement can also open with a block, a transaction, a declaration,
-    // a CTE or DDL; offered only where a statement starts, so clauses stay
-    // uncluttered (DbGate #1223).
-    if head != StatementHead::No {
-        let routine_as = certain_start && head_follows_routine_as(sql, cursor, &prefix);
-        for keyword in STATEMENT_HEAD_KEYWORDS {
-            // Right after a routine's `AS` the body's `BEGIN` leads.
-            let score = if routine_as && *keyword == "BEGIN" {
-                20
-            } else {
-                10
-            };
-            push_match(
-                &mut items,
-                keyword,
-                keyword,
-                CompletionKind::Keyword,
-                CompletionSource::Keyword,
-                score,
-                &prefix,
-            );
-        }
-        let in_block = inside_open_block(sql, cursor.min(sql.len()) - prefix.len());
-        if certain_start {
-            // A statement of a routine body or a block: the assignments and
-            // the exit a query never offers.
-            let body_words: &[&str] = if in_block || routine_as {
-                &["SET", "RETURN"]
-            } else {
-                &["SET"]
-            };
-            for keyword in body_words {
+        if allow_keyword {
+            for keyword in EXPR_KEYWORDS {
                 push_match(
                     &mut items,
                     keyword,
                     keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    12,
+                    &prefix,
+                );
+            }
+        }
+    }
+
+    if allow_keyword {
+        for keyword in KEYWORDS {
+            if certain_start && CLAUSE_KEYWORDS.contains(keyword) {
+                continue;
+            }
+            push_match(
+                &mut items,
+                keyword,
+                keyword,
+                CompletionKind::Keyword,
+                CompletionSource::Keyword,
+                10,
+                &prefix,
+            );
+        }
+        // A statement can also open with a block, a transaction, a declaration,
+        // a CTE or DDL; offered only where a statement starts, so clauses stay
+        // uncluttered (DbGate #1223).
+        if head != StatementHead::No {
+            let routine_as =
+                certain_start && head_follows_routine_as(stmt_sql, rel_cursor, &prefix);
+            for keyword in STATEMENT_HEAD_KEYWORDS {
+                // Right after a routine's `AS` the body's `BEGIN` leads.
+                let score = if routine_as && *keyword == "BEGIN" {
+                    20
+                } else {
+                    10
+                };
+                push_match(
+                    &mut items,
+                    keyword,
+                    keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    score,
+                    &prefix,
+                );
+            }
+            let in_block = inside_open_block(stmt_sql, rel_cursor.saturating_sub(prefix.len()));
+            if certain_start {
+                // A statement of a routine body or a block: the assignments and
+                // the exit a query never offers.
+                let body_words: &[&str] = if in_block || routine_as {
+                    &["SET", "RETURN"]
+                } else {
+                    &["SET"]
+                };
+                for keyword in body_words {
+                    push_match(
+                        &mut items,
+                        keyword,
+                        keyword,
+                        CompletionKind::Keyword,
+                        CompletionSource::Keyword,
+                        10,
+                        &prefix,
+                    );
+                }
+            }
+            // Inside a `BEGIN … END` block the statement that closes it.
+            if in_block {
+                push_match(
+                    &mut items,
+                    "END",
+                    "END",
                     CompletionKind::Keyword,
                     CompletionSource::Keyword,
                     10,
@@ -262,85 +464,82 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
                 );
             }
         }
-        // Inside a `BEGIN … END` block the statement that closes it.
-        if in_block {
+        // `INSERT ▏` continues with INTO (a fresh statement, see feedback
+        // ifb_3798); the general keyword list does not carry it.
+        if previous == "INSERT" {
             push_match(
                 &mut items,
-                "END",
-                "END",
+                "INTO",
+                "INTO",
                 CompletionKind::Keyword,
                 CompletionSource::Keyword,
-                10,
+                100,
+                &prefix,
+            );
+        }
+        // An open `CASE` continues with its own keywords; without them `EN▏`
+        // found only functions.
+        if !prefix.is_empty() && inside_open_case(stmt_sql, rel_cursor.saturating_sub(prefix.len()))
+        {
+            for (rank, keyword) in ["END", "ELSE", "WHEN", "THEN"].into_iter().enumerate() {
+                push_match(
+                    &mut items,
+                    keyword,
+                    keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    100 - rank as i32,
+                    &prefix,
+                );
+            }
+        }
+    }
+    if allow_function {
+        add_builtin_function_items(&mut items, dialect, &prefix);
+        retain_rowset_functions_in_table_slot(&mut items, stmt_sql, rel_cursor);
+    }
+    if allow_database {
+        for database in &catalog.databases {
+            push_match(
+                &mut items,
+                database,
+                database,
+                CompletionKind::Database,
+                CompletionSource::LiveMetadata,
+                25,
                 &prefix,
             );
         }
     }
-    // `INSERT ▏` continues with INTO (a fresh statement, see feedback
-    // ifb_3798); the general keyword list does not carry it.
-    if previous == "INSERT" {
-        push_match(
-            &mut items,
-            "INTO",
-            "INTO",
-            CompletionKind::Keyword,
-            CompletionSource::Keyword,
-            100,
-            &prefix,
-        );
-    }
-    // An open `CASE` continues with its own keywords; without them `EN▏`
-    // found only functions.
-    if !prefix.is_empty() && inside_open_case(sql, cursor - prefix.len().min(cursor)) {
-        for (rank, keyword) in ["END", "ELSE", "WHEN", "THEN"].into_iter().enumerate() {
+    if allow_schema {
+        for schema in &catalog.schemas {
             push_match(
                 &mut items,
-                keyword,
-                keyword,
-                CompletionKind::Keyword,
-                CompletionSource::Keyword,
-                100 - rank as i32,
+                schema,
+                schema,
+                CompletionKind::Schema,
+                CompletionSource::LiveMetadata,
+                30,
                 &prefix,
             );
         }
     }
-    add_builtin_function_items(&mut items, Dialect::SqlServer, &prefix);
-    retain_rowset_functions_in_table_slot(&mut items, sql, cursor);
-    for database in &catalog.databases {
-        push_match(
-            &mut items,
-            database,
-            database,
-            CompletionKind::Database,
-            CompletionSource::LiveMetadata,
-            25,
-            &prefix,
-        );
-    }
-    for schema in &catalog.schemas {
-        push_match(
-            &mut items,
-            schema,
-            schema,
-            CompletionKind::Schema,
-            CompletionSource::LiveMetadata,
-            30,
-            &prefix,
-        );
-    }
+
     let prefix_has_dot = prefix.contains('.');
-    let mut object_label_buf = String::new();
-    let mut qualified_column_buf = String::new();
-    for object in &catalog.objects {
-        let kind = match object.kind {
-            ObjectKind::Table | ObjectKind::View => CompletionKind::Table,
-            ObjectKind::StoredProcedure => CompletionKind::Procedure,
-            ObjectKind::ScalarFunction
-            | ObjectKind::TableFunction
-            | ObjectKind::AggregateFunction => CompletionKind::Function,
-            ObjectKind::Type => CompletionKind::Type,
-            _ => continue,
-        };
-        let base = if previous == "FROM"
+    let emit_unscoped_columns = allow_column
+        && (previous == "SELECT" || prefix_has_dot || ctx.is_column_expecting())
+        && !strict_scope;
+    let emit_object_params = allow_param && prefix.starts_with('@');
+    let emit_any_object_kind = allow_table
+        || allowed_kinds.allows(CompletionKind::Procedure)
+        || allow_function
+        || allowed_kinds.allows(CompletionKind::Type);
+
+    if emit_any_object_kind || emit_unscoped_columns || emit_object_params {
+        let index = catalog.index();
+        let pq = PreparedQuery::new(&prefix);
+        let searches_schema = pq.searches_schema();
+        let base_object_score = if previous == "FROM"
             || previous.ends_with("JOIN")
             || ctx.is_table_expecting()
             || drop_table
@@ -352,76 +551,19 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
         } else {
             40
         };
-        if let Some(fs) = qualified_object_score_qualified(
-            &prefix,
-            object.schema.as_deref(),
-            &object.name,
-            &mut object_label_buf,
-        ) {
-            let label = object
-                .schema
-                .as_ref()
-                .map(|_| object_label_buf.as_str())
-                .unwrap_or(object.name.as_str());
-            push_scored(
-                &mut items,
-                label,
-                label,
-                kind,
-                CompletionSource::LiveMetadata,
-                base + fs,
-            );
-        }
-        if (previous == "SELECT" || prefix_has_dot || ctx.is_column_expecting()) && !strict_scope {
-            let dotted_parts =
-                prefix_has_dot.then(|| prefix.rsplit_once('.').unwrap_or((&prefix, "")));
-            for column in &object.columns {
-                if let Some((parent_prefix, tail)) = dotted_parts {
-                    if !tail.is_empty() {
-                        let object_qualified = match object.schema.as_deref() {
-                            Some(schema) => {
-                                object_label_buf.clear();
-                                let _ = write!(object_label_buf, "{schema}.{}", object.name);
-                                object_label_buf.as_str()
-                            }
-                            None => object.name.as_str(),
-                        };
-                        let tail_might_match = qualified_object_score(tail, column).is_some()
-                            || qualified_object_score(parent_prefix, object_qualified).is_some();
-                        if !tail_might_match {
-                            continue;
-                        }
-                    } else if qualified_object_score_qualified(
-                        &prefix,
-                        object.schema.as_deref(),
-                        &object.name,
-                        &mut object_label_buf,
-                    )
-                    .is_none()
-                    {
-                        continue;
-                    }
+
+        // Fast path for unscoped bare columns (`SELECT ` with no FROM and no
+        // dot in prefix): score each unique column name ONCE instead of
+        // scoring `"Id"` 5,000 times across all tables.
+        if emit_unscoped_columns && !prefix_has_dot {
+            for (column, col_mask) in index.unique_columns() {
+                if !pq.matches_mask(*col_mask) {
+                    continue;
                 }
-                let fs = if prefix_has_dot {
-                    qualified_column_score(
-                        &prefix,
-                        object.schema.as_deref(),
-                        &object.name,
-                        column,
-                        &mut qualified_column_buf,
-                    )
-                } else {
-                    qualified_object_score(&prefix, column)
-                };
-                if let Some(fs) = fs {
-                    let label = if prefix_has_dot {
-                        qualified_column_buf.as_str()
-                    } else {
-                        column
-                    };
+                if let Some(fs) = pq.score_qualified(column) {
                     push_scored(
                         &mut items,
-                        label,
+                        column,
                         column,
                         CompletionKind::Column,
                         CompletionSource::LiveMetadata,
@@ -430,36 +572,143 @@ pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<Co
                 }
             }
         }
-        if prefix.starts_with('@') {
-            for parameter in &object.parameters {
-                push_match(
-                    &mut items,
-                    parameter,
-                    parameter,
-                    CompletionKind::Parameter,
-                    CompletionSource::LiveMetadata,
-                    72,
-                    &prefix,
-                );
+
+        if emit_any_object_kind || (emit_unscoped_columns && prefix_has_dot) || emit_object_params {
+            let mut object_label_buf = String::new();
+            let mut qualified_column_buf = String::new();
+            let dotted_parts = (emit_unscoped_columns && prefix_has_dot)
+                .then(|| prefix.rsplit_once('.').unwrap_or((&prefix, "")));
+            for (obj_idx, object) in catalog.objects.iter().enumerate() {
+                let kind = match object.kind {
+                    ObjectKind::Table | ObjectKind::View => CompletionKind::Table,
+                    ObjectKind::StoredProcedure => CompletionKind::Procedure,
+                    ObjectKind::ScalarFunction
+                    | ObjectKind::TableFunction
+                    | ObjectKind::AggregateFunction => CompletionKind::Function,
+                    ObjectKind::Type => CompletionKind::Type,
+                    _ => continue,
+                };
+                if allowed_kinds.allows(kind) {
+                    let mask = if searches_schema {
+                        index.object_qualified_mask(obj_idx)
+                    } else {
+                        index.object_name_mask(obj_idx)
+                    };
+                    if pq.matches_mask(mask)
+                        && let Some(fs) = pq.score_schema_name(
+                            object.schema.as_deref(),
+                            &object.name,
+                            &mut object_label_buf,
+                        )
+                    {
+                        let label = object
+                            .schema
+                            .as_ref()
+                            .map(|_| object_label_buf.as_str())
+                            .unwrap_or(object.name.as_str());
+                        push_scored(
+                            &mut items,
+                            label,
+                            label,
+                            kind,
+                            CompletionSource::LiveMetadata,
+                            base_object_score + fs,
+                        );
+                    }
+                }
+                if let Some((parent_prefix, tail)) = dotted_parts {
+                    for column in &object.columns {
+                        if !tail.is_empty() {
+                            let object_qualified = match object.schema.as_deref() {
+                                Some(schema) => {
+                                    object_label_buf.clear();
+                                    let _ = write!(object_label_buf, "{schema}.{}", object.name);
+                                    object_label_buf.as_str()
+                                }
+                                None => object.name.as_str(),
+                            };
+                            let tail_might_match = qualified_object_score(tail, column).is_some()
+                                || qualified_object_score(parent_prefix, object_qualified)
+                                    .is_some();
+                            if !tail_might_match {
+                                continue;
+                            }
+                        } else if pq
+                            .score_schema_name(
+                                object.schema.as_deref(),
+                                &object.name,
+                                &mut object_label_buf,
+                            )
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        if let Some(fs) = qualified_column_score(
+                            &prefix,
+                            object.schema.as_deref(),
+                            &object.name,
+                            column,
+                            &mut qualified_column_buf,
+                        ) {
+                            push_scored(
+                                &mut items,
+                                qualified_column_buf.as_str(),
+                                column,
+                                CompletionKind::Column,
+                                CompletionSource::LiveMetadata,
+                                70 + fs,
+                            );
+                        }
+                    }
+                }
+                if emit_object_params {
+                    for parameter in &object.parameters {
+                        if let Some(fs) = pq.score_qualified(parameter) {
+                            push_scored(
+                                &mut items,
+                                parameter,
+                                parameter,
+                                CompletionKind::Parameter,
+                                CompletionSource::LiveMetadata,
+                                72 + fs,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
-    add_filesystem_items(&mut items, catalog, &prefix, &previous, ctx, strict_scope);
-    add_required_group_by_items(&mut items, sql, cursor, &prefix);
-    for (label, body) in &catalog.snippets {
-        push_match(
-            &mut items,
-            label,
-            body,
-            CompletionKind::Snippet,
-            CompletionSource::Snippet,
-            20,
-            &prefix,
-        );
+    add_filesystem_items(
+        &mut items,
+        catalog,
+        &prefix,
+        &previous,
+        ctx,
+        strict_scope,
+        allowed_kinds,
+    );
+    if allow_column {
+        add_required_group_by_items(&mut items, stmt_sql, rel_cursor, &prefix);
+    }
+    if allow_snippet {
+        for (label, body) in &catalog.snippets {
+            push_match(
+                &mut items,
+                label,
+                body,
+                CompletionKind::Snippet,
+                CompletionSource::Snippet,
+                20,
+                &prefix,
+            );
+        }
     }
 
     finalize_completion_items(&mut items);
-    items
+    PreparedCompletion {
+        items,
+        outcome: CompletionSlotOutcome::General,
+    }
 }
 
 /// Score for the clause keywords that lead a clause position (after a finished
@@ -474,33 +723,46 @@ fn add_after_select_list_items(
     catalog: &CompletionCatalog,
     prefix: &str,
     keywords: &[&'static str],
+    allowed_kinds: AllowedKindsMask,
 ) {
-    for (rank, keyword) in keywords.iter().enumerate() {
-        push_match(
-            items,
-            keyword,
-            keyword,
-            CompletionKind::Keyword,
-            CompletionSource::Keyword,
-            AFTER_SELECT_LIST_KEYWORD_SCORE - rank as i32,
-            prefix,
-        );
+    if allowed_kinds.allows(CompletionKind::Keyword) {
+        for (rank, keyword) in keywords.iter().enumerate() {
+            push_match(
+                items,
+                keyword,
+                keyword,
+                CompletionKind::Keyword,
+                CompletionSource::Keyword,
+                AFTER_SELECT_LIST_KEYWORD_SCORE - rank as i32,
+                prefix,
+            );
+        }
+    }
+    if !allowed_kinds.allows(CompletionKind::Table) {
+        return;
     }
     let replace_start = cursor.saturating_sub(prefix.len());
     let unit = crate::intellisense::infer_indent_unit(sql);
+    let index = catalog.index();
+    let pq = PreparedQuery::new(prefix);
+    let searches_schema = pq.searches_schema();
     let mut label_buf = String::new();
-    for object in &catalog.objects {
+    for (obj_idx, object) in catalog.objects.iter().enumerate() {
         if !matches!(object.kind, ObjectKind::Table | ObjectKind::View) {
+            continue;
+        }
+        let mask = if searches_schema {
+            index.object_qualified_mask(obj_idx)
+        } else {
+            index.object_name_mask(obj_idx)
+        };
+        if !pq.matches_mask(mask) {
             continue;
         }
         // The same matching as a FROM position, so the typed text filters
         // tables and schemas exactly as it would after `FROM `.
-        let Some(fs) = qualified_object_score_qualified(
-            prefix,
-            object.schema.as_deref(),
-            &object.name,
-            &mut label_buf,
-        ) else {
+        let Some(fs) = pq.score_schema_name(object.schema.as_deref(), &object.name, &mut label_buf)
+        else {
             continue;
         };
         let label = if object.schema.is_some() {
@@ -522,10 +784,13 @@ fn add_after_select_list_items(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_post_from_items(
     items: &mut Vec<CompletionItem>,
-    sql: &str,
-    cursor: usize,
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
     catalog: &CompletionCatalog,
     prefix: &str,
     clause: crate::modelengine::intellisense::PostFromClause,
@@ -550,17 +815,18 @@ fn add_post_from_items(
         );
     }
     // The typed word is blanked before reading the query's sources, or it
-    // would parse as the table's alias.
-    let replace_start = cursor.saturating_sub(prefix.len());
+    // would parse as the table's alias. Blank only the active statement slice.
+    let rel_replace_start = rel_cursor.saturating_sub(prefix.len());
     let blanked = format!(
         "{}{}{}",
-        &sql[..replace_start],
+        &stmt_sql[..rel_replace_start],
         " ".repeat(prefix.len()),
-        &sql[cursor..]
+        &stmt_sql[rel_cursor..]
     );
-    let unit = crate::intellisense::infer_indent_unit(sql);
+    let replace_start = full_cursor.saturating_sub(prefix.len());
+    let unit = crate::intellisense::infer_indent_unit(full_sql);
     let mut seen = std::collections::HashSet::new();
-    for table_ref in query_table_refs(&blanked, cursor) {
+    for table_ref in query_table_refs_in_statement(&blanked, rel_cursor, full_sql) {
         let Some(object) = query_local::find_object(catalog, &table_ref.name) else {
             continue;
         };
@@ -579,8 +845,13 @@ fn add_post_from_items(
             else {
                 continue;
             };
-            let insert_text =
-                crate::intellisense::clause_insert_text(sql, replace_start, "WHERE", &label, &unit);
+            let insert_text = crate::intellisense::clause_insert_text(
+                full_sql,
+                replace_start,
+                "WHERE",
+                &label,
+                &unit,
+            );
             items.push(CompletionItem {
                 label,
                 insert_text,
@@ -701,11 +972,17 @@ enum StatementHead {
 }
 
 /// Whether the caret starts a statement, and how surely.
-fn statement_head(sql: &str, cursor: usize, prefix: &str) -> StatementHead {
+fn statement_head(
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
+    prefix: &str,
+) -> StatementHead {
     if prefix.contains('.') || prefix.starts_with('@') {
         return StatementHead::No;
     }
-    let words = context::depth_words(sql, cursor, true);
+    let words = context::depth_words(stmt_sql, rel_cursor, true);
     let before = if prefix.is_empty() {
         &words[..]
     } else {
@@ -713,7 +990,7 @@ fn statement_head(sql: &str, cursor: usize, prefix: &str) -> StatementHead {
     };
     let Some(last) = before.last() else {
         // Inside a parenthesis nothing is certain: `IN (▏` takes a value.
-        let (_, depth) = context::statement_tokens(sql, cursor);
+        let (_, depth) = context::statement_tokens(stmt_sql, rel_cursor);
         return if depth == 0 {
             StatementHead::Certain
         } else {
@@ -727,13 +1004,13 @@ fn statement_head(sql: &str, cursor: usize, prefix: &str) -> StatementHead {
     {
         return StatementHead::Certain;
     }
-    let cursor = cursor.min(sql.len());
+    let cursor = full_cursor.min(full_sql.len());
     let word_start = cursor - prefix.len().min(cursor);
-    let line_start = sql[..word_start].rfind('\n').map_or(0, |i| i + 1);
-    if !sql[line_start..word_start].trim().is_empty() || line_start == 0 {
+    let line_start = full_sql[..word_start].rfind('\n').map_or(0, |i| i + 1);
+    if !full_sql[line_start..word_start].trim().is_empty() || line_start == 0 {
         return StatementHead::No;
     }
-    let previous_line = sql[..line_start].trim_end();
+    let previous_line = full_sql[..line_start].trim_end();
     let ends_open = previous_line.ends_with([',', '(', '=', '<', '>', '+', '-', '*', '/', '%']);
     let last_word = previous_line
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

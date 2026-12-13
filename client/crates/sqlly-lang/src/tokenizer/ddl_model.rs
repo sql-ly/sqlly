@@ -19,7 +19,7 @@ use crate::fsmodel::{
 };
 
 use crate::tokenizer::{
-    Token, TokenKind, TokenizationResult, is_builtin_type, parse_diagnostics, tokenize,
+    Token, TokenKind, TokenizationResult, is_builtin_type, parse_diagnostics_from_tokens, tokenize,
 };
 
 pub fn simple_tokenize_model(sql: &str, source: FileSourceRef) -> TokenizationResult {
@@ -50,7 +50,7 @@ pub fn simple_tokenize_model(sql: &str, source: FileSourceRef) -> TokenizationRe
         i = consumed.unwrap_or(object_index + 1);
     }
 
-    for diagnostic in parse_diagnostics(sql) {
+    for diagnostic in parse_diagnostics_from_tokens(&tokens) {
         builder.diagnostics.push(SqlModelDiagnostic {
             message: diagnostic,
             span: None,

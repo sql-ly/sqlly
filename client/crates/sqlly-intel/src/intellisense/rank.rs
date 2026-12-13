@@ -45,9 +45,21 @@ impl AcceptHistory {
     }
 
     pub fn boost(&self, label: &str) -> i32 {
-        let key = label.to_ascii_lowercase();
-        self.counts
-            .get(&key)
+        if self.counts.is_empty() {
+            return 0;
+        }
+        let count = if label.len() <= 128 && label.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf.iter_mut().zip(label.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let key = std::str::from_utf8(&buf[..label.len()]).unwrap_or("");
+            self.counts.get(key)
+        } else {
+            let key = label.to_ascii_lowercase();
+            self.counts.get(&key)
+        };
+        count
             .map(|count| {
                 (*count as i32)
                     .saturating_mul(ACCEPT_BOOST_PER_HIT)

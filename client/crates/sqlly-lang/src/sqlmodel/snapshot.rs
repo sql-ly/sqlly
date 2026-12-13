@@ -25,10 +25,21 @@ pub struct ModelSnapshot {
     by_ref: HashMap<String, Vec<ObjectId>>,
     /// referenced fold key → ids of objects whose definitions mention it.
     referenced_by: HashMap<String, BTreeSet<ObjectId>>,
+    /// Reverse index of `referenced_by`: object id → keys in `referenced_by`
+    /// that currently contain that id, so replacement/removal is O(deg)
+    /// instead of scanning every key in `referenced_by`. Rebuilt on load.
+    references_of: HashMap<ObjectId, Vec<String>>,
     /// bare object-name fold → ids, for unqualified resolution without
     /// scanning every key. Rebuilt on load, never serialized (keeps the
     /// data-model cache format unchanged).
     by_bare_name: HashMap<String, Vec<ObjectId>>,
+    /// lowercased namespace spelling → ids, for O(1) case-insensitive
+    /// `schema.` completion lookup across all dialects. Rebuilt on load,
+    /// never serialized.
+    by_namespace: HashMap<String, Vec<ObjectId>>,
+    /// Number of table entries carrying `partition_of`, so callers can skip
+    /// partition filtering in O(1) when the snapshot has no partitions.
+    partition_count: usize,
     pub sources: Vec<SourceDescriptor>,
     pub incomplete: IncompleteRegions,
     next_id: ObjectId,
@@ -74,11 +85,28 @@ impl<'de> Deserialize<'de> for ModelSnapshot {
         // Serialized objects are sorted by id (≈ insertion order), so the
         // rebuilt bare-name index lists candidates deterministically.
         let mut by_bare_name: HashMap<String, Vec<ObjectId>> = HashMap::new();
+        let mut by_namespace: HashMap<String, Vec<ObjectId>> = HashMap::new();
+        let mut partition_count = 0usize;
         for e in &raw.objects {
             by_bare_name
                 .entry(e.reference.name.fold_key().to_string())
                 .or_default()
                 .push(e.id);
+            if let Some(ns) = &e.reference.namespace {
+                by_namespace
+                    .entry(ns.spelling().to_ascii_lowercase())
+                    .or_default()
+                    .push(e.id);
+            }
+            if is_partition_entry(e) {
+                partition_count += 1;
+            }
+        }
+        let mut references_of: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        for (key, ids) in &raw.referenced_by {
+            for &id in ids {
+                references_of.entry(id).or_default().push(key.clone());
+            }
         }
         Ok(ModelSnapshot {
             generation: raw.generation,
@@ -89,7 +117,10 @@ impl<'de> Deserialize<'de> for ModelSnapshot {
                 .collect(),
             by_ref: raw.by_ref,
             referenced_by: raw.referenced_by,
+            references_of,
             by_bare_name,
+            by_namespace,
+            partition_count,
             sources: raw.sources,
             incomplete: raw.incomplete,
             next_id: raw.next_id,
@@ -116,6 +147,29 @@ impl ModelSnapshot {
 
     pub fn objects(&self) -> impl Iterator<Item = &Arc<ObjectEntry>> {
         self.objects.values()
+    }
+
+    /// Objects whose namespace matches `namespace` ASCII case-insensitively
+    /// (O(1) bucket lookup).
+    pub fn objects_in_namespace(&self, namespace: &str) -> impl Iterator<Item = &Arc<ObjectEntry>> {
+        let ids = if namespace.len() <= 128 && namespace.is_ascii() {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf.iter_mut().zip(namespace.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let key = std::str::from_utf8(&buf[..namespace.len()]).unwrap_or("");
+            self.by_namespace.get(key)
+        } else {
+            let key = namespace.to_ascii_lowercase();
+            self.by_namespace.get(&key)
+        };
+        ids.into_iter()
+            .flat_map(|ids| ids.iter().filter_map(|id| self.objects.get(id)))
+    }
+
+    /// Whether any table in the snapshot is a child partition.
+    pub fn has_partitions(&self) -> bool {
+        self.partition_count > 0
     }
 
     /// Exact-reference lookup (all kinds at that name).
@@ -228,7 +282,10 @@ impl ModelSnapshot {
             objects: self.objects.clone(),
             by_ref: self.by_ref.clone(),
             referenced_by: self.referenced_by.clone(),
+            references_of: self.references_of.clone(),
             by_bare_name: self.by_bare_name.clone(),
+            by_namespace: self.by_namespace.clone(),
+            partition_count: self.partition_count,
             sources: self.sources.clone(),
             incomplete,
             next_id: self.next_id,
@@ -277,9 +334,19 @@ impl ModelSnapshot {
                 self.by_bare_name.remove(bare);
             }
         }
-        for set in self.referenced_by.values_mut() {
-            set.remove(&id);
+        if let Some(ns) = &entry.reference.namespace {
+            let ns_key = ns.spelling().to_ascii_lowercase();
+            if let Some(ids) = self.by_namespace.get_mut(&ns_key) {
+                ids.retain(|i| *i != id);
+                if ids.is_empty() {
+                    self.by_namespace.remove(&ns_key);
+                }
+            }
         }
+        if is_partition_entry(&entry) {
+            self.partition_count = self.partition_count.saturating_sub(1);
+        }
+        self.clear_references_of(id);
         Some(entry)
     }
 
@@ -309,10 +376,18 @@ impl ModelSnapshot {
     /// conflict in the delta.
     fn replace_entry(&mut self, id: ObjectId, fragment: ObjectFragment, delta: &mut ModelDelta) {
         let prior = self.objects.get(&id).cloned().expect("indexed id present");
+        let was_partition = is_partition_entry(&prior);
         let (winner, conflicted) = merge_with_prior(&prior, &fragment, id);
+        let now_partition = is_partition_entry(&winner);
+        match (was_partition, now_partition) {
+            (false, true) => self.partition_count += 1,
+            (true, false) => self.partition_count = self.partition_count.saturating_sub(1),
+            _ => {}
+        }
         let changed = winner != *prior;
         self.objects.insert(id, Arc::new(winner));
-        self.index_references(id, &fragment.references);
+        self.clear_references_of(id);
+        self.record_references(id, &fragment.references);
         if changed {
             delta.changed.push(fragment.reference.clone());
         }
@@ -328,42 +403,76 @@ impl ModelSnapshot {
     fn insert_new(&mut self, key: String, fragment: ObjectFragment, delta: &mut ModelDelta) {
         let id = self.next_id;
         self.next_id += 1;
-        self.objects.insert(
+        let entry = ObjectEntry {
             id,
-            Arc::new(ObjectEntry {
-                id,
-                reference: fragment.reference.clone(),
-                kind: fragment.kind,
-                dialect: fragment.dialect,
-                body: fragment.body,
-                provenance: fragment.provenance,
-                shadow: None,
-                fidelity: fragment.fidelity,
-            }),
-        );
+            reference: fragment.reference.clone(),
+            kind: fragment.kind,
+            dialect: fragment.dialect,
+            body: fragment.body,
+            provenance: fragment.provenance,
+            shadow: None,
+            fidelity: fragment.fidelity,
+        };
+        if is_partition_entry(&entry) {
+            self.partition_count += 1;
+        }
+        self.objects.insert(id, Arc::new(entry));
         self.by_ref.entry(key).or_default().push(id);
         self.by_bare_name
             .entry(fragment.reference.name.fold_key().to_string())
             .or_default()
             .push(id);
-        self.index_references(id, &fragment.references);
+        if let Some(ns) = &fragment.reference.namespace {
+            self.by_namespace
+                .entry(ns.spelling().to_ascii_lowercase())
+                .or_default()
+                .push(id);
+        }
+        self.record_references(id, &fragment.references);
         delta.added.push(fragment.reference);
     }
 
-    fn index_references(&mut self, id: ObjectId, references: &[ObjectRef]) {
-        for set in self.referenced_by.values_mut() {
-            set.remove(&id);
+    fn clear_references_of(&mut self, id: ObjectId) {
+        if let Some(prev_keys) = self.references_of.remove(&id) {
+            for key in prev_keys {
+                if let Some(set) = self.referenced_by.get_mut(&key) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.referenced_by.remove(&key);
+                    }
+                }
+            }
         }
+    }
+
+    fn record_references(&mut self, id: ObjectId, references: &[ObjectRef]) {
+        if references.is_empty() {
+            return;
+        }
+        let mut keys = Vec::with_capacity(references.len() * 2);
         for r in references {
-            self.referenced_by
-                .entry(r.fold_key())
+            let full_key = r.fold_key();
+            if self
+                .referenced_by
+                .entry(full_key.clone())
                 .or_default()
-                .insert(id);
+                .insert(id)
+            {
+                keys.push(full_key);
+            }
             // Also index by bare name so unqualified references invalidate.
-            self.referenced_by
-                .entry(format!("..{}", r.name.fold_key()))
+            let bare_key = format!("..{}", r.name.fold_key());
+            if self
+                .referenced_by
+                .entry(bare_key.clone())
                 .or_default()
-                .insert(id);
+                .insert(id)
+            {
+                keys.push(bare_key);
+            }
+        }
+        if !keys.is_empty() {
+            self.references_of.insert(id, keys);
         }
     }
 
@@ -381,6 +490,11 @@ impl ModelSnapshot {
         out.sort_by(|a, b| a.reference.cmp(&b.reference));
         out
     }
+}
+
+#[inline]
+fn is_partition_entry(entry: &ObjectEntry) -> bool {
+    entry.table().is_some_and(|t| t.partition_of().is_some())
 }
 
 /// Build an [`ObjectEntry`] carrying `fragment`'s definition under `id`.

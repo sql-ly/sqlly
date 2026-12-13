@@ -50,7 +50,10 @@ const LEGEND_STRIP: f32 = 26.0;
 pub struct ChartPart {
     state: Option<Entity<ChartState>>,
     canvas: Option<Entity<ChartCanvas>>,
-    live_key: u64,
+    live_key: Option<u64>,
+    /// Cached `(input_key, is_live)` decision so steady render frames skip
+    /// `input_rows()` cross-filter cloning and `live_plan()` aggregation.
+    mode_cache: Option<(u64, bool)>,
     /// The live plan last drawn, for click hit-testing.
     plan: Option<LivePlan>,
     image: CachedImage,
@@ -385,7 +388,7 @@ impl VisualCellView {
             .height
             .filter(|_| self.output_only)
             .unwrap_or_else(|| Theme::scaled(cell.height()));
-        let Some((output, rows)) = self.inputs.input_rows() else {
+        let Some(output) = self.inputs.input.as_ref().and_then(|i| i.output.clone()) else {
             return root
                 .child(
                     div()
@@ -411,14 +414,69 @@ impl VisualCellView {
                 )
                 .into_any_element();
         }
-        let live = if cell.anomaly.is_some() {
-            Err(StaticReason::Setting)
+        let spec_text = self.inputs.spec.to_string();
+        let filter_key = format!("{:?}", self.inputs.filter);
+        let input_key = hash_of((
+            output.run_id.as_str(),
+            output.rows.len(),
+            spec_text.as_str(),
+            filter_key.as_str(),
+            crate::notebook::visual::image::is_dark(),
+        ));
+        let body = if self.chart.mode_cache == Some((input_key, true))
+            && self.chart.state.is_some()
+            && self.chart.canvas.is_some()
+            && self.chart.plan.is_some()
+        {
+            self.render_live_canvas(height, cx)
+        } else if self.chart.mode_cache == Some((input_key, false)) {
+            self.render_static(
+                &cell,
+                &output,
+                None,
+                &spec_text,
+                &filter_key,
+                height,
+                window,
+                cx,
+            )
         } else {
-            live_plan(&cell.chart, &output.columns, &rows)
-        };
-        let body = match live {
-            Ok(plan) => self.render_live(plan, &output.run_id, &rows, height, window, cx),
-            Err(_) => self.render_static(&cell, &output, &rows, height, window, cx),
+            let Some((_, rows)) = self.inputs.input_rows() else {
+                return root
+                    .child(
+                        div()
+                            .h(px(s(60.0)))
+                            .px(px(s(12.0)))
+                            .flex()
+                            .items_center()
+                            .child(dim(t("notebook.visual.chart.no_data"))),
+                    )
+                    .into_any_element();
+            };
+            let live = if cell.anomaly.is_some() {
+                Err(StaticReason::Setting)
+            } else {
+                live_plan(&cell.chart, &output.columns, &rows)
+            };
+            match live {
+                Ok(plan) => {
+                    self.chart.mode_cache = Some((input_key, true));
+                    self.render_live(plan, &output.run_id, &rows, height, window, cx)
+                }
+                Err(_) => {
+                    self.chart.mode_cache = Some((input_key, false));
+                    self.render_static(
+                        &cell,
+                        &output,
+                        Some(&rows),
+                        &spec_text,
+                        &filter_key,
+                        height,
+                        window,
+                        cx,
+                    )
+                }
+            }
         };
         root.child(body).into_any_element()
     }
@@ -439,12 +497,12 @@ impl VisualCellView {
             format!("{:?}", plan.columns),
             crate::notebook::visual::image::is_dark(),
         ));
-        let columns: Vec<sqlly_datatable::Column> = plan
-            .columns
-            .iter()
-            .map(|c| crate::grid_bridge::convert_column(None, c))
-            .collect();
-        if key != self.chart.live_key || self.chart.state.is_none() {
+        if self.chart.live_key != Some(key) || self.chart.state.is_none() {
+            let columns: Vec<sqlly_datatable::Column> = plan
+                .columns
+                .iter()
+                .map(|c| crate::grid_bridge::convert_column(None, c))
+                .collect();
             let grid_rows: Vec<Vec<sqlly_datatable::CellValue>> = plan
                 .rows
                 .iter()
@@ -470,9 +528,13 @@ impl VisualCellView {
                     self.chart.canvas = Some(canvas);
                 }
             }
-            self.chart.live_key = key;
+            self.chart.live_key = Some(key);
         }
         self.chart.plan = Some(plan);
+        self.render_live_canvas(height, cx)
+    }
+
+    fn render_live_canvas(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(canvas_view) = self.chart.canvas.clone() else {
             return div().into_any_element();
         };
@@ -604,11 +666,14 @@ impl VisualCellView {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_static(
         &mut self,
         cell: &ChartCellSpec,
         output: &Arc<sqlly_services::notebook::CellOutput>,
-        rows: &Arc<Vec<Vec<CellValue>>>,
+        rows: Option<&Arc<Vec<Vec<CellValue>>>>,
+        spec_text: &str,
+        filter_key: &str,
         height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -618,18 +683,29 @@ impl VisualCellView {
         let width = if measured > 100.0 { measured } else { 760.0 };
         let bucket = (width / 40.0).round() * 40.0;
         let scale = window.scale_factor();
-        let spec_text = self.inputs.spec.to_string();
         let id = self.inputs.cell_id.clone();
         let key = (
             output.run_id.clone(),
-            rows.len(),
-            spec_text,
+            output.rows.len(),
+            spec_text.to_string(),
             bucket as u32,
             height as u32,
-            format!("{:?}", self.inputs.filter),
+            filter_key.to_string(),
+            crate::notebook::visual::image::is_dark(),
         );
         let scene_key = hash_of(&key);
         if self.chart.scene.as_ref().map(|(k, _)| *k) != Some(scene_key) {
+            let owned_rows;
+            let rows = match rows {
+                Some(r) => r,
+                None => {
+                    let Some((_, r)) = self.inputs.input_rows() else {
+                        return dim(t("notebook.visual.chart.no_data")).into_any_element();
+                    };
+                    owned_rows = r;
+                    &owned_rows
+                }
+            };
             let (chart, table) = spec_chart::prepare(
                 cell,
                 &output.columns,

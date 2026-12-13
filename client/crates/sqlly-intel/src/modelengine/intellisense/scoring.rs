@@ -3,6 +3,7 @@
 //! subsequence fallback lets over-specified mixed queries (`SaSSO`) resolve
 //! against `Sales.SalesOrder` without admitting loose subsequences.
 
+#[cfg(test)]
 use super::fuzzy;
 
 /// Score an unqualified object query against a fully-qualified display name
@@ -11,27 +12,12 @@ use super::fuzzy;
 /// back to a word-anchored subsequence so an over-specified mixed query like
 /// `SaSSO` (more capitals than there are word-starts) still resolves, *without*
 /// admitting loose subsequences such as `SSO` -> `Sales.Customer`.
+#[cfg(test)]
 pub(crate) fn qualified_object_score(query: &str, display: &str) -> Option<i32> {
-    crate::matching::qualified_score(
-        query,
-        display,
-        crate::matching::match_options(),
-        fuzzy::PREFIX_SCORE,
-        fuzzy::CONTAINS_SCORE,
-        humped_object_score,
-    )
+    crate::intellisense::score::qualified_object_score(query, display)
 }
 
-fn humped_object_score(query: &str, display: &str) -> Option<i32> {
-    if let Some(score) = fuzzy::score(query, display) {
-        return Some(score);
-    }
-    if last_run_word_anchored(query, display) {
-        return Some(fuzzy::CONTAINS_SCORE);
-    }
-    None
-}
-
+#[cfg(test)]
 /// Char offsets where each word-start segment of `label` begins. Mirrors the
 /// segmentation in `fuzzy::segments` (camel humps, `XML|Parser` runs, and
 /// non-alphanumeric separators) but keeps the positions.
@@ -67,41 +53,7 @@ fn segment_starts(label: &str) -> Vec<usize> {
     starts
 }
 
-/// True when `query` is a subsequence of `label` whose final contiguous run of
-/// matched characters begins on a word-start boundary, and whose leading
-/// remainder is an anchored subsequence (first char pinned to `label[0]`).
-///
-/// This admits `SaSSO` -> `Sales.SalesOrder` (tail `o` lands on the `Order`
-/// word-start; head `sass` is an anchored subsequence of `Sales.Sales`) while
-/// rejecting `SSO` -> `Sales.Customer` / `Staging.RawCustomerImport` (their
-/// trailing `o` only occurs mid-segment, never on a word-start).
-fn last_run_word_anchored(query: &str, label: &str) -> bool {
-    let q: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
-    if q.is_empty() {
-        return false;
-    }
-    let label_low: Vec<char> = label.chars().map(|c| c.to_ascii_lowercase()).collect();
-    let n = label_low.len();
-    let m = q.len();
-    let starts = segment_starts(label);
-
-    for tail_len in (1..=m).rev() {
-        let head_len = m - tail_len;
-        let tail = &q[head_len..];
-        for &w in &starts {
-            if w + tail_len <= n && label_low[w..w + tail_len] == *tail {
-                if head_len == 0 {
-                    return true;
-                }
-                if anchored_subsequence(&q[..head_len], &label_low[..w]) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
+#[cfg(test)]
 /// `needle` is a subsequence of `hay` with its first character pinned to
 /// `hay[0]` (case must already be normalized by the caller).
 fn anchored_subsequence(needle: &[char], hay: &[char]) -> bool {

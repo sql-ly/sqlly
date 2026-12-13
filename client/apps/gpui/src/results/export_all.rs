@@ -82,8 +82,55 @@ pub(crate) fn unique_result_paths(folder: &Path, stems: &[String], ext: &str) ->
         .collect()
 }
 
+/// Write one file into `path` atomically (owner-only sibling temp + fsync +
+/// rename) without syncing the parent directory yet — callers writing a batch
+/// into one folder call [`sync_folder`] once at the end.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_atomic_no_parent_sync(
+    path: &Path,
+    write_fn: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("export");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        write_fn(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Sync a directory once after a batch of atomic renames. Best-effort on Unix;
+/// Windows has no directory handle sync.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_folder(folder: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(folder) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
 /// Write each file into `folder` under a de-duplicated name, stopping at the
 /// first failure so the outcome names the file that could not be written.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn write_result_files(
     folder: &Path,
     files: &[ResultFile],
@@ -95,14 +142,101 @@ pub(crate) fn write_result_files(
         total: files.len(),
         ..ExportAllOutcome::default()
     };
-    for (file, path) in files.iter().zip(paths) {
-        match crate::fs_safe::write_atomic(&path, &file.bytes) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Write as _;
+        for (file, path) in files.iter().zip(paths) {
+            match write_atomic_no_parent_sync(&path, |f| f.write_all(&file.bytes)) {
+                Ok(()) => outcome.written.push(path),
+                Err(error) => {
+                    outcome.failure = Some((path, error.to_string()));
+                    break;
+                }
+            }
+        }
+        if !outcome.written.is_empty() {
+            sync_folder(folder);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (paths, &mut outcome);
+    }
+    outcome
+}
+
+/// One tab's owned export input handed to the background writer so tabs are
+/// rendered and written one-by-one (peak memory is 1 rendered tab, not N).
+#[cfg(not(target_arch = "wasm32"))]
+enum TabExportJob {
+    Workbook {
+        stem: String,
+        workbook: crate::xlsx_workbook::Workbook,
+    },
+    Table {
+        stem: String,
+        columns: Vec<ResultColumn>,
+        rows: Vec<Vec<CellValue>>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TabExportJob {
+    fn stem(&self) -> &str {
+        match self {
+            TabExportJob::Workbook { stem, .. } | TabExportJob::Table { stem, .. } => stem,
+        }
+    }
+}
+
+/// Render and atomically write each tab one-by-one on a background thread,
+/// syncing the parent folder once at the end.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_tab_export_jobs(
+    folder: &Path,
+    jobs: Vec<TabExportJob>,
+    format: ExportFormat,
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    opts: &crate::export_options::ExportOptions,
+    ext: &str,
+) -> ExportAllOutcome {
+    use std::io::Write as _;
+    let stems: Vec<String> = jobs.iter().map(|j| j.stem().to_string()).collect();
+    let paths = unique_result_paths(folder, &stems, ext);
+    let mut outcome = ExportAllOutcome {
+        total: jobs.len(),
+        ..ExportAllOutcome::default()
+    };
+    for (job, path) in jobs.into_iter().zip(paths) {
+        let write_res = match job {
+            TabExportJob::Workbook { workbook, .. } => write_atomic_no_parent_sync(&path, |f| {
+                let mut writer = std::io::BufWriter::with_capacity(128 * 1024, f);
+                sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)?;
+                writer.flush()
+            }),
+            TabExportJob::Table { columns, rows, .. } => {
+                let bytes = if format.is_binary() {
+                    export_bytes_for_format(format, &columns, &rows)
+                } else {
+                    export_text_for_format_with(format, db, &columns, &rows, opts)
+                        .map(String::into_bytes)
+                };
+                match bytes {
+                    Some(bytes) => write_atomic_no_parent_sync(&path, |f| f.write_all(&bytes)),
+                    None => continue,
+                }
+            }
+        };
+        match write_res {
             Ok(()) => outcome.written.push(path),
             Err(error) => {
                 outcome.failure = Some((path, error.to_string()));
                 break;
             }
         }
+    }
+    if !outcome.written.is_empty() {
+        sync_folder(folder);
     }
     outcome
 }
@@ -156,6 +290,7 @@ impl ResultsView {
     /// the user's formula guard for CSV/TSV, the grid-as-shown workbook for
     /// XLSX. Spill-backed tabs stop at [`result_export::EXPORT_MAX_ROWS`];
     /// the slots that were cut short come back second.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn result_files_for_all_slots(
         &mut self,
         format: ExportFormat,
@@ -198,9 +333,61 @@ impl ResultsView {
         (files, truncated_slots)
     }
 
+    /// Gather per-tab export inputs without serializing them on the UI thread,
+    /// so the background worker can render and write each tab one-by-one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn collect_tab_export_jobs(
+        &mut self,
+        format: ExportFormat,
+        cx: &mut Context<Self>,
+    ) -> (
+        Vec<TabExportJob>,
+        sqlly_lang::sqlmodel::DatabaseType,
+        crate::export_options::ExportOptions,
+    ) {
+        let count = self.result_sets.len();
+        let opts = adhoc_export_options(format, &self.effective_export_prefs());
+        let db = self.source_db_type();
+        let mut jobs = Vec::with_capacity(count);
+        let mut truncated_slots = Vec::new();
+        for slot in 0..count {
+            if format == ExportFormat::Xlsx {
+                self.prepare_excel_export(slot, cx);
+            }
+            let Some(columns) = self.result_sets.get(slot).map(|rs| rs.columns.clone()) else {
+                continue;
+            };
+            let (rows, truncated) =
+                self.visible_rows_for_slot_capped(slot, result_export::EXPORT_MAX_ROWS, cx);
+            if truncated {
+                truncated_slots.push(slot);
+            }
+            let prefs = self.effective_formatting_for_slot(slot);
+            let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &prefs);
+            let stem = result_file_stem(slot, count, &self.result_set_label(slot));
+            if format == ExportFormat::Xlsx {
+                let workbook = self.build_excel_workbook(slot, &columns, &rows, cx);
+                jobs.push(TabExportJob::Workbook { stem, workbook });
+            } else {
+                jobs.push(TabExportJob::Table {
+                    stem,
+                    columns,
+                    rows,
+                });
+            }
+        }
+        for slot in truncated_slots {
+            self.note_truncated_export_for_slot(slot, cx);
+        }
+        for slot in 0..count {
+            self.note_preview_cells_in_export(slot, cx);
+        }
+        (jobs, db, opts)
+    }
+
     /// Export every result tab in `format`: read any on-disk rows first,
-    /// render each tab, ask for the folder once, then write the files off
-    /// the UI thread and report how many landed.
+    /// ask for the folder first (so cancel does zero work), then render and
+    /// write each tab one-by-one off the UI thread and report how many landed.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_all_to_folder(
         &mut self,
@@ -239,13 +426,6 @@ impl ResultsView {
                 return;
             }
         }
-        let (files, truncated_slots) = self.result_files_for_all_slots(format, cx);
-        for slot in truncated_slots {
-            self.note_truncated_export_for_slot(slot, cx);
-        }
-        for slot in 0..self.result_sets.len() {
-            self.note_preview_cells_in_export(slot, cx);
-        }
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -260,10 +440,15 @@ impl ResultsView {
             let Some(folder) = paths.into_iter().next() else {
                 return;
             };
+            let Ok((jobs, db, opts)) =
+                this.update(cx, |this, cx| this.collect_tab_export_jobs(format, cx))
+            else {
+                return;
+            };
             let target = folder.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { write_result_files(&target, &files, ext) })
+                .spawn(async move { write_tab_export_jobs(&target, jobs, format, db, &opts, ext) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.note_export_all_outcome(&folder, &outcome, window, cx);

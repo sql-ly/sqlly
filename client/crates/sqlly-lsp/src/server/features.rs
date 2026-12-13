@@ -38,7 +38,6 @@ impl LspServer {
             return vec![Message::response(id, serde_json::json!([]))];
         };
         let cursor = position_to_offset(text, params.position);
-        // Pure-CPU: holding the lock here is fine (no `.await`).
         let items = self.services.intellisense.complete_enriched(
             text,
             cursor,
@@ -46,6 +45,10 @@ impl LspServer {
             &guard.completion_procedures,
             &guard.completion_rules,
         );
+        // Release the shared lock before mapping items and serializing JSON so
+        // background tasks (diagnostics, workspace symbols, catalog refreshes)
+        // never wait on response encoding.
+        drop(guard);
         let lsp_items = completion_to_lsp(&items);
         vec![Message::response(
             id,
@@ -66,6 +69,7 @@ impl LspServer {
         // Hover: if the cursor is on a procedure name (schema.name or bare
         // name matching a procedure), show its parameter list.
         let hover = build_hover(text, cursor, &guard.completion_procedures);
+        drop(guard);
         vec![Message::response(
             id,
             hover
@@ -84,30 +88,38 @@ impl LspServer {
             Ok(p) => p,
             Err((id, err)) => return vec![Message::error(id, err.code, err.message)],
         };
-        let guard = self.shared.lock().unwrap();
-        let Some(text) = guard.docs.get(&params.text_document.uri).map(|d| &d.text) else {
-            return vec![Message::response(id, serde_json::json!([]))];
+        let (target_text, docs) = {
+            let guard = self.shared.lock().unwrap();
+            let Some(text) = guard
+                .docs
+                .get(&params.text_document.uri)
+                .map(|d| d.text.clone())
+            else {
+                return vec![Message::response(id, serde_json::json!([]))];
+            };
+            // Same document first, then the other open docs in stable uri order.
+            let mut uris: Vec<String> = guard.docs.keys().cloned().collect();
+            uris.sort();
+            uris.retain(|u| *u != params.text_document.uri);
+            uris.insert(0, params.text_document.uri.clone());
+            let docs: Vec<(String, String)> = uris
+                .into_iter()
+                .filter_map(|uri| guard.docs.get(&uri).map(|d| (uri, d.text.clone())))
+                .collect();
+            (text, docs)
         };
-        let cursor = position_to_offset(text, params.position);
-        let Some(target) = identifier_at(text, cursor) else {
+        let cursor = position_to_offset(&target_text, params.position);
+        let Some(target) = identifier_at(&target_text, cursor) else {
             return vec![Message::response(id, serde_json::json!([]))];
         };
 
-        // Same document first, then the other open docs in stable uri order.
-        let mut uris: Vec<String> = guard.docs.keys().cloned().collect();
-        uris.sort();
-        uris.retain(|u| *u != params.text_document.uri);
-        uris.insert(0, params.text_document.uri.clone());
         let mut locations = Vec::new();
-        for uri in &uris {
-            let Some(doc) = guard.docs.get(uri) else {
-                continue;
-            };
-            for span in definition_spans(&doc.text) {
+        for (uri, text) in &docs {
+            for span in definition_spans(text) {
                 if span.normalized == target.normalized {
                     locations.push(Location {
                         uri: uri.clone(),
-                        range: byte_span_to_range(&doc.text, span.start, span.end),
+                        range: byte_span_to_range(text, span.start, span.end),
                     });
                 }
             }
@@ -127,26 +139,36 @@ impl LspServer {
             Ok(p) => p,
             Err((id, err)) => return vec![Message::error(id, err.code, err.message)],
         };
-        let guard = self.shared.lock().unwrap();
-        let Some(text) = guard.docs.get(&params.text_document.uri).map(|d| &d.text) else {
-            return vec![Message::response(id, serde_json::json!([]))];
+        let (target_text, docs) = {
+            let guard = self.shared.lock().unwrap();
+            let Some(text) = guard
+                .docs
+                .get(&params.text_document.uri)
+                .map(|d| d.text.clone())
+            else {
+                return vec![Message::response(id, serde_json::json!([]))];
+            };
+            let mut uris: Vec<String> = guard.docs.keys().cloned().collect();
+            uris.sort();
+            let docs: Vec<(String, String)> = uris
+                .into_iter()
+                .filter_map(|uri| guard.docs.get(&uri).map(|d| (uri, d.text.clone())))
+                .collect();
+            (text, docs)
         };
-        let cursor = position_to_offset(text, params.position);
-        let Some(target) = identifier_at(text, cursor) else {
+        let cursor = position_to_offset(&target_text, params.position);
+        let Some(target) = identifier_at(&target_text, cursor) else {
             return vec![Message::response(id, serde_json::json!([]))];
         };
 
-        let mut uris: Vec<&String> = guard.docs.keys().collect();
-        uris.sort();
         let mut locations = Vec::new();
-        for uri in uris {
-            let doc = &guard.docs[uri];
-            let declarations: Vec<(usize, usize)> = definition_spans(&doc.text)
+        for (uri, text) in &docs {
+            let declarations: Vec<(usize, usize)> = definition_spans(text)
                 .into_iter()
                 .filter(|d| d.normalized == target.normalized)
                 .map(|d| (d.start, d.end))
                 .collect();
-            for occurrence in scan_identifiers(&doc.text) {
+            for occurrence in scan_identifiers(text) {
                 if occurrence.normalized != target.normalized {
                     continue;
                 }
@@ -157,7 +179,7 @@ impl LspServer {
                 }
                 locations.push(Location {
                     uri: uri.clone(),
-                    range: byte_span_to_range(&doc.text, occurrence.start, occurrence.end),
+                    range: byte_span_to_range(text, occurrence.start, occurrence.end),
                 });
             }
         }
@@ -239,19 +261,22 @@ impl LspServer {
             Ok(p) => p,
             Err((id, err)) => return vec![Message::error(id, err.code, err.message)],
         };
-        let guard = self.shared.lock().unwrap();
-        let Some(text) = guard.docs.get(&params.uri).map(|d| &d.text) else {
-            return vec![Message::response(
-                id,
-                serde_json::to_value(&SemanticTokens { data: Vec::new() }).unwrap(),
-            )];
+        let (text, dialect) = {
+            let guard = self.shared.lock().unwrap();
+            let Some(text) = guard.docs.get(&params.uri).map(|d| d.text.clone()) else {
+                return vec![Message::response(
+                    id,
+                    serde_json::to_value(&SemanticTokens { data: Vec::new() }).unwrap(),
+                )];
+            };
+            let dialect = guard
+                .profile
+                .as_ref()
+                .map(|p| p.database_type.family())
+                .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
+            (text, dialect)
         };
-        let dialect = guard
-            .profile
-            .as_ref()
-            .map(|p| p.database_type.family())
-            .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
-        let tokens = semantic_tokens_for(text, dialect);
+        let tokens = semantic_tokens_for(&text, dialect);
         vec![Message::response(
             id,
             serde_json::to_value(&tokens).unwrap(),
@@ -782,10 +807,11 @@ pub fn format_document(
     let mut prefs = SqlFormattingPreferences::default();
     if let Some(dialect) = dialect {
         prefs.dialect = match dialect {
+            sqlly_lang::sqlmodel::Dialect::SqlServer => SqlDialect::Tsql,
             sqlly_lang::sqlmodel::Dialect::Postgres => SqlDialect::Postgresql,
             sqlly_lang::sqlmodel::Dialect::MySql => SqlDialect::Mysql,
+            sqlly_lang::sqlmodel::Dialect::Oracle => SqlDialect::Oracle,
             sqlly_lang::sqlmodel::Dialect::Sqlite => SqlDialect::Sqlite,
-            _ => SqlDialect::AutoDetect,
         };
     }
     let editor_indent = options.tab_size.map(|tab_size| EditorIndent {
@@ -903,5 +929,26 @@ mod tests {
         // Two keywords: SELECT at col 0 len 6, FROM at UTF-16 col 11
         // (SELECT=0..6, space=6, 𝄞=7..9, spaces=9..11) → delta_start 11.
         assert_eq!(data, vec![0, 0, 6, 0, 0, 0, 11, 4, 0, 0]);
+    }
+
+    #[test]
+    fn formatting_maps_explicit_tsql_and_oracle_dialects() {
+        for dialect in [
+            sqlly_lang::sqlmodel::Dialect::SqlServer,
+            sqlly_lang::sqlmodel::Dialect::Oracle,
+        ] {
+            let edits = format_document(
+                "select id from dbo.users where id=1",
+                Some(dialect),
+                &FormattingOptions::default(),
+            );
+            assert_eq!(edits.len(), 1, "dialect {dialect:?}: {edits:?}");
+            let again = format_document(
+                &edits[0].new_text,
+                Some(dialect),
+                &FormattingOptions::default(),
+            );
+            assert!(again.is_empty(), "dialect {dialect:?}: {again:?}");
+        }
     }
 }

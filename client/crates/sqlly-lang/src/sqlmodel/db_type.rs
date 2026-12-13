@@ -731,20 +731,49 @@ impl DatabaseType {
     /// - Databricks (Spark SQL) and Spanner (GoogleSQL): backslash escapes
     ///   and no `''` form, so both `\` and `'` are backslash-escaped.
     pub fn string_literal(self, value: &str) -> String {
+        let mut out = String::with_capacity(value.len() + 3);
+        self.write_string_literal(&mut out, value);
+        out
+    }
+
+    /// Append a quoted SQL string literal for `value` directly into `out`
+    /// without allocating an intermediate `String`.
+    pub fn write_string_literal(self, out: &mut String, value: &str) {
         use DatabaseType::*;
         match self {
-            SqlServer | AzureSqlDatabase => format!("N'{}'", value.replace('\'', "''")),
+            SqlServer | AzureSqlDatabase => {
+                out.reserve(value.len() + 3);
+                out.push_str("N'");
+                write_escaped_sql_string(out, value, false, "''");
+                out.push('\'');
+            }
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
             | PlanetScale | TiDb | ClickHouse | Snowflake => {
-                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+                out.reserve(value.len() + 2);
+                out.push('\'');
+                write_escaped_sql_string(out, value, true, "''");
+                out.push('\'');
             }
             Databricks | Spanner => {
-                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+                out.reserve(value.len() + 2);
+                out.push('\'');
+                write_escaped_sql_string(out, value, true, "\\'");
+                out.push('\'');
             }
-            _ if self.connection_kind() == ConnectionKind::PostgresWire && value.contains('\\') => {
-                format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+            _ if self.connection_kind() == ConnectionKind::PostgresWire
+                && value.as_bytes().contains(&b'\\') =>
+            {
+                out.reserve(value.len() + 4);
+                out.push_str("E'");
+                write_escaped_sql_string(out, value, true, "''");
+                out.push('\'');
             }
-            _ => format!("'{}'", value.replace('\'', "''")),
+            _ => {
+                out.reserve(value.len() + 2);
+                out.push('\'');
+                write_escaped_sql_string(out, value, false, "''");
+                out.push('\'');
+            }
         }
     }
 
@@ -791,13 +820,19 @@ impl DatabaseType {
     /// lineage), `HEXTORAW('DEAD')` (Oracle), `X'DEAD'` (SQLite and the
     /// standard blob-literal fallback).
     pub fn bytes_literal(self, bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2 + 12);
+        self.write_bytes_literal(&mut out, bytes);
+        out
+    }
+
+    /// Append a binary hex literal for `bytes` directly into `out` without
+    /// allocating an intermediate `String`.
+    pub fn write_bytes_literal(self, out: &mut String, bytes: &[u8]) {
         use DatabaseType::*;
-        let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
-        match self {
+        const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+        let (prefix, suffix) = match self {
             SqlServer | AzureSqlDatabase | MySql | MariaDb | AmazonAurora | AmazonRds
-            | AzureMySqlFlexible | CloudSqlMySql | PlanetScale | TiDb => {
-                format!("0x{hex}")
-            }
+            | AzureMySqlFlexible | CloudSqlMySql | PlanetScale | TiDb => ("0x", ""),
             Postgres
             | CockroachDb
             | YugabyteDb
@@ -808,10 +843,24 @@ impl DatabaseType {
             | Neon
             | Supabase
             | WarehousePg
-            | DuckDb => format!("'\\x{hex}'"),
-            Oracle => format!("HEXTORAW('{hex}')"),
-            _ => format!("X'{hex}'"),
+            | DuckDb => ("'\\x", "'"),
+            Oracle => ("HEXTORAW('", "')"),
+            _ => ("X'", "'"),
+        };
+        out.reserve(prefix.len() + bytes.len() * 2 + suffix.len());
+        out.push_str(prefix);
+        let mut buf = [0u8; 128];
+        for chunk in bytes.chunks(64) {
+            for (i, &b) in chunk.iter().enumerate() {
+                buf[i * 2] = HEX_UPPER[(b >> 4) as usize];
+                buf[i * 2 + 1] = HEX_UPPER[(b & 0x0F) as usize];
+            }
+            out.push_str(
+                std::str::from_utf8(&buf[..chunk.len() * 2])
+                    .expect("ASCII hex digits are valid UTF-8"),
+            );
         }
+        out.push_str(suffix);
     }
 
     /// The two halves of the engine's row-limit pattern for a SELECT that
@@ -1460,9 +1509,60 @@ pub struct DbTypeMetadata {
     pub type_map: BTreeMap<LogicalType, TypeMapping>,
 }
 
+/// Single-pass byte scan + bulk-slice SQL string escaper. ASCII `'` (0x27)
+/// and `\` (0x5C) never appear inside UTF-8 multibyte continuation bytes, so
+/// slicing `value` at those byte offsets is always UTF-8 sound.
+fn write_escaped_sql_string(
+    out: &mut String,
+    value: &str,
+    escape_backslash: bool,
+    quote_replacement: &str,
+) {
+    let bytes = value.as_bytes();
+    let mut last = 0;
+    if escape_backslash {
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\'' {
+                out.push_str(&value[last..i]);
+                out.push_str(quote_replacement);
+                last = i + 1;
+            } else if b == b'\\' {
+                out.push_str(&value[last..i]);
+                out.push_str("\\\\");
+                last = i + 1;
+            }
+        }
+    } else {
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\'' {
+                out.push_str(&value[last..i]);
+                out.push_str(quote_replacement);
+                last = i + 1;
+            }
+        }
+    }
+    out.push_str(&value[last..]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_string_and_bytes_literals_append_directly() {
+        let mut buf = String::from("VALUES (");
+        DatabaseType::SqlServer.write_string_literal(&mut buf, "O'Brien");
+        buf.push_str(", ");
+        DatabaseType::Postgres.write_string_literal(&mut buf, r"C:\dir\it's");
+        buf.push_str(", ");
+        DatabaseType::Databricks.write_string_literal(&mut buf, r"a\'b");
+        buf.push_str(", ");
+        let long_bytes: Vec<u8> = (0u8..=130).collect();
+        DatabaseType::Postgres.write_bytes_literal(&mut buf, &long_bytes);
+        buf.push(')');
+        assert!(buf.starts_with(r"VALUES (N'O''Brien', E'C:\\dir\\it''s', 'a\\\'b', '\x000102"));
+        assert!(buf.ends_with("808182')"));
+    }
 
     #[test]
     fn every_engine_has_a_family_and_name() {

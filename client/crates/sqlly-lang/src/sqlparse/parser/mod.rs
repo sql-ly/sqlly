@@ -33,22 +33,23 @@ impl<'c, 'a> StatementParser<'c, 'a> {
     }
 
     pub(crate) fn parse_statement(&mut self) -> Option<StatementNode> {
-        let first = self.cur.peek()?.text.to_ascii_lowercase();
-        match first.as_str() {
+        let first_text = self.cur.peek()?.text;
+        let mut buf = [0u8; 24];
+        match support::ascii_lower_bytes(first_text, &mut buf) {
             // ALTER PROCEDURE/FUNCTION/VIEW share CREATE's structure; routing
             // them here lets the routine/view body be harvested for table
             // sources so `alias.`-dot completion works inside an altered body.
-            "create" | "alter" => self.parse_create(),
-            "with" => self.parse_with(),
-            "select" => Some(self.parse_select()),
-            "insert" => Some(self.parse_insert()),
-            "update" => Some(self.parse_update()),
-            "delete" => Some(self.parse_delete()),
+            Some(b"create" | b"alter") => self.parse_create(),
+            Some(b"with") => self.parse_with(),
+            Some(b"select") => Some(self.parse_select()),
+            Some(b"insert") => Some(self.parse_insert()),
+            Some(b"update") => Some(self.parse_update()),
+            Some(b"delete") => Some(self.parse_delete()),
             // MySQL/SQLite `REPLACE INTO` has INSERT's shape.
-            "replace" => Some(self.parse_insert()),
+            Some(b"replace") => Some(self.parse_insert()),
             // MERGE stays opaque as a statement, but its target and USING
             // sources are harvested tolerantly so they ground and complete.
-            "merge" => {
+            Some(b"merge") => {
                 let start = self.cur.peek().map(|t| t.span.start).unwrap_or(0);
                 let end = self.harvest_routine_body();
                 Some(StatementNode::Opaque {
@@ -56,9 +57,9 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     head: "merge".into(),
                 })
             }
-            "exec" | "execute" | "call" => Some(self.parse_exec()),
+            Some(b"exec" | b"execute" | b"call") => Some(self.parse_exec()),
             _ => {
-                let head = first;
+                let head = first_text.to_ascii_lowercase();
                 let start = self.cur.peek().map(|t| t.span.start).unwrap_or(0);
                 let mut end = start;
                 while let Some(t) = self.cur.advance() {
@@ -76,14 +77,17 @@ impl<'c, 'a> StatementParser<'c, 'a> {
 
     /// Parse a possibly dotted object name: [a.][b.]c
     pub(crate) fn parse_object_ref(&mut self) -> Option<(ObjectRef, Span)> {
-        let mut parts: Vec<(String, bool, Span)> = Vec::new();
+        let mut parts: Vec<(SqlName, Span)> = Vec::with_capacity(3);
         loop {
             let t = match self.cur.peek() {
                 Some(t) if t.is_word() => *t,
                 _ => break,
             };
             self.cur.advance();
-            parts.push((t.ident_text().to_string(), t.ident_quoted(), t.span));
+            parts.push((
+                SqlName::new(t.ident_text(), self.dialect, t.ident_quoted()),
+                t.span,
+            ));
             if self.cur.eat_kind(TokenKind::Dot).is_none() {
                 break;
             }
@@ -91,12 +95,13 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         if parts.is_empty() {
             return None;
         }
-        let span = Span::new(parts[0].2.start, parts[parts.len() - 1].2.end);
-        let mk = |p: &(String, bool, Span)| SqlName::new(p.0.clone(), self.dialect, p.1);
-        let reference = match parts.len() {
-            1 => ObjectRef::bare(mk(&parts[0])),
-            2 => ObjectRef::new(None, Some(mk(&parts[0])), mk(&parts[1])),
-            _ => ObjectRef::new(Some(mk(&parts[0])), Some(mk(&parts[1])), mk(&parts[2])),
+        let span = Span::new(parts[0].1.start, parts[parts.len() - 1].1.end);
+        let mut iter = parts.into_iter();
+        let p0 = iter.next().expect("non-empty").0;
+        let reference = match (iter.next(), iter.next()) {
+            (None, _) => ObjectRef::bare(p0),
+            (Some((p1, _)), None) => ObjectRef::new(None, Some(p0), p1),
+            (Some((p1, _)), Some((p2, _))) => ObjectRef::new(Some(p0), Some(p1), p2),
         };
         Some((reference, self.span(span)))
     }
@@ -112,18 +117,20 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // with time zone …
         loop {
             let next = match self.cur.peek() {
-                Some(n) if n.is_word() => n.text.to_ascii_lowercase(),
+                Some(n) if n.is_word() => n.text,
                 _ => break,
             };
-            let continues = matches!(
-                next.as_str(),
-                "precision" | "varying" | "time" | "zone" | "local"
-            ) || (next == "with"
-                && self
-                    .cur
-                    .peek_n(1)
-                    .map(|n| n.text.eq_ignore_ascii_case("time"))
-                    .unwrap_or(false));
+            let continues = next.eq_ignore_ascii_case("precision")
+                || next.eq_ignore_ascii_case("varying")
+                || next.eq_ignore_ascii_case("time")
+                || next.eq_ignore_ascii_case("zone")
+                || next.eq_ignore_ascii_case("local")
+                || (next.eq_ignore_ascii_case("with")
+                    && self
+                        .cur
+                        .peek_n(1)
+                        .map(|n| n.text.eq_ignore_ascii_case("time"))
+                        .unwrap_or(false));
             if !continues {
                 break;
             }

@@ -9,10 +9,11 @@
 
 use sqlly_core::{CellValue, ResultColumn};
 
-use crate::result_cell_format::numeric_text_in_column;
+use crate::result_cell_format::{column_is_numeric, numeric_literal};
 use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType, LogicalType};
+use sqlly_services::report::format::{non_finite_text, write_finite_f64, write_float_sql_literal};
 
-use crate::export_options::{ExportOptions, apply_line_breaks};
+use crate::export_options::{ExportOptions, apply_line_breaks, write_with_line_breaks};
 
 /// Maximum rows materialized for spill-backed copy and file export.
 ///
@@ -55,25 +56,274 @@ pub fn export_copied_message(format_label: &str, rows: usize) -> String {
 /// report writers.
 pub use sqlly_services::report::xlsx::excel_column_label;
 
-/// Escapes XML special characters (`&` `<` `>` `"` `'`).
-pub fn xml_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("\u{26}amp;"),
-            '<' => out.push_str("\u{26}lt;"),
-            '>' => out.push_str("\u{26}gt;"),
-            '"' => out.push_str("\u{26}quot;"),
-            '\'' => out.push_str("\u{26}apos;"),
-            _ => out.push(ch),
+/// Appends uppercase hex digits (`0-9A-F`) for `bytes` directly into `out`
+/// using a static lookup table and stack chunking (zero heap allocations).
+#[inline]
+pub(crate) fn write_hex_upper(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.reserve(bytes.len() * 2);
+    let mut chunk = [0u8; 256];
+    for part in bytes.chunks(128) {
+        let mut pos = 0;
+        for &b in part {
+            chunk[pos] = HEX[(b >> 4) as usize];
+            chunk[pos + 1] = HEX[(b & 0x0F) as usize];
+            pos += 2;
+        }
+        if let Ok(s) = std::str::from_utf8(&chunk[..pos]) {
+            out.push_str(s);
         }
     }
+}
+
+/// Appends `0x` followed by uppercase hex digits directly into `out`.
+#[inline]
+pub(crate) fn write_hex_prefixed(out: &mut String, bytes: &[u8]) {
+    out.reserve(2 + bytes.len() * 2);
+    out.push_str("0x");
+    write_hex_upper(out, bytes);
+}
+
+/// Appends XML-escaped text (`&` `<` `>` `"` `'`) directly into `out`, copying
+/// clean slices in bulk with zero intermediate allocations.
+#[inline]
+pub(crate) fn write_xml_escaped(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let repl = match b {
+            b'&' => "\u{26}amp;",
+            b'<' => "\u{26}lt;",
+            b'>' => "\u{26}gt;",
+            b'"' => "\u{26}quot;",
+            b'\'' => "\u{26}apos;",
+            _ => continue,
+        };
+        if i > start {
+            out.push_str(&text[start..i]);
+        }
+        out.push_str(repl);
+        start = i + 1;
+    }
+    if start < text.len() {
+        out.push_str(&text[start..]);
+    }
+}
+
+/// Escapes XML special characters (`&` `<` `>` `"` `'`).
+#[allow(dead_code)]
+pub fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    write_xml_escaped(&mut out, text);
     out
+}
+
+/// Appends JSON-escaped string contents (without surrounding quotes) directly
+/// into `out`, copying clean slices in bulk with zero intermediate allocations.
+#[inline]
+pub(crate) fn write_json_escaped(out: &mut String, s: &str) {
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
+        }
+        if i > start {
+            out.push_str(&s[start..i]);
+        }
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => {
+                let esc = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX_LOWER[(b >> 4) as usize],
+                    HEX_LOWER[(b & 0x0F) as usize],
+                ];
+                if let Ok(text) = std::str::from_utf8(&esc) {
+                    out.push_str(text);
+                }
+            }
+        }
+        start = i + 1;
+    }
+    if start < s.len() {
+        out.push_str(&s[start..]);
+    }
+}
+
+/// Appends `text` directly into `out`, escaping `|` as `\|` via SIMD `memchr`.
+#[inline]
+pub(crate) fn write_markdown_escaped(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = memchr::memchr(b'|', &bytes[start..]) {
+        let idx = start + rel;
+        if idx > start {
+            out.push_str(&text[start..idx]);
+        }
+        out.push_str("\\|");
+        start = idx + 1;
+    }
+    if start < text.len() {
+        out.push_str(&text[start..]);
+    }
+}
+
+/// Appends a float as export text directly into `out`.
+#[inline]
+pub(crate) fn write_float_display(out: &mut String, ryu_buf: &mut ryu::Buffer, v: f64) {
+    match non_finite_text(v) {
+        Some(text) => out.push_str(text),
+        None => write_finite_f64(out, ryu_buf, v),
+    }
+}
+
+/// Appends a `CellValue` as its default display text directly into `out`.
+#[inline]
+pub(crate) fn write_cell_display(
+    out: &mut String,
+    value: &CellValue,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => out.push_str("NULL"),
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+        CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+        CellValue::String(s) => out.push_str(s),
+        CellValue::Bytes(b) => write_hex_prefixed(out, b),
+    }
+}
+
+/// Appends a `CellValue` with `opts` NULL and line-break handling directly into `out`.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn write_cell_display_with(
+    out: &mut String,
+    value: &CellValue,
+    opts: &ExportOptions,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => out.push_str(opts.null_text()),
+        CellValue::String(s) => write_with_line_breaks(out, s, opts.line_breaks),
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+        CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+        CellValue::Bytes(b) => write_hex_prefixed(out, b),
+    }
+}
+
+/// Appends a CSV-escaped string field directly into `out` with line-break and
+/// optional formula-guard handling (single-pass byte scan, zero intermediate
+/// allocations on clean cells).
+#[inline]
+pub(crate) fn write_csv_str(
+    out: &mut String,
+    text: &str,
+    is_string_cell: bool,
+    opts: &ExportOptions,
+) {
+    let cow = apply_line_breaks(text, opts.line_breaks);
+    let s = cow.as_ref();
+    let guarded =
+        is_string_cell && opts.formula_safe && sqlly_core::formula_guard::needs_formula_guard(s);
+    let bytes = s.as_bytes();
+    let needs_quote = guarded
+        || memchr::memchr3(b',', b'"', b'\n', bytes).is_some()
+        || memchr::memchr(b'\r', bytes).is_some();
+    if !needs_quote {
+        out.push_str(s);
+        return;
+    }
+    out.push('"');
+    if guarded {
+        out.push(sqlly_core::formula_guard::FORMULA_GUARD_PREFIX);
+    }
+    let mut start = 0;
+    while let Some(rel) = memchr::memchr(b'"', &bytes[start..]) {
+        let idx = start + rel;
+        if idx > start {
+            out.push_str(&s[start..idx]);
+        }
+        out.push_str("\"\"");
+        start = idx + 1;
+    }
+    if start < s.len() {
+        out.push_str(&s[start..]);
+    }
+    out.push('"');
+}
+
+/// Appends a CSV-escaped `CellValue` directly into `out`.
+/// Numbers, booleans, and hex bytes never require CSV quoting or formula guards.
+#[inline]
+pub(crate) fn write_csv_field(
+    out: &mut String,
+    value: &CellValue,
+    opts: &ExportOptions,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => write_csv_str(out, opts.null_text(), false, opts),
+        CellValue::String(s) => write_csv_str(out, s, true, opts),
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+        CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+        CellValue::Bytes(b) => write_hex_prefixed(out, b),
+    }
+}
+
+/// Appends a TSV string field directly into `out` with line-break and optional
+/// formula-guard handling.
+#[inline]
+pub(crate) fn write_tsv_str(
+    out: &mut String,
+    text: &str,
+    is_string_cell: bool,
+    opts: &ExportOptions,
+) {
+    let cow = apply_line_breaks(text, opts.line_breaks);
+    let s = cow.as_ref();
+    if is_string_cell && opts.formula_safe && sqlly_core::formula_guard::needs_formula_guard(s) {
+        out.push(sqlly_core::formula_guard::FORMULA_GUARD_PREFIX);
+    }
+    out.push_str(s);
+}
+
+/// Appends a TSV `CellValue` directly into `out`.
+#[inline]
+pub(crate) fn write_tsv_field(
+    out: &mut String,
+    value: &CellValue,
+    opts: &ExportOptions,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => out.push_str(opts.null_text()),
+        CellValue::String(s) => write_tsv_str(out, s, true, opts),
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+        CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+        CellValue::Bytes(b) => write_hex_prefixed(out, b),
+    }
 }
 
 /// CSV field escaping: wraps in double-quotes and doubles embedded quotes
 /// if the value contains a comma, quote, newline, or carriage return.
-#[allow(dead_code)] // public API wrapper; stream path uses `csv_field_with`
+#[allow(dead_code)] // public API wrapper; stream path uses `write_csv_field`
 pub fn csv_field(value: &CellValue) -> String {
     csv_field_with(
         value,
@@ -85,90 +335,55 @@ pub fn csv_field(value: &CellValue) -> String {
 /// `opts.formula_safe` is on, a text cell a spreadsheet would evaluate as a
 /// formula is written quoted with a leading apostrophe (`"'=1+1"`); the
 /// guard never touches numeric, boolean, binary, or NULL cells.
+#[allow(dead_code)]
 pub(crate) fn csv_field_with(value: &CellValue, opts: &ExportOptions) -> String {
-    let text = cell_display_with(value, opts);
-    let guarded = formula_guard_applies(value, opts, &text);
-    if guarded
-        || text.contains(',')
-        || text.contains('"')
-        || text.contains('\n')
-        || text.contains('\r')
-    {
-        let escaped = text.replace('"', "\"\"");
-        if guarded {
-            format!(
-                "\"{}{}\"",
-                sqlly_core::formula_guard::FORMULA_GUARD_PREFIX,
-                escaped
-            )
-        } else {
-            format!("\"{}\"", escaped)
-        }
-    } else {
-        text
-    }
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_csv_field(&mut out, value, opts, &mut itoa_buf, &mut ryu_buf);
+    out
 }
 
 /// TSV field: the display text, with the formula guard prefixed to a text
 /// cell a spreadsheet would evaluate. TSV has no quoting, so the apostrophe
 /// is the whole guard.
+#[allow(dead_code)]
 pub(crate) fn tsv_field_with(value: &CellValue, opts: &ExportOptions) -> String {
-    let text = cell_display_with(value, opts);
-    if formula_guard_applies(value, opts, &text) {
-        sqlly_core::formula_guard::guard_text(&text).into_owned()
-    } else {
-        text
-    }
-}
-
-/// True when `value` is a *text* cell whose rendered `text` must be guarded
-/// under `opts`. The rendered text (after NULL and line-break handling) is
-/// judged rather than the raw string, so a leading tab replaced by a space
-/// is no longer a trigger and a custom NULL token is never guarded.
-fn formula_guard_applies(value: &CellValue, opts: &ExportOptions, text: &str) -> bool {
-    opts.formula_safe
-        && matches!(value, CellValue::String(_))
-        && sqlly_core::formula_guard::needs_formula_guard(text)
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_tsv_field(&mut out, value, opts, &mut itoa_buf, &mut ryu_buf);
+    out
 }
 
 /// Renders a `CellValue` as its display text for export.
 pub fn cell_display(value: &CellValue) -> String {
-    match value {
-        CellValue::Null => "NULL".to_string(),
-        CellValue::Bool(b) => b.to_string(),
-        CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => float_display(*v),
-        CellValue::String(s) => s.clone(),
-        CellValue::Bytes(b) => format!(
-            "0x{}",
-            b.iter().map(|x| format!("{:02X}", x)).collect::<String>()
-        ),
-    }
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_cell_display(&mut out, value, &mut itoa_buf, &mut ryu_buf);
+    out
 }
 
 /// Renders a `CellValue` for export with NULL text and line-break handling.
+#[allow(dead_code)]
 pub fn cell_display_with(value: &CellValue, opts: &ExportOptions) -> String {
-    match value {
-        CellValue::Null => opts.null_text().to_string(),
-        CellValue::String(s) => apply_line_breaks(s, opts.line_breaks).into_owned(),
-        CellValue::Bool(b) => b.to_string(),
-        CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => float_display(*v),
-        CellValue::Bytes(b) => format!(
-            "0x{}",
-            b.iter().map(|x| format!("{:02X}", x)).collect::<String>()
-        ),
-    }
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_cell_display_with(&mut out, value, opts, &mut itoa_buf, &mut ryu_buf);
+    out
 }
 
 /// A float as export text: Rust's shortest round-trip form, with infinity
 /// and NaN spelled `Infinity` / `-Infinity` / `NaN` (never the NULL text — a
 /// non-finite value is a value, not a missing one).
+#[allow(dead_code)]
 pub fn float_display(v: f64) -> String {
-    match sqlly_services::report::format::non_finite_text(v) {
-        Some(text) => text.to_string(),
-        None => v.to_string(),
-    }
+    let mut out = String::with_capacity(24);
+    let mut ryu_buf = ryu::Buffer::new();
+    write_float_display(&mut out, &mut ryu_buf, v);
+    out
 }
 
 /// Tab-separated values with the format's default options (formula guard
@@ -187,27 +402,41 @@ pub fn tsv(columns: &[ResultColumn], rows: &[Vec<CellValue>], include_headers: b
 
 /// TSV with export options.
 pub fn tsv_with(columns: &[ResultColumn], rows: &[Vec<CellValue>], opts: &ExportOptions) -> String {
-    let mut lines = Vec::new();
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(16)
+        + 64;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    let mut has_line = false;
     if opts.header_row {
-        let header = columns
-            .iter()
-            .map(|c| tsv_field_with(&CellValue::String(c.name.clone()), opts))
-            .collect::<Vec<_>>()
-            .join("\t");
-        lines.push(header);
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                out.push('\t');
+            }
+            write_tsv_str(&mut out, &c.name, true, opts);
+        }
+        has_line = true;
     }
     for row in rows {
-        let line = row
-            .iter()
-            .map(|c| tsv_field_with(c, opts))
-            .collect::<Vec<_>>()
-            .join("\t");
-        lines.push(line);
+        if has_line {
+            out.push('\n');
+        }
+        has_line = true;
+        for (i, cell) in row.iter().enumerate() {
+            if i > 0 {
+                out.push('\t');
+            }
+            write_tsv_field(&mut out, cell, opts, &mut itoa_buf, &mut ryu_buf);
+        }
     }
-    lines.join("\n")
+    out
 }
 
 /// Comma-separated values with standard RFC 4180 quoting.
+#[allow(dead_code)]
 pub fn csv(columns: &[ResultColumn], rows: &[Vec<CellValue>], include_headers: bool) -> String {
     csv_with(
         columns,
@@ -219,109 +448,255 @@ pub fn csv(columns: &[ResultColumn], rows: &[Vec<CellValue>], include_headers: b
     )
 }
 
-/// CSV with export options.
-pub fn csv_with(columns: &[ResultColumn], rows: &[Vec<CellValue>], opts: &ExportOptions) -> String {
-    let mut lines = Vec::new();
+fn write_csv_into(
+    out: &mut String,
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    opts: &ExportOptions,
+) {
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    let mut has_line = false;
     if opts.header_row {
-        let header = columns
-            .iter()
-            .map(|c| csv_field_with(&CellValue::String(c.name.clone()), opts))
-            .collect::<Vec<_>>()
-            .join(",");
-        lines.push(header);
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write_csv_str(out, &c.name, true, opts);
+        }
+        has_line = true;
     }
     for row in rows {
-        let line = row
-            .iter()
-            .map(|c| csv_field_with(c, opts))
-            .collect::<Vec<_>>()
-            .join(",");
-        lines.push(line);
+        if has_line {
+            out.push('\n');
+        }
+        has_line = true;
+        for (i, cell) in row.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write_csv_field(out, cell, opts, &mut itoa_buf, &mut ryu_buf);
+        }
     }
-    lines.join("\n")
+}
+
+/// CSV with export options.
+pub fn csv_with(columns: &[ResultColumn], rows: &[Vec<CellValue>], opts: &ExportOptions) -> String {
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(16)
+        + 64;
+    let mut out = String::with_capacity(est);
+    write_csv_into(&mut out, columns, rows, opts);
+    out
+}
+
+/// CSV with export options prefixed with a UTF-8 BOM in a single allocation.
+pub(crate) fn csv_with_bom(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    opts: &ExportOptions,
+) -> String {
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(16)
+        + 67;
+    let mut out = String::with_capacity(est);
+    out.push('\u{FEFF}');
+    write_csv_into(&mut out, columns, rows, opts);
+    out
 }
 
 #[allow(dead_code)]
 /// Excel-compatible CSV: UTF-8 BOM + standard CSV.
 pub fn excel_compatible_csv(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
-    format!("\u{FEFF}{}", csv(columns, rows, true))
+    csv_with_bom(
+        columns,
+        rows,
+        &ExportOptions {
+            header_row: true,
+            ..ExportOptions::default_for(crate::results::ExportFormat::Csv)
+        },
+    )
 }
 
-/// Compact JSON object for one row, keyed by `names` from
-/// [`unique_column_names`]: repeated column names get `_2`, `_3` suffixes (as
-/// in the SQL exports), since a parser keeps only the last of duplicate keys.
-pub(crate) fn json_object_named(
-    columns: &[ResultColumn],
-    names: &[String],
+/// Precomputed per-column JSON metadata so keys are escaped and numeric column
+/// flags are resolved once per export rather than once per cell.
+pub(crate) struct JsonRowPlan {
+    /// Pre-escaped key prefixes: `"\"k\":"` for column 0, `",\"k\":"` for column `i > 0`.
+    key_prefixes: Vec<String>,
+    is_numeric: Vec<bool>,
+}
+
+impl JsonRowPlan {
+    pub(crate) fn new(columns: &[ResultColumn]) -> Self {
+        let names = unique_column_names(columns);
+        let key_prefixes = columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let name = names.get(i).map_or(col.name.as_str(), String::as_str);
+                let mut prefix = String::with_capacity(name.len() + 4);
+                if i > 0 {
+                    prefix.push(',');
+                }
+                prefix.push('"');
+                write_json_escaped(&mut prefix, name);
+                prefix.push_str("\":");
+                prefix
+            })
+            .collect();
+        let is_numeric = precompute_column_numeric(columns);
+        Self {
+            key_prefixes,
+            is_numeric,
+        }
+    }
+}
+
+/// Appends one compact JSON object for `row` directly into `out` using a
+/// precomputed [`JsonRowPlan`].
+pub(crate) fn write_json_object(
+    out: &mut String,
+    plan: &JsonRowPlan,
     row: &[CellValue],
-) -> String {
-    let mut pairs = Vec::with_capacity(columns.len());
-    for (i, col) in columns.iter().enumerate() {
-        let key = json_escape_string(names.get(i).map_or(col.name.as_str(), String::as_str));
-        let val = match row.get(i) {
-            Some(CellValue::Null) | None => "null".to_string(),
-            Some(CellValue::Bool(b)) => b.to_string(),
-            Some(CellValue::I64(v)) => v.to_string(),
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    out.push('{');
+    for (i, prefix) in plan.key_prefixes.iter().enumerate() {
+        out.push_str(prefix);
+        match row.get(i) {
+            Some(CellValue::Null) | None => out.push_str("null"),
+            Some(CellValue::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+            Some(CellValue::I64(v)) => out.push_str(itoa_buf.format(*v)),
             Some(CellValue::F64(v)) => {
                 if v.is_finite() {
-                    v.to_string()
+                    write_finite_f64(out, ryu_buf, *v);
                 } else {
-                    "null".to_string()
+                    out.push_str("null");
                 }
             }
             // Decimal/money (and every value on the PostgreSQL and MySQL
             // text protocols) arrive as text: in a numeric column a plain
             // numeric literal is written as a JSON number, digits intact.
-            Some(CellValue::String(s)) => match numeric_text_in_column(Some(col), s) {
-                Some(number) => number.to_string(),
-                None => format!("\"{}\"", json_escape_string(s)),
-            },
-            Some(CellValue::Bytes(b)) => {
-                format!(
-                    "\"{}\"",
-                    json_escape_string(&format!(
-                        "0x{}",
-                        b.iter().map(|x| format!("{:02X}", x)).collect::<String>()
-                    ))
-                )
+            Some(CellValue::String(s)) => {
+                if plan.is_numeric.get(i).copied().unwrap_or(false)
+                    && let Some(number) = numeric_literal(s)
+                {
+                    out.push_str(number);
+                } else {
+                    out.push('"');
+                    write_json_escaped(out, s);
+                    out.push('"');
+                }
             }
-        };
-        pairs.push(format!("\"{}\":{}", key, val));
+            // Pure hex (`0x[0-9A-F]*`) never needs JSON escaping.
+            Some(CellValue::Bytes(b)) => {
+                out.push('"');
+                write_hex_prefixed(out, b);
+                out.push('"');
+            }
+        }
     }
-    format!("{{{}}}", pairs.join(","))
+    out.push('}');
+}
+
+/// Compact JSON object for one row, keyed by `names` from
+/// [`unique_column_names`]: repeated column names get `_2`, `_3` suffixes (as
+/// in the SQL exports), since a parser keeps only the last of duplicate keys.
+#[allow(dead_code)]
+pub(crate) fn json_object_named(
+    columns: &[ResultColumn],
+    names: &[String],
+    row: &[CellValue],
+) -> String {
+    let mut out = String::with_capacity(columns.len() * 24 + 2);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push('{');
+    for (i, col) in columns.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        write_json_escaped(
+            &mut out,
+            names.get(i).map_or(col.name.as_str(), String::as_str),
+        );
+        out.push_str("\":");
+        match row.get(i) {
+            Some(CellValue::Null) | None => out.push_str("null"),
+            Some(CellValue::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+            Some(CellValue::I64(v)) => out.push_str(itoa_buf.format(*v)),
+            Some(CellValue::F64(v)) => {
+                if v.is_finite() {
+                    write_finite_f64(&mut out, &mut ryu_buf, *v);
+                } else {
+                    out.push_str("null");
+                }
+            }
+            Some(CellValue::String(s)) => {
+                if column_is_numeric(Some(col))
+                    && let Some(number) = numeric_literal(s)
+                {
+                    out.push_str(number);
+                } else {
+                    out.push('"');
+                    write_json_escaped(&mut out, s);
+                    out.push('"');
+                }
+            }
+            Some(CellValue::Bytes(b)) => {
+                out.push('"');
+                write_hex_prefixed(&mut out, b);
+                out.push('"');
+            }
+        }
+    }
+    out.push('}');
+    out
 }
 
 /// JSON array of objects (one object per row, keyed by column name).
 pub fn json(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
-    let names = unique_column_names(columns);
-    let objects: Vec<String> = rows
-        .iter()
-        .map(|row| json_object_named(columns, &names, row))
-        .collect();
-    format!("[{}]", objects.join(","))
+    let plan = JsonRowPlan::new(columns);
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(24)
+        + 2;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push('[');
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write_json_object(&mut out, &plan, row, &mut itoa_buf, &mut ryu_buf);
+    }
+    out.push(']');
+    out
 }
 
 /// JSON Lines: one compact JSON object per row, `\n`-separated, no trailing newline.
 pub fn json_lines(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
-    let names = unique_column_names(columns);
-    rows.iter()
-        .map(|row| json_object_named(columns, &names, row))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn json_escape_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+    let plan = JsonRowPlan::new(columns);
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(24);
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
         }
+        write_json_object(&mut out, &plan, row, &mut itoa_buf, &mut ryu_buf);
     }
     out
 }
@@ -343,6 +718,51 @@ pub fn markdown(
     )
 }
 
+pub(crate) fn write_markdown_header(out: &mut String, columns: &[ResultColumn]) {
+    out.push_str("| ");
+    for (i, c) in columns.iter().enumerate() {
+        if i > 0 {
+            out.push_str(" | ");
+        }
+        out.push_str(&c.name);
+    }
+    out.push_str(" |\n| ");
+    for i in 0..columns.len() {
+        if i > 0 {
+            out.push_str(" | ");
+        }
+        out.push_str("---");
+    }
+    out.push_str(" |");
+}
+
+pub(crate) fn write_markdown_row(
+    out: &mut String,
+    row: &[CellValue],
+    opts: &ExportOptions,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    out.push_str("| ");
+    for (i, cell) in row.iter().enumerate() {
+        if i > 0 {
+            out.push_str(" | ");
+        }
+        match cell {
+            CellValue::Null => write_markdown_escaped(out, opts.null_text()),
+            CellValue::String(s) => {
+                let cow = apply_line_breaks(s, opts.line_breaks);
+                write_markdown_escaped(out, &cow);
+            }
+            CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+            CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+            CellValue::Bytes(b) => write_hex_prefixed(out, b),
+        }
+    }
+    out.push_str(" |");
+}
+
 /// Markdown table with export options.
 pub fn markdown_with(
     columns: &[ResultColumn],
@@ -352,36 +772,23 @@ pub fn markdown_with(
     if columns.is_empty() {
         return String::new();
     }
-    let mut lines = Vec::new();
+    let est = rows.len().saturating_mul(columns.len()).saturating_mul(18) + columns.len() * 20;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    let mut has_line = false;
     if opts.header_row {
-        let header = format!(
-            "| {} |",
-            columns
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
-        let separator = format!(
-            "| {} |",
-            columns
-                .iter()
-                .map(|_| "---")
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
-        lines.push(header);
-        lines.push(separator);
+        write_markdown_header(&mut out, columns);
+        has_line = true;
     }
     for row in rows {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|c| cell_display_with(c, opts))
-            .map(|s| s.replace('|', "\\|"))
-            .collect();
-        lines.push(format!("| {} |", cells.join(" | ")));
+        if has_line {
+            out.push('\n');
+        }
+        has_line = true;
+        write_markdown_row(&mut out, row, opts, &mut itoa_buf, &mut ryu_buf);
     }
-    lines.join("\n")
+    out
 }
 
 /// HTML `<table>` with header row.
@@ -397,28 +804,63 @@ pub fn html(columns: &[ResultColumn], rows: &[Vec<CellValue>], include_headers: 
     )
 }
 
+pub(crate) fn write_html_header(out: &mut String, columns: &[ResultColumn], opts: &ExportOptions) {
+    out.push_str("<table>\n");
+    if opts.header_row {
+        out.push_str("  <thead>\n    <tr>\n");
+        for col in columns {
+            out.push_str("      <th>");
+            write_xml_escaped(out, &col.name);
+            out.push_str("</th>\n");
+        }
+        out.push_str("    </tr>\n  </thead>\n");
+    }
+    out.push_str("  <tbody>\n");
+}
+
+pub(crate) fn write_html_row(
+    out: &mut String,
+    row: &[CellValue],
+    opts: &ExportOptions,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    out.push_str("    <tr>\n");
+    for cell in row {
+        out.push_str("      <td>");
+        match cell {
+            CellValue::Null => write_xml_escaped(out, opts.null_text()),
+            CellValue::String(s) => {
+                let cow = apply_line_breaks(s, opts.line_breaks);
+                write_xml_escaped(out, &cow);
+            }
+            CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+            CellValue::F64(v) => write_float_display(out, ryu_buf, *v),
+            CellValue::Bytes(b) => write_hex_prefixed(out, b),
+        }
+        out.push_str("</td>\n");
+    }
+    out.push_str("    </tr>\n");
+}
+
 /// HTML `<table>` with export options.
 pub fn html_with(
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
     opts: &ExportOptions,
 ) -> String {
-    let mut out = String::from("<table>\n");
-    if opts.header_row {
-        out.push_str("  <thead>\n    <tr>\n");
-        for col in columns {
-            out.push_str(&format!("      <th>{}</th>\n", xml_escape(&col.name)));
-        }
-        out.push_str("    </tr>\n  </thead>\n");
-    }
-    out.push_str("  <tbody>\n");
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(28)
+        + 128;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_html_header(&mut out, columns, opts);
     for row in rows {
-        out.push_str("    <tr>\n");
-        for cell in row {
-            let text = xml_escape(&cell_display_with(cell, opts));
-            out.push_str(&format!("      <td>{}</td>\n", text));
-        }
-        out.push_str("    </tr>\n");
+        write_html_row(&mut out, row, opts, &mut itoa_buf, &mut ryu_buf);
     }
     out.push_str("  </tbody>\n</table>");
     out
@@ -442,25 +884,48 @@ pub fn insert_statements_for(
         return String::new();
     }
     let names = unique_column_names(columns);
-    let col_list = names
-        .iter()
-        .map(|n| escape_identifier_for(db, n))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let is_numeric = precompute_column_numeric(columns);
+    let is_float = precompute_column_float(columns);
     let table_escaped = escape_multipart_identifier_for(db, table);
-    let mut lines = Vec::with_capacity(rows.len() + 2);
-    lines.push(format!("INSERT INTO {} ({})", table_escaped, col_list));
-    lines.push("VALUES".to_string());
-    for (i, row) in rows.iter().enumerate() {
-        let values: Vec<String> = (0..names.len())
-            .map(|ci| {
-                sql_literal_in_column(db, columns.get(ci), row.get(ci).unwrap_or(&CellValue::Null))
-            })
-            .collect();
-        let suffix = if i == rows.len() - 1 { ";" } else { "," };
-        lines.push(format!("    ({}){}", values.join(", "), suffix));
+    let est = rows
+        .len()
+        .saturating_mul(names.len().max(1))
+        .saturating_mul(16)
+        + 128;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+
+    out.push_str("INSERT INTO ");
+    out.push_str(&table_escaped);
+    out.push_str(" (");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&escape_identifier_for(db, n));
     }
-    lines.join("\n")
+    out.push_str(")\nVALUES");
+    let last_row = rows.len() - 1;
+    for (i, row) in rows.iter().enumerate() {
+        out.push_str("\n    (");
+        for ci in 0..names.len() {
+            if ci > 0 {
+                out.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut out,
+                db,
+                is_numeric.get(ci).copied().unwrap_or(false),
+                is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str(if i == last_row { ");" } else { ")," });
+    }
+    out
 }
 
 /// Why `update_statements_for` could not render a script.
@@ -497,16 +962,38 @@ pub fn sql_in_list_for(
     distinct: bool,
 ) -> String {
     let quoted = escape_identifier_for(db, &column.name);
-    let mut literals = Vec::new();
+    let is_numeric = column_is_numeric(Some(column));
+    let is_float = column_is_float(Some(column));
+    let mut out = String::with_capacity(quoted.len() + 8 + values.len() * 10);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str(&quoted);
+    out.push_str(" IN (");
+    let mut count = 0usize;
     if distinct {
         let mut seen = std::collections::HashSet::new();
+        let mut scratch = String::new();
         for value in values {
             if matches!(value, CellValue::Null) {
                 continue;
             }
-            let lit = sql_literal_in_column(db, Some(column), value);
-            if seen.insert(lit.clone()) {
-                literals.push(lit);
+            scratch.clear();
+            write_sql_literal_in_column(
+                &mut scratch,
+                db,
+                is_numeric,
+                is_float,
+                value,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+            if !seen.contains(&scratch) {
+                if count > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&scratch);
+                seen.insert(scratch.clone());
+                count += 1;
             }
         }
     } else {
@@ -514,14 +1001,27 @@ pub fn sql_in_list_for(
             if matches!(value, CellValue::Null) {
                 continue;
             }
-            literals.push(sql_literal_in_column(db, Some(column), value));
+            if count > 0 {
+                out.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut out,
+                db,
+                is_numeric,
+                is_float,
+                value,
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+            count += 1;
         }
     }
-    if literals.is_empty() {
-        format!("{quoted} IN (NULL)")
+    if count == 0 {
+        out.push_str("NULL)");
     } else {
-        format!("{quoted} IN ({})", literals.join(", "))
+        out.push(')');
     }
+    out
 }
 
 /// One `UPDATE <table> SET <non-key cols> = <literal> WHERE <key cols> = <literal>;`
@@ -596,73 +1096,178 @@ pub fn update_statements_skipping(
         return Err(UpdateRenderError::NoNonKeyColumns);
     }
     let table_escaped = escape_multipart_identifier_for(db, table);
-    let mut statements = Vec::with_capacity(rows.len());
-    for row in rows {
-        let set_clause = set_indexes
-            .iter()
-            .map(|&i| {
-                let col = escape_identifier_for(db, &columns[i].name);
-                let val = sql_literal_in_column(
+    let is_numeric = precompute_column_numeric(columns);
+    let is_float = precompute_column_float(columns);
+    let set_cols: Vec<(usize, String, bool, bool)> = set_indexes
+        .iter()
+        .map(|&i| {
+            (
+                i,
+                escape_identifier_for(db, &columns[i].name),
+                is_numeric[i],
+                is_float[i],
+            )
+        })
+        .collect();
+    let key_cols: Vec<(usize, String, bool, bool)> = key_indexes
+        .iter()
+        .map(|&i| {
+            (
+                i,
+                escape_identifier_for(db, &columns[i].name),
+                is_numeric[i],
+                is_float[i],
+            )
+        })
+        .collect();
+    let est = rows
+        .len()
+        .saturating_mul((set_cols.len() + key_cols.len()) * 20 + table_escaped.len() + 24);
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    for (ri, row) in rows.iter().enumerate() {
+        if ri > 0 {
+            out.push('\n');
+        }
+        out.push_str("UPDATE ");
+        out.push_str(&table_escaped);
+        out.push_str(" SET ");
+        for (si, (ci, col_ident, num, flt)) in set_cols.iter().enumerate() {
+            if si > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(col_ident);
+            out.push_str(" = ");
+            write_sql_literal_in_column(
+                &mut out,
+                db,
+                *num,
+                *flt,
+                row.get(*ci).unwrap_or(&CellValue::Null),
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str(" WHERE ");
+        for (ki, (ci, col_ident, num, flt)) in key_cols.iter().enumerate() {
+            if ki > 0 {
+                out.push_str(" AND ");
+            }
+            out.push_str(col_ident);
+            let value = row.get(*ci).unwrap_or(&CellValue::Null);
+            if matches!(value, CellValue::Null) {
+                out.push_str(" IS NULL");
+            } else {
+                out.push_str(" = ");
+                write_sql_literal_in_column(
+                    &mut out,
                     db,
-                    columns.get(i),
-                    row.get(i).unwrap_or(&CellValue::Null),
+                    *num,
+                    *flt,
+                    value,
+                    &mut itoa_buf,
+                    &mut ryu_buf,
                 );
-                format!("{col} = {val}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let where_clause = key_indexes
-            .iter()
-            .map(|&i| {
-                let col = escape_identifier_for(db, &columns[i].name);
-                let value = row.get(i).unwrap_or(&CellValue::Null);
-                if matches!(value, CellValue::Null) {
-                    format!("{col} IS NULL")
-                } else {
-                    format!(
-                        "{col} = {}",
-                        sql_literal_in_column(db, columns.get(i), value)
-                    )
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        statements.push(format!(
-            "UPDATE {table_escaped} SET {set_clause} WHERE {where_clause};"
-        ));
+            }
+        }
+        out.push(';');
     }
-    Ok(statements.join("\n"))
+    Ok(out)
+}
+
+/// Precomputed per-column XML tags so column names are escaped once per export.
+pub(crate) struct XmlRowPlan {
+    null_lines: Vec<String>,
+    open_tags: Vec<String>,
+}
+
+impl XmlRowPlan {
+    pub(crate) fn new(columns: &[ResultColumn]) -> Self {
+        let names = unique_column_names(columns);
+        let mut null_lines = Vec::with_capacity(names.len());
+        let mut open_tags = Vec::with_capacity(names.len());
+        for name in &names {
+            let mut escaped = String::with_capacity(name.len());
+            write_xml_escaped(&mut escaped, name);
+            let mut null_line = String::with_capacity(escaped.len() + 34);
+            null_line.push_str("    <column name=\"");
+            null_line.push_str(&escaped);
+            null_line.push_str("\" null=\"true\" />\n");
+            null_lines.push(null_line);
+
+            let mut open = String::with_capacity(escaped.len() + 20);
+            open.push_str("    <column name=\"");
+            open.push_str(&escaped);
+            open.push_str("\">");
+            open_tags.push(open);
+        }
+        Self {
+            null_lines,
+            open_tags,
+        }
+    }
+}
+
+pub(crate) fn write_xml_row(
+    out: &mut String,
+    plan: &XmlRowPlan,
+    row: &[CellValue],
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    out.push_str("  <row>\n");
+    for ci in 0..plan.open_tags.len() {
+        match row.get(ci).unwrap_or(&CellValue::Null) {
+            CellValue::Null => out.push_str(&plan.null_lines[ci]),
+            CellValue::Bool(b) => {
+                out.push_str(&plan.open_tags[ci]);
+                out.push_str(if *b { "true" } else { "false" });
+                out.push_str("</column>\n");
+            }
+            CellValue::I64(v) => {
+                out.push_str(&plan.open_tags[ci]);
+                out.push_str(itoa_buf.format(*v));
+                out.push_str("</column>\n");
+            }
+            CellValue::F64(v) => {
+                out.push_str(&plan.open_tags[ci]);
+                write_float_display(out, ryu_buf, *v);
+                out.push_str("</column>\n");
+            }
+            CellValue::Bytes(b) => {
+                out.push_str(&plan.open_tags[ci]);
+                write_hex_prefixed(out, b);
+                out.push_str("</column>\n");
+            }
+            CellValue::String(s) => {
+                out.push_str(&plan.open_tags[ci]);
+                write_xml_escaped(out, s);
+                out.push_str("</column>\n");
+            }
+        }
+    }
+    out.push_str("  </row>\n");
 }
 
 /// XML export: `<?xml ...?><results><row><column name="...">value</column></row></results>`.
 /// Null cells render as `<column name="..." null="true" />`.
 pub fn xml(columns: &[ResultColumn], rows: &[Vec<CellValue>]) -> String {
-    let names = unique_column_names(columns);
-    let mut lines = Vec::with_capacity(rows.len() * names.len() + 3);
-    lines.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>".to_string());
-    lines.push("<results>".to_string());
+    let plan = XmlRowPlan::new(columns);
+    let est = rows
+        .len()
+        .saturating_mul(plan.open_tags.len().max(1))
+        .saturating_mul(42)
+        + 80;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results>\n");
     for row in rows {
-        lines.push("  <row>".to_string());
-        for (ci, name) in names.iter().enumerate() {
-            let escaped_name = xml_escape(name);
-            let value = row.get(ci).unwrap_or(&CellValue::Null);
-            if *value == CellValue::Null {
-                lines.push(format!(
-                    "    <column name=\"{}\" null=\"true\" />",
-                    escaped_name
-                ));
-            } else {
-                lines.push(format!(
-                    "    <column name=\"{}\">{}</column>",
-                    escaped_name,
-                    xml_escape(&cell_display(value))
-                ));
-            }
-        }
-        lines.push("  </row>".to_string());
+        write_xml_row(&mut out, &plan, row, &mut itoa_buf, &mut ryu_buf);
     }
-    lines.push("</results>".to_string());
-    lines.join("\n")
+    out.push_str("</results>");
+    out
 }
 
 /// Temp-table SQL: `CREATE TABLE #T (...) INSERT INTO #T (...) VALUES ...`.
@@ -675,6 +1280,51 @@ pub fn temp_table_sql(
     temp_table_sql_for(DatabaseType::SqlServer, columns, rows, table_name)
 }
 
+/// Writes the `CREATE [TEMP|TEMPORARY] TABLE ... (...);` DDL and returns the
+/// formatted table reference plus the escaped column list string.
+pub(crate) fn write_temp_table_ddl(
+    out: &mut String,
+    db: DatabaseType,
+    columns: &[ResultColumn],
+    table_name: &str,
+) -> (String, Vec<String>, String) {
+    let bare = table_name.trim_start_matches('#');
+    let (create_kw, table_ref) = match db.connection_kind() {
+        // SQL Server temp tables are named into tempdb via the # prefix;
+        // preserve a caller-supplied #name byte-for-byte.
+        ConnectionKind::Tds => ("CREATE TABLE", format!("#{bare}")),
+        ConnectionKind::MySqlWire => ("CREATE TEMPORARY TABLE", escape_identifier_for(db, bare)),
+        _ => ("CREATE TEMP TABLE", escape_identifier_for(db, bare)),
+    };
+    let names = unique_column_names(columns);
+    let escaped_cols: Vec<String> = names.iter().map(|n| escape_identifier_for(db, n)).collect();
+    out.push_str(create_kw);
+    out.push(' ');
+    out.push_str(&table_ref);
+    out.push_str(" (\n");
+    let last_col = names.len().saturating_sub(1);
+    for (i, name) in names.iter().enumerate() {
+        let default_col = ResultColumn {
+            name: name.clone(),
+            data_type: String::new(),
+            nullable: true,
+        };
+        let col = columns.get(i).unwrap_or(&default_col);
+        out.push_str("    ");
+        out.push_str(&escaped_cols[i]);
+        out.push(' ');
+        out.push_str(&sql_type_for(db, col));
+        out.push_str(if col.nullable { " NULL" } else { " NOT NULL" });
+        if i != last_col {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str(");");
+    let col_list = escaped_cols.join(", ");
+    (table_ref, names, col_list)
+}
+
 /// Temp-table export in the engine's own temporary-table form: `#name` on
 /// the SQL Server family, `CREATE TEMPORARY TABLE` on the MySQL lineage,
 /// `CREATE TEMP TABLE` on the PostgreSQL/SQLite lineages. `table_name` is
@@ -685,63 +1335,81 @@ pub fn temp_table_sql_for(
     rows: &[Vec<CellValue>],
     table_name: &str,
 ) -> String {
-    let bare = table_name.trim_start_matches('#');
-    let (create_kw, table_ref) = match db.connection_kind() {
-        // SQL Server temp tables are named into tempdb via the # prefix;
-        // preserve a caller-supplied #name byte-for-byte.
-        ConnectionKind::Tds => ("CREATE TABLE", format!("#{bare}")),
-        ConnectionKind::MySqlWire => ("CREATE TEMPORARY TABLE", escape_identifier_for(db, bare)),
-        _ => ("CREATE TEMP TABLE", escape_identifier_for(db, bare)),
-    };
-    let names = unique_column_names(columns);
-    let mut lines = Vec::new();
-    lines.push(format!("{create_kw} {table_ref} ("));
-    for (i, name) in names.iter().enumerate() {
-        let default_col = ResultColumn {
-            name: name.clone(),
-            data_type: String::new(),
-            nullable: true,
-        };
-        let col = columns.get(i).unwrap_or(&default_col);
-        let suffix = if i == names.len() - 1 { "" } else { "," };
-        lines.push(format!(
-            "    {} {} {}{}",
-            escape_identifier_for(db, name),
-            sql_type_for(db, col),
-            if col.nullable { "NULL" } else { "NOT NULL" },
-            suffix
-        ));
-    }
-    lines.push(");".to_string());
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(16)
+        + 256;
+    let mut out = String::with_capacity(est);
+    let (table_ref, names, col_list) = write_temp_table_ddl(&mut out, db, columns, table_name);
     if rows.is_empty() {
-        lines.push(String::new());
-        lines.push("-- No rows returned.".to_string());
-        return lines.join("\n");
+        out.push_str("\n\n-- No rows returned.");
+        return out;
     }
-    lines.push(String::new());
-    let col_list = names
-        .iter()
-        .map(|n| escape_identifier_for(db, n))
-        .collect::<Vec<_>>()
-        .join(", ");
-    lines.push(format!("INSERT INTO {} ({})", table_ref, col_list));
-    lines.push("VALUES".to_string());
+    let is_numeric = precompute_column_numeric(columns);
+    let is_float = precompute_column_float(columns);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    out.push_str("\n\nINSERT INTO ");
+    out.push_str(&table_ref);
+    out.push_str(" (");
+    out.push_str(&col_list);
+    out.push_str(")\nVALUES");
+    let last_row = rows.len() - 1;
     for (i, row) in rows.iter().enumerate() {
-        let values: Vec<String> = (0..names.len())
-            .map(|ci| {
-                sql_literal_in_column(db, columns.get(ci), row.get(ci).unwrap_or(&CellValue::Null))
-            })
-            .collect();
-        let suffix = if i == rows.len() - 1 { ";" } else { "," };
-        lines.push(format!("    ({}){}", values.join(", "), suffix));
+        out.push_str("\n    (");
+        for ci in 0..names.len() {
+            if ci > 0 {
+                out.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut out,
+                db,
+                is_numeric.get(ci).copied().unwrap_or(false),
+                is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        out.push_str(if i == last_row { ");" } else { ")," });
     }
-    lines.join("\n")
+    out
 }
 
 /// SQL VALUES: `SELECT col1, col2 FROM (VALUES ...) AS alias(col1, col2);`.
 #[cfg(test)]
 pub fn sql_values(columns: &[ResultColumn], rows: &[Vec<CellValue>], alias: &str) -> String {
     sql_values_for(DatabaseType::SqlServer, columns, rows, alias)
+}
+
+/// Builds the empty-rows `SELECT CAST(NULL AS ...) AS ... WHERE 1 = 0;` query
+/// for `sql_values_for` and streaming `SqlValuesWriter`.
+pub(crate) fn sql_values_empty_rows_sql(
+    db: DatabaseType,
+    columns: &[ResultColumn],
+    names: &[String],
+    escaped_cols_list: &[String],
+) -> String {
+    let mut out = String::with_capacity(names.len() * 32 + 32);
+    out.push_str("SELECT ");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let default_col = ResultColumn {
+            name: n.clone(),
+            data_type: String::new(),
+            nullable: true,
+        };
+        let col = columns.get(i).unwrap_or(&default_col);
+        out.push_str("CAST(NULL AS ");
+        out.push_str(&sql_type_for(db, col));
+        out.push_str(") AS ");
+        out.push_str(&escaped_cols_list[i]);
+    }
+    out.push_str("\nWHERE 1 = 0;");
+    out
 }
 
 /// Inline result-set-as-SQL export. Engines whose FROM clause accepts a
@@ -761,76 +1429,152 @@ pub fn sql_values_for(
     }
     let escaped_cols_list: Vec<String> =
         names.iter().map(|n| escape_identifier_for(db, n)).collect();
-    let escaped_cols = escaped_cols_list.join(", ");
     if rows.is_empty() {
-        let casts: Vec<String> = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                let default_col = ResultColumn {
-                    name: n.clone(),
-                    data_type: String::new(),
-                    nullable: true,
-                };
-                let col = columns.get(i).unwrap_or(&default_col);
-                format!(
-                    "CAST(NULL AS {}) AS {}",
-                    sql_type_for(db, col),
-                    escape_identifier_for(db, n)
-                )
-            })
-            .collect();
-        return format!("SELECT {}\nWHERE 1 = 0;", casts.join(", "));
+        return sql_values_empty_rows_sql(db, columns, &names, &escaped_cols_list);
     }
+    let escaped_cols = escaped_cols_list.join(", ");
+    let is_numeric = precompute_column_numeric(columns);
+    let is_float = precompute_column_float(columns);
+    let est = rows
+        .len()
+        .saturating_mul(names.len().max(1))
+        .saturating_mul(16)
+        + 128;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
     let values_alias_supported = matches!(
         db.connection_kind(),
         ConnectionKind::Tds | ConnectionKind::PostgresWire
     );
+    let last_row = rows.len() - 1;
     if !values_alias_supported {
         // Portable UNION ALL form: first SELECT carries the column aliases.
-        let mut lines = Vec::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
-            let values: Vec<String> = (0..names.len())
-                .map(|ci| {
-                    let lit = sql_literal_in_column(
-                        db,
-                        columns.get(ci),
-                        row.get(ci).unwrap_or(&CellValue::Null),
-                    );
-                    if i == 0 {
-                        format!("{} AS {}", lit, escaped_cols_list[ci])
-                    } else {
-                        lit
-                    }
-                })
-                .collect();
-            let prefix = if i == 0 { "SELECT" } else { "UNION ALL SELECT" };
-            let suffix = if i == rows.len() - 1 { ";" } else { "" };
-            lines.push(format!("{} {}{}", prefix, values.join(", "), suffix));
+            if i == 0 {
+                out.push_str("SELECT ");
+            } else {
+                out.push_str("\nUNION ALL SELECT ");
+            }
+            for (ci, escaped_col) in escaped_cols_list.iter().enumerate() {
+                if ci > 0 {
+                    out.push_str(", ");
+                }
+                write_sql_literal_in_column(
+                    &mut out,
+                    db,
+                    is_numeric.get(ci).copied().unwrap_or(false),
+                    is_float.get(ci).copied().unwrap_or(false),
+                    row.get(ci).unwrap_or(&CellValue::Null),
+                    &mut itoa_buf,
+                    &mut ryu_buf,
+                );
+                if i == 0 {
+                    out.push_str(" AS ");
+                    out.push_str(escaped_col);
+                }
+            }
+            if i == last_row {
+                out.push(';');
+            }
         }
-        return lines.join("\n");
+        return out;
     }
-    let mut lines = Vec::with_capacity(rows.len() + 3);
-    lines.push(format!("SELECT {}", escaped_cols));
-    lines.push("FROM (VALUES".to_string());
+    out.push_str("SELECT ");
+    out.push_str(&escaped_cols);
+    out.push_str("\nFROM (VALUES");
     for (i, row) in rows.iter().enumerate() {
-        let values: Vec<String> = (0..names.len())
-            .map(|ci| {
-                sql_literal_in_column(db, columns.get(ci), row.get(ci).unwrap_or(&CellValue::Null))
-            })
-            .collect();
-        let suffix = if i == rows.len() - 1 {
-            format!(
-                ") AS {}({});",
-                escape_identifier_for(db, alias),
-                escaped_cols
-            )
+        out.push_str("\n    (");
+        for ci in 0..names.len() {
+            if ci > 0 {
+                out.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut out,
+                db,
+                is_numeric.get(ci).copied().unwrap_or(false),
+                is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut itoa_buf,
+                &mut ryu_buf,
+            );
+        }
+        if i == last_row {
+            out.push_str(")) AS ");
+            out.push_str(&escape_identifier_for(db, alias));
+            out.push('(');
+            out.push_str(&escaped_cols);
+            out.push_str(");");
         } else {
-            ",".to_string()
-        };
-        lines.push(format!("    ({}){}", values.join(", "), suffix));
+            out.push_str("),");
+        }
     }
-    lines.join("\n")
+    out
+}
+
+/// Precompute which columns are numeric once per export.
+pub(crate) fn precompute_column_numeric(columns: &[ResultColumn]) -> Vec<bool> {
+    columns.iter().map(|c| column_is_numeric(Some(c))).collect()
+}
+
+/// True when `column`'s declared SQL type belongs to the floating-point family.
+pub(crate) fn column_is_float(column: Option<&ResultColumn>) -> bool {
+    let Some(column) = column else {
+        return false;
+    };
+    let key = crate::result_cell_format::type_name_key(&column.data_type);
+    crate::codegen_types::categorize(&key) == crate::codegen_types::SqlTypeCategory::Float
+}
+
+/// Precompute which columns are floating-point once per export.
+pub(crate) fn precompute_column_float(columns: &[ResultColumn]) -> Vec<bool> {
+    columns.iter().map(|c| column_is_float(Some(c))).collect()
+}
+
+#[inline]
+fn parse_non_finite_float_text(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    // Non-finite float spellings are at most 9 bytes (`-Infinity`, `+Infinity`, `NaN`, `inf`, `-inf`).
+    if trimmed.is_empty() || trimmed.len() > 9 {
+        return None;
+    }
+    let first = trimmed.as_bytes()[0];
+    if !matches!(first, b'i' | b'I' | b'n' | b'N' | b'+' | b'-') {
+        return None;
+    }
+    trimmed.parse::<f64>().ok().filter(|v| !v.is_finite())
+}
+
+/// Writes `value` as a SQL literal directly into `out` using precomputed column
+/// metadata (`is_numeric`, `is_float`) and reusable formatting buffers.
+#[inline]
+pub(crate) fn write_sql_literal_in_column(
+    out: &mut String,
+    db: DatabaseType,
+    is_numeric: bool,
+    is_float: bool,
+    value: &CellValue,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => out.push_str("NULL"),
+        CellValue::Bool(b) => out.push_str(db.bool_literal(*b)),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+        CellValue::F64(v) => write_float_sql_literal(out, db, *v, ryu_buf),
+        CellValue::String(s) => {
+            if is_numeric && let Some(number) = numeric_literal(s) {
+                out.push_str(number);
+                return;
+            }
+            if is_float && let Some(v) = parse_non_finite_float_text(s) {
+                write_float_sql_literal(out, db, v, ryu_buf);
+                return;
+            }
+            db.write_string_literal(out, s);
+        }
+        CellValue::Bytes(b) => db.write_bytes_literal(out, b),
+    }
 }
 
 /// Renders a `CellValue` as a SQL literal, matching Swift's `sqlLiteral`:
@@ -845,53 +1589,46 @@ pub fn sql_literal(value: &CellValue) -> String {
 /// literal in a numeric column (decimal/money, or any number on a text
 /// protocol) is written bare — `12.50`, not `N'12.50'` — so the script
 /// inserts a number into a numeric column without an implicit conversion.
+#[allow(dead_code)]
 pub fn sql_literal_in_column(
     db: DatabaseType,
     column: Option<&ResultColumn>,
     value: &CellValue,
 ) -> String {
-    if let CellValue::String(s) = value {
-        if let Some(number) = numeric_text_in_column(column, s) {
-            return number.to_string();
-        }
-        if let Some(v) = non_finite_text_in_float_column(column, s) {
-            return float_sql_literal(db, v);
-        }
-    }
-    sql_literal_for(db, value)
-}
-
-/// A float column's `Infinity` / `-Infinity` / `NaN` that arrived as text
-/// (PostgreSQL's text protocol cannot hand them over as numbers; ClickHouse
-/// sends `inf` / `nan`), as the value, so the INSERT carries the engine's
-/// float literal rather than a string. Text in any other column is left
-/// alone: `'NaN'` in a `varchar` is just a word.
-fn non_finite_text_in_float_column(column: Option<&ResultColumn>, text: &str) -> Option<f64> {
-    let column = column?;
-    let key = crate::result_cell_format::type_name_key(&column.data_type);
-    if crate::codegen_types::categorize(&key) != crate::codegen_types::SqlTypeCategory::Float {
-        return None;
-    }
-    text.trim().parse::<f64>().ok().filter(|v| !v.is_finite())
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_sql_literal_in_column(
+        &mut out,
+        db,
+        column_is_numeric(column),
+        column_is_float(column),
+        value,
+        &mut itoa_buf,
+        &mut ryu_buf,
+    );
+    out
 }
 
 /// Renders a `CellValue` as a literal in the engine's own string, boolean,
 /// and binary forms. SQL Server output is byte-identical to the legacy
 /// `sql_literal`.
+#[allow(dead_code)]
 pub fn sql_literal_for(db: DatabaseType, value: &CellValue) -> String {
-    match value {
-        CellValue::Null => "NULL".to_string(),
-        CellValue::Bool(b) => db.bool_literal(*b).to_string(),
-        CellValue::I64(v) => v.to_string(),
-        CellValue::F64(v) => float_sql_literal(db, *v),
-        CellValue::String(s) => db.string_literal(s),
-        CellValue::Bytes(b) => db.bytes_literal(b),
-    }
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_sql_literal_in_column(
+        &mut out,
+        db,
+        false,
+        false,
+        value,
+        &mut itoa_buf,
+        &mut ryu_buf,
+    );
+    out
 }
-
-// A float as an engine literal; Infinity and NaN in the engine's own form,
-// shared with the built-in database dump.
-use sqlly_services::report::format::float_sql_literal;
 
 /// Deduplicates column names by appending `_2`, `_3`, etc. for duplicates,
 /// skipping any suffix another column is already named. Empty names become
@@ -974,6 +1711,81 @@ pub(crate) fn escape_identifier_for(db: DatabaseType, name: &str) -> String {
     }
 }
 
+pub(crate) fn write_sqlly_export_header(
+    out: &mut String,
+    db: DatabaseType,
+    columns: &[ResultColumn],
+) -> usize {
+    let names = unique_column_names(columns);
+    out.push_str("{\n  \"format\": \"sqlly-export\",\n  \"version\": 1,\n  \"sourceEngine\": \"");
+    write_json_escaped(out, db.display_name());
+    out.push_str("\",\n  \"columns\": [\n");
+    let last_col = names.len().saturating_sub(1);
+    for (i, name) in names.iter().enumerate() {
+        let default_col = ResultColumn {
+            name: name.clone(),
+            data_type: String::new(),
+            nullable: true,
+        };
+        let col = columns.get(i).unwrap_or(&default_col);
+        out.push_str("    {\"name\": \"");
+        write_json_escaped(out, name);
+        out.push_str("\", \"dataType\": \"");
+        write_json_escaped(out, &col.data_type);
+        out.push_str("\", \"nullable\": ");
+        out.push_str(if col.nullable { "true" } else { "false" });
+        out.push_str(if i == last_col { "}\n" } else { "},\n" });
+    }
+    out.push_str("  ],\n  \"rows\": [\n");
+    names.len()
+}
+
+pub(crate) fn write_sqlly_export_row(
+    out: &mut String,
+    col_count: usize,
+    row: &[CellValue],
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    out.push_str("    [");
+    for ci in 0..col_count {
+        if ci > 0 {
+            out.push_str(", ");
+        }
+        match row.get(ci).unwrap_or(&CellValue::Null) {
+            CellValue::Null => out.push_str("null"),
+            CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
+            CellValue::F64(v) => {
+                if v.is_finite() {
+                    write_finite_f64(out, ryu_buf, *v);
+                } else {
+                    out.push('"');
+                    if v.is_nan() {
+                        out.push_str("NaN");
+                    } else if *v > 0.0 {
+                        out.push_str("inf");
+                    } else {
+                        out.push_str("-inf");
+                    }
+                    out.push('"');
+                }
+            }
+            CellValue::String(s) => {
+                out.push('"');
+                write_json_escaped(out, s);
+                out.push('"');
+            }
+            CellValue::Bytes(b) => {
+                out.push_str("{\"$bytes\": \"");
+                write_hex_upper(out, b);
+                out.push_str("\"}");
+            }
+        }
+    }
+    out.push(']');
+}
+
 /// The portable `.sqllyexport` envelope: a self-describing JSON document
 /// carrying the source engine, column schema (names, declared types,
 /// nullability), and typed rows (null/bool/number/string; binary as a
@@ -983,58 +1795,19 @@ pub fn sqlly_export_envelope(
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
 ) -> String {
-    let names = unique_column_names(columns);
-    let mut out = String::new();
-    out.push_str("{\n");
-    out.push_str("  \"format\": \"sqlly-export\",\n");
-    out.push_str("  \"version\": 1,\n");
-    out.push_str(&format!(
-        "  \"sourceEngine\": \"{}\",\n",
-        json_escape_string(db.display_name())
-    ));
-    out.push_str("  \"columns\": [\n");
-    for (i, name) in names.iter().enumerate() {
-        let default_col = ResultColumn {
-            name: name.clone(),
-            data_type: String::new(),
-            nullable: true,
-        };
-        let col = columns.get(i).unwrap_or(&default_col);
-        out.push_str(&format!(
-            "    {{\"name\": \"{}\", \"dataType\": \"{}\", \"nullable\": {}}}{}\n",
-            json_escape_string(name),
-            json_escape_string(&col.data_type),
-            col.nullable,
-            if i == names.len() - 1 { "" } else { "," }
-        ));
-    }
-    out.push_str("  ],\n");
-    out.push_str("  \"rows\": [\n");
+    let est = rows
+        .len()
+        .saturating_mul(columns.len().max(1))
+        .saturating_mul(20)
+        + 256;
+    let mut out = String::with_capacity(est);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    let col_count = write_sqlly_export_header(&mut out, db, columns);
+    let last_row = rows.len().saturating_sub(1);
     for (ri, row) in rows.iter().enumerate() {
-        let cells: Vec<String> = (0..names.len())
-            .map(|ci| match row.get(ci).unwrap_or(&CellValue::Null) {
-                CellValue::Null => "null".to_string(),
-                CellValue::Bool(b) => b.to_string(),
-                CellValue::I64(v) => v.to_string(),
-                CellValue::F64(v) => {
-                    if v.is_finite() {
-                        v.to_string()
-                    } else {
-                        format!("\"{}\"", v)
-                    }
-                }
-                CellValue::String(s) => format!("\"{}\"", json_escape_string(s)),
-                CellValue::Bytes(b) => format!(
-                    "{{\"$bytes\": \"{}\"}}",
-                    b.iter().map(|x| format!("{x:02X}")).collect::<String>()
-                ),
-            })
-            .collect();
-        out.push_str(&format!(
-            "    [{}]{}\n",
-            cells.join(", "),
-            if ri == rows.len() - 1 { "" } else { "," }
-        ));
+        write_sqlly_export_row(&mut out, col_count, row, &mut itoa_buf, &mut ryu_buf);
+        out.push_str(if ri == last_row { "\n" } else { ",\n" });
     }
     out.push_str("  ]\n}\n");
     out

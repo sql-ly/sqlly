@@ -12,6 +12,9 @@
 mod data;
 mod warehouse;
 
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+
 use super::Dialect;
 
 const DIALECTS: [Dialect; 5] = [
@@ -46,10 +49,60 @@ pub fn builtin_type_names(dialect: Dialect) -> &'static [&'static str] {
     }
 }
 
+/// Zero-allocation comparison between an already-ASCII-uppercase table entry
+/// and `candidate` folded to ASCII uppercase on the fly.
+#[inline]
+fn ascii_cmp_upper(upper_entry: &str, candidate: &str) -> Ordering {
+    let eb = upper_entry.as_bytes();
+    let cb = candidate.as_bytes();
+    let len = eb.len().min(cb.len());
+    for i in 0..len {
+        let ord = eb[i].cmp(&cb[i].to_ascii_uppercase());
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    eb.len().cmp(&cb.len())
+}
+
+#[inline]
 fn contains(names: &[&str], name: &str) -> bool {
     names
-        .binary_search(&name.to_ascii_uppercase().as_str())
+        .binary_search_by(|&entry| ascii_cmp_upper(entry, name))
         .is_ok()
+}
+
+fn all_builtin_function_names() -> &'static [&'static str] {
+    static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let cap: usize = DIALECTS
+            .iter()
+            .map(|&d| builtin_function_names(d).len())
+            .sum::<usize>()
+            + warehouse::WAREHOUSE_FUNCTIONS.len();
+        let mut merged = Vec::with_capacity(cap);
+        for d in DIALECTS {
+            merged.extend_from_slice(builtin_function_names(d));
+        }
+        merged.extend_from_slice(warehouse::WAREHOUSE_FUNCTIONS);
+        merged.sort_unstable();
+        merged.dedup();
+        merged
+    })
+}
+
+fn all_builtin_type_names() -> &'static [&'static str] {
+    static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let cap: usize = DIALECTS.iter().map(|&d| builtin_type_names(d).len()).sum();
+        let mut merged = Vec::with_capacity(cap);
+        for d in DIALECTS {
+            merged.extend_from_slice(builtin_type_names(d));
+        }
+        merged.sort_unstable();
+        merged.dedup();
+        merged
+    })
 }
 
 /// Whether `name` is a built-in function of `dialect`. Case-insensitive.
@@ -61,8 +114,7 @@ pub fn is_builtin_function(dialect: Dialect, name: &str) -> bool {
 /// BigQuery, Snowflake or Redshift, for input whose engine has no catalog
 /// of its own or is only a guess. Case-insensitive.
 pub fn is_builtin_function_in_any_dialect(name: &str) -> bool {
-    DIALECTS.into_iter().any(|d| is_builtin_function(d, name))
-        || contains(warehouse::WAREHOUSE_FUNCTIONS, name)
+    contains(all_builtin_function_names(), name)
 }
 
 /// Whether `name` is a built-in data type of `dialect`. Case-insensitive.
@@ -73,7 +125,7 @@ pub fn is_builtin_type(dialect: Dialect, name: &str) -> bool {
 /// Whether `name` is a built-in data type of any supported dialect.
 /// Case-insensitive.
 pub fn is_builtin_type_in_any_dialect(name: &str) -> bool {
-    DIALECTS.into_iter().any(|d| is_builtin_type(d, name))
+    contains(all_builtin_type_names(), name)
 }
 
 #[cfg(test)]

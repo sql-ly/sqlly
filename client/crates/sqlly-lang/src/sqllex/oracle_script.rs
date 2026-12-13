@@ -158,16 +158,21 @@ fn create_unit(tokens: &[Token<'_>], after_create: usize) -> Option<Unit> {
             i = idx + 1;
             continue;
         }
-        let kind = t.text.to_ascii_uppercase();
         let next_is_body = next_significant(tokens, idx + 1)
             .map(|n| word_eq(&tokens[n], "body"))
             .unwrap_or(false);
-        return match kind.as_str() {
-            "PROCEDURE" | "FUNCTION" | "TRIGGER" => Some(Unit::PlSql { initial_depth: 0 }),
-            "PACKAGE" => Some(Unit::PlSql { initial_depth: 1 }),
-            "TYPE" if next_is_body => Some(Unit::PlSql { initial_depth: 1 }),
-            _ => None,
-        };
+        if t.text.eq_ignore_ascii_case("procedure")
+            || t.text.eq_ignore_ascii_case("function")
+            || t.text.eq_ignore_ascii_case("trigger")
+        {
+            return Some(Unit::PlSql { initial_depth: 0 });
+        }
+        if t.text.eq_ignore_ascii_case("package")
+            || (t.text.eq_ignore_ascii_case("type") && next_is_body)
+        {
+            return Some(Unit::PlSql { initial_depth: 1 });
+        }
+        return None;
     }
 }
 
@@ -240,42 +245,36 @@ fn end_of_plsql(tokens: &[Token<'_>], start: usize, initial_depth: i32) -> (usiz
             return (i, i + 1);
         }
         if t.is_word() {
-            let word = t.text.to_ascii_uppercase();
-            match word.as_str() {
-                "BEGIN" | "CASE" => {
+            if t.text.eq_ignore_ascii_case("begin") || t.text.eq_ignore_ascii_case("case") {
+                depth += 1;
+                opened = true;
+            } else if t.text.eq_ignore_ascii_case("compound") {
+                // Compound triggers close each timing section with `END
+                // <timing>` and the whole trigger with a final END.
+                if next_significant(tokens, i + 1)
+                    .map(|n| word_eq(&tokens[n], "trigger"))
+                    .unwrap_or(false)
+                {
                     depth += 1;
                     opened = true;
                 }
-                // Compound triggers close each timing section with `END
-                // <timing>` and the whole trigger with a final END.
-                "COMPOUND" => {
-                    if next_significant(tokens, i + 1)
-                        .map(|n| word_eq(&tokens[n], "trigger"))
-                        .unwrap_or(false)
-                    {
-                        depth += 1;
-                        opened = true;
+            } else if t.text.eq_ignore_ascii_case("end") {
+                // `END IF` / `END LOOP` close constructs that never
+                // opened a block; `END CASE` closes the CASE counted
+                // above. The trailing word is consumed with the END so
+                // it is not re-read as an opener.
+                if let Some(n) = next_significant(tokens, i + 1) {
+                    if word_eq(&tokens[n], "if") || word_eq(&tokens[n], "loop") {
+                        i = n + 1;
+                        continue;
+                    }
+                    if word_eq(&tokens[n], "case") {
+                        depth -= 1;
+                        i = n + 1;
+                        continue;
                     }
                 }
-                "END" => {
-                    // `END IF` / `END LOOP` close constructs that never
-                    // opened a block; `END CASE` closes the CASE counted
-                    // above. The trailing word is consumed with the END so
-                    // it is not re-read as an opener.
-                    if let Some(n) = next_significant(tokens, i + 1) {
-                        if word_eq(&tokens[n], "if") || word_eq(&tokens[n], "loop") {
-                            i = n + 1;
-                            continue;
-                        }
-                        if word_eq(&tokens[n], "case") {
-                            depth -= 1;
-                            i = n + 1;
-                            continue;
-                        }
-                    }
-                    depth -= 1;
-                }
-                _ => {}
+                depth -= 1;
             }
         }
         if t.kind == TokenKind::Semicolon && opened && depth <= 0 {

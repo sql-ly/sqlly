@@ -27,10 +27,23 @@ const KEYWORD_SCORE: i32 = 500;
 /// The completions when `cursor` sits after a `RETURN` that starts a
 /// statement on `dialect`, best first, or `None` anywhere else.
 pub fn return_items(dialect: Dialect, sql: &str, cursor: usize) -> Option<Vec<CompletionItem>> {
-    let cursor = cursor.min(sql.len());
-    let prefix = current_prefix(sql, cursor);
-    let prefix_start = cursor - prefix.len();
-    let (scanned, _) = statement_tokens(sql, cursor);
+    return_items_in_statement(dialect, sql, cursor, sql, cursor)
+}
+
+/// Like [`return_items`], checking only `stmt_sql` for the `RETURN` head so
+/// non-RETURN keystrokes avoid full-document statement splitting, while still
+/// scanning `full_sql` for declared variables/locals when a `RETURN` is found.
+pub(crate) fn return_items_in_statement(
+    dialect: Dialect,
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
+) -> Option<Vec<CompletionItem>> {
+    let rel_cursor = rel_cursor.min(stmt_sql.len());
+    let prefix = current_prefix(stmt_sql, rel_cursor);
+    let prefix_start = rel_cursor - prefix.len();
+    let (scanned, _) = statement_tokens(stmt_sql, rel_cursor);
     let base = scanned.first()?.paren_depth;
     let before: Vec<_> = scanned
         .iter()
@@ -72,9 +85,10 @@ pub fn return_items(dialect: Dialect, sql: &str, cursor: usize) -> Option<Vec<Co
 
     reset_push_cap_state();
     let mut items = Vec::new();
-    let mut names = query_parameters(sql, prefix_start);
+    let full_prefix_start = full_cursor.min(full_sql.len()).saturating_sub(prefix.len());
+    let mut names = query_parameters(full_sql, full_prefix_start);
     if dialect != Dialect::SqlServer {
-        for name in routine_locals(&sql[..prefix_start]) {
+        for name in routine_locals(&full_sql[..full_prefix_start]) {
             if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 names.push(name);
             }

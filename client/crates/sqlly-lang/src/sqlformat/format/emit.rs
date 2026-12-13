@@ -1,12 +1,14 @@
 //! The formatter core: walks statements, clauses, and nodes, driving the
 //! writer while applying every layout, casing, and quoting option.
 
+use std::ops::Range;
+
 use super::FormatDecline;
 use super::Options;
 use super::casing::{
     CAT_CLAUSES, CAT_DDL, CAT_DML, CAT_JOINS, CAT_SET_OPS, CAT_TRANSACTION, CAT_WORD_OPERATORS,
-    TYPE_WORDS, apply_keyword_case, is_keyword_anywhere, plain_identifier_ok, quote_plain,
-    reserved_needs_quotes, safe_to_unquote, word_in,
+    TYPE_WORDS, fold_ascii_lower, is_keyword_anywhere, plain_identifier_ok, reserved_needs_quotes,
+    safe_to_unquote, word_in_sorted, write_keyword_case, write_quoted_plain,
 };
 use super::limits::{FormatLimits, Nesting, measure_nesting};
 use super::procedural::{Layout, Scanner};
@@ -16,7 +18,8 @@ use super::segment::{
 };
 use super::tree::{Item, Node, ParenKind, build_tree, word_text};
 use super::writer::{
-    AlignTag, LastTok, Writer, push_multiline, push_verbatim, reindent_block_comment,
+    AlignTag, LastTok, OutLine, Writer, push_multiline, push_spaces, push_verbatim,
+    reindent_block_comment,
 };
 use crate::sqlformat::prefs::{
     BooleanOperatorPlacement, CaseExpressionStyle, ClauseBodyPlacement, CommaStyle, CommentStyle,
@@ -27,13 +30,26 @@ use crate::sqlformat::prefs::{
 use crate::sqllex::{CommentShape, IdentQuote, TokenKind};
 use crate::sqlmodel::is_reserved_in_dialect;
 
-/// Where a word sits, for casing decisions.
+/// Where a word sits, for casing decisions. System vs user distinction is
+/// resolved once in [`Formatter::infer_role`] so built-in catalog lookups
+/// never run twice per word.
 #[derive(Clone, Copy, PartialEq)]
 enum WordRole {
     Keyword,
-    Function,
-    DataType,
+    SystemFunction,
+    UserFunction,
+    SystemType,
+    UserType,
     Identifier,
+}
+
+struct AlignedValues {
+    buf: String,
+    widths: Vec<usize>,
+    /// `(byte_range_in_buf, char_len)` for every cell across all tuples.
+    cells: Vec<(Range<usize>, usize)>,
+    /// Range into `cells` for each `Node::Paren` tuple in order.
+    tuple_ranges: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,11 +97,15 @@ pub(super) struct Formatter<'a, 'o, 'p> {
     /// Set when a unit nested past `limits.max_depth`; nothing after it is
     /// laid out.
     too_deep: Option<Nesting>,
-    /// While set, a compact rendering stops once its text passes this many
-    /// bytes, or at a line comment, and is abandoned (see
-    /// [`Self::render_compact_within`]).
+    /// While set, a compact rendering stops once its character count passes
+    /// this cap, or a line breaks, and is abandoned (see
+    /// [`Self::render_compact_into_buf`]).
     compact_cap: Option<usize>,
+    compact_lines_floor: usize,
     compact_abandoned: bool,
+    /// Reusable scratch buffer holding the last successful compact rendering.
+    compact_buf: String,
+    compact_last: LastTok,
 }
 
 impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
@@ -93,7 +113,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         Self {
             src,
             o,
-            w: Writer::new(o),
+            w: Writer::new(o, src.len() + src.len() / 4),
             ddl_body_depth: 0,
             after_cast_op: false,
             after_dot: false,
@@ -101,7 +121,10 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             limits: FormatLimits::DEFAULT,
             too_deep: None,
             compact_cap: None,
+            compact_lines_floor: 0,
             compact_abandoned: false,
+            compact_buf: String::new(),
+            compact_last: LastTok::None,
         }
     }
 
@@ -115,13 +138,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     }
 
     /// Lay out `items`; `Err` when a limit stopped the run.
-    pub(super) fn run(mut self, items: &[Item<'a>]) -> Result<String, FormatDecline> {
+    pub(super) fn run(mut self, items: Vec<Item<'a>>) -> Result<String, FormatDecline> {
         // `GO` batch separators are T-SQL (other dialects keep `go` a word);
         // a lone `/` line ends a PL/SQL block in Oracle scripts.
         let mut items = if self.o.p.respect_control_comments {
-            collapse_control_regions(self.src, items.to_vec(), &self.o.p.control_comment_prefix)
+            collapse_control_regions(self.src, items, &self.o.p.control_comment_prefix)
         } else {
-            items.to_vec()
+            items
         };
         if !self.o.p.keep_inline_comments_inline {
             // Every line comment goes on a line of its own, so read each one
@@ -136,13 +159,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         let statements = split_statements_items(&items, self.o.dialect);
         let multi = statements.len() > 1;
         for (si, stmt) in statements.iter().enumerate() {
-            if stmt.items.is_empty() && stmt.semicolon.is_none() && stmt.separator.is_none() {
+            if stmt.range.is_empty() && stmt.semicolon.is_none() && stmt.separator.is_none() {
                 continue;
             }
             if si > 0 {
-                let observed = stmt
-                    .items
-                    .first()
+                let first_item = (!stmt.range.is_empty()).then(|| &items[stmt.range.start]);
+                let observed = first_item
                     .or(stmt.semicolon.as_ref())
                     .or(stmt.separator.as_ref().map(|s| &s.go))
                     .map(|i| i.newlines_before)
@@ -152,7 +174,14 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 self.w.newline(0, 0);
                 self.w.blank_lines(blanks.min(max));
             }
-            self.emit_statement(stmt, multi);
+            let has_body = !stmt.range.is_empty() || stmt.semicolon.is_some();
+            if has_body {
+                self.emit_statement_body(stmt, &mut items[stmt.range.clone()], multi);
+            }
+            if let Some(sep) = &stmt.separator {
+                self.scanner.reset();
+                self.emit_batch_separator(sep, &items[sep.trailing_comments.clone()], has_body);
+            }
             if let Some(nesting) = self.too_deep {
                 return Err(FormatDecline::TooDeep {
                     depth: nesting.depth,
@@ -172,20 +201,14 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
     // -- statement level ---------------------------------------------------
 
-    fn emit_statement(&mut self, stmt: &Statement<'a>, multi_statement: bool) {
-        let has_body = !stmt.items.is_empty() || stmt.semicolon.is_some();
-        if has_body {
-            self.emit_statement_body(stmt, multi_statement);
-        }
-        if let Some(sep) = &stmt.separator {
-            self.scanner.reset();
-            self.emit_batch_separator(sep, has_body);
-        }
-    }
-
     /// A `GO` batch separator always gets its own line — never joined onto
     /// the statement before it or folded into a one-line rendering.
-    fn emit_batch_separator(&mut self, sep: &BatchSeparator<'a>, after_body: bool) {
+    fn emit_batch_separator(
+        &mut self,
+        sep: &BatchSeparator<'a>,
+        trailing_comments: &[Item<'a>],
+        after_body: bool,
+    ) {
         if let Some(delimiter) = &sep.custom {
             if after_body {
                 self.w.space();
@@ -202,13 +225,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 .min(self.o.p.max_consecutive_blank_lines() as usize);
             self.w.blank_lines(blanks);
         }
-        let go = self.cased_word(&sep.go, WordRole::Keyword);
-        self.w.push(&go);
+        self.push_cased_word(&sep.go, WordRole::Keyword);
         if let Some(count) = &sep.count {
             self.w.space();
             self.w.push(count.tok.text);
         }
-        for c in &sep.trailing_comments {
+        for c in trailing_comments {
             self.w.space();
             self.push_comment_text(c);
             if matches!(c.tok.kind, TokenKind::Comment(CommentShape::Line)) {
@@ -218,15 +240,20 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         self.w.last = LastTok::Operand;
     }
 
-    fn emit_statement_body(&mut self, stmt: &Statement<'a>, multi_statement: bool) {
+    fn emit_statement_body(
+        &mut self,
+        stmt: &Statement<'a>,
+        items: &mut [Item<'a>],
+        multi_statement: bool,
+    ) {
         if stmt.verbatim
-            && let [item] = stmt.items.as_slice()
+            && let [item] = items
             && item.tok.kind == TokenKind::Comment(CommentShape::ClientLine)
         {
             // A client-tool line leaves the blocks the scanner tracks open.
             // `COPY … FROM stdin; -- note` rows start on the `;` line, and
             // that text must stay there.
-            if item.newlines_before == 0 && self.w.cur.text.is_empty() {
+            if item.newlines_before == 0 && self.w.cur_is_empty() {
                 let text: Vec<&str> = item
                     .tok
                     .text
@@ -255,8 +282,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
         // The scanner tracks the blocks open across the statements of a
         // batch. `formatter:off` regions reach it folded into one comment.
-        let mut items = stmt.items.clone();
-        let units = self.scanner.scan(&mut items);
+        let units = self.scanner.scan(items);
 
         // A unit's block indent plus its own parentheses and `CASE`, checked
         // before any unit of the statement is laid out: the layout recurses
@@ -367,9 +393,9 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             &nodes[..]
         };
         if let Some(limit) = compact_limit
-            && let Some(compact) = self
-                .render_compact_within(body, limit.saturating_sub(lead + usize::from(semicolon)))
-            && lead + compact.chars().count() + usize::from(semicolon) <= limit
+            && let Some(char_len) = self
+                .render_compact_into_buf(body, limit.saturating_sub(lead + usize::from(semicolon)))
+            && lead + char_len + usize::from(semicolon) <= limit
         {
             if peel {
                 let ctx = Ctx {
@@ -382,7 +408,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 }
                 self.w.newline(indent, 0);
             }
-            self.w.push(&compact);
+            self.w.push(&self.compact_buf);
             return;
         }
 
@@ -397,59 +423,57 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
     }
 
-    /// Render a node list as a single line (casing and spacing applied, no
-    /// layout). `None` when a line comment makes a one-liner impossible.
-    fn render_compact(&mut self, nodes: &[Node<'a>]) -> Option<String> {
+    /// Render `nodes` as a single line into `self.compact_buf` when it has no
+    /// line comments and fits within `max_chars` characters, returning its
+    /// character length. Reuses `self.compact_buf` and `self.w.text_buf` with
+    /// zero per-call heap allocations.
+    fn render_compact_into_buf(&mut self, nodes: &[Node<'a>], max_chars: usize) -> Option<usize> {
+        self.render_compact_core(nodes, max_chars, true)
+    }
+
+    /// Shared core for [`Self::render_compact_into_buf`] and
+    /// [`Self::measure_nodes_within`]. When `copy_to_buf` is `false`, returns
+    /// only the character count without copying the rendered text.
+    fn render_compact_core(
+        &mut self,
+        nodes: &[Node<'a>],
+        max_chars: usize,
+        copy_to_buf: bool,
+    ) -> Option<usize> {
         if nodes.iter().any(|n| n.contains_line_comment()) {
             return None;
         }
-        self.render_compact_unchecked(nodes)
-    }
-
-    /// [`Self::render_compact`] for a caller that only uses the text when it
-    /// is at most `max_chars` characters: `None` as soon as the rendering
-    /// passes that (or meets a line comment), without rendering the rest.
-    ///
-    /// Each level of a nested subquery or list measures its contents this
-    /// way before laying them out; rendering the whole subtree every time
-    /// made formatting cost the size of the SQL times its depth (2,000
-    /// chains of 200 nested subqueries, 11 MB, took 15 seconds).
-    fn render_compact_within(&mut self, nodes: &[Node<'a>], max_chars: usize) -> Option<String> {
-        if max_chars == usize::MAX || self.compact_cap.is_some() {
-            return self.render_compact(nodes);
-        }
-        let saved_dot = self.after_dot;
-        let saved_cast = self.after_cast_op;
-        // A character is at most 4 bytes, so more than 4 bytes a character
-        // is more than `max_chars` characters.
-        self.compact_cap = Some(max_chars.saturating_mul(4));
-        self.compact_abandoned = false;
-        let text = self.render_compact_unchecked(nodes);
-        self.compact_cap = None;
-        let text = if std::mem::take(&mut self.compact_abandoned) {
-            // Stopped part way: the flags describe a token in the middle.
-            self.after_dot = saved_dot;
-            self.after_cast_op = saved_cast;
-            None
-        } else {
-            text
-        };
-        text.filter(|t| t.chars().count() <= max_chars)
-    }
-
-    fn render_compact_unchecked(&mut self, nodes: &[Node<'a>]) -> Option<String> {
-        let saved_lines = std::mem::take(&mut self.w.lines);
-        let saved_cur = std::mem::take(&mut self.w.cur);
+        let lines_len = self.w.lines.len();
+        let text_len = self.w.text_buf.len();
+        let aligns_len = self.w.aligns.len();
+        let saved_align_tags = self.w.align_tags_used;
+        let saved_cur = self.w.cur;
         let saved_started = self.w.started;
         let saved_pending = self.w.pending_space;
         let saved_join = self.w.force_join;
         let saved_blanks = self.w.pending_blank_lines;
         let saved_last = self.w.last;
+        let saved_dot = self.after_dot;
+        let saved_cast = self.after_cast_op;
+        let saved_cap = self.compact_cap;
+        let saved_floor = self.compact_lines_floor;
+        let saved_abandoned = self.compact_abandoned;
+
+        self.w.cur = OutLine {
+            text_start: text_len,
+            text_end: text_len,
+            aligns_start: aligns_len,
+            aligns_end: aligns_len,
+            ..OutLine::default()
+        };
         self.w.started = false;
         self.w.pending_space = false;
         self.w.force_join = false;
         self.w.pending_blank_lines = 0;
         self.w.last = LastTok::None;
+        self.compact_lines_floor = lines_len;
+        self.compact_cap = (max_chars < usize::MAX).then_some(max_chars);
+        self.compact_abandoned = false;
 
         let ctx = Ctx {
             clause_indent: 0,
@@ -457,18 +481,35 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             top_level: false,
         };
         self.emit_flow_compact(nodes, &ctx);
-        let ok = self.w.lines.is_empty();
-        let text = std::mem::take(&mut self.w.cur.text);
 
-        self.w.lines = saved_lines;
+        let ok = !self.compact_abandoned
+            && self.w.lines.len() == lines_len
+            && self.w.cur.char_len <= max_chars;
+        let char_len = self.w.cur.char_len;
+        if ok && copy_to_buf {
+            self.compact_buf.clear();
+            self.compact_buf
+                .push_str(&self.w.text_buf[self.w.cur.text_start..self.w.cur.text_end]);
+            self.compact_last = self.w.last;
+        }
+
+        self.w.lines.truncate(lines_len);
+        self.w.text_buf.truncate(text_len);
+        self.w.aligns.truncate(aligns_len);
+        self.w.align_tags_used = saved_align_tags;
         self.w.cur = saved_cur;
         self.w.started = saved_started;
         self.w.pending_space = saved_pending;
         self.w.force_join = saved_join;
         self.w.pending_blank_lines = saved_blanks;
         self.w.last = saved_last;
+        self.after_dot = saved_dot;
+        self.after_cast_op = saved_cast;
+        self.compact_cap = saved_cap;
+        self.compact_lines_floor = saved_floor;
+        self.compact_abandoned = saved_abandoned;
 
-        if ok { Some(text) } else { None }
+        ok.then_some(char_len)
     }
 
     // -- query block (a list of clauses) ------------------------------------
@@ -561,6 +602,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     fn emit_select_clause(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
         // `SELECT [DISTINCT|ALL|TOP n]`, then the column list.
         let mut i = 0;
+        let mut buf = [0u8; 16];
         while i < nodes.len() {
             if nodes[i].is_comment() {
                 self.emit_node(&nodes[i], ctx);
@@ -568,12 +610,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 continue;
             }
             let Some(w) = (match &nodes[i] {
-                Node::Tok(item) => word_text(&item.tok).map(|w| w.to_ascii_lowercase()),
+                Node::Tok(item) => word_text(&item.tok).and_then(|w| fold_ascii_lower(w, &mut buf)),
                 _ => None,
             }) else {
                 break;
             };
-            match w.as_str() {
+            match w {
                 "select" | "distinct" | "all" => {
                     self.emit_node(&nodes[i], ctx);
                     i += 1;
@@ -628,9 +670,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             if let Node::Tok(item) = &nodes[i]
                 && let Some(w) = word_text(&item.tok)
             {
-                let lower = w.to_ascii_lowercase();
-                if lower == "group" || lower == "order" || (!seen_by && lower == "by") {
-                    if lower == "by" {
+                let is_by = w.eq_ignore_ascii_case("by");
+                if w.eq_ignore_ascii_case("group")
+                    || w.eq_ignore_ascii_case("order")
+                    || (!seen_by && is_by)
+                {
+                    if is_by {
                         seen_by = true;
                     }
                     self.emit_node(&nodes[i], ctx);
@@ -749,18 +794,11 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
         // parenthesize_mixed_boolean_logic: with both AND and OR present at
         // this level, wrap maximal AND-runs in parens.
-        let op_word = |i: Option<usize>| -> Option<String> {
-            i.and_then(|i| match &cond[i] {
-                Node::Tok(it) => word_text(&it.tok).map(|w| w.to_ascii_lowercase()),
-                _ => None,
-            })
+        let op_is = |i: Option<usize>, target: &str| -> bool {
+            i.is_some_and(|idx| cond[idx].is_word(target))
         };
-        let has_and = groups
-            .iter()
-            .any(|(op, _)| op_word(*op).as_deref() == Some("and"));
-        let has_or = groups
-            .iter()
-            .any(|(op, _)| op_word(*op).as_deref() == Some("or"));
+        let has_and = groups.iter().any(|(op, _)| op_is(*op, "and"));
+        let has_or = groups.iter().any(|(op, _)| op_is(*op, "or"));
         // A condition still being typed (`… AND b OR`) is left as written:
         // the parens would land differently once the operand arrives.
         let dangling = groups.last().is_some_and(|(_, range)| range.is_empty());
@@ -776,16 +814,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
             // Extent of the AND-run starting at k (for parenthesizing).
             let mut run_end = k + 1;
-            while parenthesize
-                && run_end < groups.len()
-                && op_word(groups[run_end].0).as_deref() == Some("and")
-            {
+            while parenthesize && run_end < groups.len() && op_is(groups[run_end].0, "and") {
                 run_end += 1;
             }
             let wrap_run = parenthesize && run_end - k > 1 && {
                 // Wrap only AND-runs that are OR operands (i.e. the run is
                 // bounded by OR or by the ends).
-                op_word(op).as_deref() != Some("and")
+                !op_is(op, "and")
             };
 
             if let Some(op_idx) = op {
@@ -916,8 +951,15 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 let compact_ok = self.o.p.join_layout == JoinLayout::Compact
                     && !seg.iter().any(|n| n.contains_line_comment());
                 if compact_ok {
-                    let len = self.measure_nodes(seg);
-                    if self.w.cur_width() + 1 + len <= self.o.max_line() {
+                    let max_line = self.o.max_line();
+                    let fits = if max_line == usize::MAX && !seg.iter().any(|n| n.is_comment()) {
+                        true
+                    } else {
+                        let avail = max_line.saturating_sub(self.w.cur_width() + 1);
+                        let len = self.measure_nodes_within(seg, avail);
+                        self.w.cur_width() + 1 + len <= max_line
+                    };
+                    if fits {
                         self.w.space();
                     } else {
                         self.w.newline(join_indent, ctx.clause_extra);
@@ -937,26 +979,27 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         let Some(w) = word_text(&item.tok) else {
             return false;
         };
-        match w.to_ascii_lowercase().as_str() {
+        let mut buf = [0u8; 16];
+        let Some(lower) = fold_ascii_lower(w, &mut buf) else {
+            return false;
+        };
+        match lower {
             "join" => {
+                let mut pbuf = [0u8; 16];
                 let prev =
                     nodes[..i]
                         .iter()
                         .rev()
                         .find(|n| !n.is_comment())
                         .and_then(|n| match n {
-                            Node::Tok(it) => word_text(&it.tok).map(|w| w.to_ascii_lowercase()),
+                            Node::Tok(it) => {
+                                word_text(&it.tok).and_then(|w| fold_ascii_lower(w, &mut pbuf))
+                            }
                             _ => None,
                         });
                 !matches!(
-                    prev.as_deref(),
-                    Some("inner")
-                        | Some("left")
-                        | Some("right")
-                        | Some("full")
-                        | Some("outer")
-                        | Some("cross")
-                        | Some("natural")
+                    prev,
+                    Some("inner" | "left" | "right" | "full" | "outer" | "cross" | "natural")
                 )
             }
             "inner" | "left" | "right" | "full" | "cross" | "natural" => nodes[i + 1..]
@@ -1037,7 +1080,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             .windows(2)
             .position(|pair| pair[0].is_word("update") && pair[1].is_word("set"));
         let stacked = self.o.p.dml_style == DmlStyle::Expanded
-            && set_pos.is_some_and(|p| split_commas(&nodes[p + 2..]).len() > 1);
+            && set_pos.is_some_and(|p| nodes[p + 2..].iter().any(|n| n.is_kind(TokenKind::Comma)));
         let Some(set) = set_pos.filter(|_| stacked) else {
             self.emit_flow(nodes, ctx);
             return;
@@ -1072,14 +1115,15 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         // `dml_style: Expanded` puts each value of a tuple on its own line,
         // which supersedes row alignment.
         let expanded = self.o.p.dml_style == DmlStyle::Expanded;
-        let widths = if self.o.p.align_values_rows && stacked && !expanded {
-            self.values_column_widths(tuples)
+        let aligned = if self.o.p.align_values_rows && stacked && !expanded {
+            self.prepare_aligned_values(tuples)
         } else {
             None
         };
 
         let tuple_indent = ctx.cont_indent(self.o);
         let mut first_tuple = true;
+        let mut tuple_idx = 0usize;
         for n in tuples.iter() {
             match n {
                 Node::Paren {
@@ -1087,6 +1131,8 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                     has_close,
                     ..
                 } => {
+                    let ti = tuple_idx;
+                    tuple_idx += 1;
                     if first_tuple {
                         if stacked {
                             self.w.newline(tuple_indent, ctx.clause_extra);
@@ -1095,11 +1141,10 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                         }
                         first_tuple = false;
                     }
-                    if expanded && split_commas(children).len() > 1 {
+                    if expanded && children.iter().any(|c| c.is_kind(TokenKind::Comma)) {
                         self.emit_paren_one_per_line(children, *has_close, ctx);
-                    } else if let (Some(widths), true) = (&widths, *has_close) {
-                        let rendered = self.render_tuple_aligned(children, widths);
-                        self.w.push(&rendered);
+                    } else if let (Some(aligned), true) = (&aligned, *has_close) {
+                        self.emit_tuple_aligned(aligned, ti);
                         self.w.last = LastTok::Operand;
                     } else {
                         self.w.push("(");
@@ -1129,49 +1174,67 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
     }
 
-    fn values_column_widths(&mut self, tuples: &[Node<'a>]) -> Option<Vec<usize>> {
+    /// Render every cell of every VALUES tuple once into a flat arena and
+    /// measure the column widths in the same pass.
+    fn prepare_aligned_values(&mut self, tuples: &[Node<'a>]) -> Option<AlignedValues> {
+        let mut buf = String::new();
         let mut widths: Vec<usize> = Vec::new();
-        let mut any = false;
+        let mut cells: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut tuple_ranges: Vec<Range<usize>> = Vec::new();
         for n in tuples {
             if let Node::Paren { children, .. } = n {
                 if children.iter().any(|c| c.contains_line_comment()) {
                     return None;
                 }
-                any = true;
+                let t_start = cells.len();
                 for (idx, (elem, _)) in split_commas(children).into_iter().enumerate() {
-                    let text = self.render_compact(elem)?;
-                    let w = text.chars().count();
+                    let w = self.render_compact_into_buf(elem, usize::MAX)?;
+                    let start = buf.len();
+                    buf.push_str(&self.compact_buf);
+                    cells.push((start..buf.len(), w));
                     if idx >= widths.len() {
                         widths.push(w);
                     } else if widths[idx] < w {
                         widths[idx] = w;
                     }
                 }
+                tuple_ranges.push(t_start..cells.len());
             }
         }
-        if any { Some(widths) } else { None }
+        if tuple_ranges.is_empty() {
+            None
+        } else {
+            Some(AlignedValues {
+                buf,
+                widths,
+                cells,
+                tuple_ranges,
+            })
+        }
     }
 
-    fn render_tuple_aligned(&mut self, children: &[Node<'a>], widths: &[usize]) -> String {
-        let mut out = String::from("(");
-        let elems = split_commas(children);
-        let count = elems.len();
-        for (idx, (elem, _)) in elems.into_iter().enumerate() {
-            let text = self.render_compact(elem).unwrap_or_default();
-            let pad = widths
-                .get(idx)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(text.chars().count());
-            out.push_str(&text);
-            if idx + 1 < count {
-                out.push(',');
-                out.push(' ');
-                out.push_str(&" ".repeat(pad));
+    fn emit_tuple_aligned(&mut self, aligned: &AlignedValues, tuple_idx: usize) {
+        let range = aligned.tuple_ranges[tuple_idx].clone();
+        let tuple_cells = &aligned.cells[range];
+        let count = tuple_cells.len();
+        self.w.push_with(|out| {
+            out.push('(');
+            for (idx, (cell_range, char_w)) in tuple_cells.iter().enumerate() {
+                out.push_str(&aligned.buf[cell_range.clone()]);
+                if idx + 1 < count {
+                    let pad = aligned
+                        .widths
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(*char_w);
+                    out.push(',');
+                    out.push(' ');
+                    push_spaces(out, pad);
+                }
             }
-        }
-        out.push(')');
-        out
+            out.push(')');
+        });
     }
 
     // -- WITH / CTEs ----------------------------------------------------------
@@ -1226,15 +1289,17 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     /// it has no line comment and fits the line length. False when it
     /// doesn't, so the caller falls back to the stacked layout.
     fn emit_cte_inline(&mut self, elem: &[Node<'a>]) -> bool {
-        let Some(text) = self.render_compact_within(elem, self.o.max_line()) else {
+        let sep = usize::from(!self.w.cur_is_empty());
+        let max_line = self.o.max_line();
+        let avail = max_line.saturating_sub(self.w.cur_width() + sep);
+        let Some(char_len) = self.render_compact_into_buf(elem, avail) else {
             return false;
         };
-        let sep = usize::from(!self.w.cur.text.is_empty());
-        if self.w.cur_width() + sep + text.chars().count() > self.o.max_line() {
+        if self.w.cur_width() + sep + char_len > max_line {
             return false;
         }
         self.w.space();
-        self.w.push(&text);
+        self.w.push(&self.compact_buf);
         self.w.space();
         self.w.last = LastTok::Operand;
         true
@@ -1261,12 +1326,11 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     fn emit_flow_compact(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
         for n in nodes {
             if let Some(cap) = self.compact_cap {
-                // `render_compact_within`: past the cap, or a line comment
-                // (which ends its line), means no one-liner; stop here.
+                // `render_compact_core`: past the char cap, or a line break
+                // happened, means no one-liner; stop here.
                 if self.compact_abandoned
-                    || self.w.cur.text.len() > cap
-                    || !self.w.lines.is_empty()
-                    || matches!(n, Node::Tok(i) if i.tok.kind == TokenKind::Comment(CommentShape::Line))
+                    || self.w.cur.char_len > cap
+                    || self.w.lines.len() > self.compact_lines_floor
                 {
                     self.compact_abandoned = true;
                     return;
@@ -1280,27 +1344,30 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
     fn emit_case(&mut self, nodes: &[Node<'a>], ctx: &Ctx) {
         let style = self.o.p.case_expression_style;
-        let compact_possible = !nodes.iter().any(|n| n.contains_line_comment());
         let try_compact = match style {
-            CaseExpressionStyle::Compact => compact_possible,
             CaseExpressionStyle::Stacked => false,
+            CaseExpressionStyle::Compact => !nodes.iter().any(|n| n.contains_line_comment()),
             CaseExpressionStyle::PreserveExisting => {
-                compact_possible && !nodes.iter().skip(1).any(|n| n.newlines_before() > 0)
+                !nodes.iter().any(|n| n.contains_line_comment())
+                    && !nodes.iter().skip(1).any(|n| n.newlines_before() > 0)
             }
         };
-        // Preserve-existing keeps a one-line CASE whatever its length.
-        let cap = if style == CaseExpressionStyle::PreserveExisting {
-            usize::MAX
-        } else {
-            self.o.max_line()
-        };
-        if try_compact && let Some(text) = self.render_compact_within(nodes, cap) {
-            let fits = style == CaseExpressionStyle::PreserveExisting
-                || self.w.cur_width() + 1 + text.chars().count() <= self.o.max_line();
-            if fits {
-                self.w.push(&text);
-                self.w.last = LastTok::Operand;
-                return;
+        if try_compact {
+            // Preserve-existing keeps a one-line CASE whatever its length.
+            let max_line = self.o.max_line();
+            let cap = if style == CaseExpressionStyle::PreserveExisting {
+                usize::MAX
+            } else {
+                max_line.saturating_sub(self.w.cur_width() + 1)
+            };
+            if let Some(char_len) = self.render_compact_into_buf(nodes, cap) {
+                let fits = style == CaseExpressionStyle::PreserveExisting
+                    || self.w.cur_width() + 1 + char_len <= max_line;
+                if fits {
+                    self.w.push(&self.compact_buf);
+                    self.w.last = LastTok::Operand;
+                    return;
+                }
             }
         }
 
@@ -1395,7 +1462,8 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             ParenKind::DdlBody => self.emit_ddl_body(children, has_close, ctx),
             ParenKind::InsertColumns => self.emit_insert_columns(children, has_close, ctx),
             ParenKind::IndexColumns
-                if self.o.p.multiline_index_columns && split_commas(children).len() > 1 =>
+                if self.o.p.multiline_index_columns
+                    && children.iter().any(|n| n.is_kind(TokenKind::Comma)) =>
             {
                 self.emit_paren_one_per_line(children, has_close, ctx)
             }
@@ -1415,25 +1483,23 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
 
     fn emit_subquery(&mut self, children: &[Node<'a>], has_close: bool, _ctx: &Ctx) {
         // Small subqueries may inline.
-        if self.o.p.keep_short_queries_on_one_line
-            && let Some(text) = self.render_compact_within(
-                children,
-                (self.o.p.short_query_max_length().max(0) as usize).min(self.o.max_line()),
-            )
-        {
-            let projected = self.w.cur_width() + 2 + text.chars().count();
-            if text.chars().count() <= self.o.p.short_query_max_length().max(0) as usize
-                && projected <= self.o.max_line()
-            {
-                self.w.push("(");
-                self.w.join();
-                self.w.push(&text);
-                if has_close {
+        if self.o.p.keep_short_queries_on_one_line {
+            let short_max = self.o.p.short_query_max_length().max(0) as usize;
+            let max_line = self.o.max_line();
+            let avail = short_max.min(max_line.saturating_sub(self.w.cur_width() + 2));
+            if let Some(char_len) = self.render_compact_into_buf(children, avail) {
+                let projected = self.w.cur_width() + 2 + char_len;
+                if char_len <= short_max && projected <= max_line {
+                    self.w.push("(");
                     self.w.join();
-                    self.w.push(")");
+                    self.w.push(&self.compact_buf);
+                    if has_close {
+                        self.w.join();
+                        self.w.push(")");
+                    }
+                    self.w.last = LastTok::Operand;
+                    return;
                 }
-                self.w.last = LastTok::Operand;
-                return;
             }
         }
 
@@ -1486,14 +1552,17 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         self.w.last = LastTok::Open;
         if !stacked {
             let cont = ctx.cont_indent(self.o);
-            let wrap = self.o.p.function_arg_style == FunctionArgStyle::Wrap;
+            let wrap = self.o.p.function_arg_style == FunctionArgStyle::Wrap
+                && self.o.p.wrap_long_lines
+                && self.o.max_line() < usize::MAX;
             for (ei, (elem, _)) in elems.into_iter().enumerate() {
                 if ei > 0 {
                     self.w.join();
                     self.w.push(",");
                     self.w.last = LastTok::Open;
                     if wrap {
-                        let len = self.measure_nodes(elem);
+                        let avail = self.o.max_line().saturating_sub(self.w.cur_width() + 1);
+                        let len = self.measure_nodes_within(elem, avail);
                         self.w.maybe_wrap(len + 1, cont, ctx.clause_extra);
                     }
                     self.w.space();
@@ -1574,14 +1643,17 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 }
             }
             _ => {
-                let wrap = style == InListStyle::Wrap;
+                let wrap = style == InListStyle::Wrap
+                    && self.o.p.wrap_long_lines
+                    && self.o.max_line() < usize::MAX;
                 for (ei, (elem, _)) in elems.into_iter().enumerate() {
                     if ei > 0 {
                         self.w.join();
                         self.w.push(",");
                         self.w.last = LastTok::Open;
                         if wrap {
-                            let len = self.measure_nodes(elem);
+                            let avail = self.o.max_line().saturating_sub(self.w.cur_width() + 1);
+                            let len = self.measure_nodes_within(elem, avail);
                             self.w.maybe_wrap(len + 1, cont, ctx.clause_extra);
                         }
                         self.w.space();
@@ -1609,13 +1681,17 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         self.w.join();
         self.w.last = LastTok::Open;
         let cont = ctx.cont_indent(self.o);
+        let wrap = self.o.p.wrap_long_lines && self.o.max_line() < usize::MAX;
         for (ei, (elem, _)) in elems.into_iter().enumerate() {
             if ei > 0 {
                 self.w.join();
                 self.w.push(",");
                 self.w.last = LastTok::Open;
-                let len = self.measure_nodes(elem);
-                self.w.maybe_wrap(len + 1, cont, ctx.clause_extra);
+                if wrap {
+                    let avail = self.o.max_line().saturating_sub(self.w.cur_width() + 1);
+                    let len = self.measure_nodes_within(elem, avail);
+                    self.w.maybe_wrap(len + 1, cont, ctx.clause_extra);
+                }
                 self.w.space();
             }
             self.emit_flow(elem, ctx);
@@ -1662,20 +1738,22 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     }
 
     fn emit_ddl_body_inner(&mut self, children: &[Node<'a>], has_close: bool, ctx: &Ctx) {
-        if self.o.p.ddl_style == DdlStyle::Compact
-            && let Some(text) = self.render_compact_within(children, self.o.max_line())
-        {
-            let projected = self.w.cur_width() + 2 + text.chars().count();
-            if projected <= self.o.max_line() {
-                self.w.push("(");
-                self.w.join();
-                self.w.push(&text);
-                if has_close {
+        if self.o.p.ddl_style == DdlStyle::Compact {
+            let max_line = self.o.max_line();
+            let avail = max_line.saturating_sub(self.w.cur_width() + 2);
+            if let Some(char_len) = self.render_compact_into_buf(children, avail) {
+                let projected = self.w.cur_width() + 2 + char_len;
+                if projected <= max_line {
+                    self.w.push("(");
                     self.w.join();
-                    self.w.push(")");
+                    self.w.push(&self.compact_buf);
+                    if has_close {
+                        self.w.join();
+                        self.w.push(")");
+                    }
+                    self.w.last = LastTok::Operand;
+                    return;
                 }
-                self.w.last = LastTok::Operand;
-                return;
             }
         }
 
@@ -1689,17 +1767,18 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         self.w.new_scope();
 
         let mut seen_constraint_gap = false;
+        let mut buf = [0u8; 16];
         for (di, (def, _)) in defs.into_iter().enumerate() {
             let is_table_constraint = def
                 .iter()
                 .find(|n| !n.is_comment())
                 .and_then(|n| match n {
-                    Node::Tok(i) => word_text(&i.tok).map(|w| w.to_ascii_lowercase()),
+                    Node::Tok(i) => word_text(&i.tok).and_then(|w| fold_ascii_lower(w, &mut buf)),
                     _ => None,
                 })
-                .map(|w| {
+                .is_some_and(|w| {
                     matches!(
-                        w.as_str(),
+                        w,
                         "constraint"
                             | "primary"
                             | "foreign"
@@ -1709,8 +1788,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                             | "index"
                             | "exclude"
                     )
-                })
-                .unwrap_or(false);
+                });
             if di > 0 {
                 match self.o.p.comma_style {
                     CommaStyle::Leading => {
@@ -1788,7 +1866,14 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                     self.emit_node(&def[idx], ctx);
                     idx += 1;
                 } else if word_text(&item.tok).is_some() {
-                    self.emit_word_as(item, WordRole::DataType);
+                    let type_role = if matches!(item.tok.kind, TokenKind::Ident(_))
+                        && !self.o.is_system_type(item.tok.text)
+                    {
+                        WordRole::UserType
+                    } else {
+                        WordRole::SystemType
+                    };
+                    self.emit_word_as(item, type_role);
                     idx += 1;
                     if idx < def.len()
                         && let Node::Paren {
@@ -1830,7 +1915,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             match n {
                 Node::Tok(item)
                     if item.tok.kind == TokenKind::Ident(IdentQuote::None)
-                        && word_in(COLUMN_MODIFIERS, item.tok.text) =>
+                        && word_in_sorted(COLUMN_MODIFIERS, item.tok.text) =>
                 {
                     self.emit_word_as(item, WordRole::Keyword)
                 }
@@ -1858,7 +1943,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                     // while it stands alone.
                     && item.newlines_before == 0
                     && self.w.started
-                    && !self.w.cur.text.is_empty()
+                    && !self.w.cur_is_empty()
                 {
                     self.w.space();
                     push_verbatim(&mut self.w, item.tok.text);
@@ -1876,12 +1961,12 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         // the emitter just started a fresh line (a reformat pass would then
         // see it with a newline before it — treating it inline here would
         // break idempotency).
-        let standalone = item.newlines_before > 0 || !self.w.started || self.w.cur.text.is_empty();
+        let standalone = item.newlines_before > 0 || !self.w.started || self.w.cur_is_empty();
         // A standalone comment keeps the indent of the (empty) line the
         // emitter is already on — the list/clause emitters position that line
         // — falling back to the clause indent mid-line. Reusing the current
         // indent is what makes comment placement idempotent.
-        let (ind, ext) = if self.w.cur.text.is_empty() {
+        let (ind, ext) = if self.w.cur_is_empty() {
             (self.w.cur.indent, self.w.cur.extra)
         } else {
             (ctx.clause_indent, ctx.clause_extra)
@@ -1916,7 +2001,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 // code's line, wherever the formatter broke the line after
                 // the code (before the next list item, clause, or statement).
                 if item.newlines_before == 0
-                    && self.w.cur.text.is_empty()
+                    && self.w.cur_is_empty()
                     && self.o.p.keep_inline_comments_inline
                 {
                     let tag = (self.o.p.comment_style == CommentStyle::Align)
@@ -1965,7 +2050,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             CommentShape::Block
                 if item.newlines_before == 0
                     && item.ends_line
-                    && self.w.cur.text.is_empty()
+                    && self.w.cur_is_empty()
                     && !item.tok.text.contains('\n')
                     && self.w.append_to_previous_line(item.tok.text, None) => {}
             CommentShape::Block => {
@@ -2084,12 +2169,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             }
             TokenKind::Keyword | TokenKind::Ident(_) => {
                 let role = self.infer_role(item);
-                let text = self.cased_word(item, role);
                 self.w.space();
-                self.w.push(&text);
+                self.push_cased_word(item, role);
                 self.w.space();
                 self.w.last = match role {
-                    WordRole::Identifier | WordRole::Function => LastTok::Operand,
+                    WordRole::Identifier | WordRole::SystemFunction | WordRole::UserFunction => {
+                        LastTok::Operand
+                    }
                     _ => {
                         if is_expression_tail_keyword(t.text) {
                             LastTok::Operand
@@ -2111,26 +2197,38 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
     }
 
     fn emit_word_as(&mut self, item: &Item<'a>, role: WordRole) {
-        let text = self.cased_word(item, role);
         self.w.space();
-        self.w.push(&text);
+        self.push_cased_word(item, role);
         self.w.space();
         self.w.last = LastTok::Operand;
     }
 
     fn infer_role(&self, item: &Item<'a>) -> WordRole {
         if item.is_cast_type {
-            return WordRole::DataType;
+            return if matches!(item.tok.kind, TokenKind::Ident(_))
+                && !self.o.is_system_type(item.tok.text)
+            {
+                WordRole::UserType
+            } else {
+                WordRole::SystemType
+            };
         }
         if item.is_function_name {
-            // `nvarchar(50)`, `decimal(10, 2)`: a sized type, not a call.
-            if !self.after_dot
-                && !self.o.is_system_function(item.tok.text)
-                && self.o.is_system_type(item.tok.text)
-            {
-                return WordRole::DataType;
+            if self.after_dot {
+                return WordRole::UserFunction;
             }
-            return WordRole::Function;
+            if self.o.is_system_function(item.tok.text) {
+                return WordRole::SystemFunction;
+            }
+            // `nvarchar(50)`, `decimal(10, 2)`: a sized type, not a call.
+            if self.o.is_system_type(item.tok.text) {
+                return WordRole::SystemType;
+            }
+            return if matches!(item.tok.kind, TokenKind::Keyword) {
+                WordRole::SystemFunction
+            } else {
+                WordRole::UserFunction
+            };
         }
         if item.is_context_keyword {
             return WordRole::Keyword;
@@ -2140,17 +2238,17 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             // column (or table) name.
             TokenKind::Keyword if self.after_dot || item.is_keyword_name => WordRole::Identifier,
             TokenKind::Keyword => {
-                if word_in(TYPE_WORDS, item.tok.text) {
-                    WordRole::DataType
+                if word_in_sorted(TYPE_WORDS, item.tok.text) {
+                    WordRole::SystemType
                 } else {
                     WordRole::Keyword
                 }
             }
             TokenKind::Ident(IdentQuote::None)
                 if (self.ddl_body_depth > 0 || self.after_cast_op)
-                    && word_in(TYPE_WORDS, item.tok.text) =>
+                    && word_in_sorted(TYPE_WORDS, item.tok.text) =>
             {
-                WordRole::DataType
+                WordRole::SystemType
             }
             // A reserved word the lexer's short keyword list misses (`IF`,
             // `WHILE`, `PRINT`, `CURSOR`, …) cannot be a bare name.
@@ -2165,20 +2263,19 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         }
     }
 
-    fn cased_word(&self, item: &Item<'a>, role: WordRole) -> String {
+    /// Write `item` cased/quoted per `role` directly into `self.w` without
+    /// allocating a per-word `String`.
+    fn push_cased_word(&mut self, item: &Item<'a>, role: WordRole) {
         let t = &item.tok;
         let g = &self.o.p.keyword_group_casing;
+        let surrounding = self.o.surrounding_upper;
         match role {
-            // A user-defined function (`dbo.fnTotals(`, `calc_tax(`) is the
-            // user's name: only system functions are re-cased.
-            WordRole::Function
-                if self.after_dot
-                    || (matches!(t.kind, TokenKind::Ident(_))
-                        && !self.o.is_system_function(t.text)) =>
-            {
-                t.text.to_string()
+            // A user-defined function (`dbo.fnTotals(`, `calc_tax(`) or user
+            // type (`OrderIdList`, `dbo.Money2`) keeps its spelling.
+            WordRole::UserFunction | WordRole::UserType => {
+                self.w.push(t.text);
             }
-            WordRole::Function => {
+            WordRole::SystemFunction => {
                 let case = if g.enabled {
                     g.functions
                 } else {
@@ -2190,19 +2287,13 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 };
                 match t.kind {
                     TokenKind::Ident(IdentQuote::None) | TokenKind::Keyword => {
-                        apply_keyword_case(t.text, case, self.o.surrounding_upper)
+                        self.w
+                            .push_with(|out| write_keyword_case(out, t.text, case, surrounding));
                     }
-                    _ => t.text.to_string(),
+                    _ => self.w.push(t.text),
                 }
             }
-            // A user-defined type (`OrderIdList`, `dbo.Money2`) keeps its
-            // spelling; keywords in the slot (`Total AS (…)`) still case.
-            WordRole::DataType
-                if matches!(t.kind, TokenKind::Ident(_)) && !self.o.is_system_type(t.text) =>
-            {
-                t.text.to_string()
-            }
-            WordRole::DataType => {
+            WordRole::SystemType => {
                 let case = if g.enabled {
                     g.data_types
                 } else {
@@ -2210,27 +2301,28 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 };
                 match t.kind {
                     TokenKind::Ident(IdentQuote::None) | TokenKind::Keyword => {
-                        apply_keyword_case(t.text, case, self.o.surrounding_upper)
+                        self.w
+                            .push_with(|out| write_keyword_case(out, t.text, case, surrounding));
                     }
-                    _ => t.text.to_string(),
+                    _ => self.w.push(t.text),
                 }
             }
             WordRole::Keyword => {
                 let w = t.text;
                 let case = if g.enabled {
-                    if word_in(CAT_JOINS, w) {
+                    if word_in_sorted(CAT_JOINS, w) {
                         g.joins
-                    } else if word_in(CAT_SET_OPS, w) {
+                    } else if word_in_sorted(CAT_SET_OPS, w) {
                         g.set_operations
-                    } else if word_in(CAT_DML, w) {
+                    } else if word_in_sorted(CAT_DML, w) {
                         g.dml
-                    } else if word_in(CAT_DDL, w) {
+                    } else if word_in_sorted(CAT_DDL, w) {
                         g.ddl
-                    } else if word_in(CAT_TRANSACTION, w) {
+                    } else if word_in_sorted(CAT_TRANSACTION, w) {
                         g.transaction
-                    } else if word_in(CAT_WORD_OPERATORS, w) {
+                    } else if word_in_sorted(CAT_WORD_OPERATORS, w) {
                         g.operators
-                    } else if word_in(CAT_CLAUSES, w) {
+                    } else if word_in_sorted(CAT_CLAUSES, w) {
                         g.clauses
                     } else {
                         g.keywords
@@ -2238,55 +2330,57 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 } else {
                     self.o.p.keyword_case
                 };
-                apply_keyword_case(w, case, self.o.surrounding_upper)
+                self.w
+                    .push_with(|out| write_keyword_case(out, w, case, surrounding));
             }
-            WordRole::Identifier => self.identifier_text(item),
+            WordRole::Identifier => self.push_identifier_text(item),
         }
     }
 
-    fn identifier_text(&self, item: &Item<'a>) -> String {
+    fn push_identifier_text(&mut self, item: &Item<'a>) {
         let t = &item.tok;
         let quoted = t.ident_quoted();
-        let inner = t.ident_text();
-        let inner: &str = &inner;
 
         // Quotes are only ever removed when the bare name still parses and
         // resolves to the same object (never off `[User]`), and only ever
         // added when they change nothing but the spelling.
         match self.o.p.identifier_quoting {
             IdentifierQuoting::PreserveExisting => {
-                if quoted {
-                    t.text.to_string()
-                } else {
-                    self.cased_plain_identifier(inner)
-                }
+                self.w.push(t.text);
             }
             IdentifierQuoting::QuoteOnlyWhenRequired
             | IdentifierQuoting::RemoveUnnecessaryQuotes => {
-                if quoted && safe_to_unquote(inner, self.o.dialect) {
-                    self.cased_plain_identifier(inner)
-                } else if quoted {
-                    t.text.to_string()
+                if quoted {
+                    let inner = t.ident_text();
+                    if safe_to_unquote(&inner, self.o.dialect) {
+                        self.w.push(&inner);
+                    } else {
+                        self.w.push(t.text);
+                    }
                 } else if self.o.p.identifier_quoting == IdentifierQuoting::QuoteOnlyWhenRequired
                     && self.after_dot
-                    && reserved_needs_quotes(inner, self.o.dialect)
+                    && reserved_needs_quotes(t.text, self.o.dialect)
                 {
                     // `Shared.User`: a reserved word as the member of a
                     // qualified name is always a name, and SQL Server (among
                     // others) rejects it bare. A lone `USER` is left alone —
                     // it may be the niladic function.
-                    quote_plain(&self.cased_plain_identifier(inner), self.o.dialect)
+                    let dialect = self.o.dialect;
+                    self.w
+                        .push_with(|out| write_quoted_plain(out, t.text, dialect));
                 } else {
-                    self.cased_plain_identifier(inner)
+                    self.w.push(t.text);
                 }
             }
             IdentifierQuoting::AlwaysQuote => {
                 if quoted {
-                    t.text.to_string()
-                } else if plain_identifier_ok(inner) && self.is_proven_name(item, inner) {
-                    quote_plain(inner, self.o.dialect)
+                    self.w.push(t.text);
+                } else if plain_identifier_ok(t.text) && self.is_proven_name(item, t.text) {
+                    let dialect = self.o.dialect;
+                    self.w
+                        .push_with(|out| write_quoted_plain(out, t.text, dialect));
                 } else {
-                    t.text.to_string()
+                    self.w.push(t.text);
                 }
             }
         }
@@ -2312,18 +2406,11 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         item.is_qualifier || !is_keyword_anywhere(inner)
     }
 
-    /// User-defined names (tables, columns, aliases, functions, procedures,
-    /// types) are never re-cased: the spelling is the user's.
-    fn cased_plain_identifier(&self, text: &str) -> String {
-        text.to_string()
-    }
-
-    /// Width of `nodes` on one line. Every caller compares it with the line
-    /// length, so anything longer than that (or impossible on one line)
-    /// comes back as one huge width.
-    fn measure_nodes(&mut self, nodes: &[Node<'a>]) -> usize {
-        self.render_compact_within(nodes, self.o.max_line())
-            .map(|s| s.chars().count())
+    /// Width of `nodes` on one line when at most `max_chars` characters,
+    /// without copying the rendered text. Anything longer (or impossible on
+    /// one line) comes back as one huge width.
+    fn measure_nodes_within(&mut self, nodes: &[Node<'a>], max_chars: usize) -> usize {
+        self.render_compact_core(nodes, max_chars, false)
             .unwrap_or(usize::MAX / 4)
     }
 }
@@ -2340,24 +2427,39 @@ fn comment_text<'t>(item: &Item<'t>) -> &'t str {
 
 /// Column options the keyword tables leave as plain names. Only consulted
 /// behind a column's name and type, where a bare name cannot stand.
+/// Sorted lowercase.
 const COLUMN_MODIFIERS: &[&str] = &[
-    "persisted",
-    "sparse",
-    "rowguidcol",
-    "filestream",
-    "masked",
-    "hidden",
-    "stored",
-    "virtual",
-    "generated",
     "always",
-    "collate",
-    "autoincrement",
     "auto_increment",
-    "unsigned",
-    "zerofill",
+    "autoincrement",
+    "collate",
+    "filestream",
+    "generated",
+    "hidden",
     "invisible",
+    "masked",
+    "persisted",
+    "rowguidcol",
+    "sparse",
+    "stored",
+    "unsigned",
+    "virtual",
     "visible",
+    "zerofill",
+];
+
+const CLAUSELESS_STOP_WORDS: &[&str] = &[
+    "except",
+    "for",
+    "from",
+    "group",
+    "having",
+    "intersect",
+    "into",
+    "option",
+    "order",
+    "union",
+    "where",
 ];
 
 /// A `SELECT` whose list is the whole statement: no `FROM`, no filter, no
@@ -2367,37 +2469,66 @@ fn is_clauseless_select(nodes: &[Node]) -> bool {
     if !code.next().is_some_and(|n| n.is_word("select")) {
         return false;
     }
-    !code.any(|n| {
-        [
-            "from",
-            "where",
-            "group",
-            "order",
-            "having",
-            "union",
-            "except",
-            "intersect",
-            "into",
-            "for",
-            "option",
-        ]
-        .iter()
-        .any(|w| n.is_word(w))
+    !code.any(|n| match n {
+        Node::Tok(it) => {
+            word_text(&it.tok).is_some_and(|w| word_in_sorted(CLAUSELESS_STOP_WORDS, w))
+        }
+        _ => false,
     })
 }
 
 /// The statement is INSERT / UPDATE / DELETE / MERGE (by its first word).
 fn is_dml_statement(nodes: &[Node]) -> bool {
     nodes.iter().find(|n| !n.is_comment()).is_some_and(|n| {
-        ["insert", "update", "delete", "merge"]
-            .iter()
-            .any(|w| n.is_word(w))
+        n.is_word("insert") || n.is_word("update") || n.is_word("delete") || n.is_word("merge")
     })
 }
 
+const EXPRESSION_TAIL_KEYWORDS: &[&str] = &["dual", "end", "false", "null", "rownum", "true"];
+
 /// Keywords that terminate an expression (a following `-` is binary).
 fn is_expression_tail_keyword(w: &str) -> bool {
-    word_in(&["null", "true", "false", "end", "rownum", "dual"], w)
+    word_in_sorted(EXPRESSION_TAIL_KEYWORDS, w)
+}
+
+/// True when `list` is a flat run of words/literals/dots/commas (no parens,
+/// no comments, no CASE, no operators, no attached tokens), so emitting the
+/// already-rendered compact buffer is byte-identical to re-walking elements.
+fn list_is_flat_compact(list: &[Node<'_>]) -> bool {
+    let is_plain_atom = |n: &Node<'_>| {
+        matches!(
+            n,
+            Node::Tok(it)
+                if !it.attach
+                    && matches!(
+                        it.tok.kind,
+                        TokenKind::Keyword
+                            | TokenKind::Ident(_)
+                            | TokenKind::Number(_)
+                            | TokenKind::StringLit(_)
+                            | TokenKind::ParamMarker(_)
+                    )
+                    && !it.tok.text.eq_ignore_ascii_case("case")
+        )
+    };
+    let (Some(first), Some(last)) = (list.first(), list.last()) else {
+        return false;
+    };
+    if !is_plain_atom(first) || !is_plain_atom(last) {
+        return false;
+    }
+    list.iter().all(|n| match n {
+        Node::Tok(it) if !it.attach => match it.tok.kind {
+            TokenKind::Comma | TokenKind::Dot => true,
+            TokenKind::Keyword
+            | TokenKind::Ident(_)
+            | TokenKind::Number(_)
+            | TokenKind::StringLit(_)
+            | TokenKind::ParamMarker(_) => !it.tok.text.eq_ignore_ascii_case("case"),
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2436,12 +2567,24 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         let layout = if layout == ListLayout::InlineWhenShort {
             let threshold = self.o.p.inline_column_threshold() as usize;
             let fits_count = threshold == 0 || count <= threshold;
-            let fits_line = self
-                .render_compact_within(list, self.o.max_line())
-                .map(|s| self.w.cur_width() + 1 + s.chars().count() <= self.o.max_line())
-                .unwrap_or(false);
-            if fits_count && fits_line {
-                ListLayout::Wrap // fits on one line, so Wrap won't break it
+            if fits_count {
+                let max_line = self.o.max_line();
+                let avail = max_line.saturating_sub(self.w.cur_width() + 1);
+                if let Some(char_len) = self.render_compact_into_buf(list, avail)
+                    && self.w.cur_width() + 1 + char_len <= max_line
+                {
+                    if list_is_flat_compact(list) {
+                        self.w.new_scope();
+                        self.w.space();
+                        self.w.push(&self.compact_buf);
+                        self.w.space();
+                        self.w.last = self.compact_last;
+                        return;
+                    }
+                    ListLayout::Wrap // fits on one line, so Wrap won't break it
+                } else {
+                    ListLayout::Stacked
+                }
             } else {
                 ListLayout::Stacked
             }
@@ -2450,6 +2593,9 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         };
 
         self.w.new_scope();
+        let wrap = layout == ListLayout::Wrap
+            && self.o.p.wrap_long_lines
+            && self.o.max_line() < usize::MAX;
         for (ei, (elem, _)) in elems.into_iter().enumerate() {
             let break_before = match layout {
                 ListLayout::Stacked => ei > 0 || opts.break_before_first,
@@ -2477,8 +2623,10 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                         if break_before {
                             self.w.newline(item_indent, ctx.clause_extra);
                         } else {
-                            if layout == ListLayout::Wrap {
-                                let len = self.measure_nodes(elem);
+                            if wrap {
+                                let avail =
+                                    self.o.max_line().saturating_sub(self.w.cur_width() + 1);
+                                let len = self.measure_nodes_within(elem, avail);
                                 self.w.maybe_wrap(len + 1, item_indent, ctx.clause_extra);
                             }
                             self.w.space();
@@ -2528,5 +2676,29 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             return;
         }
         self.emit_flow(elem, ctx);
+    }
+}
+
+#[cfg(test)]
+mod sorted_table_tests {
+    use super::*;
+
+    #[test]
+    fn emit_sorted_tables_are_strictly_sorted_and_lowercase() {
+        for table in [
+            COLUMN_MODIFIERS,
+            CLAUSELESS_STOP_WORDS,
+            EXPRESSION_TAIL_KEYWORDS,
+        ] {
+            assert!(
+                table.windows(2).all(|w| w[0] < w[1]),
+                "table not strictly sorted: {:?}",
+                table.windows(2).find(|w| w[0] >= w[1])
+            );
+            assert!(
+                table.iter().all(|w| *w == w.to_ascii_lowercase()),
+                "table contains non-lowercase entry"
+            );
+        }
     }
 }

@@ -28,12 +28,12 @@ async-trait = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.32.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.33.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
 sqlly-lsp = { workspace = true }
-sqlly-datatable = "13.3.0"
+sqlly-datatable = "13.4.0"
 gpui-component = "0.11.0"
 gpui-kit-assets = "0.11.0"
 rust-i18n = "4.2.4"
@@ -55,6 +55,9 @@ parking_lot = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+itoa = "1"
+memchr = "2"
+ryu = "1"
 unicode-segmentation = "1"
 unicode-normalization = "0.1"
 unicode-width = "0.2"

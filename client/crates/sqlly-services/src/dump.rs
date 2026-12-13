@@ -1,6 +1,6 @@
 //! Streaming database dump writer (native targets only).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,13 @@ use crate::dump_catalog::{
 };
 use crate::dump_render::{
     DatabaseDefaults, DumpContent, DumpLayout, DumpOptions, batch_end, drop_statement, dump_header,
-    guard_batches, identity_guard, order_tables, render_insert_batch, script_closing,
-    script_definition, script_opening, table_key,
+    guard_batches, identity_guard, insert_batch_prefix, order_tables,
+    render_insert_batch_with_prefix_into, script_closing, script_definition, script_opening,
+    table_key,
 };
+
+/// `BufWriter` capacity for dump output files (128 KiB).
+const DUMP_BUF_CAPACITY: usize = 128 * 1024;
 use crate::metadata::{BulkColumnRow, profile_with_db};
 use crate::query::QueryEvent;
 use crate::services::Services;
@@ -118,7 +122,7 @@ impl DumpWriter {
         }
         let file = File::create(&self.output)?;
         self.files.push(self.output.clone());
-        self.writer = Some(BufWriter::new(file));
+        self.writer = Some(BufWriter::with_capacity(DUMP_BUF_CAPACITY, file));
         Ok(())
     }
 
@@ -129,7 +133,7 @@ impl DumpWriter {
         let file = File::create(&path)?;
         self.files.push(path.clone());
         self.manifest_lines.push(format!(":r {}", path.display()));
-        self.writer = Some(BufWriter::new(file));
+        self.writer = Some(BufWriter::with_capacity(DUMP_BUF_CAPACITY, file));
         Ok(())
     }
 
@@ -144,7 +148,6 @@ impl DumpWriter {
     fn flush(&mut self) -> StudioResult<()> {
         if let Some(writer) = self.writer.as_mut() {
             writer.flush()?;
-            writer.get_ref().sync_all()?;
         }
         Ok(())
     }
@@ -152,7 +155,6 @@ impl DumpWriter {
     fn close_current(&mut self) -> StudioResult<()> {
         if let Some(mut writer) = self.writer.take() {
             writer.flush()?;
-            writer.get_ref().sync_all()?;
         }
         Ok(())
     }
@@ -167,11 +169,10 @@ impl DumpWriter {
             }
             DumpLayout::FilePerObject => {
                 let path = self.output.join("00_header.sql");
-                let mut file = BufWriter::new(File::create(&path)?);
+                let mut file = BufWriter::with_capacity(DUMP_BUF_CAPACITY, File::create(&path)?);
                 file.write_all(header.as_bytes())?;
                 file.write_all(opening.as_bytes())?;
                 file.flush()?;
-                file.get_ref().sync_all()?;
                 self.files.push(path.clone());
                 self.manifest_lines
                     .insert(0, format!(":r {}", path.display()));
@@ -186,14 +187,17 @@ impl DumpWriter {
         match self.layout {
             DumpLayout::SingleFile => {
                 self.write_str(epilogue)?;
-                self.close_current()?;
+                if let Some(mut writer) = self.writer.take() {
+                    writer.flush()?;
+                    writer.get_ref().sync_all()?;
+                }
             }
             DumpLayout::FilePerObject => {
+                self.close_current()?;
                 let path = self.output.join("99_epilogue.sql");
-                let mut file = BufWriter::new(File::create(&path)?);
+                let mut file = BufWriter::with_capacity(DUMP_BUF_CAPACITY, File::create(&path)?);
                 file.write_all(epilogue.as_bytes())?;
                 file.flush()?;
-                file.get_ref().sync_all()?;
                 self.files.push(path.clone());
                 self.manifest_lines.push(format!(":r {}", path.display()));
                 let manifest_path = self.output.join("manifest.sql");
@@ -223,12 +227,11 @@ fn sanitize_filename(name: &str) -> String {
 /// A stable sort, so objects sharing a label (overloaded routines) keep
 /// their relative order.
 fn apply_structure_order(objects: &mut [DumpObject], order: &[String]) {
-    objects.sort_by_key(|obj| {
-        order
-            .iter()
-            .position(|label| label == &obj.label)
-            .unwrap_or(usize::MAX)
-    });
+    let mut rank: HashMap<&str, usize> = HashMap::with_capacity(order.len());
+    for (i, label) in order.iter().enumerate() {
+        rank.entry(label.as_str()).or_insert(i);
+    }
+    objects.sort_by_key(|obj| rank.get(obj.label.as_str()).copied().unwrap_or(usize::MAX));
 }
 
 fn navigation_target(obj: &DumpObject) -> NavigationTarget {
@@ -397,7 +400,8 @@ pub async fn run_database_dump(
     // An explicit object scope (e.g. a Deploy Cart group) filters the
     // enumerated objects by qualified label before anything is ordered or read.
     if let Some(objects) = &opts.objects {
-        let in_scope = |obj: &DumpObject| objects.iter().any(|label| label == &obj.label);
+        let scope: HashSet<&str> = objects.iter().map(String::as_str).collect();
+        let in_scope = |obj: &DumpObject| scope.contains(obj.label.as_str());
         tables.retain(in_scope);
         views.retain(in_scope);
         routines.retain(in_scope);
@@ -440,9 +444,13 @@ pub async fn run_database_dump(
         } else {
             HashMap::new()
         };
-    let mut table_infos: Vec<TableDumpInfo> = Vec::new();
+    let mut table_by_label: HashMap<&str, &DumpObject> = HashMap::with_capacity(tables.len());
+    for t in &tables {
+        table_by_label.entry(t.label.as_str()).or_insert(t);
+    }
+    let mut table_infos: Vec<TableDumpInfo> = Vec::with_capacity(table_order.order.len());
     for key in &table_order.order {
-        let Some(obj) = tables.iter().find(|t| t.label == *key) else {
+        let Some(&obj) = table_by_label.get(key.as_str()) else {
             continue;
         };
         let cols = columns.get(key).cloned().unwrap_or_default();
@@ -499,9 +507,9 @@ pub async fn run_database_dump(
         views.sort_by(|a, b| a.label.cmp(&b.label));
         routines.sort_by(|a, b| a.label.cmp(&b.label));
         sort_triggers_by_firing_order(&mut routines, &trigger_order);
-        let mut ordered_tables = Vec::new();
+        let mut ordered_tables = Vec::with_capacity(table_order.order.len());
         for key in &table_order.order {
-            if let Some(obj) = tables.iter().find(|t| t.label == *key) {
+            if let Some(&obj) = table_by_label.get(key.as_str()) {
                 ordered_tables.push(obj.clone());
             }
         }
@@ -527,10 +535,13 @@ pub async fn run_database_dump(
     // `data_objects` narrows which in-scope tables write INSERT batches;
     // structure above still covers the whole `objects` scope.
     let data_tables: Vec<TableDumpInfo> = match &opts.data_objects {
-        Some(list) => table_infos
-            .into_iter()
-            .filter(|t| list.iter().any(|label| label == &t.label))
-            .collect(),
+        Some(list) => {
+            let data_scope: HashSet<&str> = list.iter().map(String::as_str).collect();
+            table_infos
+                .into_iter()
+                .filter(|t| data_scope.contains(t.label.as_str()))
+                .collect()
+        }
         None => table_infos,
     };
     let objects_total = match opts.content {
@@ -613,12 +624,13 @@ pub async fn run_database_dump(
 
     let no_deps = PgDependencies::default();
     let deps = pg_deps.as_ref().unwrap_or(&no_deps);
+    let schema_set: HashSet<&str> = schemas.iter().map(String::as_str).collect();
     // The sequences the dump creates itself; a serial's and an identity
     // column's come with their table.
     let explicit_sequences: Vec<PgSequence> = match (&pg_sequences, &opts.objects) {
         (Some(seqs), None) if writes_structure => seqs
             .iter()
-            .filter(|s| s.is_explicit() && schemas.contains(&s.schema))
+            .filter(|s| s.is_explicit() && schema_set.contains(s.schema.as_str()))
             .cloned()
             .collect(),
         _ => Vec::new(),
@@ -637,9 +649,10 @@ pub async fn run_database_dump(
         let created_schemas: Vec<String> = match &opts.objects {
             None => schemas.clone(),
             Some(_) => {
+                let mut seen: HashSet<&str> = HashSet::new();
                 let mut used: Vec<String> = Vec::new();
                 for obj in &structure_objects {
-                    if !used.contains(&obj.schema) {
+                    if seen.insert(obj.schema.as_str()) {
                         used.push(obj.schema.clone());
                     }
                 }
@@ -808,6 +821,8 @@ pub async fn run_database_dump(
                 ),
             };
 
+            let insert_prefix =
+                insert_batch_prefix(db, Some(&table.schema), &table.name, &table.columns);
             let sql = select_star_sql(db, &table.schema, &table.name);
             let handle = services
                 .queries
@@ -816,7 +831,8 @@ pub async fn run_database_dump(
                 .execute_full_values(&profile_with_db(profile, database), None, &sql, 256)
                 .await?;
             let mut events = handle.events;
-            let mut batch: Vec<Vec<CellValue>> = Vec::new();
+            let mut batch: Vec<Vec<CellValue>> = Vec::with_capacity(batch_size);
+            let mut batch_buf = String::new();
             let mut identity_on = false;
 
             while let Some(event) = events.recv().await {
@@ -842,7 +858,9 @@ pub async fn run_database_dump(
                                     &mut writer,
                                     db,
                                     table,
+                                    &insert_prefix,
                                     &mut batch,
+                                    &mut batch_buf,
                                     &mut identity_on,
                                     &qualified,
                                     &mut rows_written,
@@ -871,7 +889,9 @@ pub async fn run_database_dump(
                     &mut writer,
                     db,
                     table,
+                    &insert_prefix,
                     &mut batch,
+                    &mut batch_buf,
                     &mut identity_on,
                     &qualified,
                     &mut rows_written,
@@ -895,7 +915,7 @@ pub async fn run_database_dump(
                 // identity) go back to the source's value; one that could
                 // not be read, or a column the catalog did not list, is
                 // moved past the highest restored value instead.
-                let mut covered: Vec<&str> = Vec::new();
+                let mut covered: HashSet<&str> = HashSet::new();
                 for sequence in pg_sequences.iter().flatten() {
                     let Some(owner) = &sequence.owner else {
                         continue;
@@ -903,7 +923,7 @@ pub async fn run_database_dump(
                     if owner.schema != table.schema || owner.table != table.name {
                         continue;
                     }
-                    covered.push(owner.column.as_str());
+                    covered.insert(owner.column.as_str());
                     if let Some(sql) = sequence.setval_sql(db) {
                         writer.write_str(&sql)?;
                         writer.write_str("\n")?;
@@ -912,7 +932,7 @@ pub async fn run_database_dump(
                     }
                 }
                 for col in &table.identity_columns {
-                    if !covered.contains(&col.as_str()) {
+                    if !covered.contains(col.as_str()) {
                         writer.write_str(&pg_setval_from_max(db, table, col))?;
                     }
                 }
@@ -957,7 +977,7 @@ pub async fn run_database_dump(
         if opts.include_sequences {
             for sequence in pg_sequences.iter().flatten() {
                 if sequence.owner.is_none()
-                    && schemas.contains(&sequence.schema)
+                    && schema_set.contains(sequence.schema.as_str())
                     && let Some(sql) = sequence.setval_sql(db)
                 {
                     post_data.push_str(&sql);
@@ -965,11 +985,18 @@ pub async fn run_database_dump(
                 }
             }
         }
+        let defined_labels: HashSet<&str> = if writes_structure {
+            fetched
+                .iter()
+                .filter_map(|(o, d)| {
+                    matches!(d, Definition::Defined(_)).then_some(o.label.as_str())
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for obj in &structure_objects {
-            let created = !writes_structure
-                || fetched
-                    .iter()
-                    .any(|(o, d)| o.label == obj.label && matches!(d, Definition::Defined(_)));
+            let created = !writes_structure || defined_labels.contains(obj.label.as_str());
             if obj.kind == ObjectKind::View && deps.matviews.contains(&obj.label) && created {
                 post_data.push_str(&format!(
                     "REFRESH MATERIALIZED VIEW {}.{};\n",
@@ -1328,11 +1355,14 @@ async fn load_pg_user_types(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flush_batch(
     writer: &mut DumpWriter,
     db: DatabaseType,
     table: &TableDumpInfo,
+    insert_prefix: &str,
     batch: &mut Vec<Vec<CellValue>>,
+    batch_buf: &mut String,
     identity_on: &mut bool,
     qualified: &str,
     rows_written: &mut u64,
@@ -1348,11 +1378,12 @@ fn flush_batch(
         writer.write_str("\n")?;
         *identity_on = true;
     }
-    let chunk: Vec<_> = std::mem::take(batch);
-    *rows_written += chunk.len() as u64;
-    let stmt = render_insert_batch(db, Some(&table.schema), &table.name, &table.columns, &chunk);
-    writer.write_str(&stmt)?;
-    writer.write_str("\n")?;
+    *rows_written += batch.len() as u64;
+    batch_buf.clear();
+    render_insert_batch_with_prefix_into(batch_buf, db, insert_prefix, batch);
+    batch_buf.push('\n');
+    writer.write_str(batch_buf)?;
+    batch.clear();
     Ok(())
 }
 

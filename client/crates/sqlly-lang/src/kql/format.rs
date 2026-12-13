@@ -16,8 +16,8 @@
 use super::directives;
 use super::json_path::{Literal, quote_identifier};
 use super::lexer::{Token, TokenKind, lex};
-use super::pipeline::{StatementKind, parse_script, parse_script_tokens};
-use super::tokens::{name_at, significant_in};
+use super::pipeline::{StatementKind, parse_script};
+use super::tokens::{Depth, name_at, significant_in};
 
 const INDENT: &str = "    ";
 
@@ -121,6 +121,11 @@ enum Sep {
     Newline { count: usize, level: usize },
 }
 
+#[inline]
+fn word_in_ci(list: &[&str], w: &str) -> bool {
+    list.iter().any(|x| w.eq_ignore_ascii_case(x))
+}
+
 struct Layout<'a> {
     src: &'a str,
     items: Vec<Item>,
@@ -128,6 +133,12 @@ struct Layout<'a> {
     open_of: Vec<Option<usize>>,
     multiline: Vec<bool>,
     op_style: Vec<Option<OpStyle>>,
+    /// Index of the last non-comment item before `k` (precomputed in O(N)).
+    prev_sig: Vec<Option<usize>>,
+    /// True when any item in `(prev_sig[k] + 1)..=k` had `newlines_before >= 2`.
+    blank_since_prev_sig: Vec<bool>,
+    /// Index of the first non-comment item at or after `k` (precomputed in O(N)).
+    next_sig: Vec<Option<usize>>,
 }
 
 impl<'a> Layout<'a> {
@@ -154,7 +165,7 @@ impl<'a> Layout<'a> {
             | TokenKind::RParen
             | TokenKind::RBracket
             | TokenKind::RBrace => true,
-            TokenKind::Ident => !PREFIX_WORDS.contains(&self.text(k).to_ascii_lowercase().as_str()),
+            TokenKind::Ident => !word_in_ci(PREFIX_WORDS, self.text(k)),
             _ => false,
         }
     }
@@ -166,8 +177,7 @@ impl<'a> Layout<'a> {
             // `name:type` is tight; other colons (`step s: cond`) keep their spacing.
             ":" => {
                 let typed = self.items.get(k + 1).is_some_and(|n| {
-                    n.tok.kind == TokenKind::Ident
-                        && TYPE_NAMES.contains(&n.tok.text(self.src).to_ascii_lowercase().as_str())
+                    n.tok.kind == TokenKind::Ident && word_in_ci(TYPE_NAMES, n.tok.text(self.src))
                 });
                 if typed {
                     OpStyle::Tight
@@ -198,7 +208,7 @@ impl<'a> Layout<'a> {
             "=" => {
                 let option = prev.is_some_and(|p| {
                     self.kind(p) == TokenKind::Ident
-                        && (OPTION_WORDS.contains(&self.text(p).to_ascii_lowercase().as_str())
+                        && (word_in_ci(OPTION_WORDS, self.text(p))
                             || (p >= 2
                                 && self.kind(p - 1) == TokenKind::Dot
                                 && self.text(p - 2).eq_ignore_ascii_case("hint")))
@@ -216,26 +226,18 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn prev_sig(&self, k: usize) -> Option<usize> {
-        (0..k).rev().find(|&i| self.kind(i) != TokenKind::Comment)
-    }
-
-    fn next_sig(&self, k: usize) -> Option<usize> {
-        (k..self.items.len()).find(|&i| self.kind(i) != TokenKind::Comment)
-    }
-
-    /// Mid-stage line (after a comment): indent one more level.
+    /// Mid-stage line (after a comment): indent one more level. O(1).
     fn continuation(&self, k: usize) -> bool {
-        let Some(p) = self.prev_sig(k) else {
+        let Some(p) = self.prev_sig[k] else {
             return false;
         };
-        if (p + 1..=k).any(|i| self.items[i].newlines_before >= 2) {
+        if self.blank_since_prev_sig[k] {
             return false;
         }
         if self.kind(p) == TokenKind::Semicolon || self.is_multiline_open(p) {
             return false;
         }
-        match self.next_sig(k) {
+        match self.next_sig[k] {
             None => false,
             Some(n) => self.kind(n) != TokenKind::Pipe && !self.is_multiline_close(n),
         }
@@ -328,29 +330,65 @@ impl<'a> Layout<'a> {
     }
 }
 
+/// Byte offset of the first `;`-separated statement whose head is a
+/// management command (`.show`, `.create`, …), without allocating a parsed
+/// [`super::pipeline::Script`]. Matches `pipeline::head_is_command` exactly.
+fn first_management_command_offset(tokens: &[Token]) -> Option<usize> {
+    let mut depth = Depth::default();
+    let mut stmt_begin = 0usize;
+    let check_stmt = |slice: &[Token]| -> Option<usize> {
+        let mut sig = slice.iter().filter(|t| !t.kind.is_trivia());
+        let first = sig.next()?;
+        let mut stray = false;
+        let mut cur = Some(first);
+        while let Some(tok) = cur {
+            match tok.kind {
+                TokenKind::Dot => {
+                    if !stray || sig.next().is_some_and(|t| t.kind == TokenKind::Ident) {
+                        return Some(first.start);
+                    }
+                    return None;
+                }
+                TokenKind::Op | TokenKind::Unknown => stray = true,
+                _ => return None,
+            }
+            cur = sig.next();
+        }
+        None
+    };
+    for (i, tok) in tokens.iter().enumerate() {
+        if depth.step(tok.kind) {
+            continue;
+        }
+        if tok.kind == TokenKind::Semicolon && depth.is_top() {
+            if let Some(offset) = check_stmt(&tokens[stmt_begin..i]) {
+                return Some(offset);
+            }
+            stmt_begin = i + 1;
+        }
+    }
+    check_stmt(&tokens[stmt_begin..])
+}
+
 /// Formats a KQL script. See the module docs for the layout.
 pub fn format_kql(src: &str) -> Result<String, FormatError> {
     // One lex, of the text as KQL reads it: a `-- sqlly` directive line is a
     // comment token (its own text is still emitted as written).
-    let (script, tokens) = parse_script_tokens(src);
+    let normalized = directives::normalize(src);
+    let tokens = lex(&normalized);
     if let Some(t) = tokens.iter().find(|t| t.kind == TokenKind::Unknown) {
         return Err(FormatError::UnrecognizedToken { offset: t.start });
     }
-    if let Some(st) = script
-        .statements
-        .iter()
-        .find(|s| s.kind == StatementKind::Command)
-    {
-        return Err(FormatError::ManagementCommand { offset: st.start });
+    if let Some(offset) = first_management_command_offset(&tokens) {
+        return Err(FormatError::ManagementCommand { offset });
     }
-    let before = significant_texts(src, &tokens);
     let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(tokens.len() / 2 + 1);
     let (mut space, mut newlines) = (false, 0usize);
     for t in tokens {
         if t.kind == TokenKind::Whitespace {
             space = true;
-            newlines += t.text(src).matches('\n').count();
+            newlines += t.text(src).bytes().filter(|&b| b == b'\n').count();
             continue;
         }
         items.push(Item {
@@ -362,6 +400,30 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
         newlines = 0;
     }
     let n = items.len();
+    let mut prev_sig = vec![None; n];
+    let mut blank_since_prev_sig = vec![false; n];
+    let mut last_sig: Option<usize> = None;
+    let mut blank_since = false;
+    for k in 0..n {
+        if items[k].newlines_before >= 2 {
+            blank_since = true;
+        }
+        prev_sig[k] = last_sig;
+        blank_since_prev_sig[k] = blank_since;
+        if items[k].tok.kind != TokenKind::Comment {
+            last_sig = Some(k);
+            blank_since = false;
+        }
+    }
+    let mut next_sig = vec![None; n];
+    let mut upcoming: Option<usize> = None;
+    for k in (0..n).rev() {
+        if items[k].tok.kind != TokenKind::Comment {
+            upcoming = Some(k);
+        }
+        next_sig[k] = upcoming;
+    }
+
     let mut layout = Layout {
         src,
         items,
@@ -369,6 +431,9 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
         open_of: vec![None; n],
         multiline: vec![false; n],
         op_style: vec![None; n],
+        prev_sig,
+        blank_since_prev_sig,
+        next_sig,
     };
     let mut stack: Vec<usize> = Vec::new();
     for k in 0..n {
@@ -394,7 +459,7 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
     for k in 0..n.saturating_sub(1) {
         if layout.kind(k) == TokenKind::Ident
             && layout.kind(k + 1) == TokenKind::LParen
-            && LITERAL_CALLS.contains(&layout.text(k).to_ascii_lowercase().as_str())
+            && word_in_ci(LITERAL_CALLS, layout.text(k))
             && let Some(close) = layout.close_of[k + 1]
         {
             literal_until[k + 1] = Some(close);
@@ -406,7 +471,6 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
 
     let mut out = String::with_capacity(src.len() + src.len() / 4);
     let mut level = 0usize;
-    let mut open_multiline: Vec<usize> = Vec::new();
     let mut k = 0;
     while k < n {
         if k > 0 {
@@ -439,10 +503,8 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
             out.push_str(text);
         }
         if layout.is_multiline_open(k) {
-            open_multiline.push(k);
             level += 1;
         } else if layout.is_multiline_close(k) {
-            open_multiline.pop();
             level = level.saturating_sub(1);
         }
         k += 1;
@@ -453,34 +515,49 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
     if !out.is_empty() && src.ends_with('\n') {
         out.push_str(eol);
     }
-    if before != significant_texts(&out, &lex(&directives::normalize(&out))) {
+    let out_tokens = lex(&directives::normalize(&out));
+    let before_iter = layout
+        .items
+        .iter()
+        .map(|it| significant_entry(src, &it.tok));
+    let after_iter = significant_iter(&out, &out_tokens);
+    if !before_iter.eq(after_iter) {
         return Err(FormatError::WouldChangeMeaning);
     }
     Ok(out)
 }
 
-/// Every non-whitespace token of `s` (lexed into `tokens`) as kind and text,
-/// comments without their trailing whitespace: what formatting must keep.
-fn significant_texts<'a>(s: &'a str, tokens: &[Token]) -> Vec<(TokenKind, &'a str)> {
+#[inline]
+fn significant_entry<'a>(s: &'a str, t: &Token) -> (TokenKind, &'a str) {
+    let text = t.text(s);
+    let text = if t.kind == TokenKind::Comment {
+        text.trim_end()
+    } else {
+        text
+    };
+    (t.kind, text)
+}
+
+/// Zero-alloc streaming iterator of non-whitespace `(kind, text)` pairs
+/// (comments without trailing whitespace): what formatting must keep.
+fn significant_iter<'a, 't>(
+    s: &'a str,
+    tokens: &'t [Token],
+) -> impl Iterator<Item = (TokenKind, &'a str)> + 't
+where
+    'a: 't,
+{
     tokens
         .iter()
         .filter(|t| t.kind != TokenKind::Whitespace)
-        .map(|t| {
-            let text = t.text(s);
-            let text = if t.kind == TokenKind::Comment {
-                text.trim_end()
-            } else {
-                text
-            };
-            (t.kind, text)
-        })
-        .collect()
+        .map(move |t| significant_entry(s, t))
 }
 
 #[cfg(test)]
 fn same_tokens(a: &str, b: &str) -> bool {
-    significant_texts(a, &lex(&directives::normalize(a)))
-        == significant_texts(b, &lex(&directives::normalize(b)))
+    let ta = lex(&directives::normalize(a));
+    let tb = lex(&directives::normalize(b));
+    significant_iter(a, &ta).eq(significant_iter(b, &tb))
 }
 
 // ---------------------------------------------------------------------------
@@ -543,12 +620,29 @@ impl TimeRange {
 fn timespan_seconds(text: &str) -> Option<u64> {
     let digits = text.find(|c: char| !c.is_ascii_digit())?;
     let n: u64 = text[..digits].parse().ok()?;
-    let unit = match text[digits..].to_ascii_lowercase().as_str() {
-        "s" | "second" | "seconds" => 1,
-        "m" | "minute" | "minutes" => 60,
-        "h" | "hour" | "hours" => 3_600,
-        "d" | "day" | "days" => 86_400,
-        _ => return None,
+    let suffix = &text[digits..];
+    let unit = if suffix.eq_ignore_ascii_case("s")
+        || suffix.eq_ignore_ascii_case("second")
+        || suffix.eq_ignore_ascii_case("seconds")
+    {
+        1
+    } else if suffix.eq_ignore_ascii_case("m")
+        || suffix.eq_ignore_ascii_case("minute")
+        || suffix.eq_ignore_ascii_case("minutes")
+    {
+        60
+    } else if suffix.eq_ignore_ascii_case("h")
+        || suffix.eq_ignore_ascii_case("hour")
+        || suffix.eq_ignore_ascii_case("hours")
+    {
+        3_600
+    } else if suffix.eq_ignore_ascii_case("d")
+        || suffix.eq_ignore_ascii_case("day")
+        || suffix.eq_ignore_ascii_case("days")
+    {
+        86_400
+    } else {
+        return None;
     };
     n.checked_mul(unit)
 }

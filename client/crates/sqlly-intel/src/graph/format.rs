@@ -24,7 +24,10 @@ use sqlly_lang::sqlformat::{
 use sqlly_lang::sqlmodel::Dialect;
 
 use super::ddl::{DdlKind, ElementKind, parse_graph_ddl};
-use super::sites::{GraphSite, Host, SiteKind, find_graph_sites, is_word_byte};
+use super::sites::{
+    GraphSite, Host, SiteKind, find_graph_sites, is_word_byte, may_contain_any_sql_graph,
+    may_contain_graph,
+};
 
 /// Format `input` like [`sqlly_lang::sqlformat::format_sql`], laying out
 /// graph syntax as well. `dialect` is the connection's dialect family when
@@ -77,6 +80,15 @@ fn graphs_report(
                 limit: max_bytes,
             }),
         };
+    }
+    // Cheap graph pre-check BEFORE sniffing the dialect so ordinary SQL under
+    // `AutoDetect` never runs `resolve_dialect` twice.
+    let may_have_graph = match dialect {
+        Some(d) => may_contain_graph(input, Host::Sql(d)),
+        None => may_contain_any_sql_graph(input),
+    };
+    if !may_have_graph {
+        return format_sql_report(input, prefs, editor_indent);
     }
     let dialect = dialect.unwrap_or_else(|| lex_dialect_for(input, prefs.dialect));
     let host = Host::Sql(dialect);
@@ -275,23 +287,68 @@ fn format_relational(
     let declined = report
         .declined
         .map(|d| with_input_offset(d, |o| masked_to_input(&runs, o)));
-    let mut out = report.output;
-    for (token, text) in graphs {
-        let Some(pos) = find_ci(&out, &token) else {
-            // The formatter declined and kept the input: put the original
-            // back where the token is (it is there verbatim).
-            continue;
-        };
-        let line_start = out[..pos].rfind('\n').map_or(0, |i| i + 1);
-        let indent: String = out[line_start..pos]
-            .chars()
-            .take_while(|c| c.is_whitespace())
-            .collect();
-        let text = text.replace('\n', &format!("\n{indent}"));
-        out.replace_range(pos..pos + token.len(), &text);
-    }
+    let out = replace_placeholders(report.output, &graphs);
     // AGE bodies are dollar-quoted strings the SQL formatter keeps as is.
-    (reflow_cypher_bodies(&out, style), declined)
+    let out = if sites.iter().any(|s| s.kind == SiteKind::AgeCypher) {
+        reflow_cypher_bodies(&out, style)
+    } else {
+        out
+    };
+    (out, declined)
+}
+
+/// Replace every `sqlly_graph_site_{idx}_` placeholder in `out` in a single
+/// O(N) pass, indenting continuation lines of each graph snippet to match the
+/// line where its placeholder sits.
+fn replace_placeholders(out: String, graphs: &[(String, String)]) -> String {
+    if graphs.is_empty() {
+        return out;
+    }
+    const PREFIX: &[u8] = b"sqlly_graph_site_";
+    let extra: usize = graphs.iter().map(|(_, t)| t.len()).sum();
+    let mut result = String::with_capacity(out.len() + extra);
+    let mut used = vec![false; graphs.len()];
+    let bytes = out.as_bytes();
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i + PREFIX.len() < bytes.len() {
+        if bytes[i..i + PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+            let d_start = i + PREFIX.len();
+            let mut d_end = d_start;
+            while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+                d_end += 1;
+            }
+            if d_end > d_start
+                && bytes.get(d_end) == Some(&b'_')
+                && let Ok(idx) = out[d_start..d_end].parse::<usize>()
+                && let Some((_, text)) = graphs.get(idx)
+                && !used[idx]
+            {
+                used[idx] = true;
+                result.push_str(&out[cursor..i]);
+                let line_start = out[..i].rfind('\n').map_or(0, |nl| nl + 1);
+                let indent_len: usize = out[line_start..i]
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum();
+                let indent = &out[line_start..line_start + indent_len];
+                for (li, line) in text.split('\n').enumerate() {
+                    if li > 0 {
+                        result.push('\n');
+                        result.push_str(indent);
+                    }
+                    result.push_str(line);
+                }
+                cursor = d_end + 1;
+                i = cursor;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    result.push_str(&out[cursor..]);
+    result
 }
 
 /// The `input` offset of byte `offset` of the masked text built from
@@ -325,23 +382,15 @@ fn with_input_offset(decline: FormatDecline, map: impl Fn(usize) -> usize) -> Fo
     }
 }
 
-fn find_ci(hay: &str, needle: &str) -> Option<usize> {
-    let h = hay.as_bytes();
-    let n = needle.as_bytes();
-    (0..=h.len().saturating_sub(n.len()))
-        .find(|&i| h.len() >= n.len() && h[i..i + n.len()].eq_ignore_ascii_case(n))
-}
-
 /// Same SQL modulo whitespace and ASCII case — the only things graph layout
-/// may change.
+/// may change. Zero-allocation streaming comparison.
 fn same_text(a: &str, b: &str) -> bool {
-    let squash = |s: &str| -> Vec<u8> {
+    fn squash(s: &str) -> impl Iterator<Item = u8> + '_ {
         s.bytes()
             .filter(|b| !b.is_ascii_whitespace())
             .map(|b| b.to_ascii_lowercase())
-            .collect()
-    };
-    squash(a) == squash(b)
+    }
+    squash(a).eq(squash(b))
 }
 
 fn has_comment(s: &str) -> bool {

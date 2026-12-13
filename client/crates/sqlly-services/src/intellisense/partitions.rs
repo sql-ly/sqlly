@@ -15,7 +15,10 @@ pub(crate) fn hide_child_partitions(
     dialect: Dialect,
     prefix: &str,
 ) {
-    if model.is_empty() || !items.iter().any(|i| i.kind == CompletionKind::Table) {
+    if model.is_empty()
+        || !model.has_partitions()
+        || !items.iter().any(|i| i.kind == CompletionKind::Table)
+    {
         return;
     }
     let partition: Vec<bool> = items

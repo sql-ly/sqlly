@@ -76,8 +76,184 @@ fn render_table(sets: &[ResultSet], markdown: bool) -> String {
     out
 }
 
+const CSV_BUF_CAPACITY: usize = 64 * 1024;
+
+#[inline]
+fn write_i64_bytes(out: &mut Vec<u8>, n: i64) {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    out.extend_from_slice(&buf[pos..]);
+}
+
+#[inline]
+fn write_i64_str(out: &mut String, n: i64) {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    out.push_str(std::str::from_utf8(&buf[pos..]).expect("ASCII digits are valid UTF-8"));
+}
+
+#[inline]
+fn write_json_escaped_bytes(out: &mut Vec<u8>, s: &str) {
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    out.push(b'"');
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: Option<&[u8]> = match b {
+            b'"' => Some(b"\\\""),
+            b'\\' => Some(b"\\\\"),
+            b'\x08' => Some(b"\\b"),
+            b'\x0C' => Some(b"\\f"),
+            b'\n' => Some(b"\\n"),
+            b'\r' => Some(b"\\r"),
+            b'\t' => Some(b"\\t"),
+            0x00..=0x1F => {
+                out.extend_from_slice(&bytes[last..i]);
+                let seq = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX_LOWER[(b >> 4) as usize],
+                    HEX_LOWER[(b & 0x0F) as usize],
+                ];
+                out.extend_from_slice(&seq);
+                last = i + 1;
+                continue;
+            }
+            _ => None,
+        };
+        if let Some(rep) = esc {
+            out.extend_from_slice(&bytes[last..i]);
+            out.extend_from_slice(rep);
+            last = i + 1;
+        }
+    }
+    out.extend_from_slice(&bytes[last..]);
+    out.push(b'"');
+}
+
+fn precompute_jsonl_key_prefixes(columns: &[ResultColumn]) -> Vec<Vec<u8>> {
+    let names = dedup_column_names(columns);
+    names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            let mut key = Vec::with_capacity(name.len() + 4);
+            if idx > 0 {
+                key.push(b',');
+            }
+            write_json_escaped_bytes(&mut key, name);
+            key.push(b':');
+            key
+        })
+        .collect()
+}
+
+fn write_jsonl_cell(out: &mut Vec<u8>, cell: &CellValue) {
+    match cell {
+        CellValue::Null => out.extend_from_slice(b"null"),
+        CellValue::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        CellValue::I64(n) => write_i64_bytes(out, *n),
+        CellValue::F64(x) if x.is_finite() => {
+            serde_json::to_writer(&mut *out, x).expect("write finite f64 to Vec<u8>");
+        }
+        CellValue::F64(x) => {
+            out.extend_from_slice(if x.is_nan() {
+                b"\"NaN\""
+            } else if x.is_sign_positive() {
+                b"\"inf\""
+            } else {
+                b"\"-inf\""
+            });
+        }
+        CellValue::String(s) => write_json_escaped_bytes(out, s),
+        CellValue::Bytes(bytes) => {
+            out.push(b'"');
+            commands::write_hex_bytes_vec(out, bytes);
+            out.push(b'"');
+        }
+    }
+}
+
+fn write_jsonl_row(out: &mut Vec<u8>, key_prefixes: &[Vec<u8>], row: &[CellValue]) {
+    out.push(b'{');
+    for (idx, cell) in row.iter().enumerate() {
+        if let Some(prefix) = key_prefixes.get(idx) {
+            out.extend_from_slice(prefix);
+        } else {
+            if idx > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"\"col_");
+            write_i64_bytes(out, idx as i64);
+            out.extend_from_slice(b"\":");
+        }
+        write_jsonl_cell(out, cell);
+    }
+    out.push(b'}');
+}
+
+fn csv_cell_into(out: &mut String, cell: &CellValue) {
+    match cell {
+        CellValue::Null => {}
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(n) => write_i64_str(out, *n),
+        CellValue::F64(x) => {
+            use std::fmt::Write;
+            let _ = write!(out, "{x}");
+        }
+        CellValue::String(text) => {
+            if sqlly_core::formula_guard::needs_formula_guard(text) {
+                out.push('\'');
+            }
+            out.push_str(text);
+        }
+        CellValue::Bytes(bytes) => commands::write_hex_bytes(out, bytes),
+    }
+}
+
+fn fill_csv_fields(fields: &mut Vec<String>, row: &[CellValue]) {
+    if fields.len() < row.len() {
+        fields.resize_with(row.len(), String::new);
+    }
+    for (slot, cell) in fields.iter_mut().zip(row.iter()) {
+        slot.clear();
+        csv_cell_into(slot, cell);
+    }
+}
+
 fn render_delimited(sets: &[ResultSet], delimiter: u8) -> String {
     let mut out = String::new();
+    let mut fields: Vec<String> = Vec::new();
     for (idx, set) in sets.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
@@ -85,12 +261,13 @@ fn render_delimited(sets: &[ResultSet], delimiter: u8) -> String {
         let mut writer = csv::WriterBuilder::new()
             .has_headers(true)
             .delimiter(delimiter)
+            .buffer_capacity(CSV_BUF_CAPACITY)
             .from_writer(Vec::new());
         let headers: Vec<_> = set.columns.iter().map(|c| c.name.as_str()).collect();
         writer.write_record(&headers).expect("csv header");
         for row in &set.rows {
-            let fields: Vec<String> = row.iter().map(csv_cell).collect();
-            writer.write_record(&fields).expect("csv row");
+            fill_csv_fields(&mut fields, row);
+            writer.write_record(&fields[..row.len()]).expect("csv row");
         }
         out.push_str(&String::from_utf8(writer.into_inner().expect("csv bytes")).expect("utf8"));
         if set.truncated {
@@ -108,22 +285,18 @@ fn render_jsonl(sets: &[ResultSet]) -> String {
     let Some(set) = sets.first() else {
         return String::new();
     };
-    let names = dedup_column_names(&set.columns);
-    set.rows
-        .iter()
-        .map(|row| {
-            let mut obj = serde_json::Map::new();
-            for (idx, cell) in row.iter().enumerate() {
-                let key = names
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("col_{idx}"));
-                obj.insert(key, cell_json(cell));
-            }
-            serde_json::to_string(&Value::Object(obj)).expect("jsonl row")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    if set.rows.is_empty() {
+        return String::new();
+    }
+    let key_prefixes = precompute_jsonl_key_prefixes(&set.columns);
+    let mut buf = Vec::with_capacity(set.rows.len() * (set.columns.len() * 16 + 4));
+    for (idx, row) in set.rows.iter().enumerate() {
+        if idx > 0 {
+            buf.push(b'\n');
+        }
+        write_jsonl_row(&mut buf, &key_prefixes, row);
+    }
+    String::from_utf8(buf).expect("jsonl utf8")
 }
 
 /// Row-at-a-time renderer for the formats that need no look-ahead (CSV, TSV,
@@ -134,31 +307,65 @@ pub struct StreamWriter<W: std::io::Write> {
     /// Result-set index currently being written, if any.
     current: Option<usize>,
     sets_begun: usize,
-    jsonl_names: Vec<String>,
+    jsonl_key_prefixes: Vec<Vec<u8>>,
+}
+
+enum DelimitedState<W: std::io::Write> {
+    Idle(W),
+    Active(Box<csv::Writer<W>>),
+    /// Transient placeholder during state transitions; never observable outside
+    /// a method call.
+    Transition,
+}
+
+impl<W: std::io::Write> DelimitedState<W> {
+    fn finish_active(&mut self) -> std::io::Result<&mut W> {
+        let prev = std::mem::replace(self, Self::Transition);
+        let out = match prev {
+            Self::Idle(w) => w,
+            Self::Active(mut writer) => {
+                writer.flush()?;
+                writer.into_inner().map_err(|e| e.into_error())?
+            }
+            Self::Transition => unreachable!("DelimitedState left in Transition"),
+        };
+        *self = Self::Idle(out);
+        match self {
+            Self::Idle(w) => Ok(w),
+            _ => unreachable!(),
+        }
+    }
+
+    fn activate(&mut self, delimiter: u8) -> std::io::Result<&mut csv::Writer<W>> {
+        if matches!(self, Self::Idle(_)) {
+            let prev = std::mem::replace(self, Self::Transition);
+            let Self::Idle(out) = prev else {
+                unreachable!()
+            };
+            let writer = csv::WriterBuilder::new()
+                .has_headers(false)
+                .delimiter(delimiter)
+                .buffer_capacity(CSV_BUF_CAPACITY)
+                .from_writer(out);
+            *self = Self::Active(Box::new(writer));
+        }
+        match self {
+            Self::Active(writer) => Ok(writer),
+            _ => unreachable!(),
+        }
+    }
 }
 
 enum StreamSink<W: std::io::Write> {
-    Delimited { delimiter: u8, out: W },
-    Lines(W),
-}
-
-/// One CSV/TSV record with the same quoting rules as `render_delimited`.
-fn write_delimited<W: std::io::Write, I, T>(
-    out: &mut W,
-    delimiter: u8,
-    fields: I,
-) -> std::io::Result<()>
-where
-    I: IntoIterator<Item = T>,
-    T: AsRef<[u8]>,
-{
-    let mut writer = csv::WriterBuilder::new()
-        .has_headers(false)
-        .delimiter(delimiter)
-        .buffer_capacity(1024)
-        .from_writer(out);
-    writer.write_record(fields)?;
-    writer.flush()
+    Delimited {
+        delimiter: u8,
+        state: DelimitedState<W>,
+        fields: Vec<String>,
+    },
+    Lines {
+        out: W,
+        line_buf: Vec<u8>,
+    },
 }
 
 impl<W: std::io::Write> StreamWriter<W> {
@@ -167,20 +374,25 @@ impl<W: std::io::Write> StreamWriter<W> {
         let sink = match format {
             OutputFormat::Csv => StreamSink::Delimited {
                 delimiter: b',',
-                out,
+                state: DelimitedState::Idle(out),
+                fields: Vec::new(),
             },
             OutputFormat::Tsv => StreamSink::Delimited {
                 delimiter: b'\t',
-                out,
+                state: DelimitedState::Idle(out),
+                fields: Vec::new(),
             },
-            OutputFormat::Jsonl => StreamSink::Lines(out),
+            OutputFormat::Jsonl => StreamSink::Lines {
+                out,
+                line_buf: Vec::with_capacity(512),
+            },
             OutputFormat::Table | OutputFormat::Md | OutputFormat::Json => return None,
         };
         Some(Self {
             sink,
             current: None,
             sets_begun: 0,
-            jsonl_names: Vec::new(),
+            jsonl_key_prefixes: Vec::new(),
         })
     }
 
@@ -190,15 +402,19 @@ impl<W: std::io::Write> StreamWriter<W> {
     pub fn begin_set(&mut self, index: usize, columns: &[ResultColumn]) -> std::io::Result<()> {
         self.current = Some(index);
         match &mut self.sink {
-            StreamSink::Delimited { delimiter, out } => {
+            StreamSink::Delimited {
+                delimiter, state, ..
+            } => {
+                let out = state.finish_active()?;
                 if self.sets_begun > 0 {
                     out.write_all(b"\n")?;
                 }
-                write_delimited(out, *delimiter, columns.iter().map(|c| c.name.as_str()))?;
+                let writer = state.activate(*delimiter)?;
+                writer.write_record(columns.iter().map(|c| c.name.as_str()))?;
             }
-            StreamSink::Lines(_) => {
+            StreamSink::Lines { .. } => {
                 if index == 0 {
-                    self.jsonl_names = dedup_column_names(columns);
+                    self.jsonl_key_prefixes = precompute_jsonl_key_prefixes(columns);
                 }
             }
         }
@@ -208,24 +424,23 @@ impl<W: std::io::Write> StreamWriter<W> {
 
     pub fn row(&mut self, index: usize, row: &[CellValue]) -> std::io::Result<()> {
         match &mut self.sink {
-            StreamSink::Delimited { delimiter, out } => {
-                write_delimited(out, *delimiter, row.iter().map(csv_cell))?;
+            StreamSink::Delimited {
+                delimiter,
+                state,
+                fields,
+            } => {
+                let writer = state.activate(*delimiter)?;
+                fill_csv_fields(fields, row);
+                writer.write_record(&fields[..row.len()])?;
             }
-            StreamSink::Lines(out) => {
+            StreamSink::Lines { out, line_buf } => {
                 if index != 0 {
                     return Ok(());
                 }
-                let mut obj = serde_json::Map::new();
-                for (idx, cell) in row.iter().enumerate() {
-                    let key = self
-                        .jsonl_names
-                        .get(idx)
-                        .cloned()
-                        .unwrap_or_else(|| format!("col_{idx}"));
-                    obj.insert(key, cell_json(cell));
-                }
-                serde_json::to_writer(&mut *out, &Value::Object(obj))?;
-                out.write_all(b"\n")?;
+                line_buf.clear();
+                write_jsonl_row(line_buf, &self.jsonl_key_prefixes, row);
+                line_buf.push(b'\n');
+                out.write_all(line_buf)?;
             }
         }
         Ok(())
@@ -235,10 +450,11 @@ impl<W: std::io::Write> StreamWriter<W> {
     /// carry in buffered mode.
     pub fn end_set(&mut self, truncated: bool) -> std::io::Result<()> {
         self.current = None;
-        if let StreamSink::Delimited { out, .. } = &mut self.sink
-            && truncated
-        {
-            out.write_all(b"(truncated at --limit)\n")?;
+        if let StreamSink::Delimited { state, .. } = &mut self.sink {
+            let out = state.finish_active()?;
+            if truncated {
+                out.write_all(b"(truncated at --limit)\n")?;
+            }
         }
         Ok(())
     }
@@ -249,7 +465,11 @@ impl<W: std::io::Write> StreamWriter<W> {
 
     pub fn finish(mut self) -> std::io::Result<()> {
         match &mut self.sink {
-            StreamSink::Delimited { out, .. } | StreamSink::Lines(out) => out.flush(),
+            StreamSink::Delimited { state, .. } => {
+                let out = state.finish_active()?;
+                out.flush()
+            }
+            StreamSink::Lines { out, .. } => out.flush(),
         }
     }
 }
@@ -276,17 +496,6 @@ fn cell_json(cell: &CellValue) -> Value {
         CellValue::F64(x) => Value::String(x.to_string()),
         CellValue::String(s) => Value::String(s.clone()),
         CellValue::Bytes(_) => Value::String(commands::cell_display(cell)),
-    }
-}
-
-/// One CSV field's text before the writer quotes it. Text cells go through
-/// the shared formula guard so `=1+1` cannot run when the output is opened
-/// in a spreadsheet; numbers, booleans and binary values are written as-is.
-fn csv_cell(cell: &CellValue) -> String {
-    match cell {
-        CellValue::Null => String::new(),
-        CellValue::String(text) => sqlly_core::formula_guard::guard_text(text).into_owned(),
-        other => commands::cell_display(other),
     }
 }
 
@@ -438,6 +647,73 @@ mod tests {
         assert_eq!(text.lines().count(), 1);
     }
 
+    #[test]
+    fn jsonl_escapes_all_cell_types_and_control_chars() {
+        let set = ResultSet {
+            columns: vec![
+                ResultColumn {
+                    name: "k\"1".into(),
+                    data_type: "text".into(),
+                    nullable: true,
+                },
+                ResultColumn {
+                    name: "i".into(),
+                    data_type: "bigint".into(),
+                    nullable: true,
+                },
+                ResultColumn {
+                    name: "f".into(),
+                    data_type: "float".into(),
+                    nullable: true,
+                },
+                ResultColumn {
+                    name: "b".into(),
+                    data_type: "varbinary".into(),
+                    nullable: true,
+                },
+                ResultColumn {
+                    name: "flag".into(),
+                    data_type: "bit".into(),
+                    nullable: true,
+                },
+            ],
+            rows: vec![
+                vec![
+                    CellValue::String("a\"b\\c\n\r\t\x08\x0C\x01".into()),
+                    CellValue::I64(i64::MIN),
+                    CellValue::F64(1.25),
+                    CellValue::Bytes(vec![0xDE, 0xAD, 0x00, 0xFF]),
+                    CellValue::Bool(true),
+                ],
+                vec![
+                    CellValue::Null,
+                    CellValue::I64(0),
+                    CellValue::F64(f64::NAN),
+                    CellValue::F64(f64::INFINITY),
+                    CellValue::F64(f64::NEG_INFINITY),
+                ],
+            ],
+            rows_affected: None,
+            truncated: false,
+        };
+        let buffered = render(OutputFormat::Jsonl, std::slice::from_ref(&set));
+        let streamed = stream(OutputFormat::Jsonl, std::slice::from_ref(&set));
+        assert_eq!(streamed, format!("{buffered}\n"));
+        let lines: Vec<Value> = buffered
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json"))
+            .collect();
+        assert_eq!(lines[0]["k\"1"], "a\"b\\c\n\r\t\x08\x0C\x01");
+        assert_eq!(lines[0]["i"], i64::MIN);
+        assert_eq!(lines[0]["f"], 1.25);
+        assert_eq!(lines[0]["b"], "0xDEAD00FF");
+        assert_eq!(lines[0]["flag"], true);
+        assert_eq!(lines[1]["k\"1"], Value::Null);
+        assert_eq!(lines[1]["f"], "NaN");
+        assert_eq!(lines[1]["b"], "inf");
+        assert_eq!(lines[1]["flag"], "-inf");
+    }
+
     fn stream(format: OutputFormat, sets: &[ResultSet]) -> String {
         let mut out = Vec::new();
         let mut writer = StreamWriter::new(format, &mut out).expect("streamable");
@@ -500,5 +776,121 @@ mod tests {
         set.truncated = true;
         let text = render(OutputFormat::Table, &[set]);
         assert!(text.contains("(truncated at --limit)"));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_cli_stream_writer() {
+        use std::hint::black_box;
+        use std::io::BufWriter;
+        use std::time::Instant;
+
+        const ROW_COUNT: usize = 100_000;
+        const RUNS: usize = 5;
+
+        let mut seed = 0xB5_0005_u64;
+        let mut next_u64 = || -> u64 {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        let mut columns = Vec::with_capacity(15);
+        for i in 0..4 {
+            columns.push(ResultColumn {
+                name: format!("int_{i}"),
+                data_type: "BIGINT".into(),
+                nullable: false,
+            });
+        }
+        for i in 0..3 {
+            columns.push(ResultColumn {
+                name: format!("flt_{i}"),
+                data_type: "FLOAT".into(),
+                nullable: false,
+            });
+        }
+        for i in 0..6 {
+            columns.push(ResultColumn {
+                name: format!("str_{i}"),
+                data_type: "NVARCHAR(200)".into(),
+                nullable: false,
+            });
+        }
+        for i in 0..2 {
+            columns.push(ResultColumn {
+                name: format!("nil_{i}"),
+                data_type: "NVARCHAR(50)".into(),
+                nullable: true,
+            });
+        }
+
+        let mut rows = Vec::with_capacity(ROW_COUNT);
+        for r in 0..ROW_COUNT {
+            let mut row = Vec::with_capacity(15);
+            for _ in 0..4 {
+                row.push(CellValue::I64((next_u64() % 2_000_000) as i64 - 1_000_000));
+            }
+            for _ in 0..3 {
+                let whole = (next_u64() % 100_000) as f64 - 50_000.0;
+                let frac = (next_u64() % 10_000) as f64 / 10_000.0;
+                row.push(CellValue::F64(whole + frac));
+            }
+            for c in 0..6 {
+                let roll = next_u64() % 100;
+                let id = next_u64() % 100_000;
+                let text = match roll {
+                    0..=4 => format!("item_{id}, \"quoted\" value, r{r}c{c}"),
+                    5..=8 => format!("line1_{id}\nline2_r{r}_c{c}"),
+                    9..=11 => format!("tag <a&b> 'single' {id}"),
+                    12..=14 => format!("=SUM(A1:B2)+{id}"),
+                    _ => format!("record_{id}_r{r}_c{c}"),
+                };
+                row.push(CellValue::String(text));
+            }
+            for _ in 0..2 {
+                row.push(CellValue::Null);
+            }
+            rows.push(row);
+        }
+
+        let cases = [
+            ("b5_cli_stream_csv", OutputFormat::Csv),
+            ("b5_cli_stream_tsv", OutputFormat::Tsv),
+            ("b5_cli_stream_jsonl", OutputFormat::Jsonl),
+        ];
+
+        for (name, format) in cases {
+            let mut times = Vec::with_capacity(RUNS);
+            let mut bytes_len = 0usize;
+            for _ in 0..RUNS {
+                let start = Instant::now();
+                let mut sink = BufWriter::new(Vec::new());
+                let mut writer = StreamWriter::new(format, &mut sink).expect("streamable");
+                writer.begin_set(0, &columns).expect("begin_set");
+                for row in &rows {
+                    writer.row(0, row).expect("row");
+                }
+                writer.end_set(false).expect("end_set");
+                writer.finish().expect("finish");
+                let bytes = sink.into_inner().expect("buf inner");
+                let bytes = black_box(bytes);
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
+                bytes_len = bytes.len();
+                drop(bytes);
+                times.push(elapsed_ms);
+            }
+            times.sort_by(f64::total_cmp);
+            let median_ms = times[times.len() / 2];
+            let min_ms = times[0];
+            let max_ms = times[times.len() - 1];
+            let rows_per_sec = ROW_COUNT as f64 / (median_ms / 1_000.0);
+            let mib_per_sec = (bytes_len as f64 / (1024.0 * 1024.0)) / (median_ms / 1_000.0);
+            println!(
+                "BENCH {name}: {median_ms:.2} ms (min={min_ms:.2}ms, max={max_ms:.2}ms, runs={RUNS}, rows={ROW_COUNT}, {rows_per_sec:.0} rows/s, {bytes_len} bytes, {mib_per_sec:.1} MiB/s)"
+            );
+        }
     }
 }

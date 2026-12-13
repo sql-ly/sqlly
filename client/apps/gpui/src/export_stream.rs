@@ -3,18 +3,21 @@
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use sqlly_core::{CellValue, DisplayMessage, ResultColumn};
-use sqlly_lang::sqlmodel::DatabaseType;
+use sqlly_core::{CellValue, DisplayMessage, ResultColumn, SpillReader};
+use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 use sqlly_services::query::QueryEvent;
 
 use crate::background_tasks::TaskProgress;
 use crate::export_options::{self, ExportOptions};
 use crate::result_export::{
-    csv_field_with, escape_identifier_for, escape_multipart_identifier_for, json_object_named,
-    sql_literal_in_column, tsv_field_with, unique_column_names,
+    JsonRowPlan, XmlRowPlan, escape_identifier_for, escape_multipart_identifier_for,
+    precompute_column_float, precompute_column_numeric, sql_values_empty_rows_sql,
+    unique_column_names, write_csv_field, write_csv_str, write_html_header, write_html_row,
+    write_json_object, write_markdown_header, write_markdown_row, write_sql_literal_in_column,
+    write_sqlly_export_header, write_sqlly_export_row, write_temp_table_ddl, write_tsv_field,
+    write_tsv_str, write_xml_row,
 };
 use crate::results::ExportFormat;
-use crate::spill_pager::SpillRowPager;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::table_export::TableExportTarget;
 
@@ -22,13 +25,29 @@ pub const CANCELLED: &str = "cancelled";
 
 pub const PAGE_ROWS: usize = 2_000;
 
+/// 128 KiB output buffer so disk and gzip syscalls happen in large chunks.
+const EXPORT_BUF_CAPACITY: usize = 128 * 1024;
+
+/// Batch progress counter updates and cancellation checks every 1,024 rows.
+const PROGRESS_BATCH: u64 = 1_024;
+
 const INSERT_TABLE: &str = "Results";
 
 /// Formats that can be written row by row without holding the set in memory.
 pub fn is_streamable(format: ExportFormat) -> bool {
     matches!(
         format,
-        ExportFormat::Csv | ExportFormat::Tsv | ExportFormat::JsonLines | ExportFormat::Insert
+        ExportFormat::Csv
+            | ExportFormat::Tsv
+            | ExportFormat::Json
+            | ExportFormat::JsonLines
+            | ExportFormat::Markdown
+            | ExportFormat::Html
+            | ExportFormat::Xml
+            | ExportFormat::Insert
+            | ExportFormat::TempTable
+            | ExportFormat::SqlValues
+            | ExportFormat::SqllyExport
     )
 }
 
@@ -49,15 +68,17 @@ pub fn writer_for(
     opts: ExportOptions,
 ) -> Option<Box<dyn RowWriter + Send>> {
     match format {
-        ExportFormat::Csv => Some(Box::new(CsvWriter { opts })),
-        ExportFormat::Tsv => Some(Box::new(TsvWriter { opts })),
+        ExportFormat::Csv => Some(Box::new(CsvWriter::new(opts))),
+        ExportFormat::Tsv => Some(Box::new(TsvWriter::new(opts))),
+        ExportFormat::Json => Some(Box::new(JsonWriter::new())),
         ExportFormat::JsonLines => Some(Box::new(JsonLinesWriter::new())),
-        ExportFormat::Insert => Some(Box::new(InsertWriter {
-            db,
-            names: Vec::new(),
-            pending: None,
-            header_written: false,
-        })),
+        ExportFormat::Markdown => Some(Box::new(MarkdownWriter::new(opts))),
+        ExportFormat::Html => Some(Box::new(HtmlWriter::new(opts))),
+        ExportFormat::Xml => Some(Box::new(XmlWriter::new())),
+        ExportFormat::Insert => Some(Box::new(InsertWriter::new(db))),
+        ExportFormat::TempTable => Some(Box::new(TempTableWriter::new(db))),
+        ExportFormat::SqlValues => Some(Box::new(SqlValuesWriter::new(db))),
+        ExportFormat::SqllyExport => Some(Box::new(SqllyExportWriter::new(db))),
         _ => None,
     }
 }
@@ -68,6 +89,22 @@ pub fn gz_path(path: &Path, gzip: bool) -> PathBuf {
 
 struct TsvWriter {
     opts: ExportOptions,
+    has_written_line: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl TsvWriter {
+    fn new(opts: ExportOptions) -> Self {
+        Self {
+            opts,
+            has_written_line: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
 }
 
 impl RowWriter for TsvWriter {
@@ -75,13 +112,15 @@ impl RowWriter for TsvWriter {
         if !self.opts.header_row {
             return Ok(());
         }
-        let header = columns
-            .iter()
-            .map(|c| tsv_field_with(&CellValue::String(c.name.clone()), &self.opts))
-            .collect::<Vec<_>>()
-            .join("\t");
-        out.write_all(header.as_bytes())?;
-        Ok(())
+        self.buf.clear();
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                self.buf.push('\t');
+            }
+            write_tsv_str(&mut self.buf, &c.name, true, &self.opts);
+        }
+        self.has_written_line = true;
+        out.write_all(self.buf.as_bytes())
     }
 
     fn row(
@@ -90,14 +129,24 @@ impl RowWriter for TsvWriter {
         _columns: &[ResultColumn],
         row: &[CellValue],
     ) -> std::io::Result<()> {
-        out.write_all(b"\n")?;
-        let line = row
-            .iter()
-            .map(|c| tsv_field_with(c, &self.opts))
-            .collect::<Vec<_>>()
-            .join("\t");
-        out.write_all(line.as_bytes())?;
-        Ok(())
+        self.buf.clear();
+        if self.has_written_line {
+            self.buf.push('\n');
+        }
+        self.has_written_line = true;
+        for (i, cell) in row.iter().enumerate() {
+            if i > 0 {
+                self.buf.push('\t');
+            }
+            write_tsv_field(
+                &mut self.buf,
+                cell,
+                &self.opts,
+                &mut self.itoa_buf,
+                &mut self.ryu_buf,
+            );
+        }
+        out.write_all(self.buf.as_bytes())
     }
 
     fn end(&mut self, _out: &mut dyn Write) -> std::io::Result<()> {
@@ -107,6 +156,22 @@ impl RowWriter for TsvWriter {
 
 struct CsvWriter {
     opts: ExportOptions,
+    has_written_line: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl CsvWriter {
+    fn new(opts: ExportOptions) -> Self {
+        Self {
+            opts,
+            has_written_line: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
 }
 
 impl RowWriter for CsvWriter {
@@ -114,13 +179,15 @@ impl RowWriter for CsvWriter {
         if !self.opts.header_row {
             return Ok(());
         }
-        let header = columns
-            .iter()
-            .map(|c| csv_field_with(&CellValue::String(c.name.clone()), &self.opts))
-            .collect::<Vec<_>>()
-            .join(",");
-        out.write_all(header.as_bytes())?;
-        Ok(())
+        self.buf.clear();
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                self.buf.push(',');
+            }
+            write_csv_str(&mut self.buf, &c.name, true, &self.opts);
+        }
+        self.has_written_line = true;
+        out.write_all(self.buf.as_bytes())
     }
 
     fn row(
@@ -129,14 +196,24 @@ impl RowWriter for CsvWriter {
         _columns: &[ResultColumn],
         row: &[CellValue],
     ) -> std::io::Result<()> {
-        out.write_all(b"\n")?;
-        let line = row
-            .iter()
-            .map(|c| csv_field_with(c, &self.opts))
-            .collect::<Vec<_>>()
-            .join(",");
-        out.write_all(line.as_bytes())?;
-        Ok(())
+        self.buf.clear();
+        if self.has_written_line {
+            self.buf.push('\n');
+        }
+        self.has_written_line = true;
+        for (i, cell) in row.iter().enumerate() {
+            if i > 0 {
+                self.buf.push(',');
+            }
+            write_csv_field(
+                &mut self.buf,
+                cell,
+                &self.opts,
+                &mut self.itoa_buf,
+                &mut self.ryu_buf,
+            );
+        }
+        out.write_all(self.buf.as_bytes())
     }
 
     fn end(&mut self, _out: &mut dyn Write) -> std::io::Result<()> {
@@ -146,20 +223,27 @@ impl RowWriter for CsvWriter {
 
 struct JsonLinesWriter {
     first_row: bool,
-    names: Vec<String>,
+    plan: Option<JsonRowPlan>,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
 }
 
 impl JsonLinesWriter {
     fn new() -> Self {
         Self {
             first_row: true,
-            names: Vec::new(),
+            plan: None,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
         }
     }
 }
 
 impl RowWriter for JsonLinesWriter {
-    fn begin(&mut self, _out: &mut dyn Write, _columns: &[ResultColumn]) -> std::io::Result<()> {
+    fn begin(&mut self, _out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.plan = Some(JsonRowPlan::new(columns));
         Ok(())
     }
 
@@ -169,14 +253,20 @@ impl RowWriter for JsonLinesWriter {
         columns: &[ResultColumn],
         row: &[CellValue],
     ) -> std::io::Result<()> {
-        if self.first_row {
-            self.names = unique_column_names(columns);
-        } else {
-            out.write_all(b"\n")?;
+        let plan = self.plan.get_or_insert_with(|| JsonRowPlan::new(columns));
+        self.buf.clear();
+        if !self.first_row {
+            self.buf.push('\n');
         }
         self.first_row = false;
-        out.write_all(json_object_named(columns, &self.names, row).as_bytes())?;
-        Ok(())
+        write_json_object(
+            &mut self.buf,
+            plan,
+            row,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
     }
 
     fn end(&mut self, _out: &mut dyn Write) -> std::io::Result<()> {
@@ -184,15 +274,273 @@ impl RowWriter for JsonLinesWriter {
     }
 }
 
+struct JsonWriter {
+    first_row: bool,
+    plan: Option<JsonRowPlan>,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl JsonWriter {
+    fn new() -> Self {
+        Self {
+            first_row: true,
+            plan: None,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for JsonWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.plan = Some(JsonRowPlan::new(columns));
+        out.write_all(b"[")
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        let plan = self.plan.get_or_insert_with(|| JsonRowPlan::new(columns));
+        self.buf.clear();
+        if !self.first_row {
+            self.buf.push(',');
+        }
+        self.first_row = false;
+        write_json_object(
+            &mut self.buf,
+            plan,
+            row,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        out.write_all(b"]")
+    }
+}
+
+struct MarkdownWriter {
+    opts: ExportOptions,
+    empty_columns: bool,
+    has_written_line: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl MarkdownWriter {
+    fn new(opts: ExportOptions) -> Self {
+        Self {
+            opts,
+            empty_columns: false,
+            has_written_line: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for MarkdownWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        if columns.is_empty() {
+            self.empty_columns = true;
+            return Ok(());
+        }
+        if !self.opts.header_row {
+            return Ok(());
+        }
+        self.buf.clear();
+        write_markdown_header(&mut self.buf, columns);
+        self.has_written_line = true;
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        _columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        if self.empty_columns {
+            return Ok(());
+        }
+        self.buf.clear();
+        if self.has_written_line {
+            self.buf.push('\n');
+        }
+        self.has_written_line = true;
+        write_markdown_row(
+            &mut self.buf,
+            row,
+            &self.opts,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, _out: &mut dyn Write) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct HtmlWriter {
+    opts: ExportOptions,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl HtmlWriter {
+    fn new(opts: ExportOptions) -> Self {
+        Self {
+            opts,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for HtmlWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.buf.clear();
+        write_html_header(&mut self.buf, columns, &self.opts);
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        _columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        self.buf.clear();
+        write_html_row(
+            &mut self.buf,
+            row,
+            &self.opts,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        out.write_all(b"  </tbody>\n</table>")
+    }
+}
+
+struct XmlWriter {
+    plan: Option<XmlRowPlan>,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl XmlWriter {
+    fn new() -> Self {
+        Self {
+            plan: None,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for XmlWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.plan = Some(XmlRowPlan::new(columns));
+        out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results>\n")
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        let plan = self.plan.get_or_insert_with(|| XmlRowPlan::new(columns));
+        self.buf.clear();
+        write_xml_row(
+            &mut self.buf,
+            plan,
+            row,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        out.write_all(b"</results>")
+    }
+}
+
 struct InsertWriter {
     db: DatabaseType,
-    names: Vec<String>,
-    pending: Option<String>,
-    header_written: bool,
+    col_count: usize,
+    is_numeric: Vec<bool>,
+    is_float: Vec<bool>,
+    header_line: String,
+    has_row: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl InsertWriter {
+    fn new(db: DatabaseType) -> Self {
+        Self {
+            db,
+            col_count: 0,
+            is_numeric: Vec::new(),
+            is_float: Vec::new(),
+            header_line: String::new(),
+            has_row: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+
+    fn init_columns(&mut self, columns: &[ResultColumn]) {
+        let names = unique_column_names(columns);
+        self.col_count = names.len();
+        self.is_numeric = precompute_column_numeric(columns);
+        self.is_float = precompute_column_float(columns);
+        self.header_line.clear();
+        if names.is_empty() {
+            return;
+        }
+        let table_escaped = escape_multipart_identifier_for(self.db, INSERT_TABLE);
+        self.header_line.push_str("INSERT INTO ");
+        self.header_line.push_str(&table_escaped);
+        self.header_line.push_str(" (");
+        for (i, n) in names.iter().enumerate() {
+            if i > 0 {
+                self.header_line.push_str(", ");
+            }
+            self.header_line
+                .push_str(&escape_identifier_for(self.db, n));
+        }
+        self.header_line.push_str(")\nVALUES");
+    }
 }
 
 impl RowWriter for InsertWriter {
-    fn begin(&mut self, _out: &mut dyn Write, _columns: &[ResultColumn]) -> std::io::Result<()> {
+    fn begin(&mut self, _out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.init_columns(columns);
         Ok(())
     }
 
@@ -202,40 +550,332 @@ impl RowWriter for InsertWriter {
         columns: &[ResultColumn],
         row: &[CellValue],
     ) -> std::io::Result<()> {
-        if !self.header_written {
-            self.names = unique_column_names(columns);
-            let col_list = self
-                .names
-                .iter()
-                .map(|n| escape_identifier_for(self.db, n))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let table_escaped = escape_multipart_identifier_for(self.db, INSERT_TABLE);
-            writeln!(out, "INSERT INTO {} ({})", table_escaped, col_list)?;
-            writeln!(out, "VALUES")?;
-            self.header_written = true;
+        if self.col_count == 0 && !columns.is_empty() {
+            self.init_columns(columns);
         }
-        if let Some(prev) = self.pending.take() {
-            writeln!(out, "{prev},")?;
+        if self.col_count == 0 {
+            return Ok(());
         }
-        let values: Vec<String> = (0..self.names.len())
-            .map(|ci| {
-                sql_literal_in_column(
-                    self.db,
-                    columns.get(ci),
-                    row.get(ci).unwrap_or(&CellValue::Null),
-                )
-            })
-            .collect();
-        self.pending = Some(format!("    ({})", values.join(", ")));
-        Ok(())
+        self.buf.clear();
+        if !self.has_row {
+            self.buf.push_str(&self.header_line);
+            self.buf.push_str("\n    (");
+            self.has_row = true;
+        } else {
+            self.buf.push_str(",\n    (");
+        }
+        for ci in 0..self.col_count {
+            if ci > 0 {
+                self.buf.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut self.buf,
+                self.db,
+                self.is_numeric.get(ci).copied().unwrap_or(false),
+                self.is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut self.itoa_buf,
+                &mut self.ryu_buf,
+            );
+        }
+        self.buf.push(')');
+        out.write_all(self.buf.as_bytes())
     }
 
     fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
-        if let Some(last) = self.pending.take() {
-            write!(out, "{last};")?;
+        if self.has_row {
+            out.write_all(b";")?;
         }
         Ok(())
+    }
+}
+
+struct TempTableWriter {
+    db: DatabaseType,
+    col_count: usize,
+    is_numeric: Vec<bool>,
+    is_float: Vec<bool>,
+    insert_header: String,
+    has_row: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl TempTableWriter {
+    fn new(db: DatabaseType) -> Self {
+        Self {
+            db,
+            col_count: 0,
+            is_numeric: Vec::new(),
+            is_float: Vec::new(),
+            insert_header: String::new(),
+            has_row: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for TempTableWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.buf.clear();
+        let (table_ref, names, col_list) =
+            write_temp_table_ddl(&mut self.buf, self.db, columns, INSERT_TABLE);
+        self.col_count = names.len();
+        self.is_numeric = precompute_column_numeric(columns);
+        self.is_float = precompute_column_float(columns);
+        self.insert_header.clear();
+        self.insert_header.push_str("\n\nINSERT INTO ");
+        self.insert_header.push_str(&table_ref);
+        self.insert_header.push_str(" (");
+        self.insert_header.push_str(&col_list);
+        self.insert_header.push_str(")\nVALUES");
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        _columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        self.buf.clear();
+        if !self.has_row {
+            self.buf.push_str(&self.insert_header);
+            self.buf.push_str("\n    (");
+            self.has_row = true;
+        } else {
+            self.buf.push_str(",\n    (");
+        }
+        for ci in 0..self.col_count {
+            if ci > 0 {
+                self.buf.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut self.buf,
+                self.db,
+                self.is_numeric.get(ci).copied().unwrap_or(false),
+                self.is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut self.itoa_buf,
+                &mut self.ryu_buf,
+            );
+        }
+        self.buf.push(')');
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        if self.has_row {
+            out.write_all(b";")
+        } else {
+            out.write_all(b"\n\n-- No rows returned.")
+        }
+    }
+}
+
+struct SqlValuesWriter {
+    db: DatabaseType,
+    empty_columns: bool,
+    values_alias_supported: bool,
+    escaped_cols_list: Vec<String>,
+    escaped_cols: String,
+    empty_rows_sql: String,
+    alias_escaped: String,
+    is_numeric: Vec<bool>,
+    is_float: Vec<bool>,
+    has_row: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl SqlValuesWriter {
+    fn new(db: DatabaseType) -> Self {
+        Self {
+            db,
+            empty_columns: false,
+            values_alias_supported: matches!(
+                db.connection_kind(),
+                ConnectionKind::Tds | ConnectionKind::PostgresWire
+            ),
+            escaped_cols_list: Vec::new(),
+            escaped_cols: String::new(),
+            empty_rows_sql: String::new(),
+            alias_escaped: escape_identifier_for(db, INSERT_TABLE),
+            is_numeric: Vec::new(),
+            is_float: Vec::new(),
+            has_row: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for SqlValuesWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        let names = unique_column_names(columns);
+        if names.is_empty() {
+            self.empty_columns = true;
+            return out.write_all(b"SELECT 1 WHERE 1 = 0;");
+        }
+        self.escaped_cols_list = names
+            .iter()
+            .map(|n| escape_identifier_for(self.db, n))
+            .collect();
+        self.escaped_cols = self.escaped_cols_list.join(", ");
+        self.empty_rows_sql =
+            sql_values_empty_rows_sql(self.db, columns, &names, &self.escaped_cols_list);
+        self.is_numeric = precompute_column_numeric(columns);
+        self.is_float = precompute_column_float(columns);
+        Ok(())
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        _columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        if self.empty_columns {
+            return Ok(());
+        }
+        self.buf.clear();
+        let col_count = self.escaped_cols_list.len();
+        if !self.values_alias_supported {
+            let is_first = !self.has_row;
+            if is_first {
+                self.buf.push_str("SELECT ");
+                self.has_row = true;
+            } else {
+                self.buf.push_str("\nUNION ALL SELECT ");
+            }
+            for ci in 0..col_count {
+                if ci > 0 {
+                    self.buf.push_str(", ");
+                }
+                write_sql_literal_in_column(
+                    &mut self.buf,
+                    self.db,
+                    self.is_numeric.get(ci).copied().unwrap_or(false),
+                    self.is_float.get(ci).copied().unwrap_or(false),
+                    row.get(ci).unwrap_or(&CellValue::Null),
+                    &mut self.itoa_buf,
+                    &mut self.ryu_buf,
+                );
+                if is_first {
+                    self.buf.push_str(" AS ");
+                    self.buf.push_str(&self.escaped_cols_list[ci]);
+                }
+            }
+            return out.write_all(self.buf.as_bytes());
+        }
+        if !self.has_row {
+            self.buf.push_str("SELECT ");
+            self.buf.push_str(&self.escaped_cols);
+            self.buf.push_str("\nFROM (VALUES\n    (");
+            self.has_row = true;
+        } else {
+            self.buf.push_str(",\n    (");
+        }
+        for ci in 0..col_count {
+            if ci > 0 {
+                self.buf.push_str(", ");
+            }
+            write_sql_literal_in_column(
+                &mut self.buf,
+                self.db,
+                self.is_numeric.get(ci).copied().unwrap_or(false),
+                self.is_float.get(ci).copied().unwrap_or(false),
+                row.get(ci).unwrap_or(&CellValue::Null),
+                &mut self.itoa_buf,
+                &mut self.ryu_buf,
+            );
+        }
+        self.buf.push(')');
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        if self.empty_columns {
+            return Ok(());
+        }
+        if !self.has_row {
+            return out.write_all(self.empty_rows_sql.as_bytes());
+        }
+        if !self.values_alias_supported {
+            return out.write_all(b";");
+        }
+        self.buf.clear();
+        self.buf.push_str(") AS ");
+        self.buf.push_str(&self.alias_escaped);
+        self.buf.push('(');
+        self.buf.push_str(&self.escaped_cols);
+        self.buf.push_str(");");
+        out.write_all(self.buf.as_bytes())
+    }
+}
+
+struct SqllyExportWriter {
+    db: DatabaseType,
+    col_count: usize,
+    has_row: bool,
+    buf: String,
+    itoa_buf: itoa::Buffer,
+    ryu_buf: ryu::Buffer,
+}
+
+impl SqllyExportWriter {
+    fn new(db: DatabaseType) -> Self {
+        Self {
+            db,
+            col_count: 0,
+            has_row: false,
+            buf: String::with_capacity(512),
+            itoa_buf: itoa::Buffer::new(),
+            ryu_buf: ryu::Buffer::new(),
+        }
+    }
+}
+
+impl RowWriter for SqllyExportWriter {
+    fn begin(&mut self, out: &mut dyn Write, columns: &[ResultColumn]) -> std::io::Result<()> {
+        self.buf.clear();
+        self.col_count = write_sqlly_export_header(&mut self.buf, self.db, columns);
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn row(
+        &mut self,
+        out: &mut dyn Write,
+        _columns: &[ResultColumn],
+        row: &[CellValue],
+    ) -> std::io::Result<()> {
+        self.buf.clear();
+        if self.has_row {
+            self.buf.push_str(",\n");
+        } else {
+            self.has_row = true;
+        }
+        write_sqlly_export_row(
+            &mut self.buf,
+            self.col_count,
+            row,
+            &mut self.itoa_buf,
+            &mut self.ryu_buf,
+        );
+        out.write_all(self.buf.as_bytes())
+    }
+
+    fn end(&mut self, out: &mut dyn Write) -> std::io::Result<()> {
+        if self.has_row {
+            out.write_all(b"\n  ]\n}\n")
+        } else {
+            out.write_all(b"  ]\n}\n")
+        }
     }
 }
 
@@ -243,7 +883,7 @@ impl RowWriter for InsertWriter {
 pub enum ExportSource {
     /// Already-resident rows (non-spill sets, filtered/sorted order).
     Rows(Vec<Vec<CellValue>>),
-    /// Spill file: the worker opens its own `SpillRowPager` and pages `total` rows.
+    /// Spill file: the worker opens its own `SpillReader` and streams `total` rows.
     Spill { path: String, total: usize },
 }
 
@@ -264,6 +904,43 @@ impl<W: Write> Write for CountingWriter<W> {
     }
 }
 
+/// Buffered file sink with `CountingWriter` sitting directly around `File` so
+/// progress tracks actual written (compressed) bytes and updates the atomic
+/// counter once per 128 KiB flush instead of twice per row.
+enum ExportSink {
+    Plain(BufWriter<CountingWriter<std::fs::File>>),
+    Gzip(BufWriter<flate2::write::GzEncoder<CountingWriter<std::fs::File>>>),
+}
+
+impl Write for ExportSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            ExportSink::Plain(w) => w.write(buf),
+            ExportSink::Gzip(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            ExportSink::Plain(w) => w.flush(),
+            ExportSink::Gzip(w) => w.flush(),
+        }
+    }
+}
+
+impl ExportSink {
+    fn finish(self) -> std::io::Result<()> {
+        match self {
+            ExportSink::Plain(mut w) => w.flush(),
+            ExportSink::Gzip(w) => {
+                let gz = w.into_inner().map_err(|e| e.into_error())?;
+                let mut counted = gz.finish()?;
+                counted.flush()
+            }
+        }
+    }
+}
+
 fn remove_partial(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
@@ -279,7 +956,7 @@ fn open_export_sink(
     path: &Path,
     opts: &ExportOptions,
     progress: TaskProgress,
-) -> Result<CountingWriter<Box<dyn Write + Send>>, DisplayMessage> {
+) -> Result<ExportSink, DisplayMessage> {
     // Scheduled exports and table exports name a file inside a folder that
     // may not exist yet.
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -294,20 +971,23 @@ fn open_export_sink(
         })?;
     }
     let file = std::fs::File::create(path).map_err(raw_error)?;
-    let inner: Box<dyn Write + Send> = if opts.gzip {
-        Box::new(BufWriter::new(flate2::write::GzEncoder::new(
-            file,
-            flate2::Compression::default(),
-        )))
-    } else {
-        Box::new(BufWriter::new(file))
+    let counted = CountingWriter {
+        inner: file,
+        progress,
     };
-    Ok(CountingWriter { inner, progress })
+    Ok(if opts.gzip {
+        ExportSink::Gzip(BufWriter::with_capacity(
+            EXPORT_BUF_CAPACITY,
+            flate2::write::GzEncoder::new(counted, flate2::Compression::fast()),
+        ))
+    } else {
+        ExportSink::Plain(BufWriter::with_capacity(EXPORT_BUF_CAPACITY, counted))
+    })
 }
 
-/// Blocking; run on a background thread. Writes through a `BufWriter`,
-/// checks `progress.is_cancelled()` between pages, bumps rows/bytes, and
-/// on cancel/error removes the partial file. Returns rows written.
+/// Blocking; run on a background thread. Writes through a 128 KiB `BufWriter`,
+/// checks `progress.is_cancelled()` in batches, bumps rows/bytes, and on
+/// cancel/error removes the partial file. Returns rows written.
 /// Byte counts in the task chip are compressed size when `opts.gzip` is on.
 pub fn run_export(
     path: &Path,
@@ -327,18 +1007,33 @@ pub fn run_export(
 
     match source {
         ExportSource::Rows(rows) => {
+            if progress.is_cancelled() {
+                drop(out);
+                remove_partial(&final_path);
+                return Err(DisplayMessage::raw(CANCELLED));
+            }
             if format == ExportFormat::Insert && rows.is_empty() {
+                out.finish().map_err(raw_error)?;
                 return Ok(0);
             }
             writer.begin(&mut out, columns).map_err(raw_error)?;
+            let mut batch = 0u64;
             for row in &rows {
-                if progress.is_cancelled() {
-                    remove_partial(&final_path);
-                    return Err(DisplayMessage::raw(CANCELLED));
+                if batch >= PROGRESS_BATCH {
+                    progress.add_rows(batch);
+                    batch = 0;
+                    if progress.is_cancelled() {
+                        drop(out);
+                        remove_partial(&final_path);
+                        return Err(DisplayMessage::raw(CANCELLED));
+                    }
                 }
                 writer.row(&mut out, columns, row).map_err(raw_error)?;
                 rows_written += 1;
-                progress.add_rows(1);
+                batch += 1;
+            }
+            if batch > 0 {
+                progress.add_rows(batch);
             }
             writer.end(&mut out).map_err(raw_error)?;
         }
@@ -346,47 +1041,76 @@ pub fn run_export(
             path: spill_path,
             total,
         } => {
+            if progress.is_cancelled() {
+                drop(out);
+                remove_partial(&final_path);
+                return Err(DisplayMessage::raw(CANCELLED));
+            }
             if format == ExportFormat::Insert && total == 0 {
+                out.finish().map_err(raw_error)?;
                 return Ok(0);
             }
-            let mut pager = SpillRowPager::open(&spill_path).ok_or_else(|| {
+            let mut reader = SpillReader::open(&spill_path).map_err(|_| {
                 crate::localization::deferred_text("results.export_stream.spill_open_failed")
             })?;
+            writer.begin(&mut out, columns).map_err(raw_error)?;
             let mut offset = 0;
-            let mut begun = false;
             while offset < total {
                 if progress.is_cancelled() {
+                    drop(out);
                     remove_partial(&final_path);
                     return Err(DisplayMessage::raw(CANCELLED));
                 }
                 let len = PAGE_ROWS.min(total - offset);
-                let page = pager.page(offset, len);
-                if offset == 0 && !begun {
-                    writer.begin(&mut out, columns).map_err(raw_error)?;
-                    begun = true;
+                let mut write_err: Option<std::io::Error> = None;
+                let mut chunk_rows = 0u64;
+                reader
+                    .visit_range(offset, len, |row| {
+                        if write_err.is_some() {
+                            return;
+                        }
+                        if let Err(e) = writer.row(&mut out, columns, row) {
+                            write_err = Some(e);
+                            return;
+                        }
+                        chunk_rows += 1;
+                    })
+                    .map_err(raw_error)?;
+                if let Some(e) = write_err {
+                    drop(out);
+                    remove_partial(&final_path);
+                    return Err(raw_error(e));
                 }
-                for row in page {
-                    writer.row(&mut out, columns, &row).map_err(raw_error)?;
-                    rows_written += 1;
-                    progress.add_rows(1);
+                rows_written += chunk_rows;
+                if chunk_rows > 0 {
+                    progress.add_rows(chunk_rows);
                 }
                 offset += len;
             }
-            if !begun {
-                if format == ExportFormat::Insert {
-                    return Ok(0);
-                }
-                writer.begin(&mut out, columns).map_err(raw_error)?;
-                begun = true;
-            }
-            if begun {
-                writer.end(&mut out).map_err(raw_error)?;
-            }
+            writer.end(&mut out).map_err(raw_error)?;
         }
     }
 
-    out.flush().map_err(raw_error)?;
+    out.finish().map_err(raw_error)?;
     Ok(rows_written)
+}
+
+/// Offloads blocking file/compression work from multi-threaded Tokio worker
+/// tasks without panicking on single-threaded runtimes, `block_on` threads, or
+/// non-Tokio executors that merely hold a `Handle::enter` guard.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn run_blocking<R>(f: impl FnOnce() -> R) -> R {
+    if tokio::task::try_id().is_some()
+        && matches!(
+            tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()),
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread)
+        )
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
 }
 
 /// Streams each table's `SELECT *` through the row writer into its target
@@ -440,7 +1164,7 @@ async fn export_query_to_file(
             &[("format_name", &format.localized_label())],
         )
     })?;
-    let mut out = open_export_sink(path, opts, progress.clone())?;
+    let mut out = run_blocking(|| open_export_sink(path, opts, progress.clone()))?;
     // Full values: an export writes every cell whole, never the 8 KiB
     // preview the grid paints. Rows past the spill threshold still stream
     // through the spill file, so memory stays bounded.
@@ -451,6 +1175,7 @@ async fn export_query_to_file(
     {
         Ok(handle) => handle,
         Err(err) => {
+            drop(out);
             remove_partial(path);
             return Err(err.message());
         }
@@ -458,7 +1183,7 @@ async fn export_query_to_file(
     let mut events = handle.events;
     match stream_query_events(&mut events, writer.as_mut(), &mut out, progress).await {
         Ok(rows) => {
-            out.flush().map_err(raw_error)?;
+            run_blocking(|| out.finish()).map_err(raw_error)?;
             Ok(rows)
         }
         Err(stop) => {
@@ -526,7 +1251,7 @@ async fn stream_query_events(
                     None => {
                         export_index = Some(index);
                         columns = cols;
-                        writer.begin(out, &columns).map_err(io)?;
+                        run_blocking(|| writer.begin(out, &columns)).map_err(io)?;
                     }
                     Some(current) if current == index => {}
                     Some(_) => return Err(multiple()),
@@ -542,33 +1267,43 @@ async fn stream_query_events(
                     Some(current) if current != index => return Err(multiple()),
                     Some(_) => {}
                 }
-                for row in rows {
-                    if progress.is_cancelled() {
-                        return Err(StreamStop::Cancelled);
+                let batch_count = run_blocking(|| -> Result<u64, StreamStop> {
+                    let mut count = 0u64;
+                    for row in &rows {
+                        if count.is_multiple_of(PROGRESS_BATCH) && progress.is_cancelled() {
+                            return Err(StreamStop::Cancelled);
+                        }
+                        writer.row(out, &columns, row).map_err(io)?;
+                        count += 1;
                     }
-                    writer.row(out, &columns, &row).map_err(io)?;
-                    forwarded += 1;
-                    rows_written += 1;
-                    progress.add_rows(1);
+                    Ok(count)
+                })?;
+                forwarded += batch_count as usize;
+                rows_written += batch_count;
+                if batch_count > 0 {
+                    progress.add_rows(batch_count);
                 }
             }
             QueryEvent::SpillManifest { manifest } => {
-                let mut outcome = Ok(());
-                for spilled in &manifest.result_sets {
-                    if outcome.is_ok() && Some(spilled.result_set_index) == export_index {
-                        outcome = write_spilled_tail(
-                            spilled,
-                            forwarded,
-                            writer,
-                            out,
-                            &columns,
-                            progress,
-                            &mut rows_written,
-                        );
+                let outcome = run_blocking(|| {
+                    let mut outcome = Ok(());
+                    for spilled in &manifest.result_sets {
+                        if outcome.is_ok() && Some(spilled.result_set_index) == export_index {
+                            outcome = write_spilled_tail(
+                                spilled,
+                                forwarded,
+                                writer,
+                                out,
+                                &columns,
+                                progress,
+                                &mut rows_written,
+                            );
+                        }
+                        // This consumer owns the files once the manifest arrives.
+                        remove_spill_files(&spilled.spill_file);
                     }
-                    // This consumer owns the files once the manifest arrives.
-                    remove_spill_files(&spilled.spill_file);
-                }
+                    outcome
+                });
                 outcome?;
             }
             QueryEvent::Error { message } => {
@@ -592,7 +1327,7 @@ async fn stream_query_events(
         )));
     }
     if export_index.is_some() {
-        writer.end(out).map_err(io)?;
+        run_blocking(|| writer.end(out)).map_err(io)?;
     }
     Ok(rows_written)
 }
@@ -611,7 +1346,7 @@ fn write_spilled_tail(
     if spilled.row_count <= forwarded {
         return Ok(());
     }
-    let mut pager = SpillRowPager::open(&spilled.spill_file).ok_or_else(|| {
+    let mut reader = SpillReader::open(&spilled.spill_file).map_err(|_| {
         StreamStop::Failed(crate::localization::deferred_text(
             "results.export_stream.tail_spill_open_failed",
         ))
@@ -622,8 +1357,21 @@ fn write_spilled_tail(
             return Err(StreamStop::Cancelled);
         }
         let len = PAGE_ROWS.min(spilled.row_count - offset);
-        let page = pager.page(offset, len);
-        if page.len() != len {
+        let mut write_err: Option<std::io::Error> = None;
+        let visited = reader
+            .visit_range(offset, len, |row| {
+                if write_err.is_some() {
+                    return;
+                }
+                if let Err(e) = writer.row(out, columns, row) {
+                    write_err = Some(e);
+                }
+            })
+            .map_err(|e| StreamStop::Failed(raw_error(e)))?;
+        if let Some(e) = write_err {
+            return Err(StreamStop::Failed(raw_error(e)));
+        }
+        if visited != len {
             return Err(StreamStop::Failed(crate::localization::deferred(
                 "results.export_stream.spill_ended_early",
                 &[
@@ -632,13 +1380,9 @@ fn write_spilled_tail(
                 ],
             )));
         }
-        for row in page {
-            writer
-                .row(out, columns, &row)
-                .map_err(|e| StreamStop::Failed(raw_error(e)))?;
-            *rows_written += 1;
-            progress.add_rows(1);
-        }
+        let added = visited as u64;
+        *rows_written += added;
+        progress.add_rows(added);
         offset += len;
     }
     Ok(())
@@ -1228,4 +1972,134 @@ mod tests {
             PathBuf::from("a.csv.gz")
         );
     }
+
+    #[test]
+    fn all_streamable_formats_match_whole_document_renderers() {
+        let cols = vec![
+            ResultColumn {
+                name: "id".into(),
+                data_type: "int".into(),
+                nullable: false,
+            },
+            ResultColumn {
+                name: "amount".into(),
+                data_type: "decimal(10,2)".into(),
+                nullable: true,
+            },
+            ResultColumn {
+                name: "note".into(),
+                data_type: "nvarchar".into(),
+                nullable: true,
+            },
+            ResultColumn {
+                name: "raw".into(),
+                data_type: "varbinary".into(),
+                nullable: true,
+            },
+        ];
+        let populated = vec![
+            vec![
+                CellValue::I64(1),
+                CellValue::String("12.50".into()),
+                CellValue::String("a, \"b\" | <c>&d\ne".into()),
+                CellValue::Bytes(vec![0xDE, 0xAD]),
+            ],
+            vec![
+                CellValue::I64(2),
+                CellValue::Null,
+                CellValue::String("=SUM(A1)".into()),
+                CellValue::Null,
+            ],
+        ];
+        let formats = [
+            ExportFormat::Csv,
+            ExportFormat::Tsv,
+            ExportFormat::Json,
+            ExportFormat::JsonLines,
+            ExportFormat::Markdown,
+            ExportFormat::Html,
+            ExportFormat::Xml,
+            ExportFormat::Insert,
+            ExportFormat::TempTable,
+            ExportFormat::SqlValues,
+            ExportFormat::SqllyExport,
+        ];
+        for format in formats {
+            assert!(is_streamable(format), "{format:?} should be streamable");
+            for db in [
+                DatabaseType::SqlServer,
+                DatabaseType::Postgres,
+                DatabaseType::MySql,
+                DatabaseType::Sqlite,
+            ] {
+                for rows in [Vec::new(), populated.clone()] {
+                    let opts = ExportOptions::default_for(format);
+                    let path = temp_export_path("parity");
+                    let progress = TaskProgress::default();
+                    run_export(
+                        &path,
+                        format,
+                        db,
+                        &cols,
+                        ExportSource::Rows(rows.clone()),
+                        &progress,
+                        &opts,
+                    )
+                    .unwrap();
+                    let got = std::fs::read_to_string(&path)
+                        .unwrap()
+                        .replace("\r\n", "\n");
+                    std::fs::remove_file(&path).ok();
+                    let want = crate::results::export_text_for_format_with(
+                        format, db, &cols, &rows, &opts,
+                    )
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                    assert_eq!(
+                        got,
+                        want,
+                        "mismatch for {format:?} / {db:?} / {} rows",
+                        rows.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stream_csv_and_tsv_without_header_have_no_leading_newline() {
+        let cols = sample_columns();
+        let rows = sample_rows(2);
+        for format in [ExportFormat::Csv, ExportFormat::Tsv] {
+            let mut opts = ExportOptions::default_for(format);
+            opts.header_row = false;
+            let path = temp_export_path("nohdr");
+            let progress = TaskProgress::default();
+            run_export(
+                &path,
+                format,
+                DatabaseType::SqlServer,
+                &cols,
+                ExportSource::Rows(rows.clone()),
+                &progress,
+                &opts,
+            )
+            .unwrap();
+            let got = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+            let want = crate::results::export_text_for_format_with(
+                format,
+                DatabaseType::SqlServer,
+                &cols,
+                &rows,
+                &opts,
+            )
+            .unwrap();
+            assert_eq!(got, want, "{format:?} without header");
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "export_perf_bench.rs"]
+mod export_perf_bench;

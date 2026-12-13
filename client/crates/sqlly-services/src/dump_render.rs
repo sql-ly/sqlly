@@ -511,17 +511,102 @@ pub fn drop_statement(
     format!("{stmt};")
 }
 
-pub fn sql_literal_for(db: DatabaseType, value: &CellValue) -> String {
+/// Writes one SQL literal directly into `out` without intermediate allocations.
+pub fn write_sql_literal(
+    out: &mut String,
+    db: DatabaseType,
+    value: &CellValue,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
     match value {
-        CellValue::Null => "NULL".to_string(),
-        CellValue::Bool(b) => db.bool_literal(*b).to_string(),
-        CellValue::I64(v) => v.to_string(),
+        CellValue::Null => out.push_str("NULL"),
+        CellValue::Bool(b) => out.push_str(db.bool_literal(*b)),
+        CellValue::I64(v) => out.push_str(itoa_buf.format(*v)),
         // Infinity and NaN restore as themselves where the engine's float
         // can hold them (a bare NULL lost them without a word).
-        CellValue::F64(v) => crate::report::format::float_sql_literal(db, *v),
-        CellValue::String(s) => db.string_literal(s),
-        CellValue::Bytes(b) => db.bytes_literal(b),
+        CellValue::F64(v) => crate::report::format::write_float_sql_literal(out, db, *v, ryu_buf),
+        CellValue::String(s) => db.write_string_literal(out, s),
+        CellValue::Bytes(b) => db.write_bytes_literal(out, b),
     }
+}
+
+pub fn sql_literal_for(db: DatabaseType, value: &CellValue) -> String {
+    let mut out = String::new();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    write_sql_literal(&mut out, db, value, &mut itoa_buf, &mut ryu_buf);
+    out
+}
+
+/// Precomputes `INSERT INTO <table_q> (<cols>) VALUES ` once per table so
+/// repeated batch renders skip re-quoting the table and column list.
+pub fn insert_batch_prefix(
+    db: DatabaseType,
+    schema: Option<&str>,
+    table: &str,
+    columns: &[String],
+) -> String {
+    let table_q = qualified(db, schema, table);
+    let mut out = String::with_capacity(
+        "INSERT INTO ".len() + table_q.len() + " () VALUES ".len() + columns.len() * 16,
+    );
+    out.push_str("INSERT INTO ");
+    out.push_str(&table_q);
+    out.push_str(" (");
+    for (i, c) in columns.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&db.quote_identifier(c));
+    }
+    out.push_str(") VALUES ");
+    out
+}
+
+/// Appends one multi-row `INSERT` batch directly into `out` using a precomputed
+/// `prefix` from [`insert_batch_prefix`], avoiding all per-cell and per-row
+/// intermediate allocations.
+pub fn render_insert_batch_with_prefix_into(
+    out: &mut String,
+    db: DatabaseType,
+    prefix: &str,
+    rows: &[Vec<CellValue>],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let cols = rows.first().map_or(0, Vec::len);
+    out.reserve(prefix.len() + rows.len() * (cols * 12 + 4) + 2);
+    out.push_str(prefix);
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
+    for (ri, row) in rows.iter().enumerate() {
+        if ri > 0 {
+            out.push_str(", ");
+        }
+        out.push('(');
+        for (ci, val) in row.iter().enumerate() {
+            if ci > 0 {
+                out.push_str(", ");
+            }
+            write_sql_literal(out, db, val, &mut itoa_buf, &mut ryu_buf);
+        }
+        out.push(')');
+    }
+    out.push(';');
+}
+
+/// Renders one multi-row `INSERT` batch using a precomputed `prefix` from
+/// [`insert_batch_prefix`].
+pub fn render_insert_batch_with_prefix(
+    db: DatabaseType,
+    prefix: &str,
+    rows: &[Vec<CellValue>],
+) -> String {
+    let mut out = String::new();
+    render_insert_batch_with_prefix_into(&mut out, db, prefix, rows);
+    out
 }
 
 pub fn render_insert_batch(
@@ -534,24 +619,8 @@ pub fn render_insert_batch(
     if rows.is_empty() {
         return String::new();
     }
-    let table_q = qualified(db, schema, table);
-    let cols = columns
-        .iter()
-        .map(|c| db.quote_identifier(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let values = rows
-        .iter()
-        .map(|row| {
-            let literals = row
-                .iter()
-                .map(|v| sql_literal_for(db, v))
-                .collect::<Vec<_>>();
-            format!("({})", literals.join(", "))
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("INSERT INTO {table_q} ({cols}) VALUES {values};")
+    let prefix = insert_batch_prefix(db, schema, table, columns);
+    render_insert_batch_with_prefix(db, &prefix, rows)
 }
 
 /// DuckDB has no `setval`; the one way to move a sequence past the ids a

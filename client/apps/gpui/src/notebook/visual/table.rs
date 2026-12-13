@@ -32,7 +32,7 @@ const BATCH_ROWS: usize = 5_000;
 pub struct TablePart {
     pub(crate) results: Option<Entity<ResultsView>>,
     pub(crate) directives: Option<Entity<SqlEditor>>,
-    fed: u64,
+    fed: Option<u64>,
     /// The selected row last reported (an index into the shown rows).
     selected: Option<usize>,
     _editor_sub: Option<Subscription>,
@@ -113,26 +113,24 @@ impl VisualCellView {
 
     /// Hand the grid the input rows when they or the settings changed.
     fn feed_table(&mut self, results: &Entity<ResultsView>, cx: &mut Context<Self>) -> bool {
-        let Ok((columns, rows)) = evaluate(&self.inputs) else {
+        let Some(output) = self.inputs.input.as_ref().and_then(|i| i.output.as_ref()) else {
             return false;
         };
         let cell = self.table_spec();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.inputs
-            .input
-            .as_ref()
-            .and_then(|i| i.output.as_ref())
-            .map(|o| o.run_id.clone())
-            .hash(&mut h);
-        rows.len().hash(&mut h);
+        output.run_id.hash(&mut h);
+        output.rows.len().hash(&mut h);
         cell.directives.hash(&mut h);
         cell.search.hash(&mut h);
         format!("{:?}", self.inputs.filter).hash(&mut h);
         let key = h.finish();
-        if key == self.table.fed {
+        if self.table.fed == Some(key) {
             return true;
         }
-        self.table.fed = key;
+        let Ok((columns, rows)) = evaluate(&self.inputs) else {
+            return false;
+        };
+        self.table.fed = Some(key);
         self.table._grid_sub = None;
         if self.table.selected.take().is_some() {
             cx.emit(VisualEvent::RowSelected(None));

@@ -51,9 +51,9 @@ mod tree;
 mod verify;
 mod writer;
 
-use crate::sqlformat::prefs::{IndentStyle, SqlDialect, SqlFormattingPreferences};
+use crate::sqlformat::prefs::{IndentStyle, KeywordCase, SqlDialect, SqlFormattingPreferences};
 use crate::sqllex::{
-    CommentShape, IdentQuote, LexErrorKind, ParamStyle, StringShape, Token, TokenKind,
+    CommentShape, IdentQuote, LexErrorKind, NumberShape, ParamStyle, StringShape, Token, TokenKind,
 };
 use crate::sqlmodel::{
     Dialect, is_builtin_function, is_builtin_function_in_any_dialect, is_builtin_type,
@@ -199,7 +199,11 @@ pub fn format_sql_report_with_limits(
         return unchanged(FormatDecline::LexError { kind, offset });
     }
 
-    let surrounding_upper = surrounding_style_is_upper(&tokens);
+    let surrounding_upper = if needs_surrounding_style(prefs) {
+        surrounding_style_is_upper(&tokens)
+    } else {
+        true
+    };
     let mut opts = Options::resolve(prefs, editor_indent, dialect, surrounding_upper);
     opts.crlf = crlf_dominant(input);
 
@@ -208,7 +212,7 @@ pub fn format_sql_report_with_limits(
         return unchanged(FormatDecline::Empty);
     }
 
-    let out = match Formatter::new(input, &opts).with_limits(limits).run(&items) {
+    let out = match Formatter::new(input, &opts).with_limits(limits).run(items) {
         Ok(out) => out,
         Err(declined) => return unchanged(declined),
     };
@@ -358,7 +362,7 @@ impl<'p> Options<'p> {
     /// function. Only those take the function casing; a user's function
     /// keeps the spelling it was written with.
     fn is_system_function(&self, name: &str) -> bool {
-        if casing::word_in(casing::GRAMMAR_CALL_WORDS, name) {
+        if casing::word_in_sorted(casing::GRAMMAR_CALL_WORDS, name) {
             true
         } else if self.checks_every_catalog() {
             is_builtin_function_in_any_dialect(name)
@@ -370,7 +374,7 @@ impl<'p> Options<'p> {
     /// Whether `name` in a type position is a built-in data type. A
     /// user-defined type (`OrderIdList`, `dbo.Money2`) keeps its spelling.
     fn is_system_type(&self, name: &str) -> bool {
-        casing::word_in(casing::TYPE_WORDS, name)
+        casing::word_in_sorted(casing::TYPE_WORDS, name)
             || if self.checks_every_catalog() {
                 is_builtin_type_in_any_dialect(name)
             } else {
@@ -378,10 +382,10 @@ impl<'p> Options<'p> {
             }
     }
 
-    fn indent_unit(&self) -> String {
+    fn indent_unit(&self) -> &'static str {
         match self.indent_style {
-            IndentStyle::Tabs => "\t".to_string(),
-            IndentStyle::Spaces => " ".repeat(self.indent_width as usize),
+            IndentStyle::Tabs => "\t",
+            IndentStyle::Spaces => &writer::SPACES_64[..(self.indent_width as usize).min(64)],
         }
     }
 
@@ -401,6 +405,9 @@ impl<'p> Options<'p> {
 /// minify rather than format (the web formatter) lex exactly as the formatter
 /// would.
 pub fn lex_dialect_for(input: &str, dialect: SqlDialect) -> Dialect {
+    if dialect != SqlDialect::AutoDetect {
+        return fixed_dialect(dialect);
+    }
     resolve_dialect(input, dialect).0
 }
 
@@ -479,6 +486,7 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
     }
     let mut prev_word: Option<&str> = None;
     let mut prev: Option<&Token<'_>> = None;
+    let mut saw_go_word = false;
     for t in &probe {
         let before = prev.replace(t);
         match t.kind {
@@ -517,7 +525,7 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
             // back as `# t`, which no longer runs.
             TokenKind::Ident(IdentQuote::None)
                 if t.text.starts_with('#')
-                    && prev_word.is_some_and(|w| casing::word_in(TEMP_TABLE_LEADERS, w)) =>
+                    && prev_word.is_some_and(|w| casing::word_in_sorted(TEMP_TABLE_LEADERS, w)) =>
             {
                 return (Dialect::SqlServer, Some(probe));
             }
@@ -529,7 +537,7 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
             // `NVARCHAR(MAX)`, `SET NOCOUNT ON`, `UNIQUEIDENTIFIER`: words
             // only T-SQL spells. Read as PostgreSQL, `ALTER TABLE … add` and
             // a trigger's `after` are plain names and keep the typed case.
-            _ if t.is_word() && casing::word_in(TSQL_ONLY_WORDS, t.text) => {
+            _ if t.is_word() && casing::word_in_sorted(TSQL_ONLY_WORDS, t.text) => {
                 return (Dialect::SqlServer, Some(probe));
             }
             // `AS BEGIN` / `ELSE BEGIN`: a T-SQL block (PostgreSQL bodies sit
@@ -541,7 +549,9 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
                         w.eq_ignore_ascii_case("as") || w.eq_ignore_ascii_case("else")
                     } else {
                         t.text.eq_ignore_ascii_case("proc")
-                            && casing::word_in(&["create", "alter", "drop"], w)
+                            && (w.eq_ignore_ascii_case("create")
+                                || w.eq_ignore_ascii_case("alter")
+                                || w.eq_ignore_ascii_case("drop"))
                     }
                 }) =>
             {
@@ -549,15 +559,29 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
             }
             _ => {}
         }
+        if !saw_go_word && tree::is_word(t, "go") {
+            saw_go_word = true;
+        }
         prev_word = t.is_word().then_some(t.text);
     }
     // `GO` on its own line is the T-SQL batch separator.
-    if segment::has_batch_separator(&collect_items(input, &probe, Dialect::SqlServer)) {
+    if saw_go_word && has_go_batch_separator(&probe) {
         return (Dialect::SqlServer, Some(probe));
     }
     // Oracle `q'[it's]'` / `q'{a}'` alternative-quoting strings.
     if has_oracle_q_quote(&probe) {
         return (Dialect::Oracle, None);
+    }
+    // Only lex as MySQL if the raw input can contain backticks, `?` params,
+    // or a line starting with `DELIMITER`.
+    let maybe_mysql = input.contains('`')
+        || (input.contains('?')
+            && !input.contains("::")
+            && !input.contains("?|")
+            && !input.contains("?&"))
+        || has_delimiter_line(input.as_bytes());
+    if !maybe_mysql {
+        return (Dialect::Postgres, None);
     }
     let probe = script_tokens(input, Dialect::MySql);
     if probe
@@ -590,6 +614,127 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
         return (Dialect::MySql, Some(probe));
     }
     (Dialect::Postgres, None)
+}
+
+/// Fast single-pass check on raw input bytes for a line starting with
+/// `delimiter` (ASCII case-insensitive) after optional horizontal whitespace.
+fn has_delimiter_line(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    loop {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\x0b' | b'\x0c') {
+            i += 1;
+        }
+        if bytes.len().saturating_sub(i) >= 9
+            && bytes[i..i + 9].eq_ignore_ascii_case(b"delimiter")
+            && bytes
+                .get(i + 9)
+                .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_')
+        {
+            return true;
+        }
+        match bytes[i..].iter().position(|&b| b == b'\n') {
+            Some(nl) => i += nl + 1,
+            None => return false,
+        }
+    }
+}
+
+/// Single-pass zero-allocation check for a T-SQL `GO` batch-separator line
+/// directly over `tokens`, matching `segment::go_separator_end`'s exact rules.
+fn has_go_batch_separator(tokens: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    let mut prev_code: Option<&Token<'_>> = None;
+    let mut first_sig = true;
+    let mut newlines_before = 0u32;
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        let t = &tokens[i];
+        if t.kind == TokenKind::Whitespace {
+            newlines_before += t.text.bytes().filter(|&b| b == b'\n').count() as u32;
+            i += 1;
+            continue;
+        }
+        if t.kind == TokenKind::Semicolon {
+            depth = 0;
+            prev_code = None;
+            first_sig = false;
+            newlines_before = 0;
+            i += 1;
+            continue;
+        }
+        if depth == 0 && (first_sig || newlines_before > 0) && tree::is_word(t, "go") {
+            let mut k = i + 1;
+            let mut saw_nl = false;
+            let mut saw_count = false;
+            let mut saw_comment = false;
+            let mut alone = true;
+            while k < tokens.len() {
+                let n = &tokens[k];
+                if n.kind == TokenKind::Whitespace {
+                    if n.text.contains('\n') {
+                        saw_nl = true;
+                    }
+                    k += 1;
+                    continue;
+                }
+                if saw_nl {
+                    break;
+                }
+                if !saw_count
+                    && !saw_comment
+                    && matches!(n.kind, TokenKind::Number(NumberShape::Integer))
+                {
+                    saw_count = true;
+                    k += 1;
+                    continue;
+                }
+                if matches!(n.kind, TokenKind::Comment(_)) {
+                    saw_comment = true;
+                    k += 1;
+                    continue;
+                }
+                alone = false;
+                break;
+            }
+            if alone {
+                let prev_blocks = prev_code.is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        TokenKind::Comma | TokenKind::Operator | TokenKind::Dot | TokenKind::LParen
+                    ) || tree::word_text(p)
+                        .is_some_and(|w| casing::word_in_sorted(segment::OPERAND_EXPECTED_AFTER, w))
+                });
+                if !prev_blocks {
+                    let next_code = tokens[k..]
+                        .iter()
+                        .find(|n| !matches!(n.kind, TokenKind::Whitespace | TokenKind::Comment(_)));
+                    let next_blocks = next_code.is_some_and(|n| match n.kind {
+                        TokenKind::Comma | TokenKind::Dot | TokenKind::RParen => true,
+                        TokenKind::Operator => !n.text.starts_with(':'),
+                        _ => tree::word_text(n).is_some_and(|w| {
+                            casing::word_in_sorted(segment::CONTINUATION_WORDS, w)
+                        }),
+                    });
+                    if !next_blocks {
+                        return true;
+                    }
+                }
+            }
+        }
+        match t.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if !matches!(t.kind, TokenKind::Comment(_)) {
+            prev_code = Some(t);
+        }
+        first_sig = false;
+        newlines_before = 0;
+        i += 1;
+    }
+    false
 }
 
 /// Whether bracket name `t`, read as T-SQL, is really a PostgreSQL
@@ -654,23 +799,45 @@ fn has_oracle_q_quote(tokens: &[Token<'_>]) -> bool {
     })
 }
 
-/// Type and option names no other engine has.
+/// Type and option names no other engine has. Sorted lowercase.
 const TSQL_ONLY_WORDS: &[&str] = &[
-    "nvarchar",
     "datetime2",
     "datetimeoffset",
+    "nocount",
+    "nvarchar",
     "smalldatetime",
     "uniqueidentifier",
-    "nocount",
     "xact_abort",
 ];
 
-/// Words a T-SQL `#temp` table name directly follows.
+/// Words a T-SQL `#temp` table name directly follows. Sorted lowercase.
 const TEMP_TABLE_LEADERS: &[&str] = &[
-    "table", "into", "from", "join", "update", "exists", "apply", "insert", "delete",
+    "apply", "delete", "exists", "from", "insert", "into", "join", "table", "update",
 ];
 
-/// Whether most of `input`'s line breaks are `\r\n`.
+/// Whether any active casing option uses [`KeywordCase::MatchSurroundingStyle`].
+fn needs_surrounding_style(prefs: &SqlFormattingPreferences) -> bool {
+    if prefs.keyword_case == KeywordCase::MatchSurroundingStyle {
+        return true;
+    }
+    let g = &prefs.keyword_group_casing;
+    g.enabled
+        && [
+            g.data_types,
+            g.functions,
+            g.keywords,
+            g.clauses,
+            g.operators,
+            g.joins,
+            g.set_operations,
+            g.dml,
+            g.ddl,
+            g.transaction,
+        ]
+        .contains(&KeywordCase::MatchSurroundingStyle)
+}
+
+/// Whether most of `input`'s line breaks are `\r\n`. Single pass over bytes.
 ///
 /// Line endings: the formatter writes every line break it lays out in the
 /// input's dominant style — `\r\n` when more than half of the input's line
@@ -680,8 +847,18 @@ const TEMP_TABLE_LEADERS: &[&str] = &[
 /// and a `formatter:off` region comes out byte for byte. Comment lines take
 /// the dominant ending.
 fn crlf_dominant(input: &str) -> bool {
-    let breaks = input.matches('\n').count();
-    let crlf = input.matches("\r\n").count();
+    let mut breaks = 0usize;
+    let mut crlf = 0usize;
+    let mut prev = 0u8;
+    for &b in input.as_bytes() {
+        if b == b'\n' {
+            breaks += 1;
+            if prev == b'\r' {
+                crlf += 1;
+            }
+        }
+        prev = b;
+    }
     crlf * 2 > breaks
 }
 
@@ -690,12 +867,40 @@ fn surrounding_style_is_upper(tokens: &[Token<'_>]) -> bool {
     let mut lower = 0usize;
     for t in tokens {
         if matches!(t.kind, TokenKind::Keyword) {
-            if t.text.chars().any(|c| c.is_ascii_lowercase()) {
+            if t.text.bytes().any(|b| b.is_ascii_lowercase()) {
                 lower += 1;
-            } else if t.text.chars().any(|c| c.is_ascii_uppercase()) {
+            } else if t.text.bytes().any(|b| b.is_ascii_uppercase()) {
                 upper += 1;
             }
         }
     }
     upper >= lower
+}
+
+#[cfg(test)]
+mod sniff_tests {
+    use super::*;
+
+    #[test]
+    fn sniff_sorted_tables_are_strictly_sorted_and_lowercase() {
+        for table in [TSQL_ONLY_WORDS, TEMP_TABLE_LEADERS] {
+            assert!(
+                table.windows(2).all(|w| w[0] < w[1]),
+                "table not strictly sorted: {:?}",
+                table.windows(2).find(|w| w[0] >= w[1])
+            );
+            assert!(
+                table.iter().all(|w| *w == w.to_ascii_lowercase()),
+                "table contains non-lowercase entry"
+            );
+        }
+    }
+
+    #[test]
+    fn has_delimiter_line_matches_case_insensitively() {
+        assert!(has_delimiter_line(b"DELIMITER //\nCREATE PROCEDURE p()"));
+        assert!(has_delimiter_line(b"SELECT 1;\n  delimiter $$\n"));
+        assert!(!has_delimiter_line(b"SELECT delimiter FROM t"));
+        assert!(!has_delimiter_line(b"SELECT 1\n  delimiters //"));
+    }
 }

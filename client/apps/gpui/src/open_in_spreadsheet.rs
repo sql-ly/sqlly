@@ -52,6 +52,9 @@ pub fn spreadsheet_bytes(
     let format = spreadsheet_format(prefs);
     let bytes = if format.is_binary() {
         crate::results::export_bytes_for_format(format, columns, rows)?
+    } else if format == ExportFormat::Csv {
+        let opts = crate::results::adhoc_export_options(format, prefs);
+        crate::result_export::csv_with_bom(columns, rows, &opts).into_bytes()
     } else {
         let opts = crate::results::adhoc_export_options(format, prefs);
         let text = crate::results::export_text_for_format_with(format, db, columns, rows, &opts)?;
@@ -75,7 +78,10 @@ pub fn download(bytes: &[u8], format: ExportFormat) -> Result<String, String> {
 /// Prefix CSV text with a UTF-8 BOM (once). Other formats pass through.
 pub fn with_utf8_bom(format: ExportFormat, text: String) -> String {
     if format == ExportFormat::Csv && !text.starts_with(UTF8_BOM) {
-        format!("{UTF8_BOM}{text}")
+        let mut out = String::with_capacity(UTF8_BOM.len() + text.len());
+        out.push_str(UTF8_BOM);
+        out.push_str(&text);
+        out
     } else {
         text
     }
@@ -193,16 +199,8 @@ fn write_private_temp(
     Ok(path)
 }
 
-/// Write `bytes` to a private temp file and open it in the OS default app.
-/// Blocking — run it off the UI thread (see [`spawn_open`]). The file is
-/// tracked for cleanup on app quit; on any failure it is removed before
-/// returning the error, which the UI thread resolves to display text.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_temp_and_open(
-    bytes: &[u8],
-    format: ExportFormat,
-) -> Result<PathBuf, sqlly_core::DisplayMessage> {
-    let path = write_private_temp(bytes, format)?;
+fn open_temp_path(path: PathBuf) -> Result<PathBuf, sqlly_core::DisplayMessage> {
     let Some(mut cmd) = crate::reveal_path::platform_command(&path) else {
         let _ = std::fs::remove_file(&path);
         return Err(crate::localization::deferred_text(
@@ -221,6 +219,66 @@ pub fn write_temp_and_open(
     }
     registry::track(path.clone());
     Ok(path)
+}
+
+/// Write `bytes` to a private temp file and open it in the OS default app.
+/// Blocking — run it off the UI thread (see [`spawn_open`]). The file is
+/// tracked for cleanup on app quit; on any failure it is removed before
+/// returning the error, which the UI thread resolves to display text.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_temp_and_open(
+    bytes: &[u8],
+    format: ExportFormat,
+) -> Result<PathBuf, sqlly_core::DisplayMessage> {
+    let path = write_private_temp(bytes, format)?;
+    open_temp_path(path)
+}
+
+/// Stream a [`crate::xlsx_workbook::Workbook`] directly into a fresh private
+/// temp `.xlsx` file and open it in the OS default app, all on the background
+/// executor without buffering the compressed archive in memory.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_open_workbook(
+    cx: &mut gpui::App,
+    workbook: crate::xlsx_workbook::Workbook,
+) -> gpui::Task<Result<PathBuf, String>> {
+    use gpui::AppContext as _;
+    use std::io::Write as _;
+    ensure_quit_purge(cx);
+    let work = cx.background_spawn(async move {
+        if let Ok(dir) = crate::fs_safe::private_temp_dir(TEMP_PURPOSE) {
+            sweep_stale_temp_files(&dir);
+        }
+        let (mut file, path) = crate::fs_safe::private_temp_file(TEMP_PURPOSE, TEMP_STEM, ".xlsx")
+            .map_err(|err| {
+                crate::localization::deferred(
+                    "results.open_in_spreadsheet.create_temp_error",
+                    &[("error", &err.to_string())],
+                )
+            })?;
+        let write_res = (|| -> std::io::Result<()> {
+            {
+                let mut writer = std::io::BufWriter::with_capacity(128 * 1024, &mut file);
+                sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)?;
+                writer.flush()?;
+            }
+            file.sync_all()
+        })();
+        if let Err(err) = write_res {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(crate::localization::deferred(
+                "results.open_in_spreadsheet.write_temp_error",
+                &[
+                    ("file_path", &path.display().to_string()),
+                    ("error", &err.to_string()),
+                ],
+            ));
+        }
+        drop(file);
+        open_temp_path(path)
+    });
+    cx.spawn(async move |_cx| work.await.map_err(crate::localization::message))
 }
 
 /// Build the file with `build` (an XLSX workbook or CSV text for rows the

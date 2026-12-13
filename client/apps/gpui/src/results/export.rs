@@ -310,6 +310,49 @@ pub fn toolbar_model_languages(
         .collect()
 }
 
+/// Write export bytes to `path`, returning a deferred [`DisplayMessage`] on
+/// failure so background threads never touch thread-local UI localization.
+/// When `gzip` is true the payload is compressed directly to disk with fast
+/// compression and `.gz` is appended to the path unless already present.
+pub(crate) fn write_export_bytes_deferred(
+    path: &std::path::Path,
+    bytes: &[u8],
+    gzip: bool,
+) -> Result<(), sqlly_core::DisplayMessage> {
+    let final_path = export_options::gz_path(path, gzip);
+    let write_res: std::io::Result<()> = if gzip {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            (|| {
+                use std::io::Write as _;
+                let file = std::fs::File::create(&final_path)?;
+                let mut enc = flate2::write::GzEncoder::new(
+                    std::io::BufWriter::with_capacity(128 * 1024, file),
+                    flate2::Compression::fast(),
+                );
+                enc.write_all(bytes)?;
+                let mut buf = enc.finish()?;
+                buf.flush()
+            })()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            std::fs::write(&final_path, bytes)
+        }
+    } else {
+        std::fs::write(&final_path, bytes)
+    };
+    write_res.map_err(|error| {
+        crate::localization::deferred(
+            "results.export.save_failed",
+            &[
+                ("file_path", &final_path.display().to_string()),
+                ("error", &error.to_string()),
+            ],
+        )
+    })
+}
+
 /// Write export bytes to `path`. When `gzip` is true the payload is
 /// compressed before writing and `.gz` is appended to the path unless it is
 /// already present.
@@ -318,26 +361,5 @@ pub(crate) fn write_export_bytes(
     bytes: &[u8],
     gzip: bool,
 ) -> Result<(), String> {
-    let final_path = export_options::gz_path(path, gzip);
-    let payload = if gzip {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            std::io::Write::write_all(&mut enc, bytes).map_err(|err| err.to_string())?;
-            enc.finish().map_err(|err| err.to_string())?
-        }
-        #[cfg(target_arch = "wasm32")]
-        bytes.to_vec()
-    } else {
-        bytes.to_vec()
-    };
-    std::fs::write(&final_path, payload).map_err(|error| {
-        crate::localization::format(
-            "results.export.save_failed",
-            &[
-                ("file_path", &final_path.display().to_string()),
-                ("error", &error.to_string()),
-            ],
-        )
-    })
+    write_export_bytes_deferred(path, bytes, gzip).map_err(crate::localization::message)
 }

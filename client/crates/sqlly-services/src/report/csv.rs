@@ -7,15 +7,109 @@ use sqlly_core::formula_guard::guard_text;
 
 use super::doc::{Block, ReportDoc, TableBlock, walk};
 use super::fidelity::{FidelityKind, FidelityReport};
-use super::format::{ColumnKind, float_literal, hex_bytes, numeric_literal};
+use super::format::{
+    ColumnKind, float_literal, hex_bytes, numeric_literal, write_finite_f64, write_hex_bytes,
+};
 use super::text::Anchors;
 use super::{RenderOptions, RenderedFile, ReportFormat};
 
+#[inline]
+fn has_csv_special(bytes: &[u8]) -> bool {
+    memchr::memchr3(b',', b'"', b'\n', bytes).is_some() || memchr::memchr(b'\r', bytes).is_some()
+}
+
+#[inline]
+fn needs_csv_quote(field: &str) -> bool {
+    let bytes = field.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ' {
+        return true;
+    }
+    has_csv_special(bytes)
+}
+
+#[inline]
+fn write_csv_doubled_quotes(out: &mut String, field: &str) {
+    let bytes = field.as_bytes();
+    let mut last = 0;
+    while let Some(offset) = memchr::memchr(b'"', &bytes[last..]) {
+        let i = last + offset;
+        out.push_str(&field[last..i]);
+        out.push_str("\"\"");
+        last = i + 1;
+    }
+    out.push_str(&field[last..]);
+}
+
+fn write_quoted(out: &mut String, field: &str) {
+    if !needs_csv_quote(field) {
+        out.push_str(field);
+        return;
+    }
+    out.push('"');
+    write_csv_doubled_quotes(out, field);
+    out.push('"');
+}
+
+#[cfg(test)]
 fn quote(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) || field.starts_with(' ') || field.ends_with(' ') {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
+    let mut out = String::with_capacity(field.len() + 2);
+    write_quoted(&mut out, field);
+    out
+}
+
+/// Writes one cell directly into `out` as RFC 4180 CSV (quoting when needed)
+/// with zero intermediate `String` allocations.
+fn write_csv_cell(
+    out: &mut String,
+    value: &CellValue,
+    kind: ColumnKind,
+    guard: bool,
+    itoa_buf: &mut itoa::Buffer,
+    ryu_buf: &mut ryu::Buffer,
+) {
+    match value {
+        CellValue::Null => {}
+        CellValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        CellValue::I64(n) => out.push_str(itoa_buf.format(*n)),
+        CellValue::F64(n) if *n == 0.0 && n.is_sign_negative() => out.push_str("-0"),
+        CellValue::F64(n) if *n == 0.0 => out.push('0'),
+        CellValue::F64(n) if n.is_finite() => write_finite_f64(out, ryu_buf, *n),
+        CellValue::F64(n) => out.push_str(if n.is_nan() {
+            "NaN"
+        } else if *n > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }),
+        CellValue::Bytes(b) => write_hex_bytes(out, b, usize::MAX),
+        CellValue::String(s) => {
+            if kind.is_numeric()
+                && let Some(literal) = numeric_literal(s)
+            {
+                out.push_str(literal);
+                return;
+            }
+            if guard && sqlly_core::formula_guard::needs_formula_guard(s) {
+                // Prepending `'` removes any leading space, so only trailing
+                // space or RFC 4180 special chars require quoting.
+                let bytes = s.as_bytes();
+                let needs_q = bytes.last().is_some_and(|&b| b == b' ') || has_csv_special(bytes);
+                if needs_q {
+                    out.push('"');
+                    out.push('\'');
+                    write_csv_doubled_quotes(out, s);
+                    out.push('"');
+                } else {
+                    out.push('\'');
+                    out.push_str(s);
+                }
+            } else {
+                write_quoted(out, s);
+            }
+        }
     }
 }
 
@@ -24,7 +118,7 @@ pub fn csv_value(value: &CellValue, kind: ColumnKind, guard: bool) -> String {
     match value {
         CellValue::Null => String::new(),
         CellValue::Bool(b) => if *b { "true" } else { "false" }.into(),
-        CellValue::I64(n) => n.to_string(),
+        CellValue::I64(n) => itoa::Buffer::new().format(*n).to_owned(),
         CellValue::F64(n) if *n == 0.0 && n.is_sign_negative() => "-0".into(),
         CellValue::F64(n) if n.is_finite() => float_literal(*n),
         CellValue::F64(n) => if n.is_nan() {
@@ -53,34 +147,31 @@ pub fn csv_value(value: &CellValue, kind: ColumnKind, guard: bool) -> String {
 
 /// The table as CSV text: a header row, then every row the table holds.
 pub fn table_csv(table: &TableBlock, guard: bool) -> String {
-    let mut out = String::new();
-    let header: Vec<String> = table
-        .columns
-        .iter()
-        .map(|c| {
-            quote(&if guard {
-                guard_text(&c.name).into_owned()
-            } else {
-                c.name.clone()
-            })
-        })
-        .collect();
-    out.push_str(&header.join(","));
+    let ncols = table.columns.len();
+    let mut out = String::with_capacity(table.rows.len() * ncols.max(1) * 16 + ncols * 16 + 64);
+    for (i, c) in table.columns.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if guard {
+            let guarded = guard_text(&c.name);
+            write_quoted(&mut out, &guarded);
+        } else {
+            write_quoted(&mut out, &c.name);
+        }
+    }
     out.push_str("\r\n");
     let kinds: Vec<ColumnKind> = table.columns.iter().map(|c| c.kind()).collect();
+    let mut itoa_buf = itoa::Buffer::new();
+    let mut ryu_buf = ryu::Buffer::new();
     for row in &table.rows {
-        let cells: Vec<String> = kinds
-            .iter()
-            .enumerate()
-            .map(|(i, kind)| {
-                quote(&csv_value(
-                    row.get(i).unwrap_or(&CellValue::Null),
-                    *kind,
-                    guard,
-                ))
-            })
-            .collect();
-        out.push_str(&cells.join(","));
+        for (i, &kind) in kinds.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let value = row.get(i).unwrap_or(&CellValue::Null);
+            write_csv_cell(&mut out, value, kind, guard, &mut itoa_buf, &mut ryu_buf);
+        }
         out.push_str("\r\n");
     }
     out

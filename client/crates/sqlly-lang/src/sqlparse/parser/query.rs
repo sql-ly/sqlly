@@ -7,7 +7,9 @@ use crate::sqllex::TokenKind;
 use crate::sqlmodel::{Dialect, ObjectRef, Span, SqlName};
 
 use super::StatementParser;
-use super::support::{is_clause_keyword, is_keyword_arg_function, is_tsql_table_hint};
+use super::support::{
+    ascii_lower_bytes, is_clause_keyword, is_keyword_arg_function, is_tsql_table_hint,
+};
 use crate::sqlparse::tree::{
     CteDef, DerivedSource, QueryNode, StatementNode, SymbolUse, TableSource, UseKind,
 };
@@ -48,14 +50,14 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // aliases on MySQL).
         let mut in_predicate = false;
         let mut bare_ok = false;
-        // The previous meaningful token's lowercase text, for the `::` cast
+        // The previous meaningful token's text, for the `::` cast
         // and COLLATE exclusions.
-        let mut prev_text: Option<String> = None;
+        let mut prev_text: Option<&'a str> = None;
         while let Some(t) = self.cur.peek().copied() {
             if t.keyword_eq("from") || t.keyword_eq("join") {
                 in_predicate = false;
                 bare_ok = false;
-                prev_text = Some(t.text.to_ascii_lowercase());
+                prev_text = Some(t.text);
                 self.cur.advance();
                 self.parse_source_with_operators(node);
                 // SQL-92 comma joins: `FROM a, b, (SELECT …) d` lists more
@@ -75,14 +77,16 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             if t.is_word()
                 && !t.ident_quoted()
                 && t.text.eq_ignore_ascii_case("apply")
-                && matches!(prev_text.as_deref(), Some("cross" | "outer"))
+                && prev_text.is_some_and(|p| {
+                    p.eq_ignore_ascii_case("cross") || p.eq_ignore_ascii_case("outer")
+                })
             {
                 // T-SQL / Oracle `CROSS APPLY` / `OUTER APPLY`: a source in
                 // join position, usually a table-valued function or a
                 // correlated subquery whose columns the catalog never saw.
                 in_predicate = false;
                 bare_ok = false;
-                prev_text = Some("apply".to_string());
+                prev_text = Some("apply");
                 self.cur.advance();
                 self.parse_source_with_operators(node);
                 end = self.cur.peek().map(|t| t.span.start).unwrap_or(end);
@@ -106,7 +110,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             if t.keyword_eq("where") || t.keyword_eq("on") {
                 in_predicate = true;
                 bare_ok = true;
-                prev_text = Some(t.text.to_ascii_lowercase());
+                prev_text = Some(t.text);
                 end = t.span.end;
                 self.cur.advance();
                 continue;
@@ -114,7 +118,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             if t.keyword_eq("having") {
                 in_predicate = true;
                 bare_ok = false;
-                prev_text = Some(t.text.to_ascii_lowercase());
+                prev_text = Some(t.text);
                 end = t.span.end;
                 self.cur.advance();
                 continue;
@@ -127,7 +131,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             {
                 in_predicate = false;
                 bare_ok = false;
-                prev_text = Some(t.text.to_ascii_lowercase());
+                prev_text = Some(t.text);
                 end = t.span.end;
                 self.cur.advance();
                 continue;
@@ -168,12 +172,12 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 end = self.cur.prev_end();
                 continue;
             }
-            if bare_ok && self.try_record_bare_column(prev_text.as_deref()) {
+            if bare_ok && self.try_record_bare_column(prev_text) {
                 prev_text = None;
                 end = self.cur.prev_end();
                 continue;
             }
-            prev_text = Some(t.text.to_ascii_lowercase());
+            prev_text = Some(t.text);
             end = t.span.end;
             self.cur.advance();
         }
@@ -189,10 +193,12 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             Some(t) if matches!(t.kind, TokenKind::Ident(_)) => t,
             _ => return false,
         };
-        if matches!(
-            prev_text,
-            Some(".") | Some("::") | Some("collate") | Some("as")
-        ) {
+        if let Some(prev) = prev_text
+            && (prev == "."
+                || prev == "::"
+                || prev.eq_ignore_ascii_case("collate")
+                || prev.eq_ignore_ascii_case("as"))
+        {
             return false;
         }
         match self.cur.peek_n(1).map(|n| n.kind) {
@@ -210,19 +216,22 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             _ => {}
         }
         // Special registers that lex as identifiers on some dialects.
-        let lower = t.ident_text().to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "current_timestamp"
-                | "current_date"
-                | "current_time"
-                | "current_user"
-                | "session_user"
-                | "system_user"
-                | "sysdate"
-                | "getdate"
-                | "rownum"
-        ) {
+        let ident = t.ident_text();
+        let mut buf = [0u8; 24];
+        if let Some(lower) = ascii_lower_bytes(&ident, &mut buf)
+            && matches!(
+                lower,
+                b"current_timestamp"
+                    | b"current_date"
+                    | b"current_time"
+                    | b"current_user"
+                    | b"session_user"
+                    | b"system_user"
+                    | b"sysdate"
+                    | b"getdate"
+                    | b"rownum"
+            )
+        {
             self.cur.advance();
             return true;
         }
@@ -230,7 +239,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             reference: ObjectRef::new(
                 None,
                 None,
-                SqlName::new(t.ident_text(), self.dialect, t.ident_quoted()),
+                SqlName::new(ident, self.dialect, t.ident_quoted()),
             ),
             use_kind: UseKind::ColumnBare,
             span: self.span(t.span),
@@ -782,47 +791,63 @@ impl<'c, 'a> StatementParser<'c, 'a> {
     /// `parse_table_source_into`'s alias logic so aliases resolve identically.
     pub(crate) fn harvest_routine_body(&mut self) -> usize {
         let mut end = self.cur.prev_end();
-        // The last word token seen (lowercase), reset at semicolons. Several
+        // The last word token seen, reset at semicolons. Several
         // keywords introduce a table source only in some contexts, and the
         // preceding word tells them apart: `FOR UPDATE`, `ON UPDATE CASCADE`,
         // and `ON DUPLICATE KEY UPDATE` take no table; `FETCH … FROM` names a
         // cursor, not a table.
-        let mut prev: Option<String> = None;
+        let mut prev: Option<&'a str> = None;
         // USING names a table source only inside MERGE/DELETE; elsewhere it
         // introduces an index method (`CREATE INDEX … USING btree`) or a
         // conversion expression (`ALTER … TYPE … USING expr`).
         let mut using_names_source = false;
+        let mut buf = [0u8; 24];
         while let Some(&t) = self.cur.peek() {
-            let lower = t.text.to_ascii_lowercase();
-            let introduces = match lower.as_str() {
-                "from" => !matches!(
-                    prev.as_deref(),
-                    Some("fetch" | "next" | "prior" | "first" | "last" | "absolute" | "relative")
-                ),
-                "join" | "into" => true,
-                "update" => !matches!(prev.as_deref(), Some("on" | "for" | "key")),
-                "merge" => true,
-                "using" => using_names_source,
+            let lower = ascii_lower_bytes(t.text, &mut buf);
+            let introduces = match lower {
+                Some(b"from") => !prev.is_some_and(|p| {
+                    let mut pbuf = [0u8; 24];
+                    matches!(
+                        ascii_lower_bytes(p, &mut pbuf),
+                        Some(
+                            b"fetch"
+                                | b"next"
+                                | b"prior"
+                                | b"first"
+                                | b"last"
+                                | b"absolute"
+                                | b"relative"
+                        )
+                    )
+                }),
+                Some(b"join" | b"into") => true,
+                Some(b"update") => !prev.is_some_and(|p| {
+                    p.eq_ignore_ascii_case("on")
+                        || p.eq_ignore_ascii_case("for")
+                        || p.eq_ignore_ascii_case("key")
+                }),
+                Some(b"merge") => true,
+                Some(b"using") => using_names_source,
                 _ => false,
             };
             if introduces {
                 self.cur.advance();
-                match lower.as_str() {
-                    "merge" => {
+                match lower {
+                    Some(b"merge") => {
                         using_names_source = true;
                         // `MERGE [INTO] <target>`: eat the optional INTO so
                         // the target isn't harvested twice.
                         self.cur.eat_keyword("into");
                     }
                     // `UPDATE STATISTICS <table>`: the table follows.
-                    "update" => {
+                    Some(b"update") => {
                         if self.dialect == Dialect::SqlServer {
                             self.cur.eat_word("statistics");
                         }
                     }
                     // MySQL `SELECT … INTO OUTFILE/DUMPFILE '…'` writes a
                     // file, not a table.
-                    "into"
+                    Some(b"into")
                         if self
                             .cur
                             .peek()
@@ -832,7 +857,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                             })
                             .unwrap_or(false) =>
                     {
-                        prev = Some(lower);
+                        prev = Some(t.text);
                         continue;
                     }
                     _ => {}
@@ -840,26 +865,26 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 // Only FROM/JOIN/USING positions can name a table-valued
                 // function; after INTO/UPDATE/MERGE a following `(` is a
                 // column list, not an argument list.
-                let allow_function_sources = matches!(lower.as_str(), "from" | "join" | "using");
+                let allow_function_sources = matches!(lower, Some(b"from" | b"join" | b"using"));
                 self.harvest_table_source_list(allow_function_sources);
-                prev = Some(lower);
+                prev = Some(t.text);
                 if let Some(&n) = self.cur.peek() {
                     end = n.span.end;
                 }
                 continue;
             }
-            match lower.as_str() {
-                "delete" => using_names_source = true,
+            match lower {
+                Some(b"delete") => using_names_source = true,
                 // A new DDL statement leaves the MERGE/DELETE USING context
                 // even without a terminating semicolon.
-                "create" | "alter" => using_names_source = false,
+                Some(b"create" | b"alter") => using_names_source = false,
                 _ => {}
             }
             if t.kind == TokenKind::Semicolon {
                 using_names_source = false;
                 prev = None;
             } else if t.is_word() {
-                prev = Some(lower);
+                prev = Some(t.text);
             }
             if let Some(at) = self.cur.advance() {
                 end = at.span.end;

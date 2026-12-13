@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use gpui::{Hsla, px};
 use parking_lot::RwLock;
@@ -52,9 +52,20 @@ static DARK_THEME: AtomicU8 = AtomicU8::new(25); // ColorTheme::ZincDark
 /// white flash; it is corrected to the real OS value at window creation.
 static SYSTEM_IS_DARK: AtomicBool = AtomicBool::new(true);
 
+/// Monotonic generation bumped on every theme or font change so
+/// [`sync_component_theme`] exits in a single atomic load on steady frames.
+static THEME_GENERATION: AtomicU64 = AtomicU64::new(1);
+static LAST_SYNCED_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn bump_theme_generation() {
+    THEME_GENERATION.fetch_add(1, Ordering::Release);
+}
+
 /// Set the active theme variant. Thread-safe.
 pub fn set_kind(kind: ThemeKind) {
     THEME_KIND.store(kind.to_u8(), Ordering::Relaxed);
+    bump_theme_generation();
 }
 
 /// Get the active theme variant.
@@ -67,6 +78,7 @@ pub fn kind() -> ThemeKind {
 /// resolved colors while the active kind is `System`. Thread-safe.
 pub fn set_system_dark(is_dark: bool) {
     SYSTEM_IS_DARK.store(is_dark, Ordering::Relaxed);
+    bump_theme_generation();
 }
 
 /// Whether the OS is currently in dark mode (as last observed).
@@ -552,6 +564,7 @@ pub use theme_catalog::ColorTheme;
 /// Set the named palette used in light mode. Thread-safe.
 pub fn set_light_theme(theme: ColorTheme) {
     LIGHT_THEME.store(theme.sanitize_light().to_u8(), Ordering::Relaxed);
+    bump_theme_generation();
 }
 
 /// The named palette used while the resolved mode is light.
@@ -562,6 +575,7 @@ pub fn light_theme() -> ColorTheme {
 /// Set the named palette used in dark mode. Thread-safe.
 pub fn set_dark_theme(theme: ColorTheme) {
     DARK_THEME.store(theme.sanitize_dark().to_u8(), Ordering::Relaxed);
+    bump_theme_generation();
 }
 
 /// The named palette used while the resolved mode is dark.
@@ -1191,6 +1205,8 @@ impl Theme {
         reg.interface_font_size = interface_font_size;
         reg.editor_font = editor_font.to_string();
         reg.editor_font_size = editor_font_size;
+        drop(reg);
+        bump_theme_generation();
     }
 
     /// Result text size set in Preferences → Display, or `None` to follow the
@@ -1211,6 +1227,7 @@ impl Theme {
             && !results_font.eq_ignore_ascii_case(crate::preferences::RESULTS_FONT_DEFAULT))
         .then(|| gpui::SharedString::from(results_font.to_string()));
         sqlly_datatable::set_grid_font_family(family);
+        bump_theme_generation();
     }
 }
 
@@ -1230,6 +1247,9 @@ pub fn set_browser_interface_font_family(family: &'static str) -> bool {
         .unwrap_or_else(|e| e.into_inner());
     let changed = *current != family;
     *current = family;
+    if changed {
+        bump_theme_generation();
+    }
     changed
 }
 
@@ -1838,49 +1858,29 @@ pub fn hsla_to_hex_string(color: Hsla) -> String {
     )
 }
 
-/// Fingerprint of every process-global input that feeds
-/// [`sync_component_theme`]: (kind, system-dark, interface font, quantized font
-/// size). When it changes, the gpui-component global theme must be re-synced.
-type ComponentThemeFingerprint = (u8, u8, u8, bool, String, u32);
-
-fn component_theme_fingerprint() -> ComponentThemeFingerprint {
-    (
-        THEME_KIND.load(Ordering::Relaxed),
-        LIGHT_THEME.load(Ordering::Relaxed),
-        DARK_THEME.load(Ordering::Relaxed),
-        system_is_dark(),
-        Theme::font_family(),
-        (Theme::font_size() * 16.0) as u32,
-    )
-}
-
 /// Push the app palette into the gpui-component global [`gpui_component::Theme`]
 /// so every stock widget (inputs, checkboxes, selects, menus, sliders, tabs,
 /// color pickers, notifications) paints with SQLLY's colors instead of the
-/// library defaults. Idempotent and cheap: re-syncs only when the theme
-/// fingerprint (kind/family/system appearance/fonts) actually changed, so it is
-/// safe to call at the top of every frame as well as at startup.
+/// library defaults. Idempotent and cheap: exits in a single atomic load on
+/// steady frames when no theme or font mutator has run since the last sync, so
+/// it is safe to call at the top of every frame as well as at startup.
 ///
 /// This replaces the old per-widget `themed_input` / `themed_checkbox` /
 /// `themed_select` / `themed_*_theme` shims from the gpui-ui-kit era: theming
 /// now happens once, globally, exactly like the library intends.
 pub fn sync_component_theme(cx: &mut gpui::App) {
-    use std::sync::Mutex;
-    static LAST: Mutex<Option<ComponentThemeFingerprint>> = Mutex::new(None);
-    let fingerprint = component_theme_fingerprint();
-    {
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_ref() == Some(&fingerprint) {
-            return;
-        }
-        *last = Some(fingerprint);
+    let generation = THEME_GENERATION.load(Ordering::Acquire);
+    if LAST_SYNCED_GENERATION.load(Ordering::Relaxed) == generation {
+        return;
     }
     force_sync_component_theme(cx);
+    LAST_SYNCED_GENERATION.store(generation, Ordering::Release);
 }
 
 /// Unconditionally rebuild the gpui-component global theme from the app
-/// palette. Prefer [`sync_component_theme`] which fingerprint-gates this.
+/// palette. Prefer [`sync_component_theme`] which generation-gates this.
 pub fn force_sync_component_theme(cx: &mut gpui::App) {
+    LAST_SYNCED_GENERATION.store(THEME_GENERATION.load(Ordering::Acquire), Ordering::Release);
     let is_dark = match resolved_kind() {
         ThemeKind::Light => false,
         ThemeKind::Dark | ThemeKind::System | ThemeKind::HighContrast => true,

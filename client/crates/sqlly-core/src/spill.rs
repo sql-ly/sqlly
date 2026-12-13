@@ -67,6 +67,14 @@ const HEADER_LEN: u64 = 8;
 /// instead of attempting a huge allocation.
 const MAX_COLUMNS: u32 = 1 << 20;
 
+/// I/O buffer capacity for spill data and index files (64 KiB).
+const IO_BUF_CAPACITY: usize = 64 * 1024;
+
+/// Maximum row payload buffered into `SpillWriter::encode_buf` for a single
+/// `write_all`; larger rows stream straight through `BufWriter` so the scratch
+/// buffer stays bounded.
+const MAX_INLINE_ENCODE_BYTES: u64 = 64 * 1024;
+
 const TAG_NULL: u8 = 0;
 const TAG_BOOL: u8 = 1;
 const TAG_I64: u8 = 2;
@@ -133,6 +141,112 @@ fn write_cell(out: &mut impl Write, cell: &CellValue) -> std::io::Result<()> {
     }
 }
 
+fn append_cell(out: &mut Vec<u8>, cell: &CellValue) {
+    match cell {
+        CellValue::Null => out.push(TAG_NULL),
+        CellValue::Bool(b) => out.extend_from_slice(&[TAG_BOOL, u8::from(*b)]),
+        CellValue::I64(v) => {
+            out.push(TAG_I64);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        CellValue::F64(v) => {
+            out.push(TAG_F64);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        CellValue::String(s) => {
+            out.push(TAG_STRING);
+            out.extend_from_slice(s.as_bytes());
+        }
+        CellValue::Bytes(b) => {
+            out.push(TAG_BYTES);
+            out.extend_from_slice(b);
+        }
+    }
+}
+
+fn read_cell(reader: &mut impl Read, len: u32) -> Result<CellValue, SpillError> {
+    let len = len as usize;
+    if len == 0 {
+        return Err(SpillError::Corrupt("empty cell payload".into()));
+    }
+    if len <= 9 {
+        let mut buf = [0u8; 9];
+        reader.read_exact(&mut buf[..len])?;
+        let tag = buf[0];
+        let body = &buf[1..len];
+        return match tag {
+            TAG_NULL => {
+                if !body.is_empty() {
+                    return Err(SpillError::Corrupt(format!(
+                        "cell body {} != 0",
+                        body.len()
+                    )));
+                }
+                Ok(CellValue::Null)
+            }
+            TAG_BOOL => {
+                if body.len() != 1 {
+                    return Err(SpillError::Corrupt(format!(
+                        "cell body {} != 1",
+                        body.len()
+                    )));
+                }
+                Ok(CellValue::Bool(body[0] != 0))
+            }
+            TAG_I64 => {
+                if body.len() != 8 {
+                    return Err(SpillError::Corrupt(format!(
+                        "cell body {} != 8",
+                        body.len()
+                    )));
+                }
+                Ok(CellValue::I64(i64::from_le_bytes(
+                    body.try_into().expect("checked length"),
+                )))
+            }
+            TAG_F64 => {
+                if body.len() != 8 {
+                    return Err(SpillError::Corrupt(format!(
+                        "cell body {} != 8",
+                        body.len()
+                    )));
+                }
+                Ok(CellValue::F64(f64::from_le_bytes(
+                    body.try_into().expect("checked length"),
+                )))
+            }
+            TAG_STRING => {
+                let s = std::str::from_utf8(body)
+                    .map_err(|e| SpillError::Corrupt(format!("cell not utf-8: {e}")))?;
+                Ok(CellValue::String(s.to_owned()))
+            }
+            TAG_BYTES => Ok(CellValue::Bytes(body.to_vec())),
+            other => Err(SpillError::Corrupt(format!("unknown cell tag {other}"))),
+        };
+    }
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag)?;
+    let body_len = len - 1;
+    match tag[0] {
+        TAG_STRING => {
+            let mut buf = vec![0u8; body_len];
+            reader.read_exact(&mut buf)?;
+            let s = String::from_utf8(buf)
+                .map_err(|e| SpillError::Corrupt(format!("cell not utf-8: {e}")))?;
+            Ok(CellValue::String(s))
+        }
+        TAG_BYTES => {
+            let mut buf = vec![0u8; body_len];
+            reader.read_exact(&mut buf)?;
+            Ok(CellValue::Bytes(buf))
+        }
+        TAG_NULL => Err(SpillError::Corrupt(format!("cell body {body_len} != 0"))),
+        TAG_BOOL => Err(SpillError::Corrupt(format!("cell body {body_len} != 1"))),
+        TAG_I64 | TAG_F64 => Err(SpillError::Corrupt(format!("cell body {body_len} != 8"))),
+        other => Err(SpillError::Corrupt(format!("unknown cell tag {other}"))),
+    }
+}
+
 fn decode_cell(payload: &[u8]) -> Result<CellValue, SpillError> {
     let (tag, body) = payload
         .split_first()
@@ -182,12 +296,17 @@ fn check_file_header(file: &mut impl Read, magic: &[u8; 4], what: &str) -> Resul
 }
 
 /// Reads one row header (u32 column count + per-column u32 lengths) from the
-/// current position. Returns the cell lengths and the total record length
-/// (header + payloads) — how far the cursor advances to skip the row.
+/// current position into caller-provided scratch buffers, returning the total
+/// record length (header + payloads) — how far the cursor advances to skip the
+/// row. Reusing `len_bytes` and `lengths` avoids any per-row heap allocation.
 // `as_chunks` (clippy 1.98's suggestion) needs Rust 1.88; the workspace MSRV
 // is 1.85, so `chunks_exact` stays until the MSRV moves.
 #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
-fn read_row_header(reader: &mut impl Read) -> Result<(Vec<u32>, u64), SpillError> {
+fn read_row_header_into(
+    reader: &mut impl Read,
+    len_bytes: &mut Vec<u8>,
+    lengths: &mut Vec<u32>,
+) -> Result<u64, SpillError> {
     let mut count_buf = [0u8; 4];
     reader.read_exact(&mut count_buf)?;
     let n = u32::from_le_bytes(count_buf);
@@ -196,16 +315,18 @@ fn read_row_header(reader: &mut impl Read) -> Result<(Vec<u32>, u64), SpillError
             "row claims {n} columns (max {MAX_COLUMNS})"
         )));
     }
-    let mut len_bytes = vec![0u8; 4 * n as usize];
-    reader.read_exact(&mut len_bytes)?;
-    let mut lengths = Vec::with_capacity(n as usize);
+    let byte_len = 4 * n as usize;
+    len_bytes.resize(byte_len, 0);
+    reader.read_exact(len_bytes)?;
+    lengths.clear();
+    lengths.reserve(n as usize);
     let mut payload_total = 0u64;
     for chunk in len_bytes.chunks_exact(4) {
         let len = u32::from_le_bytes(chunk.try_into().expect("checked length"));
         payload_total += u64::from(len);
         lengths.push(len);
     }
-    Ok((lengths, 4 + 4 * u64::from(n) + payload_total))
+    Ok(4 + 4 * u64::from(n) + payload_total)
 }
 
 /// Writes one row record (header + cells) and returns its encoded length.
@@ -229,6 +350,45 @@ fn write_record(out: &mut impl Write, row: &[CellValue]) -> Result<u64, SpillErr
     Ok(4 + 4 * u64::from(n) + payload_total)
 }
 
+/// Encodes one row record using a reusable scratch buffer so typical rows hit
+/// `out.write_all` once with zero heap allocations. Oversized rows stream
+/// cell payloads directly to keep `scratch` bounded.
+fn write_record_buffered(
+    out: &mut impl Write,
+    row: &[CellValue],
+    scratch: &mut Vec<u8>,
+) -> Result<u64, SpillError> {
+    let n = u32::try_from(row.len())
+        .ok()
+        .filter(|n| *n <= MAX_COLUMNS)
+        .ok_or_else(|| SpillError::Serialize(format!("row has {} columns", row.len())))?;
+    scratch.clear();
+    let header_len = 4 + 4 * row.len();
+    scratch.reserve(header_len);
+    scratch.extend_from_slice(&n.to_le_bytes());
+    let mut payload_total = 0u64;
+    for cell in row {
+        let len = encoded_cell_len(cell);
+        let len = u32::try_from(len)
+            .map_err(|_| SpillError::Serialize(format!("cell of {len} bytes exceeds u32")))?;
+        payload_total += u64::from(len);
+        scratch.extend_from_slice(&len.to_le_bytes());
+    }
+    if payload_total <= MAX_INLINE_ENCODE_BYTES {
+        scratch.reserve(payload_total as usize);
+        for cell in row {
+            append_cell(scratch, cell);
+        }
+        out.write_all(scratch)?;
+    } else {
+        out.write_all(scratch)?;
+        for cell in row {
+            write_cell(out, cell)?;
+        }
+    }
+    Ok(4 + 4 * u64::from(n) + payload_total)
+}
+
 /// Appends `rows` to `out` as consecutive row records: the data-file body
 /// format without its file header. This is the wire form for moving rows
 /// between threads or workers without a second serializer.
@@ -242,10 +402,12 @@ pub fn encode_rows(rows: &[Vec<CellValue>], out: &mut Vec<u8>) -> Result<(), Spi
 /// Decodes a buffer of consecutive row records written by [`encode_rows`].
 pub fn decode_rows(mut bytes: &[u8]) -> Result<Vec<Vec<CellValue>>, SpillError> {
     let mut rows = Vec::new();
+    let mut len_bytes = Vec::new();
+    let mut lengths = Vec::new();
     while !bytes.is_empty() {
-        let (lengths, _) = read_row_header(&mut bytes)?;
+        read_row_header_into(&mut bytes, &mut len_bytes, &mut lengths)?;
         let mut cells = Vec::with_capacity(lengths.len());
-        for len in lengths {
+        for &len in &lengths {
             let (payload, rest) = bytes
                 .split_at_checked(len as usize)
                 .ok_or_else(|| SpillError::Corrupt("row record truncated".into()))?;
@@ -298,6 +460,7 @@ pub struct SpillWriter<F: Write = File> {
     path: Option<PathBuf>,
     writer: BufWriter<F>,
     index_writer: BufWriter<F>,
+    encode_buf: Vec<u8>,
     rows: usize,
     cursor: u64,
 }
@@ -337,14 +500,15 @@ impl<F: Write> SpillWriter<F> {
     /// Starts a spill on caller-supplied, empty storage for the data and the
     /// offset index, writing the magic + version headers to both.
     pub fn new(data: F, index: F) -> Result<Self, SpillError> {
-        let mut writer = BufWriter::new(data);
-        let mut index_writer = BufWriter::new(index);
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAPACITY, data);
+        let mut index_writer = BufWriter::with_capacity(IO_BUF_CAPACITY, index);
         write_file_header(&mut writer, DATA_MAGIC)?;
         write_file_header(&mut index_writer, INDEX_MAGIC)?;
         Ok(Self {
             path: None,
             writer,
             index_writer,
+            encode_buf: Vec::new(),
             rows: 0,
             cursor: HEADER_LEN,
         })
@@ -354,7 +518,7 @@ impl<F: Write> SpillWriter<F> {
     /// binary record format and streaming its offset to the `.idx` sidecar.
     pub fn append(&mut self, row: &[CellValue]) -> Result<(), SpillError> {
         self.index_writer.write_all(&self.cursor.to_le_bytes())?;
-        self.cursor += write_record(&mut self.writer, row)?;
+        self.cursor += write_record_buffered(&mut self.writer, row, &mut self.encode_buf)?;
         self.rows += 1;
         Ok(())
     }
@@ -401,8 +565,13 @@ impl<F: Write> SpillWriter<F> {
 /// not fit in RAM.
 pub struct SpillReader<F: Read + Seek = File> {
     reader: BufReader<F>,
-    index: F,
+    index: BufReader<F>,
     rows: usize,
+    /// Reusable scratch buffers for `read_row_header_into` and `offsets_into`.
+    len_bytes: Vec<u8>,
+    lengths: Vec<u32>,
+    index_bytes: Vec<u8>,
+    offsets_buf: Vec<u64>,
 }
 
 impl SpillReader<File> {
@@ -437,9 +606,13 @@ impl<F: Read + Seek> SpillReader<F> {
             )));
         }
         Ok(Self {
-            reader: BufReader::new(data),
-            index,
+            reader: BufReader::with_capacity(IO_BUF_CAPACITY, data),
+            index: BufReader::with_capacity(IO_BUF_CAPACITY, index),
             rows: (body / 8) as usize,
+            len_bytes: Vec::new(),
+            lengths: Vec::new(),
+            index_bytes: Vec::new(),
+            offsets_buf: Vec::new(),
         })
     }
 
@@ -447,40 +620,58 @@ impl<F: Read + Seek> SpillReader<F> {
         self.rows
     }
 
-    /// Reads the offset window for rows `[start, end)` in a single index read.
+    /// Reads one row offset from the index without heap allocation.
+    fn offset_of(&mut self, index: usize) -> Result<u64, SpillError> {
+        self.index
+            .seek(SeekFrom::Start(HEADER_LEN + 8 * index as u64))?;
+        let mut buf = [0u8; 8];
+        self.index.read_exact(&mut buf)?;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    /// Reads the offset window for rows `[start, end)` in a single index read
+    /// into `self.offsets_buf`, reusing both scratch buffers.
     // `as_chunks` (clippy 1.98's suggestion) needs Rust 1.88; the workspace
     // MSRV is 1.85, so `chunks_exact` stays until the MSRV moves.
     #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
-    fn offsets(&mut self, start: usize, end: usize) -> Result<Vec<u64>, SpillError> {
+    fn load_offsets(&mut self, start: usize, end: usize) -> Result<(), SpillError> {
+        self.offsets_buf.clear();
         if start >= end {
-            return Ok(Vec::new());
+            return Ok(());
         }
+        let count = end - start;
         self.index
             .seek(SeekFrom::Start(HEADER_LEN + 8 * start as u64))?;
-        let mut buf = vec![0u8; 8 * (end - start)];
-        self.index.read_exact(&mut buf)?;
-        Ok(buf
-            .chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().expect("checked length")))
-            .collect())
+        self.index_bytes.resize(8 * count, 0);
+        self.index.read_exact(&mut self.index_bytes)?;
+        self.offsets_buf.reserve(count);
+        for chunk in self.index_bytes.chunks_exact(8) {
+            self.offsets_buf.push(u64::from_le_bytes(
+                chunk.try_into().expect("checked length"),
+            ));
+        }
+        Ok(())
     }
 
-    fn row_at_offset(&mut self, offset: u64) -> Result<Vec<CellValue>, SpillError> {
-        self.reader.seek(SeekFrom::Start(offset))?;
-        Ok(self.read_row_here()?.0)
+    /// Reads one row record at the reader's current position into `out`,
+    /// returning the record's total encoded length (so a sequential caller
+    /// can compute where the next row starts without seeking).
+    fn read_row_here_into(&mut self, out: &mut Vec<CellValue>) -> Result<u64, SpillError> {
+        let record_len =
+            read_row_header_into(&mut self.reader, &mut self.len_bytes, &mut self.lengths)?;
+        out.clear();
+        out.reserve(self.lengths.len());
+        for &len in &self.lengths {
+            out.push(read_cell(&mut self.reader, len)?);
+        }
+        Ok(record_len)
     }
 
     /// Reads one row record at the reader's current position, returning the
-    /// cells and the record's total encoded length (so a sequential caller
-    /// can compute where the next row starts without seeking).
+    /// cells and the record's total encoded length.
     fn read_row_here(&mut self) -> Result<(Vec<CellValue>, u64), SpillError> {
-        let (lengths, record_len) = read_row_header(&mut self.reader)?;
-        let mut out = Vec::with_capacity(lengths.len());
-        for len in lengths {
-            let mut payload = vec![0u8; len as usize];
-            self.reader.read_exact(&mut payload)?;
-            out.push(decode_cell(&payload)?);
-        }
+        let mut out = Vec::new();
+        let record_len = self.read_row_here_into(&mut out)?;
         Ok((out, record_len))
     }
 
@@ -490,8 +681,61 @@ impl<F: Read + Seek> SpillReader<F> {
         if index >= self.rows {
             return Err(SpillError::Corrupt(format!("row {index} out of range")));
         }
-        let offset = self.offsets(index, index + 1)?[0];
-        self.row_at_offset(offset)
+        let offset = self.offset_of(index)?;
+        self.reader.seek(SeekFrom::Start(offset))?;
+        Ok(self.read_row_here()?.0)
+    }
+
+    /// Reads row `row` into caller-provided `out` (reusing its capacity).
+    /// Returns `Ok(false)` when `row >= self.row_count()`.
+    pub fn read_row_into(
+        &mut self,
+        row: usize,
+        out: &mut Vec<CellValue>,
+    ) -> Result<bool, SpillError> {
+        if row >= self.rows {
+            return Ok(false);
+        }
+        let offset = self.offset_of(row)?;
+        self.reader.seek(SeekFrom::Start(offset))?;
+        self.read_row_here_into(out)?;
+        Ok(true)
+    }
+
+    /// Visits a contiguous range `[start, start+count)` clamped to available
+    /// rows, reusing a single row `Vec` across every row and paging index
+    /// offsets in fixed-size chunks so peak memory stays O(1).
+    pub fn visit_range(
+        &mut self,
+        start: usize,
+        count: usize,
+        mut f: impl FnMut(&[CellValue]),
+    ) -> Result<usize, SpillError> {
+        const INDEX_CHUNK: usize = 1024;
+        let end = start.saturating_add(count).min(self.rows);
+        if start >= end {
+            return Ok(0);
+        }
+        let mut row_buf = Vec::new();
+        let mut cursor: Option<u64> = None;
+        let mut visited = 0usize;
+        let mut pos = start;
+        while pos < end {
+            let chunk_end = pos.saturating_add(INDEX_CHUNK).min(end);
+            self.load_offsets(pos, chunk_end)?;
+            for i in 0..self.offsets_buf.len() {
+                let row_offset = self.offsets_buf[i];
+                if cursor != Some(row_offset) {
+                    self.reader.seek(SeekFrom::Start(row_offset))?;
+                }
+                let record_len = self.read_row_here_into(&mut row_buf)?;
+                cursor = Some(row_offset + record_len);
+                f(&row_buf);
+                visited += 1;
+            }
+            pos = chunk_end;
+        }
+        Ok(visited)
     }
 
     /// Reads a contiguous page `[offset, offset+len)`, clamped to the available
@@ -502,8 +746,9 @@ impl<F: Read + Seek> SpillReader<F> {
         if offset >= end {
             return Ok(Vec::new());
         }
-        let offsets = self.offsets(offset, end)?;
-        let mut out = Vec::with_capacity(offsets.len());
+        self.load_offsets(offset, end)?;
+        let count = self.offsets_buf.len();
+        let mut out = Vec::with_capacity(count);
         // Rows are written append-only, so a page's rows are contiguous on
         // disk: seek once to the first row, then read forward, tracking the
         // position via each record's encoded length. Seeking per row would
@@ -511,7 +756,8 @@ impl<F: Read + Seek> SpillReader<F> {
         // per row); any index entry that does not match the running cursor
         // (corrupt or hand-edited index) falls back to an explicit seek.
         let mut cursor: Option<u64> = None;
-        for row_offset in offsets {
+        for i in 0..count {
+            let row_offset = self.offsets_buf[i];
             if cursor != Some(row_offset) {
                 self.reader.seek(SeekFrom::Start(row_offset))?;
             }
@@ -548,8 +794,9 @@ fn rebuild_index(data_path: &Path, index_file: &Path) -> Result<(), SpillError> 
     let mut file = File::open(data_path)?;
     check_file_header(&mut file, DATA_MAGIC, "spill file")?;
     let total = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
-    let mut out = BufWriter::new(
+    let mut reader = BufReader::with_capacity(IO_BUF_CAPACITY, file);
+    let mut out = BufWriter::with_capacity(
+        IO_BUF_CAPACITY,
         owner_only_options()
             .create(true)
             .write(true)
@@ -558,9 +805,11 @@ fn rebuild_index(data_path: &Path, index_file: &Path) -> Result<(), SpillError> 
     );
     write_file_header(&mut out, INDEX_MAGIC)?;
     let mut cursor = HEADER_LEN;
+    let mut len_bytes = Vec::new();
+    let mut lengths = Vec::new();
     while cursor < total {
         reader.seek(SeekFrom::Start(cursor))?;
-        let (_, record_len) = read_row_header(&mut reader)?;
+        let record_len = read_row_header_into(&mut reader, &mut len_bytes, &mut lengths)?;
         out.write_all(&cursor.to_le_bytes())?;
         cursor += record_len;
     }
@@ -713,6 +962,66 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn read_row_into_and_visit_range_reuse_buffers_and_match_every_cell_type() {
+        let path = tmp_path("visit-range");
+        let long_str = "x".repeat(256);
+        let long_bytes: Vec<u8> = (0u8..=255).collect();
+        let make_row = |i: usize| -> Vec<CellValue> {
+            vec![
+                CellValue::Null,
+                CellValue::Bool(i.is_multiple_of(2)),
+                CellValue::I64(i as i64 - 500),
+                CellValue::F64(i as f64 * 0.25),
+                CellValue::String(if i.is_multiple_of(3) {
+                    format!("s{i}")
+                } else {
+                    format!("{long_str}-{i}")
+                }),
+                CellValue::Bytes(if i.is_multiple_of(2) {
+                    vec![i as u8]
+                } else {
+                    long_bytes.clone()
+                }),
+            ]
+        };
+
+        let total = 2_500usize;
+        let mut w = SpillWriter::create(&path).unwrap();
+        for i in 0..total {
+            w.append(&make_row(i)).unwrap();
+        }
+        let mut r = w.finish().unwrap();
+
+        let mut buf = Vec::new();
+        assert!(r.read_row_into(0, &mut buf).unwrap());
+        assert_eq!(buf, make_row(0));
+        assert!(r.read_row_into(total - 1, &mut buf).unwrap());
+        assert_eq!(buf, make_row(total - 1));
+        assert!(!r.read_row_into(total, &mut buf).unwrap());
+
+        let mut seen = 0usize;
+        let visited = r
+            .visit_range(100, 2_000, |cells| {
+                assert_eq!(cells, make_row(100 + seen).as_slice());
+                seen += 1;
+            })
+            .unwrap();
+        assert_eq!(visited, 2_000);
+        assert_eq!(seen, 2_000);
+
+        let mut tail_seen = 0usize;
+        let tail_visited = r
+            .visit_range(total - 10, 50, |cells| {
+                assert_eq!(cells, make_row(total - 10 + tail_seen).as_slice());
+                tail_seen += 1;
+            })
+            .unwrap();
+        assert_eq!(tail_visited, 10);
+        assert_eq!(r.visit_range(total + 5, 10, |_| {}).unwrap(), 0);
         cleanup(&path);
     }
 

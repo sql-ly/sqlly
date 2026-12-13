@@ -53,15 +53,17 @@ fn join_conditions(
 /// client can boost them above plain table names.
 pub(crate) fn fk_join_candidates(
     req: &CompletionRequest,
+    stmt_text: &str,
+    rel_cursor: usize,
     snapshot: &ModelSnapshot,
     prefix: &str,
     replace: Span,
 ) -> Vec<(CompletionItem, i32)> {
-    let tree = sqlly_lang::sqlparse::parse(&req.text, req.dialect);
+    let tree = sqlly_lang::sqlparse::parse(stmt_text, req.dialect);
     // Only the cursor's own statement contributes join sources: a fresh
     // statement (after `;` or `GO`) is a fresh FROM context.
     let cursor_stmt =
-        super::scope::cursor_statement_index(&tree, &req.text, req.cursor, req.dialect);
+        super::scope::cursor_statement_index(&tree, stmt_text, rel_cursor, req.dialect);
 
     // Collect present tables: fold_key → qualifier (alias or display name).
     let mut qualifiers: HashMap<String, String> = HashMap::new();
@@ -114,6 +116,9 @@ pub(crate) fn fk_join_candidates(
         let Some(table) = entry.table() else {
             continue;
         };
+        if table.foreign_keys.is_empty() {
+            continue;
+        }
         let entry_key = entry.reference.fold_key();
         let is_present = present_keys.contains(&entry_key);
 

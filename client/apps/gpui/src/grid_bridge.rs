@@ -138,6 +138,7 @@ pub(crate) fn size_preview_columns(
     const SAMPLE_ROWS: usize = 100;
 
     let formats = config.resolve_all(&data.columns);
+    let mut scratch = String::with_capacity(64);
     for (index, (column, format)) in data.columns.iter_mut().zip(&formats).enumerate() {
         let widest = data
             .rows
@@ -145,8 +146,9 @@ pub(crate) fn size_preview_columns(
             .take(SAMPLE_ROWS)
             .filter_map(|row| row.get(index))
             .map(|cell| {
-                let (text, _) = sqlly_datatable::format::format_cell(cell, format);
-                widest_value_cells([text.as_str()], DEFAULT_TAB_CELLS)
+                scratch.clear();
+                sqlly_datatable::format::format_cell_into(cell, format, &mut scratch);
+                widest_value_cells([scratch.as_str()], DEFAULT_TAB_CELLS)
             })
             .max()
             .unwrap_or_default();
@@ -535,8 +537,70 @@ pub fn convert_row_with_formats(
     convert_row_with_plan(row, &column_cell_plan(db, columns, hints, formatting))
 }
 
+/// Precomputed per-column conversion plan reusable across all pages of a
+/// spill scan or drill-through without re-deriving column formats per page.
+pub(crate) struct CellConversionPlan(Vec<CellPlan>);
+
+impl CellConversionPlan {
+    pub(crate) fn new(
+        db: Option<DatabaseType>,
+        columns: &[ResultColumn],
+        hints: &[QueryFormatHint],
+        formatting: Option<&ResultFormattingPreferences>,
+    ) -> Self {
+        Self(column_cell_plan(db, columns, hints, formatting))
+    }
+
+    /// Convert a borrowed core row into a reusable `GridCell` buffer.
+    pub(crate) fn convert_row_into(&self, row: &[CoreCell], out: &mut Vec<GridCell>) {
+        out.clear();
+        if out.capacity() < self.0.len() {
+            out.reserve(self.0.len() - out.len());
+        }
+        for (index, entry) in self.0.iter().enumerate() {
+            let cell = match row.get(index) {
+                Some(raw) => {
+                    let transformed = plan_display_transform(raw, entry);
+                    let value = transformed.as_ref().unwrap_or(raw);
+                    apply_date_display(
+                        coerce_numeric_text(
+                            convert_cell_with_binary(value, entry.binary),
+                            entry.kind,
+                        ),
+                        entry,
+                    )
+                }
+                None => GridCell::None,
+            };
+            out.push(cell);
+        }
+    }
+
+    /// Convert an owned core row into a reusable `GridCell` buffer, moving
+    /// string payloads without cloning.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn convert_row_owned_into(&self, row: Vec<CoreCell>, out: &mut Vec<GridCell>) {
+        out.clear();
+        if out.capacity() < self.0.len() {
+            out.reserve(self.0.len() - out.len());
+        }
+        let mut iter = row.into_iter();
+        for entry in &self.0 {
+            let cell = iter.next().unwrap_or(CoreCell::Null);
+            let transformed = plan_display_transform(&cell, entry);
+            let value = transformed.unwrap_or(cell);
+            out.push(apply_date_display(
+                coerce_numeric_text(
+                    convert_cell_owned_with_binary(value, entry.binary),
+                    entry.kind,
+                ),
+                entry,
+            ));
+        }
+    }
+}
+
 #[must_use]
-#[allow(dead_code)] // borrowed variant retained for tests; production uses the owned path
 pub fn convert_rows_with_formats(
     db: Option<DatabaseType>,
     rows: &[Vec<CoreCell>],
@@ -564,7 +628,6 @@ pub fn convert_rows_owned_with_formats(
         .collect()
 }
 
-#[allow(dead_code)] // borrowed variant retained for tests; production uses the owned path
 pub fn build_grid_data_with_formats(
     db: Option<DatabaseType>,
     columns: &[ResultColumn],

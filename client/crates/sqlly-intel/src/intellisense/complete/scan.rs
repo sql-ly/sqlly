@@ -54,7 +54,7 @@ pub struct ScanToken<'a> {
 /// specific nesting level.
 pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
     let bytes = sql.as_bytes();
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(sql.len() / 4);
     let mut i = 0;
     let mut depth: usize = 0;
 
@@ -115,18 +115,32 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
         if ch == b'[' {
             let start = i;
             i += 1;
+            let mut has_escape = false;
             // `]]` inside brackets is an escaped `]`.
             while i < bytes.len() && (bytes[i] != b']' || bytes.get(i + 1) == Some(&b']')) {
-                i += if bytes[i] == b']' { 2 } else { 1 };
+                if bytes[i] == b']' {
+                    has_escape = true;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
             let text = if i < bytes.len() {
                 let inner = &sql[start + 1..i];
                 i += 1;
-                ScanText::Owned(inner.replace("]]", "]"))
+                if has_escape {
+                    ScanText::Owned(inner.replace("]]", "]"))
+                } else {
+                    ScanText::Borrowed(inner)
+                }
             } else {
                 let inner = &sql[start + 1..];
                 i = bytes.len();
-                ScanText::Owned(inner.to_string())
+                if has_escape {
+                    ScanText::Owned(inner.replace("]]", "]"))
+                } else {
+                    ScanText::Borrowed(inner)
+                }
             };
             tokens.push(ScanToken {
                 kind: ScanTokenKind::Word,
@@ -147,9 +161,11 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
             let start = i;
             i += 1;
             let inner_start = i;
+            let mut has_escape = false;
             while i < bytes.len() {
                 if bytes[i] == quote {
                     if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                        has_escape = true;
                         i += 2;
                     } else {
                         break;
@@ -162,9 +178,14 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
             if i < bytes.len() {
                 i += 1; // consume closing quote
             }
-            let doubled = if quote == b'"' { "\"\"" } else { "``" };
-            let single = if quote == b'"' { "\"" } else { "`" };
-            let text = ScanText::Owned(sql[inner_start..inner_end].replace(doubled, single));
+            let inner = &sql[inner_start..inner_end];
+            let text = if has_escape {
+                let doubled = if quote == b'"' { "\"\"" } else { "``" };
+                let single = if quote == b'"' { "\"" } else { "`" };
+                ScanText::Owned(inner.replace(doubled, single))
+            } else {
+                ScanText::Borrowed(inner)
+            };
             tokens.push(ScanToken {
                 kind: ScanTokenKind::Word,
                 text,
@@ -265,11 +286,14 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
         // in code position (e.g. an accented identifier). Advance by the
         // char's full width and record boundary-accurate offsets so a
         // downstream `sql[byte_offset..end_byte]` never slices mid-char.
-        let other = sql[i..].chars().next();
-        let width = other.map_or(1, char::len_utf8);
+        let width = if ch < 0x80 {
+            1
+        } else {
+            sql[i..].chars().next().map_or(1, char::len_utf8)
+        };
         tokens.push(ScanToken {
             kind: ScanTokenKind::Other,
-            text: ScanText::Owned(other.map(String::from).unwrap_or_default()),
+            text: ScanText::Borrowed(&sql[i..i + width]),
             byte_offset: i,
             end_byte: i + width,
             paren_depth: depth,

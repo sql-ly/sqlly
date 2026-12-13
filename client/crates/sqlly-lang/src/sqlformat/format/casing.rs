@@ -2,126 +2,129 @@
 //! `KeywordGroupCasing`, keyword/identifier case transforms, and
 //! quote-safety decisions.
 
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+
 use crate::sqlformat::prefs::KeywordCase;
 use crate::sqlmodel::{Dialect, IdentifierFold, is_reserved_in_dialect};
 
 pub(super) const CAT_CLAUSES: &[&str] = &[
-    "select",
-    "from",
-    "where",
-    "group",
     "by",
-    "having",
-    "order",
-    "limit",
-    "offset",
     "fetch",
     "first",
-    "next",
-    "rows",
-    "only",
+    "from",
+    "group",
+    "having",
     "into",
-    "with",
-    "window",
-    "returning",
+    "limit",
+    "next",
+    "offset",
+    "only",
+    "order",
     "output",
+    "returning",
+    "rows",
+    "select",
+    "where",
+    "window",
+    "with",
 ];
 pub(super) const CAT_JOINS: &[&str] = &[
-    "join", "inner", "left", "right", "full", "outer", "cross", "apply", "lateral", "natural",
+    "apply", "cross", "full", "inner", "join", "lateral", "left", "natural", "outer", "right",
 ];
-pub(super) const CAT_SET_OPS: &[&str] = &["union", "intersect", "except", "minus"];
+pub(super) const CAT_SET_OPS: &[&str] = &["except", "intersect", "minus", "union"];
 pub(super) const CAT_DML: &[&str] = &[
-    "insert", "update", "delete", "merge", "values", "set", "replace", "matched",
+    "delete", "insert", "matched", "merge", "replace", "set", "update", "values",
 ];
 pub(super) const CAT_DDL: &[&str] = &[
-    "create",
     "alter",
-    "drop",
-    "table",
-    "view",
-    "index",
-    "constraint",
-    "primary",
-    "foreign",
-    "key",
-    "references",
-    "unique",
-    "check",
-    "default",
-    "identity",
-    "clustered",
-    "nonclustered",
-    "sequence",
-    "trigger",
-    "schema",
-    "domain",
-    "extension",
-    "materialized",
-    "synonym",
-    "package",
-    "procedure",
-    "function",
-    "returns",
-    "modify",
     "change",
+    "check",
+    "clustered",
     "column",
+    "constraint",
+    "create",
+    "default",
+    "domain",
+    "drop",
+    "extension",
+    "foreign",
+    "function",
+    "identity",
+    "index",
+    "key",
+    "materialized",
+    "modify",
+    "nonclustered",
+    "package",
+    "primary",
+    "procedure",
+    "references",
+    "returns",
+    "schema",
+    "sequence",
+    "synonym",
+    "table",
+    "trigger",
+    "unique",
+    "view",
 ];
 pub(super) const CAT_TRANSACTION: &[&str] = &["begin", "commit", "rollback", "tran", "transaction"];
 pub(super) const CAT_WORD_OPERATORS: &[&str] = &[
-    "and", "or", "not", "in", "between", "like", "ilike", "is", "exists", "glob", "regexp",
+    "and", "between", "exists", "glob", "ilike", "in", "is", "like", "not", "or", "regexp",
 ];
 
 pub(super) const TYPE_WORDS: &[&str] = &[
-    "int",
-    "integer",
     "bigint",
-    "smallint",
-    "tinyint",
+    "bigserial",
+    "binary",
     "bit",
+    "blob",
     "bool",
     "boolean",
-    "decimal",
-    "numeric",
-    "float",
-    "real",
-    "double",
-    "money",
-    "smallmoney",
+    "bytea",
     "char",
-    "nchar",
-    "varchar",
-    "nvarchar",
-    "text",
-    "ntext",
+    "clob",
     "date",
-    "time",
     "datetime",
     "datetime2",
-    "smalldatetime",
     "datetimeoffset",
-    "timestamp",
-    "timestamptz",
-    "interval",
-    "uuid",
-    "uniqueidentifier",
-    "binary",
-    "varbinary",
-    "image",
-    "blob",
-    "clob",
-    "nclob",
-    "json",
-    "jsonb",
-    "xml",
+    "decimal",
+    "double",
+    "float",
     "geography",
     "geometry",
-    "serial",
-    "bigserial",
+    "image",
+    "int",
+    "integer",
+    "interval",
+    "json",
+    "jsonb",
+    "money",
+    "nchar",
+    "nclob",
+    "ntext",
     "number",
-    "varchar2",
+    "numeric",
+    "nvarchar",
     "nvarchar2",
     "raw",
-    "bytea",
+    "real",
+    "serial",
+    "smalldatetime",
+    "smallint",
+    "smallmoney",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "tinyint",
+    "uniqueidentifier",
+    "uuid",
+    "varbinary",
+    "varchar",
+    "varchar2",
+    "xml",
 ];
 
 /// SQL grammar written like a call (`ON CONFLICT (`, `OPTION (`,
@@ -129,53 +132,98 @@ pub(super) const TYPE_WORDS: &[&str] = &[
 /// `SORTKEY(`, Snowflake `FLATTEN(`): system
 /// syntax rather than a user's function, so it takes the function casing.
 pub(super) const GRAMMAR_CALL_WORDS: &[&str] = &[
-    "conflict",
-    "option",
-    "tablesample",
-    "pivot",
-    "unpivot",
-    "match_recognize",
-    "partition",
-    "rollup",
-    "cube",
-    "sets",
-    "row",
     "array",
-    "struct",
-    "map",
+    "autoincrement",
+    "conflict",
+    "cube",
+    "distkey",
     "flatten",
     "identity",
-    "autoincrement",
+    "map",
+    "match_recognize",
+    "option",
+    "partition",
+    "pivot",
+    "rollup",
+    "row",
+    "sets",
     "sortkey",
-    "distkey",
+    "struct",
+    "tablesample",
+    "unpivot",
 ];
 
-pub(super) fn word_in(list: &[&str], w: &str) -> bool {
-    list.iter().any(|x| w.eq_ignore_ascii_case(x))
+/// Fold `s` into ASCII lowercase inside `buf`, returning `None` when `s` is
+/// longer than `N` bytes (so it cannot match any shorter ASCII keyword).
+#[inline]
+pub(super) fn fold_ascii_lower<'b, const N: usize>(
+    s: &str,
+    buf: &'b mut [u8; N],
+) -> Option<&'b str> {
+    let bytes = s.as_bytes();
+    if bytes.len() > N {
+        return None;
+    }
+    for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).ok()
+}
+
+/// Zero-allocation comparison between an already-ASCII-lowercase table entry
+/// and `candidate` folded to ASCII lowercase on the fly.
+#[inline]
+pub(super) fn ascii_cmp_lower(lower_entry: &str, candidate: &str) -> Ordering {
+    let eb = lower_entry.as_bytes();
+    let cb = candidate.as_bytes();
+    let len = eb.len().min(cb.len());
+    for i in 0..len {
+        let ord = eb[i].cmp(&cb[i].to_ascii_lowercase());
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    eb.len().cmp(&cb.len())
+}
+
+/// Zero-alloc case-insensitive lookup in an ASCII-lowercased, sorted slice.
+#[inline]
+pub(super) fn word_in_sorted(sorted_lower: &[&str], w: &str) -> bool {
+    sorted_lower
+        .binary_search_by(|&entry| ascii_cmp_lower(entry, w))
+        .is_ok()
 }
 
 // ---------------------------------------------------------------------------
 // Casing / quoting helpers
 // ---------------------------------------------------------------------------
 
-pub(super) fn apply_keyword_case(text: &str, case: KeywordCase, surrounding_upper: bool) -> String {
-    match case {
-        KeywordCase::Uppercase => text.to_ascii_uppercase(),
-        KeywordCase::Lowercase => text.to_ascii_lowercase(),
-        KeywordCase::TitleCase => title_case(text),
-        KeywordCase::Preserve => text.to_string(),
-        KeywordCase::MatchSurroundingStyle => {
-            if surrounding_upper {
-                text.to_ascii_uppercase()
-            } else {
-                text.to_ascii_lowercase()
-            }
+#[inline]
+fn write_ascii_upper(out: &mut String, text: &str) {
+    if !text.bytes().any(|b| b.is_ascii_lowercase()) {
+        out.push_str(text);
+    } else {
+        out.reserve(text.len());
+        for c in text.chars() {
+            out.push(c.to_ascii_uppercase());
         }
     }
 }
 
-pub(super) fn title_case(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+#[inline]
+fn write_ascii_lower(out: &mut String, text: &str) {
+    if !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        out.push_str(text);
+    } else {
+        out.reserve(text.len());
+        for c in text.chars() {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+}
+
+pub(super) fn write_title_case(out: &mut String, text: &str) {
+    out.reserve(text.len());
     let mut first = true;
     for c in text.chars() {
         if first {
@@ -185,16 +233,48 @@ pub(super) fn title_case(text: &str) -> String {
             out.extend(c.to_lowercase());
         }
     }
+}
+
+#[inline]
+pub(super) fn write_keyword_case(
+    out: &mut String,
+    text: &str,
+    case: KeywordCase,
+    surrounding_upper: bool,
+) {
+    match case {
+        KeywordCase::Uppercase => write_ascii_upper(out, text),
+        KeywordCase::Lowercase => write_ascii_lower(out, text),
+        KeywordCase::TitleCase => write_title_case(out, text),
+        KeywordCase::Preserve => out.push_str(text),
+        KeywordCase::MatchSurroundingStyle => {
+            if surrounding_upper {
+                write_ascii_upper(out, text);
+            } else {
+                write_ascii_lower(out, text);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    write_title_case(&mut out, text);
     out
 }
 
 pub(super) fn plain_identifier_ok(text: &str) -> bool {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
-        _ => return false,
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Whether stripping the quotes off `"inner"` keeps the identifier resolving
@@ -214,9 +294,9 @@ pub(super) fn safe_to_unquote(inner: &str, dialect: Dialect) -> bool {
         // Postgres folds unquoted names to lowercase: only already-lowercase
         // quoted names survive unquoting. MySQL table names can be
         // case-sensitive on Linux; be equally conservative.
-        Dialect::Postgres | Dialect::MySql => inner == inner.to_ascii_lowercase(),
+        Dialect::Postgres | Dialect::MySql => !inner.bytes().any(|b| b.is_ascii_uppercase()),
         // Oracle folds to upper.
-        Dialect::Oracle => inner == inner.to_ascii_uppercase(),
+        Dialect::Oracle => !inner.bytes().any(|b| b.is_ascii_lowercase()),
         // SQLite and SQL Server (default collation) are case-insensitive.
         Dialect::Sqlite | Dialect::SqlServer => true,
     }
@@ -236,18 +316,19 @@ pub(super) fn reserved_needs_quotes(text: &str, dialect: Dialect) -> bool {
     plain_identifier_ok(text) && is_reserved_in_dialect(dialect, text)
 }
 
-/// The unquoted name `text` quoted so it still names the same object:
-/// engines that fold unquoted names (Postgres lower, Oracle upper) get the
-/// folded spelling inside the quotes, since `"Orders"` is not `Orders` there.
+/// Write the unquoted name `text` quoted directly into `out`, folding case
+/// per `dialect` so it still names the same object.
 /// `text` must be a plain identifier (no quote characters to escape).
-pub(super) fn quote_plain(text: &str, dialect: Dialect) -> String {
+pub(super) fn write_quoted_plain(out: &mut String, text: &str, dialect: Dialect) {
     let (open, close) = default_quotes(dialect);
-    let inner = match dialect.identifier_fold() {
-        IdentifierFold::Lower => text.to_ascii_lowercase(),
-        IdentifierFold::Upper => text.to_ascii_uppercase(),
-        IdentifierFold::CaseInsensitive | IdentifierFold::Exact => text.to_string(),
-    };
-    format!("{open}{inner}{close}")
+    out.reserve(text.len() + 2);
+    out.push(open);
+    match dialect.identifier_fold() {
+        IdentifierFold::Lower => write_ascii_lower(out, text),
+        IdentifierFold::Upper => write_ascii_upper(out, text),
+        IdentifierFold::CaseInsensitive | IdentifierFold::Exact => out.push_str(text),
+    }
+    out.push(close);
 }
 
 /// Words that act as keywords somewhere in some dialect's grammar but that
@@ -339,8 +420,8 @@ const GRAMMAR_WORDS: &[&str] = &[
     "forward",
     "function",
     "generated",
-    "gist",
     "gin",
+    "gist",
     "global",
     "granted",
     "groups",
@@ -458,8 +539,8 @@ const GRAMMAR_WORDS: &[&str] = &[
     "publication",
     "qualify",
     "quarter",
-    "range",
     "raise",
+    "range",
     "read",
     "reassign",
     "recheck",
@@ -577,6 +658,20 @@ const GRAMMAR_WORDS: &[&str] = &[
     "zone",
 ];
 
+fn all_grammar_words() -> &'static [&'static str] {
+    static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut merged =
+            Vec::with_capacity(GRAMMAR_WORDS.len() + TYPE_WORDS.len() + GRAMMAR_CALL_WORDS.len());
+        merged.extend_from_slice(GRAMMAR_WORDS);
+        merged.extend_from_slice(TYPE_WORDS);
+        merged.extend_from_slice(GRAMMAR_CALL_WORDS);
+        merged.sort_unstable();
+        merged.dedup();
+        merged
+    })
+}
+
 /// Whether `word` is a keyword, reserved word, or built-in type or function
 /// name in any dialect: a word that, standing bare, may be grammar rather
 /// than a name. Quoting such a word turns grammar into a column reference
@@ -591,12 +686,41 @@ pub(super) fn is_keyword_anywhere(word: &str) -> bool {
         Dialect::Oracle,
         Dialect::Sqlite,
     ];
-    word_in(GRAMMAR_WORDS, word)
-        || word_in(TYPE_WORDS, word)
-        || word_in(GRAMMAR_CALL_WORDS, word)
+    word_in_sorted(all_grammar_words(), word)
         || DIALECTS.into_iter().any(|d| {
             crate::sqllex::dialect_tables::is_keyword(word, d) || is_reserved_in_dialect(d, word)
         })
         || is_builtin_type_in_any_dialect(word)
         || is_builtin_function_in_any_dialect(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorted_tables_are_strictly_sorted_and_lowercase() {
+        for table in [
+            CAT_CLAUSES,
+            CAT_JOINS,
+            CAT_SET_OPS,
+            CAT_DML,
+            CAT_DDL,
+            CAT_TRANSACTION,
+            CAT_WORD_OPERATORS,
+            TYPE_WORDS,
+            GRAMMAR_CALL_WORDS,
+            GRAMMAR_WORDS,
+        ] {
+            assert!(
+                table.windows(2).all(|w| w[0] < w[1]),
+                "table not strictly sorted: {:?}",
+                table.windows(2).find(|w| w[0] >= w[1])
+            );
+            assert!(
+                table.iter().all(|w| *w == w.to_ascii_lowercase()),
+                "table contains non-lowercase entry"
+            );
+        }
+    }
 }

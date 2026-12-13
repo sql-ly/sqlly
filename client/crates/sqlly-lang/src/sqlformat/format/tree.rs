@@ -2,7 +2,7 @@
 //! the paren tree ([`Node`]) that classifies each parenthesized group
 //! ([`ParenKind`]) before layout.
 
-use super::casing::{TYPE_WORDS, word_in};
+use super::casing::{TYPE_WORDS, fold_ascii_lower, word_in_sorted};
 use crate::sqllex::{CommentShape, IdentQuote, ParamStyle, StringShape, Token, TokenKind};
 use crate::sqlmodel::{Dialect, Span, is_reserved_in_dialect};
 
@@ -56,13 +56,13 @@ pub(super) fn collect_items<'a>(
     tokens: &[Token<'a>],
     dialect: Dialect,
 ) -> Vec<Item<'a>> {
-    let mut items: Vec<Item<'a>> = Vec::with_capacity(tokens.len());
+    let mut items: Vec<Item<'a>> = Vec::with_capacity(tokens.len() / 2 + 1);
     let mut newlines = 0u32;
     let mut i = 0usize;
     while i < tokens.len() {
         let t = tokens[i];
         if t.kind == TokenKind::Whitespace {
-            newlines += t.text.matches('\n').count() as u32;
+            newlines += t.text.bytes().filter(|&b| b == b'\n').count() as u32;
             i += 1;
             continue;
         }
@@ -153,11 +153,20 @@ pub(super) fn collect_items<'a>(
         newlines = 0;
         i += 1;
     }
-    mark_context_keywords(&mut items);
-    mark_fetch_and_into_keywords(&mut items);
-    mark_keyword_names(&mut items, dialect);
-    mark_cast_types(&mut items);
-    mark_qualifiers(&mut items);
+
+    // Build ONE non-comment index buffer shared across all 5 marking passes.
+    let mut code: Vec<usize> = Vec::with_capacity(items.len());
+    for (k, it) in items.iter().enumerate() {
+        if !matches!(it.tok.kind, TokenKind::Comment(_)) {
+            code.push(k);
+        }
+    }
+    mark_context_keywords(&mut items, &code);
+    mark_fetch_and_into_keywords(&mut items, &code);
+    mark_keyword_names(&mut items, &code, dialect);
+    mark_cast_types(&mut items, &code);
+    mark_qualifiers(&mut items, &code);
+
     for k in 0..items.len() {
         items[k].ends_line = items.get(k + 1).is_none_or(|n| n.newlines_before > 0);
     }
@@ -165,10 +174,7 @@ pub(super) fn collect_items<'a>(
 }
 
 /// Mark words directly followed by a `.` (the qualifier of a dotted name).
-fn mark_qualifiers(items: &mut [Item<'_>]) {
-    let code: Vec<usize> = (0..items.len())
-        .filter(|&k| !matches!(items[k].tok.kind, TokenKind::Comment(_)))
-        .collect();
+fn mark_qualifiers(items: &mut [Item<'_>], code: &[usize]) {
     for pair in code.windows(2) {
         if items[pair[1]].tok.kind == TokenKind::Dot && items[pair[0]].tok.is_word() {
             items[pair[0]].is_qualifier = true;
@@ -178,10 +184,7 @@ fn mark_qualifiers(items: &mut [Item<'_>]) {
 
 /// Mark the word after `AS` whose innermost open paren is a
 /// `CAST` / `TRY_CAST` / `SAFE_CAST` call.
-fn mark_cast_types(items: &mut [Item<'_>]) {
-    let code: Vec<usize> = (0..items.len())
-        .filter(|&k| !matches!(items[k].tok.kind, TokenKind::Comment(_)))
-        .collect();
+fn mark_cast_types(items: &mut [Item<'_>], code: &[usize]) {
     // For each open paren: whether it opens a cast call.
     let mut parens: Vec<bool> = Vec::new();
     for p in 0..code.len() {
@@ -190,9 +193,7 @@ fn mark_cast_types(items: &mut [Item<'_>]) {
             TokenKind::LParen => {
                 let callee = p.checked_sub(1).map(|q| items[code[q]].tok);
                 parens.push(callee.is_some_and(|c| {
-                    ["cast", "try_cast", "safe_cast"]
-                        .iter()
-                        .any(|w| is_word(&c, w))
+                    is_word(&c, "cast") || is_word(&c, "try_cast") || is_word(&c, "safe_cast")
                 }));
             }
             TokenKind::RParen => {
@@ -212,19 +213,28 @@ fn mark_cast_types(items: &mut [Item<'_>]) {
 
 /// Non-reserved keywords that start or steer a statement where a value
 /// could also stand (`ELSE ROLLBACK;`, `THEN RETURN;`, `OVER (ROWS …`), so
-/// a lone one there is never taken for a column.
+/// a lone one there is never taken for a column. Sorted lowercase.
 const STATEMENT_KEYWORDS: &[&str] = &[
     "begin",
     "commit",
-    "rollback",
+    "declare",
+    "delimiter",
+    "go",
     "return",
     "returns",
-    "declare",
-    "go",
     "revoke",
-    "vacuum",
+    "rollback",
     "rows",
-    "delimiter",
+    "vacuum",
+];
+
+const OPENS_OPERAND_WORDS: &[&str] = &[
+    "and", "by", "distinct", "else", "having", "on", "or", "select", "set", "then", "when", "where",
+];
+
+const CLOSES_OPERAND_WORDS: &[&str] = &[
+    "and", "as", "asc", "between", "desc", "else", "end", "from", "group", "having", "in", "is",
+    "like", "not", "or", "order", "then", "union", "when", "where",
 ];
 
 /// Mark keywords the dialect does not reserve that sit in an operand slot,
@@ -233,16 +243,13 @@ const STATEMENT_KEYWORDS: &[&str] = &[
 /// are user names that happen to be spelled like a keyword: re-casing them
 /// would change the user's spelling, so the emitter treats them as names.
 /// Built-in type words keep their data-type casing (`CONVERT(int, x)`).
-fn mark_keyword_names(items: &mut [Item<'_>], dialect: Dialect) {
-    let code: Vec<usize> = (0..items.len())
-        .filter(|&k| !matches!(items[k].tok.kind, TokenKind::Comment(_)))
-        .collect();
+fn mark_keyword_names(items: &mut [Item<'_>], code: &[usize], dialect: Dialect) {
     for p in 0..code.len() {
         let t = items[code[p]].tok;
         if t.kind != TokenKind::Keyword
             || is_reserved_in_dialect(dialect, t.text)
-            || word_in(TYPE_WORDS, t.text)
-            || word_in(STATEMENT_KEYWORDS, t.text)
+            || word_in_sorted(TYPE_WORDS, t.text)
+            || word_in_sorted(STATEMENT_KEYWORDS, t.text)
         {
             continue;
         }
@@ -252,23 +259,13 @@ fn mark_keyword_names(items: &mut [Item<'_>], dialect: Dialect) {
             matches!(
                 t.kind,
                 TokenKind::Comma | TokenKind::LParen | TokenKind::Operator
-            ) || [
-                "select", "distinct", "where", "and", "or", "on", "by", "set", "having", "when",
-                "then", "else",
-            ]
-            .iter()
-            .any(|w| is_word(&t, w))
+            ) || word_text(&t).is_some_and(|w| word_in_sorted(OPENS_OPERAND_WORDS, w))
         });
         let closes_operand = next.is_none_or(|t| {
             matches!(
                 t.kind,
                 TokenKind::Comma | TokenKind::RParen | TokenKind::Semicolon | TokenKind::Operator
-            ) || [
-                "from", "as", "where", "and", "or", "asc", "desc", "is", "in", "like", "between",
-                "not", "then", "else", "end", "when", "order", "group", "having", "union",
-            ]
-            .iter()
-            .any(|w| is_word(&t, w))
+            ) || word_text(&t).is_some_and(|w| word_in_sorted(CLOSES_OPERAND_WORDS, w))
         });
         if opens_operand && closes_operand {
             items[code[p]].is_keyword_name = true;
@@ -283,58 +280,89 @@ fn mark_keyword_names(items: &mut [Item<'_>], dialect: Dialect) {
 /// `WHEN [NOT] MATCHED`, `IF [NOT] EXISTS`, `CREATE OR REPLACE`,
 /// `NULLS FIRST|LAST`, `INTERVAL '…'`, `ARRAY[…]`, and a `QUALIFY` clause.
 /// A column that merely shares the name keeps its own casing.
-fn mark_context_keywords<'a>(items: &mut [Item<'a>]) {
-    let code: Vec<usize> = (0..items.len())
-        .filter(|&k| !matches!(items[k].tok.kind, TokenKind::Comment(_)))
-        .collect();
-    let toks: Vec<Token<'a>> = code.iter().map(|&k| items[k].tok).collect();
-    let at = |pos: Option<usize>| pos.and_then(|p| toks.get(p)).copied();
+fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
     let word = |t: Option<Token<'a>>, w: &str| t.is_some_and(|t| is_word(&t, w));
     let kind = |t: Option<Token<'a>>, k: TokenKind| t.is_some_and(|t| t.kind == k);
     // Where the statement holding `p` starts, for the DDL words below.
-    let mut start = 0;
+    let mut start = 0usize;
+    // O(1) tracking of whether `p` sits inside a `WITH ( … )` list in the
+    // current statement.
+    let mut with_parens: Vec<bool> = Vec::new();
+    let mut with_depth = 0usize;
+    let mut buf = [0u8; 24];
+
     for p in 0..code.len() {
         let k = code[p];
-        if items[k].tok.kind == TokenKind::Semicolon {
-            start = p + 1;
+        let tok_kind = items[k].tok.kind;
+        match tok_kind {
+            TokenKind::Semicolon => {
+                start = p + 1;
+                with_parens.clear();
+                with_depth = 0;
+                continue;
+            }
+            TokenKind::LParen => {
+                let is_with = p > 0 && is_word(&items[code[p - 1]].tok, "with");
+                with_parens.push(is_with);
+                if is_with {
+                    with_depth += 1;
+                }
+                continue;
+            }
+            TokenKind::RParen => {
+                if with_parens.pop() == Some(true) {
+                    with_depth -= 1;
+                }
+                continue;
+            }
+            TokenKind::Ident(IdentQuote::None) => {}
+            _ => continue,
         }
-        if items[k].tok.kind != TokenKind::Ident(IdentQuote::None) {
-            continue;
-        }
-        let prev = at(p.checked_sub(1));
-        let prev2 = at(p.checked_sub(2));
-        let next = at(Some(p + 1));
-        let next2 = at(Some(p + 2));
-        let lower = items[k].tok.text.to_ascii_lowercase();
+
+        let prev = p.checked_sub(1).map(|q| items[code[q]].tok);
+        let prev2 = p.checked_sub(2).map(|q| items[code[q]].tok);
+        let next = code.get(p + 1).map(|&idx| items[idx].tok);
+        let next2 = code.get(p + 2).map(|&idx| items[idx].tok);
+        let text = items[k].tok.text;
         let after_dot = kind(prev, TokenKind::Dot);
-        let head = |w: &str| word(at(Some(start)), w) && p > start;
+        let start_tok = code.get(start).map(|&idx| items[idx].tok);
+        let head = |w: &str| p > start && word(start_tok, w);
         // `CREATE [OR ALTER | OR REPLACE] [UNIQUE | CONSTRAINT] <kind>`.
         let creates = |what: &str| {
             (head("create") || head("alter"))
-                && (start + 1..(start + 5).min(p)).any(|q| word(at(Some(q)), what))
+                && (start + 1..(start + 5).min(p)).any(|q| is_word(&items[code[q]].tok, what))
         };
         if head("alter")
-            && word_in(TYPE_WORDS, &lower)
             && !after_dot
-            && (word(prev, "type") || ["add", "column", "modify"].iter().any(|w| word(prev2, w)))
+            && word_in_sorted(TYPE_WORDS, text)
+            && (word(prev, "type")
+                || word(prev2, "add")
+                || word(prev2, "column")
+                || word(prev2, "modify"))
         {
             // `ALTER TABLE t ALTER COLUMN c int`, `ADD c int`: the type slot.
             items[k].is_cast_type = true;
             continue;
         }
-        if (head("create") || head("alter")) && !after_dot && is_with_option_word(&toks, p, &lower)
+        if with_depth > 0
+            && (head("create") || head("alter"))
+            && !after_dot
+            && is_with_option_word(items, code, p, text)
         {
             // `WITH (FILLFACTOR = 80, ONLINE = ON)` on an index or a
             // constraint: the option names and their fixed values.
             items[k].is_context_keyword = true;
             continue;
         }
-        if !after_dot && word_in(TABLE_HINTS, &lower) && inside_with_list(&toks, p) {
+        if with_depth > 0 && !after_dot && word_in_sorted(TABLE_HINTS, text) {
             // `FROM t WITH (NOLOCK)`.
             items[k].is_context_keyword = true;
             continue;
         }
-        let hit = match lower.as_str() {
+        let Some(lower) = fold_ascii_lower(text, &mut buf) else {
+            continue;
+        };
+        let hit = match lower {
             // DDL words the dialect tables leave out.
             "truncate" => p == start && word(next, "table"),
             // `ALTER INDEX ix ON t REBUILD WITH (…)`.
@@ -350,16 +378,18 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>]) {
             "no" => {
                 word(next, "action")
                     || (creates("sequence")
-                        && ["cycle", "minvalue", "maxvalue", "cache"]
-                            .iter()
-                            .any(|w| word(next, w)))
+                        && (word(next, "cycle")
+                            || word(next, "minvalue")
+                            || word(next, "maxvalue")
+                            || word(next, "cache")))
             }
             "action" => word(prev, "no"),
             "after" | "before" => {
                 creates("trigger")
-                    && ["insert", "update", "delete", "truncate"]
-                        .iter()
-                        .any(|w| word(next, w))
+                    && (word(next, "insert")
+                        || word(next, "update")
+                        || word(next, "delete")
+                        || word(next, "truncate"))
             }
             "instead" => creates("trigger") && word(next, "of"),
             "of" => creates("trigger") && word(prev, "instead"),
@@ -460,96 +490,79 @@ fn is_operator(t: &Token<'_>, text: &str) -> bool {
 }
 
 /// The fixed values an index or constraint option takes, and the unit of
-/// `MAX_DURATION = 60 MINUTES`.
+/// `MAX_DURATION = 60 MINUTES`. Sorted lowercase.
 const WITH_OPTION_VALUES: &[&str] = &[
-    "on",
-    "off",
-    "page",
-    "row",
-    "none",
+    "blockers",
     "columnstore",
     "columnstore_archive",
-    "self",
-    "blockers",
     "minutes",
+    "none",
+    "off",
+    "on",
+    "page",
+    "row",
+    "self",
 ];
 
-/// Whether the word at `p` is an option name (`FILLFACTOR = 80`) or a fixed
-/// option value (`ONLINE = ON`) inside a `WITH ( … )` option list — an
-/// index's, a constraint's, or a table's storage options.
-fn is_with_option_word(toks: &[Token<'_>], p: usize, lower: &str) -> bool {
-    let prev = p.checked_sub(1).and_then(|q| toks.get(q));
-    let next = toks.get(p + 1);
+/// Whether the word at `p` (already known to sit inside a `WITH ( … )` list)
+/// is an option name (`FILLFACTOR = 80`) or a fixed option value (`ONLINE = ON`)
+/// — an index's, a constraint's, or a table's storage options.
+fn is_with_option_word(items: &[Item<'_>], code: &[usize], p: usize, text: &str) -> bool {
+    let prev = p.checked_sub(1).map(|q| &items[code[q]].tok);
+    let next = code.get(p + 1).map(|&idx| &items[idx].tok);
     let is_name = next.is_some_and(|t| is_operator(t, "="))
         && prev.is_some_and(|t| matches!(t.kind, TokenKind::LParen | TokenKind::Comma));
-    let is_value = prev.is_some_and(|t| is_operator(t, "=")) && word_in(WITH_OPTION_VALUES, lower);
-    let is_unit = lower == "minutes"
+    if is_name {
+        return true;
+    }
+    let is_value =
+        prev.is_some_and(|t| is_operator(t, "=")) && word_in_sorted(WITH_OPTION_VALUES, text);
+    if is_value {
+        return true;
+    }
+    let is_unit = text.eq_ignore_ascii_case("minutes")
         && prev.is_some_and(|t| matches!(t.kind, TokenKind::Number(_)))
         && p.checked_sub(2)
-            .and_then(|q| toks.get(q))
+            .map(|q| &items[code[q]].tok)
             .is_some_and(|t| is_operator(t, "="));
+    if is_unit {
+        return true;
+    }
     // `ONLINE = ON (WAIT_AT_LOW_PRIORITY ( … ))`: a group of options of its
     // own, named after a value.
-    let is_group = next.is_some_and(|t| t.kind == TokenKind::LParen)
+    next.is_some_and(|t| t.kind == TokenKind::LParen)
         && prev.is_some_and(|t| t.kind == TokenKind::LParen)
-        && p.checked_sub(2).and_then(|q| toks.get(q)).is_some_and(|t| {
-            t.is_word() && word_in(WITH_OPTION_VALUES, &t.text.to_ascii_lowercase())
-        });
-    (is_name || is_value || is_unit || is_group) && inside_with_list(toks, p)
+        && p.checked_sub(2)
+            .map(|q| &items[code[q]].tok)
+            .is_some_and(|t| t.is_word() && word_in_sorted(WITH_OPTION_VALUES, t.text))
 }
 
-/// T-SQL table hints, `FROM t WITH (NOLOCK, INDEX(ix))`.
+/// T-SQL table hints, `FROM t WITH (NOLOCK, INDEX(ix))`. Sorted lowercase.
 const TABLE_HINTS: &[&str] = &[
-    "nolock",
-    "readuncommitted",
-    "readcommitted",
-    "readcommittedlock",
-    "repeatableread",
-    "serializable",
-    "snapshot",
-    "updlock",
-    "xlock",
-    "holdlock",
-    "rowlock",
-    "paglock",
-    "tablock",
-    "tablockx",
-    "readpast",
-    "nowait",
-    "noexpand",
-    "forceseek",
     "forcescan",
-    "keepidentity",
-    "keepdefaults",
+    "forceseek",
+    "holdlock",
     "ignore_constraints",
     "ignore_triggers",
+    "keepdefaults",
+    "keepidentity",
+    "noexpand",
+    "nolock",
+    "nowait",
+    "paglock",
+    "readcommitted",
+    "readcommittedlock",
+    "readpast",
+    "readuncommitted",
+    "repeatableread",
+    "rowlock",
+    "serializable",
+    "snapshot",
+    "tablock",
+    "tablockx",
+    "updlock",
+    "xlock",
 ];
-
-/// Whether `p` sits inside a `WITH ( … )` list, at any nesting depth.
-fn inside_with_list(toks: &[Token<'_>], p: usize) -> bool {
-    // Walk out through the parentheses that enclose `p`; the list is an
-    // option list when a `WITH` opens one of them (`ONLINE = ON
-    // (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1 MINUTES))` nests twice).
-    let mut depth = 0usize;
-    let mut q = p;
-    while q > 0 {
-        q -= 1;
-        match toks[q].kind {
-            TokenKind::RParen => depth += 1,
-            TokenKind::LParen if depth > 0 => depth -= 1,
-            TokenKind::LParen
-                if q.checked_sub(1)
-                    .and_then(|r| toks.get(r))
-                    .is_some_and(|t| is_word(t, "with")) =>
-            {
-                return true;
-            }
-            TokenKind::Semicolon => return false,
-            _ => {}
-        }
-    }
-    false
-}
 
 /// Something an attached suffix can hang off: a name, literal, parameter,
 /// closing parenthesis or a `[ … ]` group.
@@ -592,35 +605,28 @@ fn matching_bracket(tokens: &[Token<'_>], open: usize) -> Option<usize> {
     None
 }
 
-/// Cursor-orientation words of a statement-leading `FETCH`.
+/// Cursor-orientation words of a statement-leading `FETCH`. Sorted lowercase.
 const FETCH_ORIENTATION: &[&str] = &[
-    "fetch", "next", "prior", "first", "last", "absolute", "relative", "forward", "backward",
+    "absolute", "backward", "fetch", "first", "forward", "last", "next", "prior", "relative",
 ];
 
 /// Mark the `FETCH [NEXT|PRIOR|…]` head of a FETCH statement and the
 /// `BULK COLLECT` / `STRICT` words around `INTO` as keywords: not every
 /// dialect's keyword table lists them, and they should case like `INTO`.
-fn mark_fetch_and_into_keywords(items: &mut [Item<'_>]) {
-    let is_code = |it: &Item<'_>| !matches!(it.tok.kind, TokenKind::Comment(_));
-    let mut prev: Option<usize> = None;
+fn mark_fetch_and_into_keywords(items: &mut [Item<'_>], code: &[usize]) {
     let mut fetch_head = false;
-    for i in 0..items.len() {
-        if !is_code(&items[i]) {
-            continue;
-        }
-        let tok = items[i].tok;
-        let next = items[i + 1..]
-            .iter()
-            .find(|it| is_code(it))
-            .map(|it| it.tok);
-        let prev_tok = prev.map(|p| items[p].tok);
-        let statement_start = prev_tok.is_none_or(|p| p.kind == TokenKind::Semicolon);
+    for p in 0..code.len() {
+        let idx = code[p];
+        let tok = items[idx].tok;
+        let prev_tok = p.checked_sub(1).map(|q| items[code[q]].tok);
+        let next = code.get(p + 1).map(|&k| items[k].tok);
+        let statement_start = prev_tok.is_none_or(|pr| pr.kind == TokenKind::Semicolon);
         if is_word(&tok, "fetch") && statement_start {
             fetch_head = true;
         }
         if fetch_head {
-            if word_text(&tok).is_some_and(|w| super::casing::word_in(FETCH_ORIENTATION, w)) {
-                items[i].is_context_keyword = true;
+            if word_text(&tok).is_some_and(|w| word_in_sorted(FETCH_ORIENTATION, w)) {
+                items[idx].is_context_keyword = true;
             } else if !matches!(tok.kind, TokenKind::Number(_) | TokenKind::ParamMarker(_))
                 && !(tok.kind == TokenKind::Operator && tok.text == "-")
             {
@@ -628,9 +634,9 @@ fn mark_fetch_and_into_keywords(items: &mut [Item<'_>]) {
             }
         }
         let marks = (is_word(&tok, "bulk") && next.is_some_and(|n| is_word(&n, "collect")))
-            || (is_word(&tok, "collect") && prev_tok.is_some_and(|p| is_word(&p, "bulk")))
+            || (is_word(&tok, "collect") && prev_tok.is_some_and(|pr| is_word(&pr, "bulk")))
             || (is_word(&tok, "strict")
-                && prev_tok.is_some_and(|p| is_word(&p, "into"))
+                && prev_tok.is_some_and(|pr| is_word(&pr, "into"))
                 && next.is_some_and(|n| {
                     matches!(
                         n.kind,
@@ -638,9 +644,8 @@ fn mark_fetch_and_into_keywords(items: &mut [Item<'_>]) {
                     )
                 }));
         if marks {
-            items[i].is_context_keyword = true;
+            items[idx].is_context_keyword = true;
         }
-        prev = Some(i);
     }
 }
 
@@ -678,10 +683,14 @@ pub(super) enum Node<'a> {
         has_close: bool,
         /// Newlines before the `(` in the source.
         open_newlines: u32,
+        /// Precomputed bottom-up: true iff any descendant is a line or client
+        /// comment. Makes [`Self::contains_line_comment`] O(1).
+        has_line_comment: bool,
     },
 }
 
 impl<'a> Node<'a> {
+    #[inline]
     pub(super) fn newlines_before(&self) -> u32 {
         match self {
             Node::Tok(i) => i.newlines_before,
@@ -689,25 +698,31 @@ impl<'a> Node<'a> {
         }
     }
 
+    #[inline]
     pub(super) fn is_word(&self, w: &str) -> bool {
         matches!(self, Node::Tok(i) if is_word(&i.tok, w))
     }
 
+    #[inline]
     pub(super) fn is_kind(&self, k: TokenKind) -> bool {
         matches!(self, Node::Tok(i) if i.tok.kind == k)
     }
 
+    #[inline]
     pub(super) fn is_comment(&self) -> bool {
         matches!(self, Node::Tok(i) if matches!(i.tok.kind, TokenKind::Comment(_)))
     }
 
+    #[inline]
     pub(super) fn contains_line_comment(&self) -> bool {
         match self {
             Node::Tok(i) => matches!(
                 i.tok.kind,
                 TokenKind::Comment(CommentShape::Line | CommentShape::ClientLine)
             ),
-            Node::Paren { children, .. } => children.iter().any(|c| c.contains_line_comment()),
+            Node::Paren {
+                has_line_comment, ..
+            } => *has_line_comment,
         }
     }
 }
@@ -715,6 +730,7 @@ impl<'a> Node<'a> {
 /// Word match on keywords *and* unquoted identifiers — the dialect keyword
 /// tables are deliberately narrow, so structural words (`PARTITION`, `OVER`,
 /// `USING`, …) can lex as identifiers.
+#[inline]
 pub(super) fn is_word(t: &Token, w: &str) -> bool {
     matches!(
         t.kind,
@@ -722,6 +738,7 @@ pub(super) fn is_word(t: &Token, w: &str) -> bool {
     ) && t.text.eq_ignore_ascii_case(w)
 }
 
+#[inline]
 pub(super) fn word_text<'a>(t: &Token<'a>) -> Option<&'a str> {
     match t.kind {
         TokenKind::Keyword | TokenKind::Ident(IdentQuote::None) => Some(t.text),
@@ -734,7 +751,7 @@ pub(super) fn word_text<'a>(t: &Token<'a>) -> Option<&'a str> {
 /// A `)` with no `(` to close (unbalanced or half-typed input) becomes a
 /// plain token where it stands, so no token is ever left out of the tree.
 pub(super) fn build_tree<'a>(items: &[Item<'a>]) -> Vec<Node<'a>> {
-    let mut history: Vec<Token<'a>> = Vec::new();
+    let mut history: Vec<Token<'a>> = Vec::with_capacity(items.len());
     let mut pos = 0usize;
     let mut out = build_tree_inner(items, &mut pos, &mut history);
     while pos < items.len() {
@@ -779,11 +796,13 @@ fn build_tree_inner<'a>(
                 {
                     item.is_context_keyword = true;
                 }
+                let has_line_comment = children.iter().any(|c| c.contains_line_comment());
                 out.push(Node::Paren {
                     kind,
                     children,
                     has_close,
                     open_newlines,
+                    has_line_comment,
                 });
             }
             TokenKind::RParen => break,
@@ -862,9 +881,10 @@ fn classify_paren_from_history(history: &[Token]) -> ParenKind {
                 && is_word(&before, "by")
                 && j >= 2
                 && is_word(&history[j - 2], "partition")
-                && ["range", "list", "hash", "key"]
-                    .iter()
-                    .any(|w| is_word(&prev, w))
+                && (is_word(&prev, "range")
+                    || is_word(&prev, "list")
+                    || is_word(&prev, "hash")
+                    || is_word(&prev, "key"))
                 && history
                     .first()
                     .is_some_and(|t| is_word(t, "create") || is_word(t, "alter"))
@@ -890,6 +910,10 @@ fn classify_paren_from_history(history: &[Token]) -> ParenKind {
     // emitter treats Plain parens as tuples anyway.
     ParenKind::Plain
 }
+
+const INDEX_EXCLUDED_BEFORE: &[&str] = &[
+    "for", "force", "foreign", "from", "ignore", "into", "join", "table", "update", "use",
+];
 
 /// Index key / INCLUDE column lists, decided from the tokens before `(`.
 fn classify_index_paren(history: &[Token]) -> Option<ParenKind> {
@@ -926,12 +950,7 @@ fn classify_index_paren(history: &[Token]) -> Option<ParenKind> {
             matches!(
                 b.kind,
                 TokenKind::LParen | TokenKind::Comma | TokenKind::Dot
-            ) || [
-                "foreign", "use", "force", "ignore", "for", "into", "table", "from", "join",
-                "update",
-            ]
-            .iter()
-            .any(|w| is_word(b, w))
+            ) || word_text(b).is_some_and(|w| word_in_sorted(INDEX_EXCLUDED_BEFORE, w))
         });
         return (!excluded).then_some(ParenKind::IndexColumns);
     }
@@ -989,78 +1008,109 @@ fn refine_paren_kind(hint: ParenKind, children: &[Node]) -> ParenKind {
     hint
 }
 
+/// Sorted lowercase words that do NOT read as a call target before `(`.
+const NOT_FUNCTIONS: &[&str] = &[
+    "'",
+    "add",
+    "all",
+    "and",
+    "any",
+    "as",
+    "asc",
+    "between",
+    "by",
+    "case",
+    "check",
+    "constraint",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "foreign",
+    "from",
+    "group",
+    "having",
+    "ilike",
+    "in",
+    "index",
+    "insert",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "key",
+    "like",
+    "limit",
+    "matched",
+    "merge",
+    "minus",
+    "not",
+    "offset",
+    "on",
+    "or",
+    "order",
+    "output",
+    "over",
+    "partition",
+    "primary",
+    "recursive",
+    "references",
+    "return",
+    "returning",
+    "select",
+    "set",
+    "some",
+    "table",
+    "then",
+    "top",
+    "union",
+    "unique",
+    "update",
+    "using",
+    "values",
+    "when",
+    "where",
+    "while",
+    "with",
+];
+
 /// Words that read as a call target when directly followed by `(`.
 fn is_function_word(t: &Token) -> bool {
-    const NOT_FUNCTIONS: &[&str] = &[
-        "and",
-        "or",
-        "not",
-        "in",
-        "exists",
-        "between",
-        "like",
-        "ilike",
-        "on",
-        "values",
-        "from",
-        "where",
-        "select",
-        "with",
-        "as",
-        "union",
-        "intersect",
-        "except",
-        "minus",
-        "all",
-        "distinct",
-        "set",
-        "when",
-        "then",
-        "else",
-        "case",
-        "end",
-        "join",
-        "using",
-        "is",
-        "any",
-        "some",
-        "having",
-        "group",
-        "order",
-        "by",
-        "limit",
-        "offset",
-        "top",
-        "into",
-        "references",
-        "check",
-        "default",
-        "returning",
-        "output",
-        "over",
-        "partition",
-        "primary",
-        "foreign",
-        "key",
-        "unique",
-        "index",
-        "table",
-        "add",
-        "constraint",
-        "asc",
-        "desc",
-        "recursive",
-        "merge",
-        "matched",
-        "insert",
-        "update",
-        "delete",
-        "return",
-        "while",
-        "'",
-    ];
     match word_text(t) {
-        Some(w) => !NOT_FUNCTIONS.iter().any(|n| w.eq_ignore_ascii_case(n)),
+        Some(w) => !word_in_sorted(NOT_FUNCTIONS, w),
         None => matches!(t.kind, TokenKind::Ident(_)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_sorted_tables_are_strictly_sorted_and_lowercase() {
+        for table in [
+            STATEMENT_KEYWORDS,
+            OPENS_OPERAND_WORDS,
+            CLOSES_OPERAND_WORDS,
+            WITH_OPTION_VALUES,
+            TABLE_HINTS,
+            FETCH_ORIENTATION,
+            INDEX_EXCLUDED_BEFORE,
+            NOT_FUNCTIONS,
+        ] {
+            assert!(
+                table.windows(2).all(|w| w[0] < w[1]),
+                "table not strictly sorted: {:?}",
+                table.windows(2).find(|w| w[0] >= w[1])
+            );
+            assert!(
+                table.iter().all(|w| *w == w.to_ascii_lowercase()),
+                "table contains non-lowercase entry"
+            );
+        }
     }
 }

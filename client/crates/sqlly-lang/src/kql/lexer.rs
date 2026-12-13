@@ -130,6 +130,16 @@ const MULTI_CHAR_OPS: &[&str] = &[
     "..",
 ];
 
+#[inline]
+fn is_ascii_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+#[inline]
+fn is_ascii_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_' || c == '$'
 }
@@ -142,28 +152,60 @@ fn is_ident_char(c: char) -> bool {
 /// and every byte is covered by exactly one token.
 pub fn lex(src: &str) -> Vec<Token> {
     let bytes = src.as_bytes();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(src.len() / 4);
     let mut i = 0;
     // Whether the last significant token was a `|`: the next word names a
     // stage operator.
     let mut after_pipe = false;
-    while i < src.len() {
+    while i < bytes.len() {
         let start = i;
-        let c = src[i..].chars().next().unwrap_or('\0');
-        let kind = if is_space(c) {
-            while let Some(ch) = src[i..].chars().next() {
+        let b = bytes[i];
+        let kind = if b.is_ascii_whitespace() {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] >= 0x80 {
+                let Some(ch) = src[i..].chars().next() else {
+                    break;
+                };
                 if !is_space(ch) {
                     break;
                 }
                 i += ch.len_utf8();
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
             }
             TokenKind::Whitespace
-        } else if src[i..].starts_with("//") {
-            while i < src.len() && bytes[i] != b'\n' {
-                i += src[i..].chars().next().map_or(1, char::len_utf8);
+        } else if b >= 0x80 && src[i..].chars().next().is_some_and(is_space) {
+            while i < bytes.len() {
+                if bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                } else if bytes[i] >= 0x80 {
+                    let Some(ch) = src[i..].chars().next() else {
+                        break;
+                    };
+                    if !is_space(ch) {
+                        break;
+                    }
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            TokenKind::Whitespace
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            if let Some(nl) = bytes[i..].iter().position(|&c| c == b'\n') {
+                i += nl;
+            } else {
+                i = bytes.len();
             }
             TokenKind::Comment
-        } else if src[i..].starts_with("```") || src[i..].starts_with("~~~") {
+        } else if (b == b'`' && bytes.get(i..i + 3) == Some(b"```"))
+            || (b == b'~' && bytes.get(i..i + 3) == Some(b"~~~"))
+        {
             let fence = &src[i..i + 3];
             match src[i + 3..].find(fence) {
                 Some(rel) => {
@@ -171,11 +213,13 @@ pub fn lex(src: &str) -> Vec<Token> {
                     TokenKind::String
                 }
                 None => {
-                    i = src.len();
+                    i = bytes.len();
                     TokenKind::Unknown
                 }
             }
-        } else if let Some(len) = string_literal_len(&src[i..]) {
+        } else if matches!(b, b'"' | b'\'' | b'@' | b'h' | b'H')
+            && let Some(len) = string_literal_len(&src[i..])
+        {
             match len {
                 Ok(n) => {
                     i += n;
@@ -186,10 +230,12 @@ pub fn lex(src: &str) -> Vec<Token> {
                     TokenKind::Unknown
                 }
             }
-        } else if c.is_ascii_digit() || (c == '.' && next_is_digit(src, i + 1)) {
+        } else if b.is_ascii_digit() || (b == b'.' && next_is_digit(src, i + 1)) {
             i += number_len(&src[i..]);
             TokenKind::Number
-        } else if is_ident_start(c) {
+        } else if is_ascii_ident_start(b)
+            || (b >= 0x80 && src[i..].chars().next().is_some_and(is_ident_start))
+        {
             let len = ident_len(&src[i..]);
             i += if after_pipe {
                 len.max(stage_operator_len(&src[i..]))
@@ -198,62 +244,68 @@ pub fn lex(src: &str) -> Vec<Token> {
             };
             TokenKind::Ident
         } else {
-            match c {
-                '|' => {
+            match b {
+                b'|' => {
                     i += 1;
                     TokenKind::Pipe
                 }
-                ';' => {
+                b';' => {
                     i += 1;
                     TokenKind::Semicolon
                 }
-                ',' => {
+                b',' => {
                     i += 1;
                     TokenKind::Comma
                 }
-                '(' => {
+                b'(' => {
                     i += 1;
                     TokenKind::LParen
                 }
-                ')' => {
+                b')' => {
                     i += 1;
                     TokenKind::RParen
                 }
-                '[' => {
+                b'[' => {
                     i += 1;
                     TokenKind::LBracket
                 }
-                ']' => {
+                b']' => {
                     i += 1;
                     TokenKind::RBracket
                 }
-                '{' => {
+                b'{' => {
                     i += 1;
                     TokenKind::LBrace
                 }
-                '}' => {
+                b'}' => {
                     i += 1;
                     TokenKind::RBrace
                 }
                 _ => {
-                    if let Some(op) = MULTI_CHAR_OPS.iter().find(|op| src[i..].starts_with(**op)) {
+                    if matches!(b, b'!' | b'=' | b'<' | b'>' | b'.')
+                        && let Some(op) =
+                            MULTI_CHAR_OPS.iter().find(|op| src[i..].starts_with(**op))
+                    {
                         // `!has` must not swallow the start of `!hasprefix`.
                         let after = i + op.len();
-                        let word_op = op.chars().last().is_some_and(char::is_alphabetic);
-                        if word_op && src[after..].chars().next().is_some_and(is_ident_char) {
+                        let word_op = op.as_bytes().last().is_some_and(u8::is_ascii_alphabetic);
+                        if word_op && next_is_ident_char(src, after) {
                             i += 1;
                         } else {
                             i = after;
                         }
                         TokenKind::Op
-                    } else if c == '.' {
+                    } else if b == b'.' {
                         i += 1;
                         TokenKind::Dot
-                    } else if c.is_ascii_punctuation() {
+                    } else if b.is_ascii_punctuation() {
                         i += 1;
                         TokenKind::Op
+                    } else if b < 0x80 {
+                        i += 1;
+                        TokenKind::Unknown
                     } else {
-                        i += c.len_utf8();
+                        i += src[i..].chars().next().map_or(1, char::len_utf8);
                         TokenKind::Unknown
                     }
                 }
@@ -271,6 +323,16 @@ pub fn lex(src: &str) -> Vec<Token> {
     out
 }
 
+#[inline]
+fn next_is_ident_char(src: &str, idx: usize) -> bool {
+    let bytes = src.as_bytes();
+    match bytes.get(idx).copied() {
+        None => false,
+        Some(b) if b < 0x80 => is_ascii_ident_char(b),
+        Some(_) => src[idx..].chars().next().is_some_and(is_ident_char),
+    }
+}
+
 /// Whitespace as the lexer sees it: Unicode whitespace plus the invisible
 /// characters (byte-order mark, zero-width space and joiners) that would
 /// otherwise hide a statement's first token behind an `Unknown` one.
@@ -283,17 +345,44 @@ fn is_space(c: char) -> bool {
 /// where the word is a stage operator name and never arithmetic.
 fn stage_operator_len(s: &str) -> usize {
     let word = |s: &str| -> usize {
-        let mut len = 0;
-        for (idx, ch) in s.char_indices() {
-            let ok = if idx == 0 {
-                ch.is_alphabetic() || ch == '_'
+        let bytes = s.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return 0;
+        };
+        let mut len = if first < 0x80 {
+            if first.is_ascii_alphabetic() || first == b'_' {
+                1
             } else {
-                is_ident_char(ch)
-            };
-            if !ok {
-                break;
+                return 0;
             }
-            len = idx + ch.len_utf8();
+        } else {
+            let Some(ch) = s.chars().next() else {
+                return 0;
+            };
+            if ch.is_alphabetic() || ch == '_' {
+                ch.len_utf8()
+            } else {
+                return 0;
+            }
+        };
+        while len < bytes.len() {
+            let b = bytes[len];
+            if b < 0x80 {
+                if is_ascii_ident_char(b) {
+                    len += 1;
+                } else {
+                    break;
+                }
+            } else {
+                let Some(ch) = s[len..].chars().next() else {
+                    break;
+                };
+                if is_ident_char(ch) {
+                    len += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
         }
         len
     };
@@ -302,7 +391,7 @@ fn stage_operator_len(s: &str) -> usize {
         return 0;
     }
     let mut joined = false;
-    while s[len..].starts_with('-') {
+    while s.as_bytes().get(len) == Some(&b'-') {
         let next = word(&s[len + 1..]);
         if next == 0 {
             break;
@@ -398,13 +487,13 @@ fn number_len(s: &str) -> usize {
     }
     // Timespan suffix: longest match that is not followed by an identifier char.
     let rest = &s[i..];
-    for suffix in TIMESPAN_SUFFIXES {
-        if rest
-            .get(..suffix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(suffix))
-        {
-            let after = &rest[suffix.len()..];
-            if !after.chars().next().is_some_and(is_ident_char) {
+    if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        for suffix in TIMESPAN_SUFFIXES {
+            if rest
+                .get(..suffix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(suffix))
+                && !next_is_ident_char(rest, suffix.len())
+            {
                 return i + suffix.len();
             }
         }
@@ -413,23 +502,44 @@ fn number_len(s: &str) -> usize {
 }
 
 fn ident_len(s: &str) -> usize {
-    let mut len = 0;
-    for (idx, ch) in s.char_indices() {
-        if idx == 0 || is_ident_char(ch) {
-            len = idx + ch.len_utf8();
+    let bytes = s.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return 0;
+    };
+    let mut len = if first < 0x80 {
+        1
+    } else {
+        s.chars().next().map_or(0, char::len_utf8)
+    };
+    while len < bytes.len() {
+        let b = bytes[len];
+        if b < 0x80 {
+            if is_ascii_ident_char(b) {
+                len += 1;
+            } else {
+                break;
+            }
         } else {
-            break;
+            let Some(ch) = s[len..].chars().next() else {
+                break;
+            };
+            if is_ident_char(ch) {
+                len += ch.len_utf8();
+            } else {
+                break;
+            }
         }
     }
     // Join a hyphenated keyword written without spaces.
-    for word in COMPOUND_WORDS {
-        if s.get(..word.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(word))
-        {
-            let after = &s[word.len()..];
-            let complete = !after.chars().next().is_some_and(is_ident_char);
-            if complete && word.len() > len {
-                return word.len();
+    if matches!(bytes.get(len), Some(b'-' | b'~')) {
+        for word in COMPOUND_WORDS {
+            if s.get(..word.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(word))
+            {
+                let complete = !next_is_ident_char(s, word.len());
+                if complete && word.len() > len {
+                    return word.len();
+                }
             }
         }
     }

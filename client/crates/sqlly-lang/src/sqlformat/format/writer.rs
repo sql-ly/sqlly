@@ -2,34 +2,89 @@
 //! alignment passes, and multi-line/block-comment emission helpers.
 
 use super::Options;
+use crate::sqlformat::prefs::IndentStyle;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum AlignTag {
-    Comparison,
-    Alias,
-    DataType,
-    Nullability,
-    SetAssign,
-    Comment,
+pub(super) const SPACES_64: &str =
+    "                                                                ";
+const TABS_16: &str = "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
+
+#[inline]
+pub(super) fn str_char_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
 }
 
-#[derive(Default)]
+#[inline]
+pub(super) fn push_spaces(out: &mut String, mut count: usize) {
+    while count >= SPACES_64.len() {
+        out.push_str(SPACES_64);
+        count -= SPACES_64.len();
+    }
+    if count > 0 {
+        out.push_str(&SPACES_64[..count]);
+    }
+}
+
+#[inline]
+pub(super) fn push_tabs(out: &mut String, mut count: usize) {
+    while count >= TABS_16.len() {
+        out.push_str(TABS_16);
+        count -= TABS_16.len();
+    }
+    if count > 0 {
+        out.push_str(&TABS_16[..count]);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(super) enum AlignTag {
+    Comparison = 0,
+    Alias = 1,
+    DataType = 2,
+    Nullability = 3,
+    SetAssign = 4,
+    Comment = 5,
+}
+
+impl AlignTag {
+    #[inline]
+    const fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct OutLine {
     /// Indent in units (tabs or `indent_width` spaces each).
     pub(super) indent: usize,
     /// Extra columns of spaces after the unit indent (paren alignment).
     pub(super) extra: usize,
-    pub(super) text: String,
-    /// (tag, char offset into `text`, alignment scope id)
-    pub(super) aligns: Vec<(AlignTag, usize, u32)>,
+    /// Byte range into [`Writer::text_buf`].
+    pub(super) text_start: usize,
+    pub(super) text_end: usize,
+    /// Character count of `text_buf[text_start..text_end]`.
+    pub(super) char_len: usize,
+    /// Index range into [`Writer::aligns`].
+    pub(super) aligns_start: usize,
+    pub(super) aligns_end: usize,
     /// Set when a trailing line comment was appended after the line was
     /// finished — nothing more may follow it on this line.
     pub(super) ends_in_line_comment: bool,
 }
 
 impl OutLine {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.text_start == self.text_end
+    }
+
+    #[inline]
     pub(super) fn width(&self, unit_width: usize) -> usize {
-        self.indent * unit_width + self.extra + self.text.chars().count()
+        self.indent * unit_width + self.extra + self.char_len
     }
 }
 
@@ -46,6 +101,12 @@ pub(super) enum LastTok {
 pub(super) struct Writer<'o, 'p> {
     pub(super) o: &'o Options<'p>,
     pub(super) lines: Vec<OutLine>,
+    /// Flat arena holding every line's body text.
+    pub(super) text_buf: String,
+    /// Flat arena holding `(tag, char_offset_in_line, align_scope)` marks.
+    pub(super) aligns: Vec<(AlignTag, usize, u32)>,
+    /// Bitmask of [`AlignTag`]s actually emitted during this run.
+    pub(super) align_tags_used: u8,
     pub(super) cur: OutLine,
     pub(super) started: bool,
     pub(super) pending_space: bool,
@@ -57,10 +118,13 @@ pub(super) struct Writer<'o, 'p> {
 }
 
 impl<'o, 'p> Writer<'o, 'p> {
-    pub(super) fn new(o: &'o Options<'p>) -> Self {
+    pub(super) fn new(o: &'o Options<'p>, capacity_hint: usize) -> Self {
         Self {
             o,
-            lines: Vec::new(),
+            lines: Vec::with_capacity((capacity_hint / 32).max(16)),
+            text_buf: String::with_capacity(capacity_hint),
+            aligns: Vec::new(),
+            align_tags_used: 0,
             cur: OutLine::default(),
             started: false,
             pending_space: false,
@@ -71,37 +135,70 @@ impl<'o, 'p> Writer<'o, 'p> {
         }
     }
 
+    #[inline]
+    pub(super) fn cur_is_empty(&self) -> bool {
+        self.cur.is_empty()
+    }
+
+    #[inline]
     pub(super) fn cur_width(&self) -> usize {
         self.cur.width(self.o.indent_unit_width())
     }
 
-    pub(super) fn push(&mut self, seg: &str) {
-        if !self.force_join && self.pending_space && !self.cur.text.is_empty() {
-            self.cur.text.push(' ');
+    #[inline]
+    fn begin_push(&mut self) {
+        if !self.force_join && self.pending_space && !self.cur.is_empty() {
+            self.text_buf.push(' ');
+            self.cur.char_len += 1;
         }
         self.force_join = false;
         self.pending_space = false;
-        self.cur.text.push_str(seg);
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, seg: &str) {
+        self.begin_push();
+        self.text_buf.push_str(seg);
+        self.cur.char_len += str_char_len(seg);
+        self.cur.text_end = self.text_buf.len();
         self.started = true;
     }
 
+    /// Write directly into the active line's text arena without an
+    /// intermediate `String` allocation.
+    #[inline]
+    pub(super) fn push_with(&mut self, f: impl FnOnce(&mut String)) {
+        self.begin_push();
+        let start = self.text_buf.len();
+        f(&mut self.text_buf);
+        let added = &self.text_buf[start..];
+        self.cur.char_len += str_char_len(added);
+        self.cur.text_end = self.text_buf.len();
+        self.started = true;
+    }
+
+    #[inline]
     pub(super) fn space(&mut self) {
         self.pending_space = true;
     }
 
     /// Suppress the separator before the next push.
+    #[inline]
     pub(super) fn join(&mut self) {
         self.force_join = true;
     }
 
     pub(super) fn mark(&mut self, tag: AlignTag) {
-        let mut pos = self.cur.text.chars().count();
-        if !self.force_join && self.pending_space && !self.cur.text.is_empty() {
+        let mut pos = self.cur.char_len;
+        if !self.force_join && self.pending_space && !self.cur.is_empty() {
             pos += 1;
         }
-        self.cur.aligns.push((tag, pos, self.align_scope));
+        self.aligns.push((tag, pos, self.align_scope));
+        self.cur.aligns_end = self.aligns.len();
+        self.align_tags_used |= tag.bit();
     }
 
+    #[inline]
     pub(super) fn new_scope(&mut self) {
         self.align_scope += 1;
     }
@@ -112,19 +209,24 @@ impl<'o, 'p> Writer<'o, 'p> {
     pub(super) fn newline(&mut self, indent: usize, extra: usize) {
         self.pending_space = false;
         self.force_join = false;
-        if self.cur.text.is_empty() {
+        if self.cur.is_empty() {
             self.cur.indent = indent;
             self.cur.extra = extra;
             return;
         }
-        let done = std::mem::replace(
-            &mut self.cur,
-            OutLine {
-                indent,
-                extra,
-                ..OutLine::default()
-            },
-        );
+        let done = self.cur;
+        let text_pos = self.text_buf.len();
+        let align_pos = self.aligns.len();
+        self.cur = OutLine {
+            indent,
+            extra,
+            text_start: text_pos,
+            text_end: text_pos,
+            char_len: 0,
+            aligns_start: align_pos,
+            aligns_end: align_pos,
+            ends_in_line_comment: false,
+        };
         // Blank lines queued since the last flush belong *before* the line
         // being completed now (they were requested before its content).
         for _ in 0..self.pending_blank_lines {
@@ -143,20 +245,52 @@ impl<'o, 'p> Writer<'o, 'p> {
         let Some(prev) = self.lines.last_mut() else {
             return false;
         };
-        if prev.text.is_empty() || prev.ends_in_line_comment {
+        if prev.is_empty() || prev.ends_in_line_comment {
             return false;
         }
         if let Some(tag) = tag {
-            prev.aligns
-                .push((tag, prev.text.chars().count() + 1, scope));
+            let col = prev.char_len + 1;
+            if prev.aligns_end == self.aligns.len() {
+                self.aligns.push((tag, col, scope));
+                prev.aligns_end = self.aligns.len();
+            } else {
+                let new_start = self.aligns.len();
+                self.aligns
+                    .extend_from_within(prev.aligns_start..prev.aligns_end);
+                self.aligns.push((tag, col, scope));
+                prev.aligns_start = new_start;
+                prev.aligns_end = self.aligns.len();
+            }
+            self.align_tags_used |= tag.bit();
+            if self.cur.is_empty() {
+                self.cur.aligns_start = self.aligns.len();
+                self.cur.aligns_end = self.aligns.len();
+            }
         }
-        prev.text.push(' ');
-        prev.text.push_str(text);
+        if prev.text_end == self.text_buf.len() {
+            self.text_buf.push(' ');
+            self.text_buf.push_str(text);
+            prev.text_end = self.text_buf.len();
+        } else {
+            let old = self.text_buf[prev.text_start..prev.text_end].to_string();
+            let new_start = self.text_buf.len();
+            self.text_buf.push_str(&old);
+            self.text_buf.push(' ');
+            self.text_buf.push_str(text);
+            prev.text_start = new_start;
+            prev.text_end = self.text_buf.len();
+        }
+        prev.char_len += 1 + str_char_len(text);
         prev.ends_in_line_comment = true;
+        if self.cur.is_empty() {
+            self.cur.text_start = self.text_buf.len();
+            self.cur.text_end = self.text_buf.len();
+        }
         true
     }
 
     /// Queue `n` blank lines to be emitted when the current line is flushed.
+    #[inline]
     pub(super) fn blank_lines(&mut self, n: usize) {
         if self.started {
             self.pending_blank_lines = self.pending_blank_lines.max(n);
@@ -164,6 +298,7 @@ impl<'o, 'p> Writer<'o, 'p> {
     }
 
     /// Break before a segment of `len` chars if it would overflow the line.
+    #[inline]
     pub(super) fn maybe_wrap(&mut self, len: usize, cont_indent: usize, cont_extra: usize) {
         if !self.o.p.wrap_long_lines {
             return;
@@ -173,7 +308,7 @@ impl<'o, 'p> Writer<'o, 'p> {
         } else {
             0
         };
-        if !self.cur.text.is_empty() && self.cur_width() + sep + len > self.o.max_line() {
+        if !self.cur.is_empty() && self.cur_width() + sep + len > self.o.max_line() {
             self.newline(cont_indent, cont_extra);
         }
     }
@@ -183,25 +318,37 @@ impl<'o, 'p> Writer<'o, 'p> {
     /// deeply nested script whose indentation would run to gigabytes is
     /// caught before any of it is built.
     pub(super) fn finish(mut self, max_bytes: usize) -> Result<String, usize> {
-        if !self.cur.text.is_empty() {
+        if !self.cur.is_empty() {
             for _ in 0..self.pending_blank_lines {
                 self.lines.push(OutLine::default());
             }
             self.pending_blank_lines = 0;
-            let done = std::mem::take(&mut self.cur);
-            self.lines.push(done);
+            self.lines.push(self.cur);
         }
-        apply_alignment(&mut self.lines, self.o.indent_unit_width());
+        if self.align_tags_used != 0 {
+            apply_alignment(
+                &mut self.lines,
+                &mut self.text_buf,
+                &mut self.aligns,
+                self.align_tags_used,
+                self.o.indent_unit_width(),
+            );
+        }
         let unit = self.o.indent_unit();
+        let unit_len = unit.len();
         let line_break = if self.o.crlf { "\r\n" } else { "\n" };
         let len = self
             .lines
             .iter()
             .map(|l| {
-                let body = if l.text.is_empty() {
+                let body_len = l.text_end - l.text_start;
+                let body = if body_len == 0 {
                     0
                 } else {
-                    (l.indent * unit.len()).saturating_add(l.extra + l.text.len())
+                    l.indent
+                        .saturating_mul(unit_len)
+                        .saturating_add(l.extra)
+                        .saturating_add(body_len)
                 };
                 body.saturating_add(line_break.len())
             })
@@ -211,18 +358,19 @@ impl<'o, 'p> Writer<'o, 'p> {
             return Err(len);
         }
         let mut out = String::with_capacity(len);
+        let use_tabs = self.o.indent_style == IndentStyle::Tabs;
         for (i, line) in self.lines.iter().enumerate() {
             if i > 0 {
                 out.push_str(line_break);
             }
-            if !line.text.is_empty() {
-                for _ in 0..line.indent {
-                    out.push_str(&unit);
+            if !line.is_empty() {
+                if use_tabs {
+                    push_tabs(&mut out, line.indent);
+                    push_spaces(&mut out, line.extra);
+                } else {
+                    push_spaces(&mut out, line.indent * unit_len + line.extra);
                 }
-                for _ in 0..line.extra {
-                    out.push(' ');
-                }
-                out.push_str(&line.text);
+                out.push_str(&self.text_buf[line.text_start..line.text_end]);
             }
         }
         Ok(out)
@@ -231,7 +379,13 @@ impl<'o, 'p> Writer<'o, 'p> {
 
 /// Pad tagged line groups so tags line up. Groups are runs of consecutive
 /// lines sharing a scope id and carrying the same tag.
-fn apply_alignment(lines: &mut [OutLine], unit_width: usize) {
+fn apply_alignment(
+    lines: &mut [OutLine],
+    text_buf: &mut String,
+    aligns: &mut [(AlignTag, usize, u32)],
+    tags_used: u8,
+    unit_width: usize,
+) {
     let tags = [
         AlignTag::Comparison,
         AlignTag::Alias,
@@ -240,24 +394,36 @@ fn apply_alignment(lines: &mut [OutLine], unit_width: usize) {
         AlignTag::SetAssign,
         AlignTag::Comment,
     ];
+    let mut scratch = String::new();
     for tag in tags {
+        if (tags_used & tag.bit()) == 0 {
+            continue;
+        }
         let mut i = 0;
         while i < lines.len() {
-            let Some(scope) = align_entry(&lines[i], tag) else {
+            let Some(scope) = align_entry(&lines[i], aligns, tag) else {
                 i += 1;
                 continue;
             };
-            let mut j = i;
-            while j < lines.len() && align_entry(&lines[j], tag) == Some(scope) {
+            let mut j = i + 1;
+            while j < lines.len() && align_entry(&lines[j], aligns, tag) == Some(scope) {
                 j += 1;
             }
             if j - i > 1 {
                 let max_col = (i..j)
-                    .map(|k| align_col(&lines[k], tag, unit_width))
+                    .map(|k| align_col(&lines[k], aligns, tag, unit_width))
                     .max()
                     .unwrap_or(0);
                 for line in lines[i..j].iter_mut() {
-                    pad_to(line, tag, max_col, unit_width);
+                    pad_to(
+                        line,
+                        text_buf,
+                        aligns,
+                        tag,
+                        max_col,
+                        unit_width,
+                        &mut scratch,
+                    );
                 }
             }
             i = j;
@@ -265,16 +431,25 @@ fn apply_alignment(lines: &mut [OutLine], unit_width: usize) {
     }
 }
 
-fn align_entry(line: &OutLine, tag: AlignTag) -> Option<u32> {
-    line.aligns
+#[inline]
+fn align_entry(line: &OutLine, aligns: &[(AlignTag, usize, u32)], tag: AlignTag) -> Option<u32> {
+    if line.aligns_start == line.aligns_end {
+        return None;
+    }
+    aligns[line.aligns_start..line.aligns_end]
         .iter()
         .find(|(t, _, _)| *t == tag)
         .map(|(_, _, s)| *s)
 }
 
-fn align_col(line: &OutLine, tag: AlignTag, unit_width: usize) -> usize {
-    let pos = line
-        .aligns
+#[inline]
+fn align_col(
+    line: &OutLine,
+    aligns: &[(AlignTag, usize, u32)],
+    tag: AlignTag,
+    unit_width: usize,
+) -> usize {
+    let pos = aligns[line.aligns_start..line.aligns_end]
         .iter()
         .find(|(t, _, _)| *t == tag)
         .map(|(_, p, _)| *p)
@@ -282,21 +457,38 @@ fn align_col(line: &OutLine, tag: AlignTag, unit_width: usize) -> usize {
     line.indent * unit_width + line.extra + pos
 }
 
-fn pad_to(line: &mut OutLine, tag: AlignTag, col: usize, unit_width: usize) {
-    let cur = align_col(line, tag, unit_width);
-    if cur >= col {
-        return;
-    }
-    let pad = col - cur;
-    let pos = line
-        .aligns
+fn pad_to(
+    line: &mut OutLine,
+    text_buf: &mut String,
+    aligns: &mut [(AlignTag, usize, u32)],
+    tag: AlignTag,
+    col: usize,
+    unit_width: usize,
+    scratch: &mut String,
+) {
+    let pos = aligns[line.aligns_start..line.aligns_end]
         .iter()
         .find(|(t, _, _)| *t == tag)
         .map(|(_, p, _)| *p)
         .unwrap_or(0);
-    let byte_pos = char_to_byte(&line.text, pos);
-    line.text.insert_str(byte_pos, &" ".repeat(pad));
-    for (_, p, _) in line.aligns.iter_mut() {
+    let cur = line.indent * unit_width + line.extra + pos;
+    if cur >= col {
+        return;
+    }
+    let pad = col - cur;
+    let body = &text_buf[line.text_start..line.text_end];
+    let byte_pos = char_to_byte(body, pos);
+    scratch.clear();
+    scratch.reserve(body.len() + pad);
+    scratch.push_str(&body[..byte_pos]);
+    push_spaces(scratch, pad);
+    scratch.push_str(&body[byte_pos..]);
+    let new_start = text_buf.len();
+    text_buf.push_str(scratch);
+    line.text_start = new_start;
+    line.text_end = text_buf.len();
+    line.char_len += pad;
+    for (_, p, _) in aligns[line.aligns_start..line.aligns_end].iter_mut() {
         if *p >= pos {
             *p += pad;
         }
@@ -304,6 +496,9 @@ fn pad_to(line: &mut OutLine, tag: AlignTag, col: usize, unit_width: usize) {
 }
 
 fn char_to_byte(s: &str, char_pos: usize) -> usize {
+    if s.is_ascii() {
+        return char_pos.min(s.len());
+    }
     s.char_indices()
         .nth(char_pos)
         .map(|(b, _)| b)
@@ -327,7 +522,7 @@ pub(super) fn push_multiline(w: &mut Writer, text: &str, source_prefix: Option<&
     }
     for line in lines {
         let line = line.trim_end();
-        if w.cur.text.is_empty() {
+        if w.cur.is_empty() {
             // The line before this one was blank: `newline` would only move
             // the indent and the blank line would be lost.
             w.lines.push(OutLine::default());
@@ -352,7 +547,7 @@ pub(super) fn push_verbatim(w: &mut Writer, text: &str) {
     for (i, line) in text.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if i > 0 {
-            if w.cur.text.is_empty() {
+            if w.cur.is_empty() {
                 // `newline` would only move the indent and lose the blank
                 // line.
                 w.lines.push(OutLine::default());
@@ -369,15 +564,19 @@ pub(super) fn reindent_block_comment(
     extra: usize,
     o: &Options,
 ) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
-    if lines.len() < 2 {
+    if !text.contains('\n') {
         return text.to_string();
     }
     let unit = o.indent_unit();
-    let mut prefix = unit.repeat(indent);
-    prefix.push_str(&" ".repeat(extra));
-    let mut out = String::new();
-    for (i, line) in lines.iter().enumerate() {
+    let mut prefix = String::with_capacity(indent * unit.len() + extra);
+    if o.indent_style == IndentStyle::Tabs {
+        push_tabs(&mut prefix, indent);
+        push_spaces(&mut prefix, extra);
+    } else {
+        push_spaces(&mut prefix, indent * unit.len() + extra);
+    }
+    let mut out = String::with_capacity(text.len() + prefix.len() * 4);
+    for (i, line) in text.split('\n').enumerate() {
         if i == 0 {
             out.push_str(line.trim_end());
         } else {

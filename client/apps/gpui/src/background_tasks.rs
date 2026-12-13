@@ -42,11 +42,11 @@ pub struct TaskProgress {
 
 impl TaskProgress {
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+        self.cancel.load(Ordering::Relaxed)
     }
 
     pub fn add_rows(&self, n: u64) {

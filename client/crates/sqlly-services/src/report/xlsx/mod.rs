@@ -9,12 +9,13 @@ pub mod zip;
 
 use sqlly_core::ResultColumn;
 
-pub use plain::{excel_xlsx, excel_xlsx_with};
+pub use plain::{excel_xlsx, excel_xlsx_with, write_plain_xlsx_stream};
 pub use workbook::{
     Cell, ConditionalBlock, ConditionalCondition, ConditionalRule, ConditionalStyle, RgbaColor,
     Sheet, SheetColumn, SheetImage, Workbook, defined_name, excel_width, strftime_to_excel, write,
+    write_to_writer,
 };
-pub use zip::{crc32, zip_archive};
+pub use zip::{ZipWriter, crc32, zip_archive};
 
 /// The spreadsheet column label for a 1-based index (`1` → `A`, `27` → `AA`).
 pub fn excel_column_label(index: usize) -> String {

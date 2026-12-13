@@ -397,7 +397,7 @@ pub struct SqlEditor {
     /// Graph highlight overlay for the current content revision.
     graph_highlight_cache: crate::graph::highlight::GraphHighlightCache,
     completion_rules: std::sync::Arc<IntelliSenseRuleConfig>,
-    accept_history: std::sync::Arc<std::sync::Mutex<AcceptHistory>>,
+    accept_history: std::sync::Arc<std::sync::Mutex<std::sync::Arc<AcceptHistory>>>,
     completions: std::rc::Rc<Vec<CompletionItem>>,
     completion_index: usize,
     completion_scroll_offset: usize,
@@ -2272,9 +2272,15 @@ impl SqlEditor {
             .databases
             .first()
             .map(|s| s.as_str());
+        // Scope hover scanning to the statement containing `offset` so hovering
+        // inside a large script doesn't run `scan_tokens` 2–3× across the whole
+        // buffer on the UI thread.
+        let (base, end) = self.statement_slice_bounds(offset);
+        let stmt = &self.content[base..end];
+        let rel_offset = offset.saturating_sub(base).min(stmt.len());
         sqlly_intel::intellisense::hover_at(
-            &self.content,
-            offset,
+            stmt,
+            rel_offset,
             &self.completion_catalog,
             &self.schema_snapshot,
             &self.routine_signatures,
@@ -2284,10 +2290,11 @@ impl SqlEditor {
         .or_else(|| {
             sqlly_intel::intellisense::builtin_hover_at(
                 self.database_type.family(),
-                &self.content,
-                offset,
+                stmt,
+                rel_offset,
             )
         })
+        .map(|(info, (start, end))| (info, (start + base, end + base)))
     }
 
     #[cfg(test)]
@@ -2362,17 +2369,13 @@ impl SqlEditor {
         // Scan only the caret's statement (the cached spans), not the whole
         // buffer: a call never spans statements, and tokenizing a 0.5 MB
         // script on every keystroke was a measurable share of typing time.
-        let (base, end) = self
-            .with_statement_spans(|spans| {
-                statements::statement_index_at(spans, self.cursor)
-                    .map(|i| (spans[i].start, spans[i].end))
-                    .filter(|&(start, end)| start <= self.cursor && self.cursor <= end)
-            })
-            .unwrap_or((0, self.content.len()));
+        let (base, end) = self.statement_slice_bounds(self.cursor);
+        let stmt = &self.content[base..end];
+        let rel_cursor = self.cursor.saturating_sub(base).min(stmt.len());
         let next = sqlly_intel::intellisense::signature_help_for(
             self.database_type.family(),
-            &self.content[base..end],
-            self.cursor - base,
+            stmt,
+            rel_cursor,
             &self.routine_signatures,
         )
         .map(|mut help| {
@@ -2381,20 +2384,15 @@ impl SqlEditor {
         });
         let next = match next {
             Some(help) if Some(help.open_paren) == self.signature_dismissed_at_paren => None,
-            other => other,
-        };
-        if next.is_none() {
-            if let Some(ctx) = sqlly_intel::intellisense::call_context_at(
-                &self.content[base..end],
-                self.cursor - base,
-            ) {
-                if Some(ctx.open_paren + base) != self.signature_dismissed_at_paren {
-                    self.signature_dismissed_at_paren = None;
-                }
-            } else {
+            Some(help) => {
                 self.signature_dismissed_at_paren = None;
+                Some(help)
             }
-        }
+            None => {
+                self.signature_dismissed_at_paren = None;
+                None
+            }
+        };
         if next != self.signature_help {
             self.signature_help = next;
             cx.notify();
@@ -2553,7 +2551,10 @@ impl SqlEditor {
                 let response = async_cx
                     .background_executor()
                     .spawn(async move {
-                        let history = accept_history.lock().ok().map(|guard| guard.clone());
+                        let history = accept_history
+                            .lock()
+                            .ok()
+                            .map(|guard| std::sync::Arc::clone(&guard));
                         // A dbt model is completed against its plain-SQL
                         // view, so `{{ ref('x') }} o` gives `o.` columns.
                         let analyzed = dbt.as_ref().map(|dbt| dbt.analysis_text(&sql));
@@ -2572,7 +2573,7 @@ impl SqlEditor {
                         intellisense.complete_enriched_response_with(
                             &req,
                             RankingHints {
-                                accept_history: history.as_ref(),
+                                accept_history: history.as_deref(),
                             },
                         )
                     })
@@ -2697,7 +2698,11 @@ impl SqlEditor {
     ) {
         self.last_completion_trigger = Some((trigger, manual));
         self.redis_completion_cursor = Some(self.cursor);
-        let history = self.accept_history.lock().ok().map(|guard| guard.clone());
+        let history = self
+            .accept_history
+            .lock()
+            .ok()
+            .map(|guard| std::sync::Arc::clone(&guard));
         let context = self.redis_completion.clone();
         let response = sqlly_intel::redis_complete::complete(
             &self.content,
@@ -2707,7 +2712,7 @@ impl SqlEditor {
                 database: &context.database,
                 keys: &context.keys,
                 values: &context.values,
-                history: history.as_ref(),
+                history: history.as_deref(),
                 snippets: &self.completion_catalog.snippets,
                 graphs: &context.graphs,
             },
@@ -2850,7 +2855,7 @@ impl SqlEditor {
                 )
                 && let Ok(mut history) = self.accept_history.lock()
             {
-                history.record(&item.label);
+                std::sync::Arc::make_mut(&mut history).record(&item.label);
             }
             self.close_completions(cx);
             if directive {
@@ -4823,6 +4828,38 @@ impl SqlEditor {
             cache.0 = Some(self.content_revision);
         }
         f(&cache.1)
+    }
+
+    /// Byte bounds `(start, end)` of the cached statement containing `offset`,
+    /// or the skippable gap around `offset` when it sits between statements.
+    /// Keeps UI-thread analyses (hover, signature help, link hover, date helper,
+    /// value lookup) statement-local instead of scanning a multi-thousand-line
+    /// buffer.
+    pub(super) fn statement_slice_bounds(&self, offset: usize) -> (usize, usize) {
+        let len = self.content.len();
+        let offset = offset.min(len);
+        self.with_statement_spans(|spans| {
+            if spans.is_empty() {
+                return (0, len);
+            }
+            let idx = spans.partition_point(|s| s.end <= offset);
+            if let Some(span) = spans.get(idx)
+                && span.start <= offset
+            {
+                return (span.start.min(len), span.end.min(len));
+            }
+            if idx > 0 && spans[idx - 1].end == offset {
+                let prev = spans[idx - 1];
+                return (prev.start.min(len), prev.end.min(len));
+            }
+            let gap_start = idx.checked_sub(1).map_or(0, |i| spans[i].end).min(len);
+            let gap_end = spans.get(idx).map_or(len, |s| s.start).min(len);
+            if gap_start <= offset && offset <= gap_end {
+                (gap_start, gap_end)
+            } else {
+                (0, len)
+            }
+        })
     }
 
     /// Byte span of the statement under the caret. `None` while a selection
@@ -8033,32 +8070,35 @@ impl SqlEditor {
             self.trigger_kql_completions(IntelliSenseTriggerKind::ManualValueLookup, true, cx);
             return;
         }
-        let Some(services) = &self.services else {
+        let Some(intellisense) = self.services.as_ref().map(|s| s.intellisense.clone()) else {
             return;
         };
 
-        let req = CompletionRequest {
-            sql: &self.content,
-            cursor: self.cursor,
-            trigger: IntelliSenseTriggerKind::ManualValueLookup,
-            manual: true,
-            catalog: &self.completion_catalog,
-            procedures: &self.completion_procedures,
-            rules: &self.completion_rules,
-            parameters: &[],
-            model: Some(&self.schema_snapshot),
-            database_type: Some(self.database_type),
-        };
-        let response = services.intellisense.complete_enriched_response(&req);
+        // Resolve value context on only the active statement so we never run
+        // the full completion engine over a 10k-line document on the UI thread.
+        let cursor = self.cursor.min(self.content.len());
+        let (base, end) = self.statement_slice_bounds(cursor);
+        let stmt = &self.content[base..end];
+        let rel_cursor = cursor.saturating_sub(base).min(stmt.len());
+        let ctx = sqlly_services::intellisense::CompletionContext::build(
+            stmt,
+            rel_cursor,
+            IntelliSenseTriggerKind::ManualValueLookup,
+            true,
+            &[],
+        );
 
-        let Some(context) = response.value_context else {
+        let Some(mut context) = ctx.value_context else {
             self.close_completions(cx);
             return;
         };
+        context.replace_start += base;
+        context.replace_end += base;
+        let replace_start = ctx.replace_start + base;
 
         self.active_value_lookup = Some(context.clone());
         self.value_lookup_token = self.value_lookup_token.wrapping_add(1);
-        self.value_lookup_base_items = response.items.clone();
+        self.value_lookup_base_items.clear();
         self.value_lookup_pending = true;
         self.value_lookup_fk = self.fk_pivot_for_value_context(&context);
         self.value_lookup_fetched_partial.clear();
@@ -8072,13 +8112,66 @@ impl SqlEditor {
             fk: self.value_lookup_fk.clone().map(Box::new),
         });
 
-        self.completions = std::rc::Rc::new(response.items);
+        self.completions = std::rc::Rc::new(Vec::new());
         self.completion_index = 0;
         self.completion_scroll_offset = 0;
-        self.completion_replace_start = response.replace_start;
-        self.set_completion_visible(!self.completions.is_empty());
+        self.completion_replace_start = replace_start;
+        self.set_completion_visible(false);
         self.completion_user_navigated = false;
         cx.notify();
+
+        // Populate base completion items off the UI thread so large schemas
+        // never stall the shortcut while distinct values are being queried.
+        let sql = self.content.clone();
+        let catalog = self.completion_catalog.clone();
+        let procedures = self.completion_procedures.clone();
+        let rules = self.completion_rules.clone();
+        let schema_snapshot = self.schema_snapshot.clone();
+        let database_type = self.database_type;
+        let weak_self = cx.weak_entity();
+        let async_cx = cx.to_async();
+        cx.spawn(async move |_this, _cx| {
+            let response = async_cx
+                .background_executor()
+                .spawn(async move {
+                    let req = CompletionRequest {
+                        sql: &sql,
+                        cursor,
+                        trigger: IntelliSenseTriggerKind::ManualValueLookup,
+                        manual: true,
+                        catalog: &catalog,
+                        procedures: procedures.as_slice(),
+                        rules: &rules,
+                        parameters: &[],
+                        model: Some(&schema_snapshot),
+                        database_type: Some(database_type),
+                    };
+                    intellisense.complete_enriched_response(&req)
+                })
+                .await;
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |editor, cx| {
+                    if editor.value_lookup_token != token || editor.active_value_lookup.is_none() {
+                        return;
+                    }
+                    editor.value_lookup_base_items = response.items;
+                    if editor.value_lookup_pending {
+                        editor.completions =
+                            std::rc::Rc::new(editor.value_lookup_base_items.clone());
+                        editor.completion_index = 0;
+                        editor.completion_scroll_offset = 0;
+                        editor.completion_replace_start = response.replace_start;
+                        editor.set_completion_visible(!editor.completions.is_empty());
+                        editor.completion_user_navigated = false;
+                        cx.notify();
+                    } else {
+                        editor.rebuild_value_lookup_completions(cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn handle_insert_distinct_values_as_in_list(
@@ -8796,13 +8889,19 @@ impl SqlEditor {
                         .databases
                         .first()
                         .map(|s| s.as_str());
+                    // Scope modifier-hover resolution to the statement under
+                    // the pointer so mouse-moves in large scripts stay O(stmt).
+                    let (base, end) = self.statement_slice_bounds(offset);
+                    let stmt = &self.content[base..end];
+                    let rel_offset = offset.saturating_sub(base).min(stmt.len());
                     sqlly_intel::intellisense::navigable_span_at(
-                        &self.content,
-                        offset,
+                        stmt,
+                        rel_offset,
                         &self.completion_catalog,
                         "dbo",
                         database,
                     )
+                    .map(|(start, end)| (start + base, end + base))
                 })
         } else {
             None

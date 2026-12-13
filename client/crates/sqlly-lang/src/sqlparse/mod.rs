@@ -17,7 +17,9 @@ mod parser;
 pub mod slots;
 mod tree;
 
-use crate::sqllex::{TokenCursor, split_statement_tokens};
+use crate::sqllex::{
+    StrictLexer, Token, TokenCursor, split_statement_token_ranges, split_statement_tokens,
+};
 use crate::sqlmodel::{
     Dialect, ObjectBody, ObjectFragment, ObjectKind, ObjectRef, Provenance, ViewBody,
 };
@@ -44,23 +46,29 @@ pub fn content_hash(text: &str) -> u64 {
 }
 
 pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
+    parse_with_tokens(text, dialect).0
+}
+
+/// Parse a document while also returning the full token stream for non-MySQL
+/// dialects so callers like [`resolve_slots`] can scan tokens without lexing
+/// the document a second time.
+pub(crate) fn parse_with_tokens<'a>(
+    text: &'a str,
+    dialect: Dialect,
+) -> (ParsedTree, Option<Vec<Token<'a>>>) {
     let mut statements = Vec::new();
     let mut references = Vec::new();
     let mut cte_definitions = Vec::new();
     let mut derived_sources = Vec::new();
     let mut recovery = Vec::new();
 
-    // Single-lex pipeline: the splitter tokenizes the document once and hands
-    // each statement's token run (document-absolute spans) straight to the
-    // cursor — statements are never re-lexed.
-    for tokens in split_statement_tokens(text, dialect) {
+    let mut parse_one = |cursor: &mut TokenCursor<'a>| {
         let refs_before = references.len();
         let ctes_before = cte_definitions.len();
         let derived_before = derived_sources.len();
-        let mut cursor = TokenCursor::from_tokens(tokens);
         {
             let mut parser = StatementParser {
-                cur: &mut cursor,
+                cur: cursor,
                 dialect,
                 references: &mut references,
                 ctes: &mut cte_definitions,
@@ -82,18 +90,41 @@ pub fn parse(text: &str, dialect: Dialect) -> ParsedTree {
         for source in &mut derived_sources[derived_before..] {
             source.statement_index = statement_index;
         }
-        recovery.extend(cursor.recovery);
-    }
+        recovery.append(&mut cursor.recovery);
+    };
 
-    ParsedTree {
-        statements,
-        references,
-        cte_definitions,
-        derived_sources,
-        recovery,
-        dialect,
-        content_hash: content_hash(text),
-    }
+    let doc_tokens = if dialect == Dialect::MySql {
+        for tokens in split_statement_tokens(text, dialect) {
+            let mut cursor = TokenCursor::from_tokens(tokens);
+            parse_one(&mut cursor);
+        }
+        None
+    } else {
+        // Single-lex, zero-copy pipeline: tokenize once, find statement token
+        // ranges, and reuse a single TokenCursor across all statements without
+        // allocating per-statement Vec<Token> copies.
+        let tokens = StrictLexer::tokenize(text, dialect);
+        let ranges = split_statement_token_ranges(&tokens, text.len(), dialect);
+        let mut cursor = TokenCursor::empty_with_tokens(tokens);
+        for range in ranges {
+            cursor.set_token_range(range.start, range.end);
+            parse_one(&mut cursor);
+        }
+        Some(cursor.into_tokens())
+    };
+
+    (
+        ParsedTree {
+            statements,
+            references,
+            cte_definitions,
+            derived_sources,
+            recovery,
+            dialect,
+            content_hash: content_hash(text),
+        },
+        doc_tokens,
+    )
 }
 
 // ---------------------------------------------------------------------------
