@@ -240,6 +240,12 @@ impl AppView {
             "file.newNotebook" => {
                 self.new_notebook_tab(crate::notebook::files::new_document(), None, cx);
             }
+            "diagram.new" => {
+                self.new_diagram_tab(None, window, cx);
+            }
+            "diagram.library" => {
+                self.open_diagram_library(window, cx);
+            }
             "file.openNotebook" => self.open_notebook(cx),
             "file.saveNotebook" => {
                 if let Some((idx, _)) = self.active_notebook() {
@@ -986,6 +992,8 @@ impl AppView {
         "results.refresh",
         "tools.connectionHealth",
         "tools.relationshipGraph",
+        "diagram.new",
+        "diagram.library",
         "graph.openStudio",
         "tools.queryBuilder",
         "query.execute",
@@ -1255,6 +1263,24 @@ impl AppView {
     ) {
         self.new_notebook_tab(crate::notebook::files::new_document(), None, cx);
         self.save_workspace_session(cx);
+    }
+
+    pub(super) fn handle_new_diagram(
+        &mut self,
+        _action: &NewDiagram,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_diagram_tab(None, window, cx);
+    }
+
+    pub(super) fn handle_open_diagram_library(
+        &mut self,
+        _action: &OpenDiagramLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_diagram_library(window, cx);
     }
 
     pub(super) fn handle_open_notebook(

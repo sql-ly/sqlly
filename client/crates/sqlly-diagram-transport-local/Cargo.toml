@@ -1,0 +1,19 @@
+[package]
+name = "sqlly-diagram-transport-local"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+sqlly-diagram-room = { path = "../sqlly-diagram-room", version = "1.56.0" }
+sqlly-diagram-client = { path = "../sqlly-diagram-client", version = "1.56.0" }
+prost = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }

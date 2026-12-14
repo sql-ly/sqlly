@@ -146,6 +146,18 @@ impl CommandRegistry {
             keywords: vec!["notebook", "cells", "markdown"],
         });
         reg.register(ShellCommand {
+            id: "diagram.new".to_string(),
+            title: crate::localization::text("diagram_studio.shell.palette.new_diagram"),
+            category: CommandCategory::File,
+            keywords: vec!["diagram", "erd", "schema", "studio", "new"],
+        });
+        reg.register(ShellCommand {
+            id: "diagram.library".to_string(),
+            title: crate::localization::text("diagram_studio.shell.palette.diagram_library"),
+            category: CommandCategory::File,
+            keywords: vec!["diagram", "library", "erd", "schema", "studio", "open"],
+        });
+        reg.register(ShellCommand {
             id: "file.openNotebook".to_string(),
             title: "Open Notebook".to_string(),
             category: CommandCategory::File,

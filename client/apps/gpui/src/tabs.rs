@@ -543,6 +543,14 @@ pub fn auto_notebook_title(number: u32) -> String {
     )
 }
 
+/// The automatic `Diagram N` title in the current language.
+pub fn auto_diagram_title(number: u32) -> String {
+    crate::localization::format(
+        "tabs.automatic.diagram_title",
+        &[("number", &number.to_string())],
+    )
+}
+
 /// The current-language title for an unsaved automatic `Notebook N` tab,
 /// when it differs from `name`. `None` leaves the name alone.
 pub fn relocalized_notebook_title(
@@ -848,6 +856,9 @@ pub struct QueryTab {
     pub notebook: Option<Entity<crate::notebook_view::NotebookView>>,
     /// On-disk path of the notebook (`.sqlnb.json`), if saved.
     pub notebook_path: Option<String>,
+    /// When `Some`, this tab is a Diagram Studio workbench tab: the interactive
+    /// studio view replaces the editor+results stack.
+    pub diagram: Option<Entity<crate::app::diagram_host::DiagramStudioHost>>,
     /// Per-tab DDL side panel (right of the editor). Per-tab, not app-global,
     /// so an async fetch completing after a tab switch updates the
     /// originating tab's panel, never the now-active one.
@@ -992,6 +1003,7 @@ impl QueryTab {
             extent_xray: None,
             notebook: None,
             notebook_path: None,
+            diagram: None,
             ddl_panel: None,
             ddl_panel_width: 380.0,
             active_query_id: None,
@@ -1131,10 +1143,15 @@ impl QueryTab {
             || self.fabric_studio.is_some()
             || self.sql_to_kql.is_some()
             || self.is_extent_xray()
+            || self.is_diagram()
     }
 
     pub fn is_notebook(&self) -> bool {
         self.notebook.is_some()
+    }
+
+    pub fn is_diagram(&self) -> bool {
+        self.diagram.is_some()
     }
 
     /// Whether this tab is backed by a file (has a non-empty `file_path`).

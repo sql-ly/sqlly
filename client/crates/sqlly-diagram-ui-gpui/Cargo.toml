@@ -1,0 +1,41 @@
+[package]
+name = "sqlly-diagram-ui-gpui"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Canvas deps (canvas agent wave): model/geometry/scene/client + the wire
+# types the drained envelopes carry.
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-geometry = { path = "../sqlly-diagram-geometry", version = "1.56.0" }
+sqlly-diagram-scene = { path = "../sqlly-diagram-scene", version = "1.56.0" }
+sqlly-diagram-client = { path = "../sqlly-diagram-client", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+sqlly-i18n = { path = "../sqlly-i18n", version = "1.34.0" }
+# Panels deps (panels agent wave).
+sqlly-diagram-io = { path = "../sqlly-diagram-io", version = "1.56.0" }
+# The same gpui line apps/gpui pins (registry `gpui-pre` under the import
+# name `gpui`); versions come from client/apps/gpui/Cargo.toml and the
+# [patch.crates-io] section in the workspace Cargo.toml.
+gpui = { package = "gpui-pre", version = "0.3.14" }
+gpui-component = "0.11.0"
+uuid = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sqlly-diagram-io = { path = "../sqlly-diagram-io", features = ["png-export"], version = "1.56.0" }
+
+[dev-dependencies]
+# Test-only: the deterministic room harness drives the session in the panels
+# logic tests. Production code keeps the CONTRACTS crate graph (no transport
+# dependency above).
+sqlly-diagram-transport-local = { path = "../sqlly-diagram-transport-local", version = "1.56.0" }
+sqlly-diagram-engine = { path = "../sqlly-diagram-engine", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+# Test-only: the harness's room types (RoomConfig) for the end-to-end test.
+sqlly-diagram-room = { path = "../sqlly-diagram-room", version = "1.56.0" }
+# Windowed tests run against gpui's test harness.
+gpui = { package = "gpui-pre", version = "0.3.14", features = ["test-support"] }
+# Encodes the fixture snapshot for the canvas tests' session.
+prost = { workspace = true }

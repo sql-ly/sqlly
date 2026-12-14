@@ -1,0 +1,33 @@
+[package]
+name = "sqlly-diagram-ui-web"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sqlly-diagram-client = { path = "../sqlly-diagram-client", version = "1.56.0" }
+sqlly-diagram-geometry = { path = "../sqlly-diagram-geometry", version = "1.56.0" }
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+sqlly-diagram-scene = { path = "../sqlly-diagram-scene", version = "1.56.0" }
+sqlly-diagram-transport-remote = { path = "../sqlly-diagram-transport-remote", version = "1.56.0" }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sqlly-diagram-transport-remote = { path = "../sqlly-diagram-transport-remote", features = ["wasm-ws"], version = "1.56.0" }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "CanvasRenderingContext2d",
+    "HtmlCanvasElement",
+    "Element",
+    "DomRect",
+    "Window",
+    "PointerEvent",
+    "MouseEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+] }

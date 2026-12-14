@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -24 608 358" width="608" height="358">
+  <title>Sample &quot;Diagram&quot; &lt;&amp;&gt;</title>
+  <defs>
+    <marker id="card-one" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M1,1 L1,9" fill="none" stroke="#475569" stroke-width="1.5"/>
+    </marker>
+    <marker id="card-many" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M1,5 L9,1 M1,5 L9,5 M1,5 L9,9" fill="none" stroke="#475569" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <g id="areas">
+  <g id="area-00000000-0000-0000-0000-00000000e700">
+    <rect x="20" y="10" width="400" height="300" rx="6" fill="#10b981" fill-opacity="1.000" stroke="#10b981" stroke-dasharray="6 3" stroke-width="1"/>
+    <text x="28" y="20" font-family="sans-serif" font-size="12" font-weight="600" fill="#10b981">Core</text>
+  </g>
+  </g>
+  <g id="relationships">
+  <path id="relationship-00000000-0000-0000-0000-00000000d600" d="M190,50 L206,0 L190,50" fill="none" stroke="#475569" stroke-width="1.5" marker-start="url(#card-one)" marker-end="url(#card-many)"/>
+  <path id="relationship-00000000-0000-0000-0000-00000000d601" d="M400,86 L280,86" fill="none" stroke="#475569" stroke-width="1.5" marker-start="url(#card-many)" marker-end="url(#card-one)"/>
+  </g>
+  <g id="entities">
+  <g id="entity-00000000-0000-0000-0000-00000000c301">
+    <rect x="400" y="50" width="180" height="72" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+    <path d="M400,74 L400,56 Q400,50 406,50 L574,50 Q580,50 580,56 L580,74 Z" fill="#808080"/>
+    <text x="408" y="64" font-family="sans-serif" font-size="12" font-weight="600" fill="#f8fafc">orders</text>
+  </g>
+  <g id="entity-00000000-0000-0000-0000-00000000c300">
+    <rect x="100" y="50" width="180" height="72" rx="6" fill="#ffffff" stroke="#334155" stroke-width="1"/>
+    <path d="M100,74 L100,56 Q100,50 106,50 L274,50 Q280,50 280,56 L280,74 Z" fill="#2563eb"/>
+    <text x="108" y="64" font-family="sans-serif" font-size="12" font-weight="600" fill="#f8fafc">users</text>
+    <text x="108" y="86" font-family="sans-serif" font-size="11" fill="#0f172a">id: bigint</text>
+    <text x="108" y="102" font-family="sans-serif" font-size="11" fill="#64748b">email: varchar(255)</text>
+  </g>
+  </g>
+  <g id="notes">
+  <g id="note-00000000-0000-0000-0000-00000000f800">
+    <rect x="250" y="180" width="100" height="50" rx="3" fill="#facc15c8" fill-opacity="0.784" stroke="#facc15c8" stroke-width="1"/>
+    <text x="258" y="200" font-family="sans-serif" font-size="12" fill="#0f172a">check the index</text>
+    <text x="258" y="216" font-family="sans-serif" font-size="12" fill="#0f172a">before shipping</text>
+  </g>
+  </g>
+</svg>

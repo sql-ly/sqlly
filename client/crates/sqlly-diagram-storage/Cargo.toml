@@ -1,0 +1,33 @@
+[package]
+name = "sqlly-diagram-storage"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Diagram Studio local persistence (Spec §12): the repository traits, a
+# memory-only implementation for tests and WASM, and a SQLite adapter behind
+# the `sqlite` feature.
+#
+# The `sqlite` feature is OFF by default and must stay off for
+# wasm32-unknown-unknown builds: the workspace rusqlite uses the `bundled`
+# backend, which compiles SQLite's C sources (no wasm32-unknown-unknown toolchain
+# in this workspace — see the rusqlite note in the workspace Cargo.toml). The
+# memory repository covers WASM; the browser build persists through its own
+# IndexedDB adapter and never enables this feature.
+[features]
+default = []
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+# Blob encodings are the protocol's canonical protobuf encodings
+# (`wire::CommittedBatch`, `wire::Document`, `wire::CommandResult`); prost is
+# the codec. Hashes (snapshot integrity, request hashes) are SHA-256.
+prost = { workspace = true }
+sha2 = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+rusqlite = { workspace = true, optional = true }

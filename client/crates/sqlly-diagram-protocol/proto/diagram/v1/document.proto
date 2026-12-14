@@ -1,0 +1,585 @@
+// Canonical document model for SQLLY Diagram Studio, wire version 1.
+//
+// These messages are the protobuf projection of the canonical `sqlly-diagram-model`
+// types (see `docs/diagram-studio/CONTRACTS.md`). Rules that hold for every message
+// in this file:
+//
+// * UUIDs travel as 16-byte `bytes` fields. Conversions in this crate validate the
+//   exact length; a shorter or longer payload is a `ProtocolError::InvalidUuid`.
+// * Every record message carries its own 16-byte `id` (field 1). UUID-keyed maps
+//   cannot be protobuf `map` fields (map keys must be integral or string), so maps
+//   are `repeated` entry messages `{ id, value }`; decoders require `value.id` to
+//   equal the entry's `id`, and encoders emit entries sorted by UUID bytes (the
+//   model's `BTreeMap` order). Duplicate keys are rejected.
+// * Coordinates are signed 1/16-logical-pixel fixed-point units (`sint64`), matching
+//   `model::LogicalPx`; conversion rejects values outside the model bound.
+// * `optional` scalars map to `Option` in Rust. A model field of type `Option<T>`
+//   uses `optional` on the wire, or an `*_UNSPECIFIED = 0` sentinel when it is an
+//   enum; an absent value converts to `None`.
+// * Tags are never reused. Removed tags are listed in `reserved` declarations or
+//   the surrounding comments.
+syntax = "proto3";
+
+package sqlly.diagram.v1;
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+// A point in world space, in 1/16-logical-pixel fixed-point units.
+message Point {
+  sint64 x = 1;
+  sint64 y = 2;
+}
+
+// A size in world space, in 1/16-logical-pixel fixed-point units.
+message Size {
+  sint64 w = 1;
+  sint64 h = 2;
+}
+
+// An axis-aligned rectangle in world space.
+message Rect {
+  Point origin = 1;
+  Size size = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Enums and shared value types
+// ---------------------------------------------------------------------------
+
+// The SQL dialect a diagram models. Values mirror `model::Dialect` in
+// declaration order; new dialects append with the next free value.
+enum Dialect {
+  DIALECT_UNSPECIFIED = 0;
+  DIALECT_SQL_SERVER = 1;
+  DIALECT_POSTGRES = 2;
+  DIALECT_MYSQL = 3;
+  DIALECT_MARIADB = 4;
+  DIALECT_SQLITE = 5;
+  DIALECT_COCKROACH_DB = 6;
+  DIALECT_CLICK_HOUSE = 7;
+}
+
+// What kind of relation an entity represents.
+enum EntityKind {
+  ENTITY_KIND_UNSPECIFIED = 0;
+  ENTITY_KIND_TABLE = 1;
+  ENTITY_KIND_VIEW = 2;
+  ENTITY_KIND_MATERIALIZED_VIEW = 3;
+  ENTITY_KIND_EXTERNAL_PLACEHOLDER = 4;
+}
+
+// How a relationship was established.
+enum RelationshipKind {
+  RELATIONSHIP_KIND_UNSPECIFIED = 0;
+  RELATIONSHIP_KIND_FOREIGN_KEY = 1;
+  RELATIONSHIP_KIND_DEPENDENCY = 2;
+  RELATIONSHIP_KIND_LOGICAL = 3;
+}
+
+// Relationship cardinality.
+enum Cardinality {
+  CARDINALITY_UNSPECIFIED = 0;
+  CARDINALITY_ONE_TO_ONE = 1;
+  CARDINALITY_ONE_TO_MANY = 2;
+  CARDINALITY_MANY_TO_ONE = 3;
+  CARDINALITY_MANY_TO_MANY = 4;
+}
+
+// Referential action of a foreign key.
+enum ReferentialAction {
+  REFERENTIAL_ACTION_UNSPECIFIED = 0;
+  REFERENTIAL_ACTION_NO_ACTION = 1;
+  REFERENTIAL_ACTION_RESTRICT = 2;
+  REFERENTIAL_ACTION_CASCADE = 3;
+  REFERENTIAL_ACTION_SET_NULL = 4;
+  REFERENTIAL_ACTION_SET_DEFAULT = 5;
+}
+
+// The kind of a user-defined type.
+enum CustomTypeKind {
+  CUSTOM_TYPE_KIND_UNSPECIFIED = 0;
+  CUSTOM_TYPE_KIND_ENUM = 1;
+  CUSTOM_TYPE_KIND_DOMAIN = 2;
+  CUSTOM_TYPE_KIND_COMPOSITE = 3;
+  CUSTOM_TYPE_KIND_OPAQUE = 4;
+}
+
+// Constraint kind; foreign-key specifics travel in `Constraint`.
+enum ConstraintKind {
+  CONSTRAINT_KIND_UNSPECIFIED = 0;
+  CONSTRAINT_KIND_PRIMARY_KEY = 1;
+  CONSTRAINT_KIND_FOREIGN_KEY = 2;
+  CONSTRAINT_KIND_UNIQUE = 3;
+  CONSTRAINT_KIND_CHECK = 4;
+}
+
+// Compact vs expanded card rendering (shared, canonical presentation).
+enum DisplayMode {
+  DISPLAY_MODE_UNSPECIFIED = 0;
+  DISPLAY_MODE_COMPACT = 1;
+  DISPLAY_MODE_EXPANDED = 2;
+}
+
+// Index key sort direction. `UNSPECIFIED` means the engine default
+// (ascending) — the model stores `Option<SortDirection>`.
+enum SortDirection {
+  SORT_DIRECTION_UNSPECIFIED = 0;
+  SORT_DIRECTION_ASC = 1;
+  SORT_DIRECTION_DESC = 2;
+}
+
+// Generation/identity classification of a column. The model distinguishes
+// computed columns by whether they are physically stored; both spellings get
+// their own value so the flag survives a round trip.
+enum GenerationKind {
+  GENERATION_KIND_UNSPECIFIED = 0;
+  GENERATION_KIND_IDENTITY = 1;
+  GENERATION_KIND_GENERATED_ALWAYS = 2;
+  GENERATION_KIND_COMPUTED_STORED = 3;
+  GENERATION_KIND_COMPUTED_VIRTUAL = 4;
+}
+
+// Identifier comparison policy in force inside a schema (Spec §4: duplicate
+// names are validated against the dialect's actual case/collation scope).
+enum NameComparison {
+  NAME_COMPARISON_UNSPECIFIED = 0;
+  NAME_COMPARISON_CASE_SENSITIVE = 1;
+  NAME_COMPARISON_CASE_INSENSITIVE = 2;
+  NAME_COMPARISON_CASE_INSENSITIVE_ACCENT_INSENSITIVE = 3;
+}
+
+// What an engine supports, so import/export can degrade honestly.
+message SourceCapabilities {
+  // The engine has real schemas/catalog namespaces.
+  bool supports_schemas = 1;
+  // The engine supports secondary indexes with methods.
+  bool supports_indexes = 2;
+  // The engine supports user-defined types.
+  bool supports_custom_types = 3;
+  // The engine supports materialized views.
+  bool supports_materialized_views = 4;
+  // The engine supports check constraints.
+  bool supports_check_constraints = 5;
+  // The engine supports ON DELETE / ON UPDATE referential actions.
+  bool supports_referential_actions = 6;
+}
+
+// Identity of the object a schema entity was imported from. Carries catalog
+// metadata only — never credentials.
+message SourceIdentity {
+  // The source the entity was imported from.
+  bytes source = 1; // 16-byte SourceId UUID
+  // Schema-qualified name as the source reported it (e.g. `"dbo.customers"`),
+  // preserved exactly for refresh matching.
+  string qualified_name = 2;
+  // Engine-specific stable object reference (e.g. a SQL Server `object_id`),
+  // when the engine provides one.
+  optional string object_ref = 3;
+  // Fingerprint of the imported metadata at import time; a mismatch on
+  // refresh means the source object drifted. Exactly 32 bytes.
+  bytes fingerprint = 4;
+}
+
+// Whether and how the engine enforces a constraint.
+message EnforcementMeta {
+  // The engine actively enforces the constraint (`NOT ENFORCED` is false).
+  bool enforced = 1;
+  // Existing rows were/are validated (Postgres `NOT VALID` is false).
+  bool validated = 2;
+}
+
+// A DEFAULT expression: either a literal value spelled as an SQL literal in
+// the column's dialect, or a raw SQL expression string. Exactly one variant
+// must be set; an empty oneof is a conversion error.
+message DefaultExpr {
+  oneof kind {
+    string literal = 1;
+    string expression = 2;
+  }
+}
+
+// Where a relationship came from. Exactly one variant must be set; an empty
+// oneof is a conversion error.
+message Provenance {
+  oneof kind {
+    ImportedProvenance imported = 1;
+    UserCreatedProvenance user_created = 2;
+    InferredProvenance inferred = 3;
+  }
+}
+
+// Imported from a source, optionally backed by a specific constraint.
+message ImportedProvenance {
+  bytes source = 1; // 16-byte SourceId UUID
+  optional bytes constraint = 2; // 16-byte ConstraintId UUID
+}
+
+// Drawn or added by a user in the editor. Carries no payload; the presence of
+// the variant is the information.
+message UserCreatedProvenance {
+}
+
+// Suggested by analysis (e.g. name heuristics); never silently promoted to a
+// real constraint.
+message InferredProvenance {
+}
+
+// An anchor of a note. Exactly one variant must be set; an empty oneof is a
+// conversion error.
+message NoteAnchor {
+  oneof kind {
+    EntityAnchor entity = 1;
+    ColumnAnchor column = 2;
+  }
+
+  // Pinned to an entity card.
+  message EntityAnchor {
+    bytes entity_id = 1; // 16-byte EntityId UUID
+  }
+
+  // Pinned to one column of an entity.
+  message ColumnAnchor {
+    bytes entity_id = 1; // 16-byte EntityId UUID
+    bytes column_id = 2; // 16-byte ColumnId UUID
+  }
+}
+
+// Shared visual style of a note.
+message NoteStyle {
+  // Note background tint, packed 0xRRGGBBAA.
+  fixed32 color_rgba = 1;
+  // Text size in raw 1/16-logical-pixel fixed-point units.
+  sint64 font_size = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Records (all carry their own `id` on field 1)
+// ---------------------------------------------------------------------------
+
+// A data source descriptor. Never contains credentials: `connection_ref` names
+// a local sidecar connection, it does not carry connection material.
+message SourceDescriptor {
+  string engine = 1;
+  string catalog = 2;
+  optional string connection_ref = 3;
+  // SHA-256 of the imported snapshot, for refresh comparisons; exactly 32
+  // bytes.
+  bytes snapshot_fingerprint = 4;
+  SourceCapabilities capabilities = 5;
+}
+
+// A schema (namespace) in the diagram.
+message Schema {
+  bytes id = 1; // 16-byte SchemaId UUID
+  optional bytes source = 2; // 16-byte SourceId UUID
+  string name = 3;
+  optional string comment = 4;
+  NameComparison comparison = 5;
+}
+
+// An entity: table, view, materialized view or external placeholder card.
+message Entity {
+  bytes id = 1; // 16-byte EntityId UUID
+  bytes schema = 2; // 16-byte SchemaId UUID
+  EntityKind kind = 3;
+  string name = 4;
+  // Ordered column IDs; the authoritative order, separate from `column_data`.
+  repeated bytes columns = 5; // 16-byte ColumnId UUIDs
+  // Column records keyed by ID; encoders emit entries sorted by column ID.
+  repeated ColumnEntry column_data = 6;
+  // Constraints defined on this entity, keyed by ID.
+  repeated ConstraintEntry constraints = 7;
+  // Secondary indexes on this entity, keyed by ID.
+  repeated IndexEntry indexes = 8;
+  optional string comment = 9;
+  // SQL definition text (e.g. a view's SELECT), when known.
+  optional string definition = 10;
+  // Source object this entity was imported from, when imported.
+  SourceIdentity source_identity = 11;
+}
+
+// A column of an entity.
+message Column {
+  bytes id = 1; // 16-byte ColumnId UUID
+  string name = 2;
+  // Position following the engine's own numbering; only monotonicity is
+  // invariant.
+  uint32 ordinal = 3;
+  // Normalized SQLLY type name (e.g. `"character varying"`).
+  string normalized_type = 4;
+  // The vendor type string as imported (e.g. `"varchar(50)"`).
+  string raw_type = 5;
+  optional uint32 length = 6;
+  optional uint32 precision = 7;
+  // Scale can be negative for some engines.
+  optional int32 scale = 8;
+  bool nullable = 9;
+  DefaultExpr default_expr = 10;
+  GenerationKind generation = 11;
+  optional string collation = 12;
+  optional string comment = 13;
+}
+
+// A constraint of an entity. The foreign-key payload (`referenced_entity`,
+// `referenced_columns`, actions) is meaningful when `kind` is
+// `CONSTRAINT_KIND_FOREIGN_KEY`.
+message Constraint {
+  bytes id = 1; // 16-byte ConstraintId UUID
+  ConstraintKind kind = 2;
+  // Constrained columns, in declared order.
+  repeated bytes columns = 3; // 16-byte ColumnId UUIDs
+  optional string name = 4;
+  // SQL expression: required for check constraints, optional elsewhere.
+  optional string expression = 5;
+  EnforcementMeta enforcement = 6;
+  optional bytes referenced_entity = 7; // 16-byte EntityId UUID
+  // Referenced columns, positionally paired with `columns` (matching arity
+  // is a validation rule).
+  repeated bytes referenced_columns = 8; // 16-byte ColumnId UUIDs
+  optional ReferentialAction on_delete = 9;
+  optional ReferentialAction on_update = 10;
+}
+
+// A secondary index of an entity.
+message Index {
+  bytes id = 1; // 16-byte IndexId UUID
+  string name = 2;
+  // Index method (e.g. `btree`, `gin`, `hash`), where the engine has one.
+  optional string method = 3;
+  // Key members in declared order.
+  repeated IndexKey keys = 4;
+  // Covering (INCLUDE) columns.
+  repeated bytes includes = 5; // 16-byte ColumnId UUIDs
+  // Partial-index predicate (e.g. `WHERE deleted_at IS NULL`).
+  optional string predicate = 6;
+  bool unique = 7;
+  // Vendor-specific properties (e.g. `fillfactor`), preserved verbatim.
+  map<string, string> vendor_properties = 8;
+}
+
+// One key part of an index: either a column reference or an expression, with
+// a sort direction. Exactly one of `column_id` / `expression` must be set.
+message IndexKey {
+  optional bytes column_id = 1; // 16-byte ColumnId UUID
+  SortDirection direction = 2;
+  optional string expression = 3;
+}
+
+// A relationship (edge) between two entities.
+message Relationship {
+  bytes id = 1; // 16-byte RelationshipId UUID
+  // The "many"/child side for foreign keys; the edge's start point.
+  bytes source_entity = 2; // 16-byte EntityId UUID
+  // The "one"/parent side for foreign keys; the edge's end point.
+  bytes target_entity = 3; // 16-byte EntityId UUID
+  // Ordered source/target column pairs; a composite foreign key's order is
+  // semantic.
+  repeated ColumnPair column_pairs = 4;
+  RelationshipKind kind = 5;
+  Cardinality cardinality = 6;
+  optional ReferentialAction on_delete = 7;
+  optional ReferentialAction on_update = 8;
+  Provenance provenance = 9;
+  // Name of the backing constraint, when there is one.
+  optional string constraint_name = 10;
+}
+
+// A source/target column pair of a foreign key or relationship.
+message ColumnPair {
+  bytes source_column = 1; // 16-byte ColumnId UUID
+  bytes target_column = 2; // 16-byte ColumnId UUID
+}
+
+// A user-defined type.
+message CustomType {
+  bytes id = 1; // 16-byte TypeId UUID
+  optional bytes schema = 2; // 16-byte SchemaId UUID
+  string name = 3;
+  CustomTypeKind kind = 4;
+  // Definition text: enum values, domain predicate, member list —
+  // dialect-shaped and never reinterpreted.
+  optional string definition = 5;
+  // Other user-defined types this one depends on, dependency-ordered.
+  repeated bytes dependencies = 6; // 16-byte TypeId UUIDs
+}
+
+// A named colored area (grouping region) on the canvas.
+message Area {
+  bytes id = 1; // 16-byte AreaId UUID
+  optional bytes parent = 2; // 16-byte AreaId UUID
+  string name = 3;
+  // Fill/tint color, packed 0xRRGGBBAA.
+  fixed32 color_rgba = 4;
+  // Member entities. Policy: an entity has one primary group.
+  repeated bytes members = 5; // 16-byte EntityId UUIDs
+  Rect rect = 6;
+  bool collapsed = 7;
+}
+
+// A sticky note on the canvas.
+message Note {
+  bytes id = 1; // 16-byte NoteId UUID
+  string text = 2;
+  NoteAnchor anchor = 3;
+  NoteStyle style = 4;
+  Rect rect = 5;
+}
+
+// Canonical shared layout: positions, sizes, display modes, shared colors,
+// manual waypoints and draw order. Personal view state (camera, selection,
+// filters) is local-only and never here.
+message DiagramLayout {
+  // Entity positions.
+  repeated PositionEntry positions = 1;
+  // Entity card sizes.
+  repeated SizeEntry sizes = 2;
+  // Per-entity display mode.
+  repeated DisplayModeEntry display_modes = 3;
+  // Shared entity colors.
+  repeated EntityColorEntry entity_colors = 4;
+  // Manual waypoints per relationship edge, in path order.
+  repeated WaypointsEntry edge_waypoints = 5;
+  // Entity draw order, back to front; entities absent from the list draw on
+  // top in map order.
+  repeated bytes z_order = 6; // 16-byte EntityId UUIDs
+}
+
+// Namespaced extension fields. Unknown entries are preserved verbatim up to
+// the model's size limits and never silently dropped. Values are canonical
+// JSON encodings (`serde_json::Value`), which is the model's own
+// representation; entries participate in the canonical hash ordered by
+// namespace, then key.
+message ExtensionBag {
+  repeated ExtensionNamespace namespaces = 1;
+}
+
+// One namespace of an `ExtensionBag`.
+message ExtensionNamespace {
+  // Reverse-DNS style namespace, e.g. `com.example`.
+  string name = 1;
+  repeated ExtensionField fields = 2;
+}
+
+// One extension field.
+message ExtensionField {
+  string key = 1;
+  // The value's canonical JSON encoding (compact, sorted keys), preserved
+  // verbatim.
+  bytes value_json = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Document root
+// ---------------------------------------------------------------------------
+
+// The full canonical diagram document. This is the payload hashed and
+// chunked by the snapshot RPCs in `diagram.proto`.
+message Document {
+  bytes id = 1; // 16-byte DiagramId UUID
+  uint32 format_version = 2;
+  string name = 3;
+  Dialect dialect = 4;
+  // Attached sources, keyed by ID.
+  repeated SourceEntry sources = 5;
+  // Schemas, keyed by ID.
+  repeated SchemaEntry schemas = 6;
+  // Entities, keyed by ID.
+  repeated EntityEntry entities = 7;
+  // Relationships (edges), keyed by ID.
+  repeated RelationshipEntry relationships = 8;
+  // User-defined types, keyed by ID.
+  repeated TypeEntry custom_types = 9;
+  // Areas, keyed by ID.
+  repeated AreaEntry areas = 10;
+  // Notes, keyed by ID.
+  repeated NoteEntry notes = 11;
+  DiagramLayout layout = 12;
+  ExtensionBag extensions = 13;
+}
+
+// ---------------------------------------------------------------------------
+// Entry messages for UUID-keyed maps (protobuf map keys cannot be bytes).
+// Encoders emit entries sorted by `id`; decoders reject duplicate ids and
+// require `value.id` to equal `id`.
+// ---------------------------------------------------------------------------
+
+message SourceEntry {
+  bytes id = 1; // 16-byte SourceId UUID
+  SourceDescriptor value = 2;
+}
+
+message SchemaEntry {
+  bytes id = 1; // 16-byte SchemaId UUID
+  Schema value = 2;
+}
+
+message EntityEntry {
+  bytes id = 1; // 16-byte EntityId UUID
+  Entity value = 2;
+}
+
+message RelationshipEntry {
+  bytes id = 1; // 16-byte RelationshipId UUID
+  Relationship value = 2;
+}
+
+message TypeEntry {
+  bytes id = 1; // 16-byte TypeId UUID
+  CustomType value = 2;
+}
+
+message AreaEntry {
+  bytes id = 1; // 16-byte AreaId UUID
+  Area value = 2;
+}
+
+message NoteEntry {
+  bytes id = 1; // 16-byte NoteId UUID
+  Note value = 2;
+}
+
+message ColumnEntry {
+  bytes id = 1; // 16-byte ColumnId UUID
+  Column value = 2;
+}
+
+message ConstraintEntry {
+  bytes id = 1; // 16-byte ConstraintId UUID
+  Constraint value = 2;
+}
+
+message IndexEntry {
+  bytes id = 1; // 16-byte IndexId UUID
+  Index value = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Layout entry messages
+// ---------------------------------------------------------------------------
+
+message PositionEntry {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  Point position = 2;
+}
+
+message SizeEntry {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  Size size = 2;
+}
+
+message DisplayModeEntry {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  DisplayMode mode = 2;
+}
+
+message EntityColorEntry {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  fixed32 rgba = 2; // packed 0xRRGGBBAA
+}
+
+message WaypointsEntry {
+  bytes relationship_id = 1; // 16-byte RelationshipId UUID
+  repeated Point points = 2;
+}

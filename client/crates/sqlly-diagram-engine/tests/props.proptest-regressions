@@ -1,0 +1,14 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a5d81f64089aba5b99748501698fd1dea69fc4ce152d0f26be710c25f141071d # shrinks to pick = 0
+cc 9392674da8a7fafd97a6f19f160aa1b6b32d30a085683c963bb9e3621d7ed273 # shrinks to script = [CreateEntity { slot: 0 }, SetNote { slot: 0 }, DeleteEntity { slot: 0, cascade: false }]
+cc 0f755e7ecef3eb19b2db3ec7d93651ec2de30a5d2342978b058b601539aace93 # shrinks to script = [CreateEntity { slot: 0 }, SetArea { slot: 0 }, DeleteEntity { slot: 0, cascade: false }]
+cc 33af59a855662b16f5ff1d7fba5bbc03f086c8bac547fb4ce9fd8b9b5ee42b90 # shrinks to script = [CreateEntity { slot: 0 }, SetArea { slot: 0 }, DeleteEntity { slot: 0, cascade: false }]
+cc 5103f0a3b1d6c0746bf2ddd3051ef8c163a2aa87c08c40f2d33b47bb6d8f04c1 # shrinks to script = [CreateEntity { slot: 2 }, SetArea { slot: 1 }, DeleteEntity { slot: 2, cascade: true }, SetAreaRemove { slot: 1 }]
+cc dba68bf2ad57f2b413c3328ce2996cb995f02cff9c5c3a889132a9dc9fbae5b7 # shrinks to script = [CreateEntity { slot: 2 }, CreateEntity { slot: 0 }, InsertColumn { slot: 0, column: 0, after: None }, InsertColumn { slot: 2, column: 0, after: None }, SetConstraintFk { slot: 0, constraint: 0, target: 2 }, DeleteEntity { slot: 2, cascade: true }]
+cc e29ccaadd6e805f153ca5beceb25f29a6a9d798d53f9bd446b154ee5f33d438f # shrinks to script = [CreateEntity { slot: 2 }, InsertColumn { slot: 2, column: 3, after: None }, InsertColumn { slot: 2, column: 0, after: None }, DeleteColumn { slot: 2, column: 3, cascade: false }]
+cc 59e57dc1853097009a8a96b6c32130bf91e32b64e0a7d8bae06d8044e98be497 # shrinks to script = [CreateEntity { slot: 1 }, CreateEntity { slot: 2 }, InsertColumn { slot: 2, column: 2, after: None }, InsertColumn { slot: 1, column: 0, after: None }, SetConstraintFk { slot: 1, constraint: 0, target: 2 }, DeleteColumn { slot: 2, column: 2, cascade: false }]

@@ -268,6 +268,384 @@ impl AppView {
         Some((idx, tab.notebook.clone()?))
     }
 
+    /// Opens a new blank Diagram Studio tab using `dialect` (or the active
+    /// connection's dialect, falling back to PostgreSQL when disconnected).
+    pub(super) fn new_diagram_tab(
+        &mut self,
+        dialect: Option<sqlly_diagram_model::Dialect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let resolved_dialect = dialect.unwrap_or_else(|| {
+            self.active_profile
+                .as_ref()
+                .map(|p| super::diagram_host::dialect_for_database_type(p.database_type))
+                .unwrap_or(sqlly_diagram_model::Dialect::Postgres)
+        });
+        let next_number = u32::try_from(self.tab_counter + 1).unwrap_or(1);
+        let name = crate::tabs::auto_diagram_title(next_number);
+        let host = cx.new(|cx| {
+            super::diagram_host::DiagramStudioHost::new_blank(
+                name.clone(),
+                resolved_dialect,
+                window,
+                cx,
+            )
+        });
+        self.attach_diagram_tab(name, host, window, cx)
+    }
+
+    /// Opens the Diagram Library modal in the active Diagram Studio tab, or
+    /// creates a new Diagram Studio tab and immediately shows the library.
+    pub(super) fn open_diagram_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(host) = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.diagram.clone())
+        {
+            host.update(cx, |host, cx| host.open_library(window, cx));
+            return;
+        }
+        let idx = self.new_diagram_tab(None, window, cx);
+        if let Some(host) = self.tabs.get(idx).and_then(|t| t.diagram.clone()) {
+            host.update(cx, |host, cx| host.open_library(window, cx));
+        }
+    }
+
+    /// Opens a Diagram Studio tab hosting `diagram`.
+    pub(super) fn new_diagram_tab_with_diagram(
+        &mut self,
+        diagram: sqlly_diagram_model::Diagram,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let title = if diagram.name.trim().is_empty() {
+            crate::tabs::auto_diagram_title(u32::try_from(self.tab_counter + 1).unwrap_or(1))
+        } else {
+            diagram.name.clone()
+        };
+        let host =
+            cx.new(|cx| super::diagram_host::DiagramStudioHost::open_diagram(diagram, window, cx));
+        self.attach_diagram_tab(title, host, window, cx)
+    }
+
+    fn attach_diagram_tab(
+        &mut self,
+        title: String,
+        host: Entity<super::diagram_host::DiagramStudioHost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        self.tab_counter += 1;
+        let editor = self.make_cell_editor(None, cx);
+        let results = self.make_cell_results(&editor, cx);
+        cx.subscribe(&editor, Self::handle_editor_event).detach();
+        cx.subscribe(&results, Self::handle_results_event).detach();
+
+        let mut tab = QueryTab::new(format!("tab-{}", self.tab_counter), title, editor, results);
+        tab.auto_named = false;
+        cx.subscribe_in(&host, window, Self::handle_diagram_host_event)
+            .detach();
+        tab.diagram = Some(host);
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.record_tab_activation(self.active_tab);
+        self.retarget_same_buffer_view(cx);
+        self.stamp_active_tab_connection();
+        self.sync_toolbar_to_active_tab();
+        cx.notify();
+        self.active_tab
+    }
+
+    fn handle_diagram_host_event(
+        &mut self,
+        host: &Entity<super::diagram_host::DiagramStudioHost>,
+        event: &super::diagram_host::DiagramHostEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = host.clone();
+        match event {
+            super::diagram_host::DiagramHostEvent::Status { level, message } => {
+                self.set_status(*level, message.clone());
+                cx.notify();
+            }
+            super::diagram_host::DiagramHostEvent::TitleChanged(title) => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.diagram.as_ref() == Some(&host))
+                {
+                    tab.name = title.clone();
+                    cx.notify();
+                }
+            }
+            super::diagram_host::DiagramHostEvent::RefreshRequested(binding) => {
+                self.handle_diagram_refresh_request(host, binding.clone(), window, cx);
+            }
+            super::diagram_host::DiagramHostEvent::AiConvertRequested {
+                target_dialect,
+                prompt,
+            } => {
+                self.handle_diagram_ai_convert_request(
+                    host,
+                    *target_dialect,
+                    prompt.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn handle_diagram_refresh_request(
+        &mut self,
+        host: Entity<super::diagram_host::DiagramStudioHost>,
+        binding: super::diagram_host::LiveSourceBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (host, binding, window);
+            self.set_status(
+                StatusLevel::Warning,
+                crate::localization::text("shell.diagram.refresh_no_source"),
+            );
+            cx.notify();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = ConnectionStore::global();
+            let profile = binding
+                .connection_ref
+                .as_deref()
+                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+                .and_then(|id| store.get(id))
+                .or_else(|| {
+                    self.active_profile.clone().filter(|p| {
+                        binding
+                            .connection_ref
+                            .as_deref()
+                            .is_none_or(|r| r == p.id.0.to_string())
+                    })
+                });
+            let Some(profile) = profile else {
+                self.set_status(
+                    StatusLevel::Warning,
+                    crate::localization::text("shell.diagram.refresh_connection_missing"),
+                );
+                cx.notify();
+                return;
+            };
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("shell.diagram.refreshing"),
+            );
+            cx.notify();
+
+            let services = self.services_for_profile(&profile);
+            let database = binding.database.clone();
+            let dialect = binding.dialect;
+            let connection_ref = binding
+                .connection_ref
+                .clone()
+                .or_else(|| Some(profile.id.0.to_string()));
+            let schema_filter = binding.schema_filter.clone();
+            let table_filter = binding.table_filter.clone();
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<
+                Result<sqlly_diagram_introspection::ImportResult, String>,
+            >(1);
+
+            cx.background_spawn(async move {
+                crate::tokio_handle()
+                    .spawn(async move {
+                        let tables_res = services
+                            .metadata
+                            .list_tables(&profile, &database, None)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let outcome = match tables_res {
+                            Ok(tables) => {
+                                let columns = services
+                                    .metadata
+                                    .list_all_columns(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let primary_keys = services
+                                    .metadata
+                                    .list_primary_keys(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let foreign_keys = services
+                                    .metadata
+                                    .list_foreign_keys(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let table_filter_ref =
+                                    table_filter.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
+                                Ok(super::diagram_host::build_import_result_from_metadata(
+                                    &database,
+                                    dialect,
+                                    connection_ref,
+                                    schema_filter.as_deref(),
+                                    table_filter_ref,
+                                    &tables,
+                                    &columns,
+                                    &primary_keys,
+                                    &foreign_keys,
+                                ))
+                            }
+                            Err(err) => Err(err),
+                        };
+                        let _ = tx.send(outcome).await;
+                    })
+                    .await
+                    .ok();
+            })
+            .detach();
+
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(outcome) = rx.recv().await else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| match outcome {
+                    Ok(fresh_import) => {
+                        host.update(cx, |host, cx| {
+                            host.present_refresh_result(fresh_import, window, cx);
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_status(
+                                StatusLevel::Warning,
+                                crate::localization::format(
+                                    "shell.diagram.refresh_failed",
+                                    &[("error", &err)],
+                                ),
+                            );
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn handle_diagram_ai_convert_request(
+        &mut self,
+        host: Entity<super::diagram_host::DiagramStudioHost>,
+        target_dialect: sqlly_diagram_model::Dialect,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (target_dialect, prompt, window);
+            host.update(cx, |host, cx| host.receive_ai_unavailable(cx));
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("shell.diagram.ai_no_provider"),
+            );
+            cx.notify();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let resolved = super::notebook_ai::notebook_model(
+                &crate::cloud_ai::load_ai_profiles(),
+                crate::cloud_ai::load_api_key_ref,
+                self.services.catalog.llm_provider(),
+            );
+            let provider = match resolved {
+                super::notebook_ai::NotebookModel::Ready(provider) => provider,
+                super::notebook_ai::NotebookModel::Unavailable(_) => {
+                    host.update(cx, |host, cx| host.receive_ai_unavailable(cx));
+                    self.set_status(
+                        StatusLevel::Info,
+                        crate::localization::text("shell.diagram.ai_no_provider"),
+                    );
+                    cx.notify();
+                    return;
+                }
+            };
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String, String>>(1);
+            let system_prompt = format!(
+                "You are a SQL schema migration expert. Convert the provided schema-only metadata into valid {target_dialect:?} SQL DDL. Output only SQL DDL statements with no markdown fences or commentary."
+            );
+            cx.background_spawn(async move {
+                crate::tokio_handle()
+                    .spawn(async move {
+                        let request = sqlly_ai::catalog::CompletionRequest {
+                            messages: vec![
+                                sqlly_ai::catalog::ChatMessage {
+                                    role: sqlly_ai::catalog::ChatRole::System,
+                                    content: system_prompt,
+                                },
+                                sqlly_ai::catalog::ChatMessage {
+                                    role: sqlly_ai::catalog::ChatRole::User,
+                                    content: prompt,
+                                },
+                            ],
+                            model: None,
+                            capability: Some(sqlly_ai::catalog::ModelCapability::Sql),
+                            max_tokens: Some(4096),
+                            temperature: Some(0.1),
+                            metadata: serde_json::Value::Null,
+                        };
+                        let outcome = provider
+                            .complete(request)
+                            .await
+                            .map(|resp| resp.text)
+                            .map_err(|err| err.to_string());
+                        let _ = tx.send(outcome).await;
+                    })
+                    .await
+                    .ok();
+            })
+            .detach();
+
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(outcome) = rx.recv().await else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| match outcome {
+                    Ok(ddl) => {
+                        host.update(cx, |host, cx| {
+                            host.receive_ai_ddl_result(Ok(ddl), window, cx);
+                        });
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_status(
+                                StatusLevel::Info,
+                                crate::localization::text("shell.diagram.ai_run_complete"),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        host.update(cx, |host, cx| {
+                            host.receive_ai_ddl_result(Err(err.clone()), window, cx);
+                        });
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_status(
+                                StatusLevel::Warning,
+                                crate::localization::format(
+                                    "shell.diagram.ai_run_failed",
+                                    &[("error", &err)],
+                                ),
+                            );
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Resolve a tab's stable id to its current index. Used to re-locate a tab
     /// after an async prompt/dialog, since a raw index can retarget the wrong
     /// tab if tabs are closed or reordered while the prompt is up.

@@ -22456,6 +22456,18 @@
       "tool_security_simulator": {
         "value": "Симулятор безопасности…",
         "location": "Explorer → Server or database context menu → Tools: command opening the Security Simulator workbench."
+      },
+      "database_new_diagram": {
+        "value": "Новый Diagram Studio…",
+        "location": "Object Explorer → Database context menu → Schema submenu: menu item to open a new Diagram Studio tab populated from the database schema."
+      },
+      "schema_new_diagram": {
+        "value": "Новый Diagram Studio…",
+        "location": "Object Explorer → Schema context menu: menu item to open a new Diagram Studio tab populated from the schema's tables."
+      },
+      "table_new_diagram": {
+        "value": "Новый Diagram Studio…",
+        "location": "Object Explorer → Table context menu: menu item to open a new Diagram Studio tab containing the selected table and its related tables."
       }
     },
     "native_restore": {
@@ -30726,6 +30738,14 @@
       "title": {
         "value": "Файл",
         "location": "Application menu bar → File menu: title of the File menu, holding new, open, import/export, workspace, save and close commands; use the standard name of this menu."
+      },
+      "new_diagram": {
+        "value": "Новый Diagram Studio",
+        "location": "Main menu → File: menu item to open a new blank Diagram Studio tab."
+      },
+      "diagram_library": {
+        "value": "Библиотека диаграмм…",
+        "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
       }
     },
     "help": {
@@ -64585,6 +64605,136 @@
         "location": "Main window → Status bar: busy message while a PostgreSQL OAuth connection gets or renews its sign-in; {name} is the connection name.",
         "value": "Вход в {name} через OAuth…"
       }
+    },
+    "diagram": {
+      "saved": {
+        "value": "Диаграмма сохранена.",
+        "location": "Workbench → Status bar: confirmation shown after saving a Diagram Studio document to local storage."
+      },
+      "save_failed": {
+        "value": "Не удалось сохранить диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when saving a Diagram Studio document to local storage fails."
+      },
+      "exported": {
+        "value": "Диаграмма экспортирована в {path}.",
+        "location": "Workbench → Status bar: confirmation shown after exporting a Diagram Studio artifact to disk."
+      },
+      "export_failed": {
+        "value": "Не удалось экспортировать диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when writing an exported Diagram Studio artifact to disk fails."
+      },
+      "imported_schema": {
+        "value": "Импортировано таблиц в Diagram Studio: {count}.",
+        "location": "Workbench → Status bar: confirmation shown after importing schema metadata from a connected database into a new Diagram Studio tab."
+      },
+      "import_schema_failed": {
+        "value": "Не удалось загрузить метаданные схемы для диаграммы: {error}",
+        "location": "Workbench → Status bar: warning shown when loading schema metadata from a connected database for Diagram Studio fails."
+      },
+      "smart_query_copied": {
+        "value": "SQL-запрос Smart-Query скопирован в буфер обмена.",
+        "location": "Workbench → Status bar: confirmation shown after copying the Diagram Studio smart-query SQL to the clipboard."
+      },
+      "library_opened": {
+        "value": "Открыта диаграмма {name}.",
+        "location": "Workbench → Status bar: confirmation shown after opening a saved diagram from the Diagram Library."
+      },
+      "library_open_failed": {
+        "value": "Не удалось открыть диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when opening a saved diagram from the Diagram Library fails."
+      },
+      "library_renamed": {
+        "value": "Диаграмма переименована в {name}.",
+        "location": "Workbench → Status bar: confirmation shown after renaming a saved diagram in the Diagram Library."
+      },
+      "library_rename_failed": {
+        "value": "Не удалось переименовать диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when renaming a saved diagram in the Diagram Library fails."
+      },
+      "library_duplicated": {
+        "value": "Диаграмма скопирована как {name}.",
+        "location": "Workbench → Status bar: confirmation shown after duplicating a saved diagram in the Diagram Library."
+      },
+      "library_duplicate_failed": {
+        "value": "Не удалось скопировать диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when duplicating a saved diagram in the Diagram Library fails."
+      },
+      "library_deleted": {
+        "value": "Диаграмма {name} удалена.",
+        "location": "Workbench → Status bar: confirmation shown after deleting a saved diagram from the Diagram Library."
+      },
+      "library_delete_failed": {
+        "value": "Не удалось удалить диаграмму: {error}",
+        "location": "Workbench → Status bar: error shown when deleting a saved diagram from the Diagram Library fails."
+      },
+      "library_backup_created": {
+        "value": "Резервная копия снимка создана.",
+        "location": "Workbench → Status bar: confirmation shown after creating a snapshot backup in the Diagram Library."
+      },
+      "library_backup_failed": {
+        "value": "Не удалось создать резервную копию: {error}",
+        "location": "Workbench → Status bar: error shown when creating a snapshot backup in the Diagram Library fails."
+      },
+      "library_backup_restored": {
+        "value": "Диаграмма {name} восстановлена из резервной копии.",
+        "location": "Workbench → Status bar: confirmation shown after restoring a diagram from a local backup."
+      },
+      "library_restore_failed": {
+        "value": "Не удалось восстановить резервную копию: {error}",
+        "location": "Workbench → Status bar: error shown when restoring a diagram from a local backup fails."
+      },
+      "refresh_no_source": {
+        "value": "К этой диаграмме не привязано живое подключение к базе данных. Откройте диаграмму из обозревателя объектов, чтобы включить обновление схемы.",
+        "location": "Workbench → Status bar: warning shown when live schema refresh is requested on a diagram that has no bound database connection."
+      },
+      "refresh_connection_missing": {
+        "value": "Привязанное подключение к базе данных не найдено. Переподключитесь в обозревателе объектов и повторите попытку.",
+        "location": "Workbench → Status bar: warning shown when the bound connection for live schema refresh cannot be found among saved connections."
+      },
+      "refreshing": {
+        "value": "Обновление метаданных схемы из живой базы данных…",
+        "location": "Workbench → Status bar: info message shown while fetching live schema metadata for a Diagram Studio refresh."
+      },
+      "refresh_failed": {
+        "value": "Ошибка обновления схемы из базы данных: {error}",
+        "location": "Workbench → Status bar: warning shown when fetching live schema metadata for a Diagram Studio refresh fails."
+      },
+      "refresh_up_to_date": {
+        "value": "Диаграмма уже актуальна и соответствует живой схеме базы данных.",
+        "location": "Workbench → Status bar: info message shown when live schema refresh detects no drift."
+      },
+      "refresh_applied": {
+        "value": "Обновление схемы применено (добавлено: {added}, обновлено: {updated}, удалено: {removed}).",
+        "location": "Workbench → Status bar: confirmation shown after applying selected live schema refresh changes."
+      },
+      "ai_prompt_copied": {
+        "value": "Очищенный промпт для ИИ-конвертации скопирован в буфер обмена.",
+        "location": "Workbench → Status bar: confirmation shown after copying the redacted AI conversion prompt to the clipboard."
+      },
+      "ai_sql_copied": {
+        "value": "Проверенный SQL скопирован в буфер обмена.",
+        "location": "Workbench → Status bar: confirmation shown after copying reviewed, validated AI-converted SQL DDL to the clipboard."
+      },
+      "ai_sql_exported": {
+        "value": "Проверенный SQL экспортирован в {path}.",
+        "location": "Workbench → Status bar: confirmation shown after exporting reviewed, validated AI-converted SQL DDL to a file."
+      },
+      "ai_sql_export_failed": {
+        "value": "Не удалось экспортировать проверенный SQL: {error}",
+        "location": "Workbench → Status bar: error shown when writing validated AI-converted SQL DDL to disk fails."
+      },
+      "ai_run_failed": {
+        "value": "Ошибка ИИ-конвертации: {error}",
+        "location": "Workbench → Status bar: warning shown when invoking the configured AI provider for DDL conversion fails."
+      },
+      "ai_run_complete": {
+        "value": "Получено предложение DDL от ИИ. Проверьте диагностику и отметьте его как проверенное перед копированием или экспортом.",
+        "location": "Workbench → Status bar: info message shown when the AI provider returns a DDL proposal ready for static validation and human review."
+      },
+      "ai_no_provider": {
+        "value": "Поставщик ИИ не настроен. Настройте его в «Настройки → ИИ» или скопируйте промпт в ваш ИИ-помощник.",
+        "location": "Workbench → Status bar: info message shown when the user clicks Run with AI without a configured AI provider."
+      }
     }
   },
   "sidebar": {
@@ -65110,6 +65260,10 @@
       "query_title": {
         "value": "Запрос {number}",
         "location": "Workbench → Tab strip: automatic name given to a new or untitled query tab until it is renamed, saved, or auto-named from its SQL; {number} is the tab number (for example “Query 2”)."
+      },
+      "diagram_title": {
+        "value": "Диаграмма {number}",
+        "location": "Workbench → Tab bar: default title for an untitled Diagram Studio tab before it is named or saved."
       }
     },
     "close": {
@@ -76156,6 +76310,1026 @@
       "too_complex": {
         "value": "Этот запрос слишком глубоко вложен для перевода.",
         "location": "SQL to KQL translator tab → Caveat list and the right pane's reasons: reason the SQL cannot be translated — the query is nested too deeply for the translator."
+      }
+    }
+  },
+  "diagram_studio": {
+    "canvas": {
+      "align_center": {
+        "value": "По центру",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their horizontal center."
+      },
+      "align_left": {
+        "value": "По левому краю",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their left edge."
+      },
+      "align_middle": {
+        "value": "По середине",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their vertical midpoint."
+      },
+      "align_top": {
+        "value": "По верхнему краю",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their top edge."
+      },
+      "delete": {
+        "value": "Удалить",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that deletes the selected entities."
+      },
+      "distribute_h": {
+        "value": "Распределить по горизонтали",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that distributes three or more selected entities evenly horizontally."
+      },
+      "distribute_v": {
+        "value": "Распределить по вертикали",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that distributes three or more selected entities evenly vertically."
+      },
+      "duplicate": {
+        "value": "Дублировать",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that duplicates the selected entities."
+      },
+      "empty_hint": {
+        "value": "Здесь пока пусто. Добавьте таблицу на панели инструментов.",
+        "location": "Diagram Studio → Canvas: hint shown in the empty state when the diagram has no entities, notes or areas."
+      },
+      "fit_to_content": {
+        "value": "По размеру содержимого",
+        "location": "Diagram Studio → Canvas → zoom strip: button that fits the diagram content to the viewport."
+      },
+      "group_into_area": {
+        "value": "Сгруппировать в область",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that wraps selected entities into a new named area."
+      },
+      "menu_add_column": {
+        "value": "Добавить столбец",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that appends a new column to the right-clicked entity."
+      },
+      "menu_auto_layout": {
+        "value": "Автокомпоновка",
+        "location": "Diagram Studio → Canvas → Background context menu: item that runs automatic layout over the diagram."
+      },
+      "menu_delete": {
+        "value": "Удалить",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that deletes the right-clicked entity."
+      },
+      "menu_duplicate": {
+        "value": "Дублировать",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that duplicates the right-clicked entity."
+      },
+      "menu_fit": {
+        "value": "По размеру содержимого",
+        "location": "Diagram Studio → Canvas → Background context menu: item that fits the entire diagram into the viewport."
+      },
+      "menu_new_area": {
+        "value": "Новая область",
+        "location": "Diagram Studio → Canvas → Background context menu: item that adds an area at the clicked position."
+      },
+      "menu_new_note": {
+        "value": "Новая заметка",
+        "location": "Diagram Studio → Canvas → Background context menu: item that adds a note at the clicked position."
+      },
+      "menu_new_table": {
+        "value": "Новая таблица",
+        "location": "Diagram Studio → Canvas → Background context menu: item that creates a new table entity."
+      },
+      "menu_toggle_compact": {
+        "value": "Переключить компактный/развёрнутый вид",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that switches an entity card between compact and expanded display modes."
+      },
+      "toggle_minimap": {
+        "value": "Показать/скрыть миникарту",
+        "location": "Diagram Studio → Canvas → zoom strip: tooltip of the button that shows or hides the interactive minimap."
+      },
+      "zoom_in": {
+        "value": "Увеличить",
+        "location": "Diagram Studio → Canvas → zoom strip: button that steps the zoom up one notch."
+      },
+      "zoom_out": {
+        "value": "Уменьшить",
+        "location": "Diagram Studio → Canvas → zoom strip: button that steps the zoom down one notch."
+      },
+      "zoom_percent": {
+        "value": "{percent} %",
+        "location": "Diagram Studio → Canvas → zoom strip: the current zoom level as a percentage, shown between the zoom out and zoom in buttons."
+      }
+    },
+    "panels": {
+      "dbml": {
+        "apply_to_canvas": {
+          "value": "Применить к холсту",
+          "location": "Diagram Studio → DBML editor panel: button that parses and applies the DBML buffer onto the diagram."
+        },
+        "diagnostics_count": {
+          "value": "Проблем: {count}",
+          "location": "Diagram Studio → DBML editor panel: badge showing how many parse diagnostics were found; {count} is the number."
+        },
+        "dirty_badge": {
+          "value": "Изменено",
+          "location": "Diagram Studio → DBML editor panel: badge shown when the DBML buffer has unapplied edits."
+        },
+        "first_error": {
+          "value": "Строка {line}, столбец {col}: {message}",
+          "location": "Diagram Studio → DBML editor panel: banner displaying the first DBML syntax error; {line} and {col} are 1-based positions and {message} is the parser diagnostic."
+        },
+        "placeholder": {
+          "value": "Введите определения DBML…",
+          "location": "Diagram Studio → DBML editor panel: placeholder text inside the multiline DBML editor."
+        },
+        "sync_from_canvas": {
+          "value": "Синхронизировать с холстом",
+          "location": "Diagram Studio → DBML editor panel: button that resets the DBML text from the current canvas diagram."
+        },
+        "title": {
+          "value": "DBML",
+          "location": "Diagram Studio → DBML editor panel: header title of the split DBML pane."
+        }
+      },
+      "entity_list": {
+        "add_area_tooltip": {
+          "value": "Добавить область",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the add-area button."
+        },
+        "add_note_tooltip": {
+          "value": "Добавить заметку",
+          "location": "Diagram Studio → Entity list panel → Notes section: tooltip of the add-note button."
+        },
+        "add_type_tooltip": {
+          "value": "Добавить пользовательский тип",
+          "location": "Diagram Studio → Entity list panel → Types section: tooltip of the add-custom-type button."
+        },
+        "areas_header": {
+          "value": "Области ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for areas; {count} is the area count."
+        },
+        "delete_area_tooltip": {
+          "value": "Удалить область",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the delete-area button."
+        },
+        "delete_note_tooltip": {
+          "value": "Удалить заметку",
+          "location": "Diagram Studio → Entity list panel → Notes section: tooltip of the delete-note button."
+        },
+        "delete_tooltip": {
+          "value": "Удалить сущность",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row's delete button."
+        },
+        "delete_type_tooltip": {
+          "value": "Удалить пользовательский тип",
+          "location": "Diagram Studio → Entity list panel → Types section: tooltip of the delete-custom-type button."
+        },
+        "duplicate_tooltip": {
+          "value": "Дублировать сущность",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row button that duplicates the entity."
+        },
+        "empty": {
+          "value": "Сущностей пока нет. Добавьте первую таблицу через «Новая сущность».",
+          "location": "Diagram Studio → Entity list panel: empty state shown when the diagram has no entities at all."
+        },
+        "locate_tooltip": {
+          "value": "Найти на холсте",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row button that centers the canvas on the entity."
+        },
+        "no_matches": {
+          "value": "Нет сущностей, соответствующих поиску.",
+          "location": "Diagram Studio → Entity list panel: shown when the search filter hides every entity."
+        },
+        "notes_header": {
+          "value": "Заметки ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for notes; {count} is the note count."
+        },
+        "search_placeholder": {
+          "value": "Поиск сущностей",
+          "location": "Diagram Studio → Entity list panel: placeholder of the search field that filters the list."
+        },
+        "title": {
+          "value": "Сущности",
+          "location": "Diagram Studio → Entity list panel: the panel's header title."
+        },
+        "toggle_area_collapse_tooltip": {
+          "value": "Свернуть или развернуть область",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the button that collapses or expands an area."
+        },
+        "toggle_area_visibility_tooltip": {
+          "value": "Переключить видимость области",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the eye button that hides or shows an area on canvas."
+        },
+        "toggle_entity_visibility_tooltip": {
+          "value": "Переключить видимость сущности",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row eye button that hides or shows the entity on canvas."
+        },
+        "toggle_relationships_tooltip": {
+          "value": "Показать/скрыть линии связей",
+          "location": "Diagram Studio → Entity list panel: tooltip of the header button that hides or shows relationship lines."
+        },
+        "toggle_schema_visibility_tooltip": {
+          "value": "Переключить видимость схемы",
+          "location": "Diagram Studio → Entity list panel: tooltip of the schema group eye button that hides or shows the schema on canvas."
+        },
+        "types_header": {
+          "value": "Типы ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for custom types; {count} is the custom type count."
+        }
+      },
+      "inspector": {
+        "action_cascade": {
+          "value": "CASCADE",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action CASCADE."
+        },
+        "action_no_action": {
+          "value": "NO ACTION",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action NO ACTION."
+        },
+        "action_none": {
+          "value": "Нет",
+          "location": "Diagram Studio → Inspector panel → Relationship: label when no referential action is set."
+        },
+        "action_restrict": {
+          "value": "RESTRICT",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action RESTRICT."
+        },
+        "action_set_default": {
+          "value": "SET DEFAULT",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action SET DEFAULT."
+        },
+        "action_set_null": {
+          "value": "SET NULL",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action SET NULL."
+        },
+        "add_check_constraint": {
+          "value": "Добавить проверку",
+          "location": "Diagram Studio → Inspector panel → Constraints: button that adds a CHECK constraint from the entered expression."
+        },
+        "add_column": {
+          "value": "Добавить столбец",
+          "location": "Diagram Studio → Inspector panel → Columns: the add-column action under the column list."
+        },
+        "add_constraint": {
+          "value": "Добавить ограничение unique",
+          "location": "Diagram Studio → Inspector panel → Constraints: the add-constraint action under the constraint list; adds a UNIQUE constraint."
+        },
+        "add_index": {
+          "value": "Добавить индекс",
+          "location": "Diagram Studio → Inspector panel → Indexes: the add-index action under the index list."
+        },
+        "apply_definition": {
+          "value": "Применить определение",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: button that stages the edited SQL definition."
+        },
+        "apply_note": {
+          "value": "Применить заметку",
+          "location": "Diagram Studio → Inspector panel → Note: button that saves the edited note text."
+        },
+        "apply_type_definition": {
+          "value": "Применить определение",
+          "location": "Diagram Studio → Inspector panel → Custom type: button that saves the edited custom type definition."
+        },
+        "area_collapsed": {
+          "value": "Свёрнуто",
+          "location": "Diagram Studio → Inspector panel → Area: checkbox controlling whether the area is collapsed."
+        },
+        "area_header": {
+          "value": "Область",
+          "location": "Diagram Studio → Inspector panel → Area: section header at the top of the area inspector."
+        },
+        "area_members_count": {
+          "value": "Участников: {count}",
+          "location": "Diagram Studio → Inspector panel → Area: label showing how many entities belong to the area; {count} is the number."
+        },
+        "area_name_placeholder": {
+          "value": "Имя области",
+          "location": "Diagram Studio → Inspector panel → Area: placeholder for the area name input."
+        },
+        "check_expression_placeholder": {
+          "value": "Выражение CHECK (напр. amount > 0)",
+          "location": "Diagram Studio → Inspector panel → Constraints: placeholder for the new CHECK constraint SQL expression input."
+        },
+        "clear_color": {
+          "value": "Сбросить",
+          "location": "Diagram Studio → Inspector panel → Entity: button that clears the entity's custom accent color."
+        },
+        "color_header": {
+          "value": "Цвет",
+          "location": "Diagram Studio → Inspector panel: label to the left of the color swatch presets."
+        },
+        "column_comment_placeholder": {
+          "value": "Комментарий",
+          "location": "Diagram Studio → Inspector panel → Columns: placeholder for the column comment input."
+        },
+        "column_default_placeholder": {
+          "value": "По умолчанию",
+          "location": "Diagram Studio → Inspector panel → Columns: placeholder for the column default expression input."
+        },
+        "column_identity": {
+          "value": "Автоинкремент",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button switching the column's identity/auto-increment flag."
+        },
+        "column_move_down": {
+          "value": "Переместить столбец вниз",
+          "location": "Diagram Studio → Inspector panel → Columns: tooltip of the button that moves a column down one position."
+        },
+        "column_move_up": {
+          "value": "Переместить столбец вверх",
+          "location": "Diagram Studio → Inspector panel → Columns: tooltip of the button that moves a column up one position."
+        },
+        "column_pk": {
+          "value": "PK",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button adding or removing the column from the primary key."
+        },
+        "column_unique": {
+          "value": "Уникальный",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button adding or removing a single-column UNIQUE constraint."
+        },
+        "columns_header": {
+          "value": "Столбцы",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's columns."
+        },
+        "comment_placeholder": {
+          "value": "Комментарий к таблице",
+          "location": "Diagram Studio → Inspector panel → Entity: placeholder of the entity comment text field."
+        },
+        "constraint_kind_check": {
+          "value": "Check",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the CHECK constraint kind in the summary line."
+        },
+        "constraint_kind_fk": {
+          "value": "Внешний ключ",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the FOREIGN KEY constraint kind in the summary line."
+        },
+        "constraint_kind_pk": {
+          "value": "Первичный ключ",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the PRIMARY KEY constraint kind in the summary line."
+        },
+        "constraint_kind_unique": {
+          "value": "Unique",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the UNIQUE constraint kind in the summary line."
+        },
+        "constraint_summary": {
+          "value": "{kind} · столбцов: {columns}",
+          "location": "Diagram Studio → Inspector panel → Constraints: a constraint's summary line; {kind} is the kind's name and {columns} the number of constrained columns."
+        },
+        "constraints_header": {
+          "value": "Ограничения",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's constraints."
+        },
+        "definition_header": {
+          "value": "SQL-определение",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: section header above the SQL definition editor."
+        },
+        "definition_placeholder": {
+          "value": "SELECT …",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: placeholder inside the SQL definition input."
+        },
+        "delete_area": {
+          "value": "Удалить область",
+          "location": "Diagram Studio → Inspector panel → Area: tooltip of the button that deletes the inspected area."
+        },
+        "delete_entity": {
+          "value": "Удалить сущность",
+          "location": "Diagram Studio → Inspector panel: tooltip of the button that deletes the selected entity (with its dependents)."
+        },
+        "delete_note": {
+          "value": "Удалить заметку",
+          "location": "Diagram Studio → Inspector panel → Note: tooltip of the button that deletes the inspected note."
+        },
+        "delete_relationship": {
+          "value": "Удалить связь",
+          "location": "Diagram Studio → Inspector panel → Relationship: tooltip of the button that deletes the selected relationship."
+        },
+        "delete_type": {
+          "value": "Удалить тип",
+          "location": "Diagram Studio → Inspector panel → Custom type: tooltip of the button that deletes the inspected custom type."
+        },
+        "display_mode_compact": {
+          "value": "Компактно",
+          "location": "Diagram Studio → Inspector panel → Entity: display-mode button label when the entity shows only its header."
+        },
+        "display_mode_expanded": {
+          "value": "Развёрнуто",
+          "location": "Diagram Studio → Inspector panel → Entity: display-mode button label when the entity shows all columns."
+        },
+        "duplicate_entity": {
+          "value": "Дублировать сущность",
+          "location": "Diagram Studio → Inspector panel → Entity: tooltip of the button that duplicates the inspected entity."
+        },
+        "index_summary": {
+          "value": "ключей: {keys}{unique}",
+          "location": "Diagram Studio → Inspector panel → Indexes: an index's summary line; {keys} is the number of key members and {unique} a marker shown for unique indexes."
+        },
+        "indexes_header": {
+          "value": "Индексы",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's secondary indexes."
+        },
+        "no_selection": {
+          "value": "Выберите сущность, чтобы изменить её свойства.",
+          "location": "Diagram Studio → Inspector panel: empty state shown when nothing is selected."
+        },
+        "note_header": {
+          "value": "Заметка",
+          "location": "Diagram Studio → Inspector panel → Note: section header at the top of the note inspector."
+        },
+        "note_text_placeholder": {
+          "value": "Текст заметки",
+          "location": "Diagram Studio → Inspector panel → Note: placeholder inside the multiline note text editor."
+        },
+        "nullable_label": {
+          "value": "Допускает NULL",
+          "location": "Diagram Studio → Inspector panel → Columns: checkbox controlling whether the column accepts NULL."
+        },
+        "on_delete_label": {
+          "value": "ON DELETE: {action}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button cycling the ON DELETE referential action; {action} is the current action."
+        },
+        "on_update_label": {
+          "value": "ON UPDATE: {action}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button cycling the ON UPDATE referential action; {action} is the current action."
+        },
+        "rel_card_many_to_many": {
+          "value": "N:M",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for N:M."
+        },
+        "rel_card_many_to_one": {
+          "value": "N:1",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for N:1."
+        },
+        "rel_card_one_to_many": {
+          "value": "1:N",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for 1:N."
+        },
+        "rel_card_one_to_one": {
+          "value": "1:1",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for 1:1."
+        },
+        "rel_kind_dependency": {
+          "value": "Зависимость",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a dependency edge."
+        },
+        "rel_kind_fk": {
+          "value": "Внешний ключ",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a foreign key relationship."
+        },
+        "rel_kind_logical": {
+          "value": "Логическая",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a logical/association relationship."
+        },
+        "relationship_cardinality_label": {
+          "value": "Кардинальность: {cardinality}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button displaying and cycling cardinality; {cardinality} is the cardinality label."
+        },
+        "relationship_constraint_placeholder": {
+          "value": "Имя ограничения",
+          "location": "Diagram Studio → Inspector panel → Relationship: placeholder of the constraint name input."
+        },
+        "relationship_header": {
+          "value": "Связь",
+          "location": "Diagram Studio → Inspector panel → Relationship: section header at the top of the relationship inspector."
+        },
+        "relationship_kind_label": {
+          "value": "Тип: {kind}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button displaying and cycling the relationship kind; {kind} is the localized kind name."
+        },
+        "schema_label": {
+          "value": "Схема: {schema}",
+          "location": "Diagram Studio → Inspector panel → Entity: button label displaying and cycling the entity's schema; {schema} is the schema name."
+        },
+        "type_definition_placeholder": {
+          "value": "Определение или значения перечисления",
+          "location": "Diagram Studio → Inspector panel → Custom type: placeholder inside the custom type definition editor."
+        },
+        "type_header": {
+          "value": "Пользовательский тип",
+          "location": "Diagram Studio → Inspector panel → Custom type: section header at the top of the custom type inspector."
+        },
+        "type_kind_composite": {
+          "value": "Составной",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for a composite type."
+        },
+        "type_kind_domain": {
+          "value": "Домен",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for a domain type."
+        },
+        "type_kind_enum": {
+          "value": "Перечисление",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for an enum type."
+        },
+        "type_kind_label": {
+          "value": "Вид: {kind}",
+          "location": "Diagram Studio → Inspector panel → Custom type: button cycling the custom type kind; {kind} is the localized kind name."
+        },
+        "type_kind_opaque": {
+          "value": "Непрозрачный",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for an opaque vendor type."
+        },
+        "type_name_placeholder": {
+          "value": "Имя типа",
+          "location": "Diagram Studio → Inspector panel → Custom type: placeholder for the custom type name input."
+        },
+        "unnamed_constraint": {
+          "value": "(без имени)",
+          "location": "Diagram Studio → Inspector panel → Constraints: placeholder name for an anonymous inline constraint."
+        }
+      },
+      "io": {
+        "action_failed": {
+          "value": "Изменение отклонено ({error})",
+          "location": "Diagram Studio → Status bar: shown when the room or the local pre-check rejects a staged change; {error} names the reason."
+        },
+        "export_failed": {
+          "value": "Ошибка экспорта: {error}",
+          "location": "Diagram Studio → Status bar: shown when an export codec fails; {error} is the codec's diagnostic."
+        },
+        "import_diagnostics": {
+          "value": "Импорт завершён с предупреждениями: {count}.",
+          "location": "Diagram Studio → Status bar: shown after an import whose codec reported degradations; {count} is the number of diagnostics."
+        },
+        "import_failed": {
+          "value": "Ошибка импорта: {error}",
+          "location": "Diagram Studio → Status bar: shown when an import's bytes fail to decode; {error} is the codec's diagnostic."
+        }
+      },
+      "status": {
+        "dirty": {
+          "value": "Несохранённые изменения",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator while edits await the room's confirmation."
+        },
+        "entity_count": {
+          "value": "Сущностей: {count}",
+          "location": "Diagram Studio → Status bar: the diagram's entity count; {count} is the number."
+        },
+        "presence_count": {
+          "value": "Совместно: {count}",
+          "location": "Diagram Studio → Status bar: the number of remote collaborators currently present; {count} is the number."
+        },
+        "saved": {
+          "value": "Все изменения сохранены",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator when no edits are in flight."
+        },
+        "selection_count": {
+          "value": "Выбрано: {count}",
+          "location": "Diagram Studio → Status bar: how many entities the selection holds; {count} is the number."
+        },
+        "state_disconnected": {
+          "value": "Не в сети",
+          "location": "Diagram Studio → Status bar: the room state when no room is connected."
+        },
+        "state_handshaking": {
+          "value": "Подключение…",
+          "location": "Diagram Studio → Status bar: the room state while the open handshake runs."
+        },
+        "state_open": {
+          "value": "Подключено",
+          "location": "Diagram Studio → Status bar: the room state when the session is editing (connected)."
+        },
+        "state_resyncing": {
+          "value": "Синхронизация…",
+          "location": "Diagram Studio → Status bar: the room state while a snapshot resync repairs the session."
+        },
+        "syncing": {
+          "value": "Синхронизация…",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator while a resync suspends prediction."
+        }
+      },
+      "toolbar": {
+        "add_area": {
+          "value": "Область",
+          "location": "Diagram Studio → Toolbar: button that adds a named area (or wraps the current selection)."
+        },
+        "add_column": {
+          "value": "Добавить столбец",
+          "location": "Diagram Studio → Toolbar: the Add column button; appends a column to the selected entity."
+        },
+        "add_note": {
+          "value": "Заметка",
+          "location": "Diagram Studio → Toolbar: button that adds a free-standing note to the diagram."
+        },
+        "ai_convert": {
+          "value": "ИИ-конвертация",
+          "location": "Diagram Studio → Toolbar: button that launches AI dialect or schema conversion."
+        },
+        "auto_layout_menu": {
+          "value": "Автокомпоновка",
+          "location": "Diagram Studio → Toolbar: dropdown menu button for automatic diagram layout algorithms."
+        },
+        "copy_smart_query": {
+          "value": "Копировать SQL умного запроса",
+          "location": "Diagram Studio → Toolbar → Import menu: item that copies the read-only smart-query catalog SQL for the current dialect."
+        },
+        "dbml": {
+          "value": "DBML",
+          "location": "Diagram Studio → Toolbar: toggle button that shows or hides the split DBML editor pane."
+        },
+        "diagram_title": {
+          "value": "{name} · {dialect}",
+          "location": "Diagram Studio → Toolbar: the diagram's title, showing the diagram name and its dialect's display name."
+        },
+        "export_dbml": {
+          "value": "DBML (.dbml)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that emits the diagram as DBML."
+        },
+        "export_json": {
+          "value": "JSON диаграммы (.json)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that saves the canonical .sqllydiagram.json file."
+        },
+        "export_menu": {
+          "value": "Экспорт",
+          "location": "Diagram Studio → Toolbar: the Export dropdown menu button."
+        },
+        "export_native": {
+          "value": "Нативный пакет (.sqllydiagram)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that saves a native .sqllydiagram package."
+        },
+        "export_png": {
+          "value": "Изображение PNG (.png)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that exports the diagram as a PNG raster image."
+        },
+        "export_sql": {
+          "value": "SQL DDL (.sql)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that emits the diagram as same-dialect SQL DDL."
+        },
+        "export_svg": {
+          "value": "Изображение SVG (.svg)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that exports the diagram as an SVG image."
+        },
+        "fit": {
+          "value": "По размеру",
+          "location": "Diagram Studio → Toolbar: the Fit button; asks the canvas to fit the whole diagram in view."
+        },
+        "import_dbml": {
+          "value": "DBML (.dbml)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a DBML file."
+        },
+        "import_json": {
+          "value": "JSON диаграммы (.json)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that opens a canonical .sqllydiagram.json file."
+        },
+        "import_menu": {
+          "value": "Импорт",
+          "location": "Diagram Studio → Toolbar: the Import dropdown menu button."
+        },
+        "import_native": {
+          "value": "Нативный пакет (.sqllydiagram)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that opens a native .sqllydiagram package."
+        },
+        "import_smart_query": {
+          "value": "JSON умного запроса (.json)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a smart-query metadata JSON file."
+        },
+        "import_sql": {
+          "value": "SQL DDL (.sql)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a SQL DDL script for the diagram's dialect."
+        },
+        "layout_grid": {
+          "value": "Компактная сетка",
+          "location": "Diagram Studio → Toolbar → Auto-layout menu: item that runs the compact grid layout."
+        },
+        "layout_layered": {
+          "value": "Слои по зависимостям",
+          "location": "Diagram Studio → Toolbar → Auto-layout menu: item that runs the dependency-layered layout."
+        },
+        "library": {
+          "value": "Библиотека",
+          "location": "Diagram Studio → Toolbar: button that opens the diagram library and switcher."
+        },
+        "new_entity": {
+          "value": "Новая сущность",
+          "location": "Diagram Studio → Toolbar: the New entity button; adds an empty table to the first schema."
+        },
+        "redo": {
+          "value": "Вернуть",
+          "location": "Diagram Studio → Toolbar: the Redo button; replays the last undone editor action."
+        },
+        "refresh": {
+          "value": "Обновить",
+          "location": "Diagram Studio → Toolbar: button that refreshes live schema metadata from the database source."
+        },
+        "relationship_mode": {
+          "value": "Связь",
+          "location": "Diagram Studio → Toolbar: the Relationship toggle; turns on the canvas's relationship draw mode."
+        },
+        "save": {
+          "value": "Сохранить",
+          "location": "Diagram Studio → Toolbar: the Save button; hands the current document to the app's persistence."
+        },
+        "undo": {
+          "value": "Отменить",
+          "location": "Diagram Studio → Toolbar: the Undo button; undoes the last committed editor action."
+        },
+        "zoom_percent": {
+          "value": "{percent}%",
+          "location": "Diagram Studio → Toolbar: the current canvas zoom level as a percentage; {percent} is the rounded number."
+        }
+      }
+    },
+    "shell": {
+      "palette": {
+        "new_diagram": {
+          "value": "Новый Diagram Studio",
+          "location": "Command palette → File commands: command title to open a new blank Diagram Studio tab."
+        },
+        "diagram_library": {
+          "value": "Открыть библиотеку диаграмм",
+          "location": "Command palette → File commands: command title to open the Diagram Studio library modal."
+        }
+      }
+    },
+    "studio": {
+      "canvas_placeholder": {
+        "value": "Холст загружается…",
+        "location": "Diagram Studio → Center pane: placeholder shown before a canvas view is injected."
+      },
+      "empty_hint": {
+        "value": "Откройте пакет .sqllydiagram или импортируйте JSON, SQL DDL или DBML из меню «Импорт».",
+        "location": "Diagram Studio → Empty state: the hint under the title, naming the import paths."
+      },
+      "empty_title": {
+        "value": "Нет открытой диаграммы",
+        "location": "Diagram Studio → Empty state: the title shown when no diagram is open."
+      }
+    },
+    "host": {
+      "library": {
+        "title": {
+          "value": "Библиотека диаграмм",
+          "location": "Diagram Studio → Library modal: modal header title."
+        },
+        "subtitle": {
+          "value": "Просматривайте недавние диаграммы, создавайте новые пустые диаграммы и управляйте локальными резервными копиями.",
+          "location": "Diagram Studio → Library modal: subtitle beneath the modal title explaining library actions."
+        },
+        "close": {
+          "value": "Закрыть",
+          "location": "Diagram Studio → Library modal: button in the header that closes the library modal."
+        },
+        "new_section_title": {
+          "value": "Новая пустая диаграмма",
+          "location": "Diagram Studio → Library modal: section heading above the new blank diagram controls."
+        },
+        "new_name_placeholder": {
+          "value": "Название диаграммы (необязательно)",
+          "location": "Diagram Studio → Library modal → New blank diagram: placeholder inside the optional diagram name input."
+        },
+        "new_create_button": {
+          "value": "Создать пустую диаграмму",
+          "location": "Diagram Studio → Library modal → New blank diagram: button that creates and opens a new blank diagram in the selected dialect."
+        },
+        "recent_section_title": {
+          "value": "Сохранённые диаграммы",
+          "location": "Diagram Studio → Library modal: section heading above the list of saved diagrams sorted by most recently updated."
+        },
+        "empty": {
+          "value": "Сохранённых диаграмм пока нет. Сохраните текущую диаграмму или создайте новую пустую диаграмму выше.",
+          "location": "Diagram Studio → Library modal → Saved diagrams: empty state message shown when the local diagram repository has no saved diagrams."
+        },
+        "entity_count": {
+          "value": "Сущностей: {count}",
+          "location": "Diagram Studio → Library modal → Saved diagram row: badge showing how many entities the saved diagram contains."
+        },
+        "open_button": {
+          "value": "Открыть",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that opens the saved diagram in the studio."
+        },
+        "rename_button": {
+          "value": "Переименовать",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that enters inline rename mode for the diagram."
+        },
+        "rename_placeholder": {
+          "value": "Введите название диаграммы",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: placeholder inside the rename text input."
+        },
+        "rename_save": {
+          "value": "Сохранить",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: button that saves the new diagram name."
+        },
+        "rename_cancel": {
+          "value": "Отмена",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: button that cancels inline renaming."
+        },
+        "duplicate_button": {
+          "value": "Дублировать",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that clones the saved diagram with a fresh diagram identity."
+        },
+        "duplicate_name_template": {
+          "value": "{name} (копия)",
+          "location": "Diagram Studio → Library modal → Duplicate action: default name template for a duplicated diagram."
+        },
+        "delete_button": {
+          "value": "Удалить",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that initiates two-step delete confirmation for the diagram."
+        },
+        "delete_confirm_prompt": {
+          "value": "Удалить {name} навсегда?",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: inline warning asking the user to confirm permanent deletion of the named diagram."
+        },
+        "delete_confirm_yes": {
+          "value": "Удалить",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: danger button confirming permanent deletion."
+        },
+        "delete_confirm_cancel": {
+          "value": "Отмена",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: button that cancels deletion."
+        },
+        "backups_button": {
+          "value": "Резервные копии",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that toggles the inline backup and restore drawer for the diagram."
+        },
+        "backups_title": {
+          "value": "Резервные копии снимков",
+          "location": "Diagram Studio → Library modal → Backups drawer: heading above the snapshot backup list."
+        },
+        "backups_create_button": {
+          "value": "Создать копию",
+          "location": "Diagram Studio → Library modal → Backups drawer: button that cuts a new snapshot backup into the rolling backup ring."
+        },
+        "backups_empty": {
+          "value": "Резервных копий пока нет. Создайте резервную копию снимка для возможности восстановления.",
+          "location": "Diagram Studio → Library modal → Backups drawer: message shown when no rolling backups exist yet."
+        },
+        "backups_slot_label": {
+          "value": "Копия #{seq}",
+          "location": "Diagram Studio → Library modal → Backups drawer: label identifying a rolling backup slot by sequence number."
+        },
+        "backups_restore_button": {
+          "value": "Восстановить",
+          "location": "Diagram Studio → Library modal → Backups drawer: button that restores the selected diagram from a backup slot."
+        }
+      },
+      "refresh": {
+        "title": {
+          "value": "Обновление живой схемы",
+          "location": "Diagram Studio → Live Schema Refresh modal: modal header title."
+        },
+        "subtitle": {
+          "value": "Проверьте изменения схемы в живой базе данных. Ручные позиции, размеры, области и заметки сохраняются.",
+          "location": "Diagram Studio → Live Schema Refresh modal: subtitle explaining that manual layout, areas, and notes are preserved."
+        },
+        "close": {
+          "value": "Закрыть",
+          "location": "Diagram Studio → Live Schema Refresh modal: button in the header that closes the diff modal without applying changes."
+        },
+        "summary": {
+          "value": "Добавлено: {additions} · Обновлено: {updates} · Удалено: {removals} · Конфликты: {conflicts} · Без изменений: {unchanged}",
+          "location": "Diagram Studio → Live Schema Refresh modal: summary bar listing counts of additions, updates, removals, conflicts, and unchanged items."
+        },
+        "section_additions": {
+          "value": "Добавления",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for newly discovered tables, views, or types."
+        },
+        "section_updates": {
+          "value": "Обновления",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for modified entities and column changes."
+        },
+        "section_removals": {
+          "value": "Удаления",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for entities, columns, or types removed from the live source."
+        },
+        "section_relationships": {
+          "value": "Изменения связей",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for added or removed foreign-key relationships."
+        },
+        "section_conflicts": {
+          "value": "Конфликты",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for objects with conflicting source and local edits."
+        },
+        "relationship_added": {
+          "value": "+ {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Relationship changes: line showing a relationship present in the live schema."
+        },
+        "relationship_removed": {
+          "value": "- {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Relationship changes: line showing a relationship absent from the live schema."
+        },
+        "removal_entity_label": {
+          "value": "Удалить таблицу {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing an entity absent from the live schema."
+        },
+        "removal_column_label": {
+          "value": "Удалить столбец {entity}.{column}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing a column absent from the live schema."
+        },
+        "removal_type_label": {
+          "value": "Удалить тип {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing a custom type absent from the live schema."
+        },
+        "removal_cascade_note": {
+          "value": "Также удалит зависимых элементов: {count}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: warning note showing how many dependent diagram items will also be removed."
+        },
+        "removal_kept_local": {
+          "value": "Сохранено локально",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: badge indicating an object is preserved locally despite source deletion."
+        },
+        "accept_all_button": {
+          "value": "Принять все",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that applies every addition, update, and non-kept-local removal."
+        },
+        "accept_non_destructive_button": {
+          "value": "Принять без удалений",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that applies additions and updates while skipping removals."
+        },
+        "apply_selected_button": {
+          "value": "Применить выбранное",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: primary button that applies only the items currently checked in the diff."
+        },
+        "cancel_button": {
+          "value": "Отмена",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that cancels the refresh without modifying the diagram."
+        }
+      },
+      "ai_convert": {
+        "title": {
+          "value": "Конвертация DDL с помощью ИИ",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: modal header title."
+        },
+        "subtitle": {
+          "value": "Подготовьте промпт только со схемой после явного согласия и выполните статическую проверку полученного DDL перед использованием.",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: subtitle explaining consent gating and static validation."
+        },
+        "close": {
+          "value": "Закрыть",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button in the header that closes the modal."
+        },
+        "target_dialect_label": {
+          "value": "Целевой диалект",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: label above the target SQL dialect picker."
+        },
+        "redaction_section_title": {
+          "value": "Конфиденциальность и очистка",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above privacy and redaction checkboxes."
+        },
+        "redact_comments": {
+          "value": "Удалить комментарии схем, таблиц и столбцов",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip schema, table, and column comments."
+        },
+        "redact_defaults": {
+          "value": "Удалить выражения значений по умолчанию",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip column default expressions."
+        },
+        "redact_definitions": {
+          "value": "Удалить определения представлений, CHECK, индексов и типов",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip view, check, index, and custom type definitions."
+        },
+        "anonymize_identifiers": {
+          "value": "Анонимизировать имена схем, таблиц и столбцов",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to anonymize schema, table, and column names."
+        },
+        "consent_checkbox": {
+          "value": "Я даю явное согласие на подготовку и отправку метаданных только схемы (без учётных данных, ссылок на подключения, заметок и данных строк).",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: explicit opt-in consent checkbox required before building or sending the prompt."
+        },
+        "consent_required_notice": {
+          "value": "Отметьте явное согласие выше, чтобы сформировать очищенный промпт. Без вашего согласия сетевые запросы никогда не выполняются.",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: notice displayed in place of the prompt preview until explicit consent is checked."
+        },
+        "prompt_section_title": {
+          "value": "Предпросмотр очищенного промпта",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above the redacted prompt preview."
+        },
+        "copy_prompt_button": {
+          "value": "Копировать промпт",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that copies the redacted conversion prompt to the clipboard."
+        },
+        "run_ai_button": {
+          "value": "Запустить с ИИ",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that sends the consented, redacted prompt to the configured AI provider."
+        },
+        "run_ai_running": {
+          "value": "Выполняется ИИ-конвертация…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: label on the Run with AI button while an AI conversion request is in flight."
+        },
+        "load_baseline_button": {
+          "value": "Загрузить базовый DDL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that loads the deterministic baseline DDL into the validation box."
+        },
+        "review_section_title": {
+          "value": "Проверка и валидация предложенного DDL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above the static DDL review and validation textarea."
+        },
+        "ddl_placeholder": {
+          "value": "Вставьте или сгенерируйте SQL DDL целевого диалекта для статической проверки…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: placeholder inside the proposed DDL textarea."
+        },
+        "validation_empty": {
+          "value": "Введите или сгенерируйте DDL для запуска статической проверки синтаксиса и модели.",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status line when the DDL textarea is empty."
+        },
+        "validation_ok": {
+          "value": "Статическая проверка пройдена (разобрано сущностей: {entities}, ошибок: 0).",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status badge when static DDL validation succeeds with zero errors."
+        },
+        "validation_failed": {
+          "value": "Статическая проверка обнаружила диагностик: {count}. Исправьте ошибки перед подтверждением проверки.",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status badge when static DDL validation reports errors or opaque statements."
+        },
+        "mark_reviewed_checkbox": {
+          "value": "Я проверил(а) этот DDL и подтверждаю готовность к копированию или экспорту (автоматически не выполняется).",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: explicit human review checkbox required to unlock Copy/Export SQL."
+        },
+        "copy_sql_button": {
+          "value": "Копировать проверенный SQL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that copies the validated, reviewed SQL DDL to the clipboard."
+        },
+        "export_sql_button": {
+          "value": "Экспортировать SQL…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that exports the validated, reviewed SQL DDL to a .sql file."
+        }
       }
     }
   }

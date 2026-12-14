@@ -623,7 +623,7 @@ const KEYED_LOCALIZATION_HELPERS: &[&str] = &[
 fn imported_localization_names(tokens: &[Token]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for at in 0..tokens.len().saturating_sub(3) {
-        if !tokens[at].ident("localization")
+        if !(tokens[at].ident("localization") || tokens[at].ident("sqlly_i18n"))
             || !tokens[at + 1].symbol(':')
             || !tokens[at + 2].symbol(':')
             || !(0..at)
@@ -773,7 +773,7 @@ fn translation_calls(tokens: &[Token], relative: &str) -> (Vec<TranslationCall>,
     let mut indirect_helpers = BTreeSet::new();
     let imported = imported_localization_names(tokens);
     for at in 0..tokens.len().saturating_sub(5) {
-        let semantic = tokens[at].ident("localization")
+        let semantic = (tokens[at].ident("localization") || tokens[at].ident("sqlly_i18n"))
             && tokens[at + 1].symbol(':')
             && tokens[at + 2].symbol(':')
             && (tokens[at + 3].ident("text") || tokens[at + 3].ident("format"))
@@ -782,7 +782,7 @@ fn translation_calls(tokens: &[Token], relative: &str) -> (Vec<TranslationCall>,
             let path_helper = tokens[at + 1].symbol(':')
                 && tokens[at + 2].symbol(':')
                 && tokens[at + 4].symbol('(')
-                && (tokens[at].ident("localization")
+                && ((tokens[at].ident("localization") || tokens[at].ident("sqlly_i18n"))
                     && KEYED_LOCALIZATION_HELPERS
                         .iter()
                         .any(|helper| tokens[at + 3].ident(helper))
@@ -941,6 +941,12 @@ fn source_tokens() -> Vec<(String, Vec<Token>)> {
     let mut files = Vec::new();
     rust_files(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    // The Diagram Studio editor is shipped UI in its own crate; its
+    // `sqlly_i18n` call sites obey the same contract as the app's.
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sqlly-diagram-ui-gpui/src"),
         &mut files,
     );
     files.sort();

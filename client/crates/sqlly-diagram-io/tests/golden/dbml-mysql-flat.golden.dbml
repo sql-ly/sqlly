@@ -1,0 +1,16 @@
+Project "Imported" {
+  database_type: 'mysql'
+}
+
+Table "posts" {
+  "id" int [pk]
+  "user_id" int [not null, ref: > "users"."id"]
+  "title" varchar(200) [not null]
+}
+
+Table "users" {
+  "id" int [pk, increment]
+  "email" varchar(190) [not null, unique]
+  "role" varchar(20) [default: 'member']
+}
+

@@ -41,6 +41,9 @@ pub enum ExplorerMenuAction {
         limit: usize,
     },
     DesignQuery,
+    /// Open a new Diagram Studio tab (populated from this database/schema/table
+    /// when connected).
+    NewDiagramStudio,
     /// Open the view's definition in the visual view designer.
     DesignView,
     /// Start a new view in the visual view designer (Views folder).
@@ -1569,6 +1572,11 @@ pub(crate) fn schema_folder_menu_entries(availability: &MenuAvailability) -> Vec
             availability.has_connection,
         ),
         localized_action(
+            "explorer.menus.schema_new_diagram",
+            A::NewDiagramStudio,
+            true,
+        ),
+        localized_action(
             "explorer.menus.schema_export_sql",
             A::ExportDatabaseSql,
             availability.has_connection,
@@ -1644,6 +1652,11 @@ pub(crate) fn database_menu_entries(
         tool(T::Designers),
         tool(T::QueryBuilder),
         tool(T::RelationshipGraph),
+        localized_action(
+            "explorer.menus.database_new_diagram",
+            A::NewDiagramStudio,
+            true,
+        ),
         tool(T::GraphStudio),
         tool(T::DocumentSchema),
         M::Separator,
@@ -1775,6 +1788,11 @@ pub(crate) fn table_menu_entries(
     use MenuEntry as M;
 
     let mut tools = vec![
+        localized_action(
+            "explorer.menus.table_new_diagram",
+            A::NewDiagramStudio,
+            true,
+        ),
         maintenance_submenu(MaintenanceScope::Table, availability),
         generate_model_submenu(availability),
     ];

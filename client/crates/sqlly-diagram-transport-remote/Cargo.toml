@@ -1,0 +1,61 @@
+[package]
+name = "sqlly-diagram-transport-remote"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+prost = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true, optional = true }
+# WebSocket client, native only (Spec §6.1: the browser path uses the
+# platform WebSocket; this crate's default build is wasm-clean and carries
+# no I/O stack at all). Published 2026-07-11 — well past the 24-hour
+# supply-chain window (checked 2026-12-11).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "url"], optional = true }
+http = { version = "1", optional = true }
+
+[features]
+# Native WebSocket binding for the DiagramTransport trait. Off by default so
+# `cargo check --target wasm32-unknown-unknown` stays green; the app's gpui
+# crate enables it.
+native-ws = ["dep:tokio-tungstenite", "dep:tokio", "dep:http"]
+# Browser WebSocket + Fetch gRPC-Web adapters (wasm32 only). Default features
+# remain zero-I/O and 100% wasm32-clean.
+wasm-ws = [
+    "dep:wasm-bindgen",
+    "dep:js-sys",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Window",
+    "WebSocket",
+    "BinaryType",
+    "MessageEvent",
+    "CloseEvent",
+    "ErrorEvent",
+    "Headers",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+] }
+
+[dev-dependencies]
+# Loopback server tests for the native binding.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "url", "stream"] }
+http = "1"
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-room = { path = "../sqlly-diagram-room", version = "1.56.0" }
+sha2 = { workspace = true }

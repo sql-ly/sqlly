@@ -1,0 +1,76 @@
+{
+  "id": "00000000-0000-0000-0000-00000000a100",
+  "format_version": 1,
+  "name": "json interchange <sample>",
+  "dialect": "postgres",
+  "sources": {},
+  "schemas": {
+    "00000000-0000-0000-0000-00000000b200": {
+      "id": "00000000-0000-0000-0000-00000000b200",
+      "source": null,
+      "name": "public",
+      "comment": null,
+      "comparison": "case_insensitive"
+    }
+  },
+  "entities": {
+    "00000000-0000-0000-0000-00000000c300": {
+      "id": "00000000-0000-0000-0000-00000000c300",
+      "schema": "00000000-0000-0000-0000-00000000b200",
+      "kind": "table",
+      "name": "users",
+      "columns": [
+        "00000000-0000-0000-0000-00000000c400"
+      ],
+      "column_data": {
+        "00000000-0000-0000-0000-00000000c400": {
+          "id": "00000000-0000-0000-0000-00000000c400",
+          "name": "id",
+          "ordinal": 0,
+          "normalized_type": "bigint",
+          "raw_type": "bigint",
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "nullable": false,
+          "default": null,
+          "generation": null,
+          "collation": null,
+          "comment": null
+        }
+      },
+      "constraints": {},
+      "indexes": {},
+      "comment": null,
+      "definition": null,
+      "source_identity": null
+    }
+  },
+  "relationships": {},
+  "custom_types": {},
+  "areas": {},
+  "notes": {},
+  "layout": {
+    "positions": {
+      "00000000-0000-0000-0000-00000000c300": {
+        "x": "100.5",
+        "y": "50"
+      }
+    },
+    "sizes": {
+      "00000000-0000-0000-0000-00000000c300": {
+        "w": "180",
+        "h": "72"
+      }
+    },
+    "display_modes": {},
+    "entity_colors": {},
+    "edge_waypoints": {},
+    "z_order": []
+  },
+  "extensions": {
+    "com.example": {
+      "kept": true
+    }
+  }
+}

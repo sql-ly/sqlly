@@ -1,0 +1,30 @@
+[package]
+name = "sqlly-diagram-model"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `rng-getrandom` satisfies uuid's wasm32-unknown-unknown randomness-source
+# requirement (its v4 feature alone fails to compile there), so this crate
+# passes the shared WASM gate on its own. It changes nothing on native
+# targets: getrandom is already in the graph through uuid's v4.
+uuid = { workspace = true, features = ["rng-getrandom"] }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+# Selects the JS randomness backend for uuid/getrandom on
+# wasm32-unknown-unknown, matching apps/browser; the same pattern as
+# apps/browser/Cargo.toml. Inert on native targets (the backend code is
+# cfg-gated to wasm), and required for this crate to pass a standalone
+# `cargo check --target wasm32-unknown-unknown`.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+# NFD decomposition for accent-insensitive name comparison (CI_AI collation
+# scopes). Pure Rust, WASM-portable; already in the dependency graph through
+# idna, so this adds no new code to the build.
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+proptest = { workspace = true }

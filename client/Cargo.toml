@@ -14,6 +14,21 @@ members = [
     "crates/sqlly-keyring",
     "crates/sqlly-remote",
     "crates/sqlly-fabric",
+    "crates/sqlly-diagram-model",
+    "crates/sqlly-diagram-protocol",
+    "crates/sqlly-diagram-engine",
+    "crates/sqlly-diagram-room",
+    "crates/sqlly-diagram-client",
+    "crates/sqlly-diagram-geometry",
+    "crates/sqlly-diagram-scene",
+    "crates/sqlly-diagram-io",
+    "crates/sqlly-diagram-storage",
+    "crates/sqlly-diagram-introspection",
+    "crates/sqlly-diagram-ui-gpui",
+    "crates/sqlly-diagram-ui-web",
+    "crates/sqlly-diagram-transport-local",
+    "crates/sqlly-diagram-transport-remote",
+    "crates/sqlly-diagram-cloud",
     "apps/cli",
     "apps/gpui",
     "apps/browser",
@@ -22,7 +37,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.54.0"
+version = "1.55.2"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -76,6 +91,15 @@ brotli = "9"
 p256 = { version = "0.14", features = ["ecdsa", "sha256"] }
 criterion = "0.8.2"
 proptest = "1"
+# Diagram Studio: canonical document model, deterministic reducer, wire
+# protocol and geometry (shared native + WASM). Versions checked 2026-12-11;
+# all published well over 24h ago.
+prost = "0.14"
+prost-build = "0.14"
+petgraph = "0.8"
+rstar = "0.14"
+sqlparser = "0.64"
+zstd = "0.14"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 # rand 0.10 draws its OS entropy from getrandom 0.4 (0.2 is no longer reachable
 # anywhere in the graph). On wasm32 that backend is selected by the

@@ -1,0 +1,42 @@
+[package]
+name = "sqlly-diagram-io"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+# The container payload is the protobuf wire Document (Spec §11); the
+# prost version matches sqlly-diagram-protocol's build.
+prost = { workspace = true }
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
+# DDL parsing for the SQL codec (dialect-specific). Pure Rust; compiles for
+# wasm32-unknown-unknown. DBML keeps its own bounded hand-rolled grammar —
+# sqlparser has no DBML support (E0 dependency review).
+sqlparser = { workspace = true }
+# Entity metadata fingerprints for SourceIdentity (Spec §4).
+uuid = { workspace = true }
+# Optional, default-off: zstd does not build for wasm32-unknown-unknown
+# (docs/diagram-studio/dependency-review.md, E0). With the feature off, a
+# container carrying the zstd codec flag fails with a clean
+# `IoError::ZstdUnavailable` — never a silent passthrough.
+zstd = { workspace = true, optional = true }
+# Optional, default-off: native SVG -> PNG rasterization (Spec §2 F19, §10).
+resvg = { workspace = true, optional = true }
+
+[features]
+default = []
+zstd-compression = ["dep:zstd"]
+png-export = ["dep:resvg"]
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlly-testkit = { path = "../sqlly-testkit" }
+uuid = { workspace = true }

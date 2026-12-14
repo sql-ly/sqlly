@@ -1,0 +1,14 @@
+[package]
+name = "sqlly-diagram-geometry"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+petgraph = { workspace = true }
+rstar = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

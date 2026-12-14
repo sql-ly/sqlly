@@ -22456,6 +22456,18 @@
       "tool_security_simulator": {
         "value": "安全模拟器…",
         "location": "Explorer → Server or database context menu → Tools: command opening the Security Simulator workbench."
+      },
+      "database_new_diagram": {
+        "value": "新建图表工作室…",
+        "location": "Object Explorer → Database context menu → Schema submenu: menu item to open a new Diagram Studio tab populated from the database schema."
+      },
+      "schema_new_diagram": {
+        "value": "新建图表工作室…",
+        "location": "Object Explorer → Schema context menu: menu item to open a new Diagram Studio tab populated from the schema's tables."
+      },
+      "table_new_diagram": {
+        "value": "新建图表工作室…",
+        "location": "Object Explorer → Table context menu: menu item to open a new Diagram Studio tab containing the selected table and its related tables."
       }
     },
     "native_restore": {
@@ -30726,6 +30738,14 @@
       "title": {
         "value": "文件",
         "location": "Application menu bar → File menu: title of the File menu, holding new, open, import/export, workspace, save and close commands; use the standard name of this menu."
+      },
+      "new_diagram": {
+        "value": "新建图表工作室",
+        "location": "Main menu → File: menu item to open a new blank Diagram Studio tab."
+      },
+      "diagram_library": {
+        "value": "图表库…",
+        "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
       }
     },
     "help": {
@@ -64585,6 +64605,136 @@
         "location": "Main window → Status bar: busy message while a PostgreSQL OAuth connection gets or renews its sign-in; {name} is the connection name.",
         "value": "正在使用 OAuth 登录 {name}…"
       }
+    },
+    "diagram": {
+      "saved": {
+        "value": "图表已保存。",
+        "location": "Workbench → Status bar: confirmation shown after saving a Diagram Studio document to local storage."
+      },
+      "save_failed": {
+        "value": "保存图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when saving a Diagram Studio document to local storage fails."
+      },
+      "exported": {
+        "value": "已将图表导出到 {path}。",
+        "location": "Workbench → Status bar: confirmation shown after exporting a Diagram Studio artifact to disk."
+      },
+      "export_failed": {
+        "value": "导出图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when writing an exported Diagram Studio artifact to disk fails."
+      },
+      "imported_schema": {
+        "value": "已将 {count} 张表导入图表工作室。",
+        "location": "Workbench → Status bar: confirmation shown after importing schema metadata from a connected database into a new Diagram Studio tab."
+      },
+      "import_schema_failed": {
+        "value": "无法加载图表的架构元数据：{error}",
+        "location": "Workbench → Status bar: warning shown when loading schema metadata from a connected database for Diagram Studio fails."
+      },
+      "smart_query_copied": {
+        "value": "已将智能查询 SQL 复制到剪贴板。",
+        "location": "Workbench → Status bar: confirmation shown after copying the Diagram Studio smart-query SQL to the clipboard."
+      },
+      "library_opened": {
+        "value": "已打开图表 {name}。",
+        "location": "Workbench → Status bar: confirmation shown after opening a saved diagram from the Diagram Library."
+      },
+      "library_open_failed": {
+        "value": "打开图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when opening a saved diagram from the Diagram Library fails."
+      },
+      "library_renamed": {
+        "value": "已将图表重命名为 {name}。",
+        "location": "Workbench → Status bar: confirmation shown after renaming a saved diagram in the Diagram Library."
+      },
+      "library_rename_failed": {
+        "value": "重命名图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when renaming a saved diagram in the Diagram Library fails."
+      },
+      "library_duplicated": {
+        "value": "已将图表复制为 {name}。",
+        "location": "Workbench → Status bar: confirmation shown after duplicating a saved diagram in the Diagram Library."
+      },
+      "library_duplicate_failed": {
+        "value": "复制图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when duplicating a saved diagram in the Diagram Library fails."
+      },
+      "library_deleted": {
+        "value": "已删除图表 {name}。",
+        "location": "Workbench → Status bar: confirmation shown after deleting a saved diagram from the Diagram Library."
+      },
+      "library_delete_failed": {
+        "value": "删除图表失败：{error}",
+        "location": "Workbench → Status bar: error shown when deleting a saved diagram from the Diagram Library fails."
+      },
+      "library_backup_created": {
+        "value": "已创建快照备份。",
+        "location": "Workbench → Status bar: confirmation shown after creating a snapshot backup in the Diagram Library."
+      },
+      "library_backup_failed": {
+        "value": "创建备份失败：{error}",
+        "location": "Workbench → Status bar: error shown when creating a snapshot backup in the Diagram Library fails."
+      },
+      "library_backup_restored": {
+        "value": "已从备份恢复图表 {name}。",
+        "location": "Workbench → Status bar: confirmation shown after restoring a diagram from a local backup."
+      },
+      "library_restore_failed": {
+        "value": "恢复备份失败：{error}",
+        "location": "Workbench → Status bar: error shown when restoring a diagram from a local backup fails."
+      },
+      "refresh_no_source": {
+        "value": "此图表未绑定实时数据库连接。请从对象资源管理器打开图表以启用实时架构刷新。",
+        "location": "Workbench → Status bar: warning shown when live schema refresh is requested on a diagram that has no bound database connection."
+      },
+      "refresh_connection_missing": {
+        "value": "找不到绑定的数据库连接。请在对象资源管理器中重新连接后重试。",
+        "location": "Workbench → Status bar: warning shown when the bound connection for live schema refresh cannot be found among saved connections."
+      },
+      "refreshing": {
+        "value": "正在从实时数据库刷新架构元数据…",
+        "location": "Workbench → Status bar: info message shown while fetching live schema metadata for a Diagram Studio refresh."
+      },
+      "refresh_failed": {
+        "value": "实时架构刷新失败：{error}",
+        "location": "Workbench → Status bar: warning shown when fetching live schema metadata for a Diagram Studio refresh fails."
+      },
+      "refresh_up_to_date": {
+        "value": "图表已与实时数据库架构保持同步。",
+        "location": "Workbench → Status bar: info message shown when live schema refresh detects no drift."
+      },
+      "refresh_applied": {
+        "value": "已应用架构刷新（新增 {added}，更新 {updated}，移除 {removed}）。",
+        "location": "Workbench → Status bar: confirmation shown after applying selected live schema refresh changes."
+      },
+      "ai_prompt_copied": {
+        "value": "已将脱敏后的 AI 转换提示词复制到剪贴板。",
+        "location": "Workbench → Status bar: confirmation shown after copying the redacted AI conversion prompt to the clipboard."
+      },
+      "ai_sql_copied": {
+        "value": "已将通过验证的 SQL 复制到剪贴板。",
+        "location": "Workbench → Status bar: confirmation shown after copying reviewed, validated AI-converted SQL DDL to the clipboard."
+      },
+      "ai_sql_exported": {
+        "value": "已将通过验证的 SQL 导出至 {path}。",
+        "location": "Workbench → Status bar: confirmation shown after exporting reviewed, validated AI-converted SQL DDL to a file."
+      },
+      "ai_sql_export_failed": {
+        "value": "导出通过验证的 SQL 失败：{error}",
+        "location": "Workbench → Status bar: error shown when writing validated AI-converted SQL DDL to disk fails."
+      },
+      "ai_run_failed": {
+        "value": "AI 转换失败：{error}",
+        "location": "Workbench → Status bar: warning shown when invoking the configured AI provider for DDL conversion fails."
+      },
+      "ai_run_complete": {
+        "value": "已收到 AI 生成的 DDL 方案。请先查看诊断并标记为已审核，然后再复制或导出。",
+        "location": "Workbench → Status bar: info message shown when the AI provider returns a DDL proposal ready for static validation and human review."
+      },
+      "ai_no_provider": {
+        "value": "未配置 AI 提供程序。请在“设置 → AI”中配置，或将提示词复制到你常用的 AI 助手。",
+        "location": "Workbench → Status bar: info message shown when the user clicks Run with AI without a configured AI provider."
+      }
     }
   },
   "sidebar": {
@@ -65110,6 +65260,10 @@
       "query_title": {
         "value": "查询 {number}",
         "location": "Workbench → Tab strip: automatic name given to a new or untitled query tab until it is renamed, saved, or auto-named from its SQL; {number} is the tab number (for example “Query 2”)."
+      },
+      "diagram_title": {
+        "value": "图表 {number}",
+        "location": "Workbench → Tab bar: default title for an untitled Diagram Studio tab before it is named or saved."
       }
     },
     "close": {
@@ -76156,6 +76310,1026 @@
       "too_complex": {
         "value": "此查询嵌套过深，无法翻译。",
         "location": "SQL to KQL translator tab → Caveat list and the right pane's reasons: reason the SQL cannot be translated — the query is nested too deeply for the translator."
+      }
+    }
+  },
+  "diagram_studio": {
+    "canvas": {
+      "align_center": {
+        "value": "水平居中",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their horizontal center."
+      },
+      "align_left": {
+        "value": "左对齐",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their left edge."
+      },
+      "align_middle": {
+        "value": "垂直居中",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their vertical midpoint."
+      },
+      "align_top": {
+        "value": "顶端对齐",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that aligns selected entities along their top edge."
+      },
+      "delete": {
+        "value": "删除",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that deletes the selected entities."
+      },
+      "distribute_h": {
+        "value": "水平分布",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that distributes three or more selected entities evenly horizontally."
+      },
+      "distribute_v": {
+        "value": "垂直分布",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that distributes three or more selected entities evenly vertically."
+      },
+      "duplicate": {
+        "value": "复制副本",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that duplicates the selected entities."
+      },
+      "empty_hint": {
+        "value": "这里还没有内容。从工具栏添加一张表。",
+        "location": "Diagram Studio → Canvas: hint shown in the empty state when the diagram has no entities, notes or areas."
+      },
+      "fit_to_content": {
+        "value": "适应内容",
+        "location": "Diagram Studio → Canvas → zoom strip: button that fits the diagram content to the viewport."
+      },
+      "group_into_area": {
+        "value": "编组为区域",
+        "location": "Diagram Studio → Canvas → Multi-selection bar: button that wraps selected entities into a new named area."
+      },
+      "menu_add_column": {
+        "value": "添加列",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that appends a new column to the right-clicked entity."
+      },
+      "menu_auto_layout": {
+        "value": "自动布局",
+        "location": "Diagram Studio → Canvas → Background context menu: item that runs automatic layout over the diagram."
+      },
+      "menu_delete": {
+        "value": "删除",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that deletes the right-clicked entity."
+      },
+      "menu_duplicate": {
+        "value": "复制副本",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that duplicates the right-clicked entity."
+      },
+      "menu_fit": {
+        "value": "适应内容",
+        "location": "Diagram Studio → Canvas → Background context menu: item that fits the entire diagram into the viewport."
+      },
+      "menu_new_area": {
+        "value": "新建区域",
+        "location": "Diagram Studio → Canvas → Background context menu: item that adds an area at the clicked position."
+      },
+      "menu_new_note": {
+        "value": "新建注释",
+        "location": "Diagram Studio → Canvas → Background context menu: item that adds a note at the clicked position."
+      },
+      "menu_new_table": {
+        "value": "新建表",
+        "location": "Diagram Studio → Canvas → Background context menu: item that creates a new table entity."
+      },
+      "menu_toggle_compact": {
+        "value": "切换紧凑/展开",
+        "location": "Diagram Studio → Canvas → Entity context menu: item that switches an entity card between compact and expanded display modes."
+      },
+      "toggle_minimap": {
+        "value": "切换小地图",
+        "location": "Diagram Studio → Canvas → zoom strip: tooltip of the button that shows or hides the interactive minimap."
+      },
+      "zoom_in": {
+        "value": "放大",
+        "location": "Diagram Studio → Canvas → zoom strip: button that steps the zoom up one notch."
+      },
+      "zoom_out": {
+        "value": "缩小",
+        "location": "Diagram Studio → Canvas → zoom strip: button that steps the zoom down one notch."
+      },
+      "zoom_percent": {
+        "value": "{percent}%",
+        "location": "Diagram Studio → Canvas → zoom strip: the current zoom level as a percentage, shown between the zoom out and zoom in buttons."
+      }
+    },
+    "panels": {
+      "dbml": {
+        "apply_to_canvas": {
+          "value": "应用到画布",
+          "location": "Diagram Studio → DBML editor panel: button that parses and applies the DBML buffer onto the diagram."
+        },
+        "diagnostics_count": {
+          "value": "{count} 个问题",
+          "location": "Diagram Studio → DBML editor panel: badge showing how many parse diagnostics were found; {count} is the number."
+        },
+        "dirty_badge": {
+          "value": "已修改",
+          "location": "Diagram Studio → DBML editor panel: badge shown when the DBML buffer has unapplied edits."
+        },
+        "first_error": {
+          "value": "第 {line} 行，第 {col} 列：{message}",
+          "location": "Diagram Studio → DBML editor panel: banner displaying the first DBML syntax error; {line} and {col} are 1-based positions and {message} is the parser diagnostic."
+        },
+        "placeholder": {
+          "value": "输入 DBML 定义…",
+          "location": "Diagram Studio → DBML editor panel: placeholder text inside the multiline DBML editor."
+        },
+        "sync_from_canvas": {
+          "value": "从画布同步",
+          "location": "Diagram Studio → DBML editor panel: button that resets the DBML text from the current canvas diagram."
+        },
+        "title": {
+          "value": "DBML",
+          "location": "Diagram Studio → DBML editor panel: header title of the split DBML pane."
+        }
+      },
+      "entity_list": {
+        "add_area_tooltip": {
+          "value": "添加区域",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the add-area button."
+        },
+        "add_note_tooltip": {
+          "value": "添加注释",
+          "location": "Diagram Studio → Entity list panel → Notes section: tooltip of the add-note button."
+        },
+        "add_type_tooltip": {
+          "value": "添加自定义类型",
+          "location": "Diagram Studio → Entity list panel → Types section: tooltip of the add-custom-type button."
+        },
+        "areas_header": {
+          "value": "区域 ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for areas; {count} is the area count."
+        },
+        "delete_area_tooltip": {
+          "value": "删除区域",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the delete-area button."
+        },
+        "delete_note_tooltip": {
+          "value": "删除注释",
+          "location": "Diagram Studio → Entity list panel → Notes section: tooltip of the delete-note button."
+        },
+        "delete_tooltip": {
+          "value": "删除实体",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row's delete button."
+        },
+        "delete_type_tooltip": {
+          "value": "删除自定义类型",
+          "location": "Diagram Studio → Entity list panel → Types section: tooltip of the delete-custom-type button."
+        },
+        "duplicate_tooltip": {
+          "value": "复制实体",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row button that duplicates the entity."
+        },
+        "empty": {
+          "value": "尚无实体。使用“新建实体”添加第一张表。",
+          "location": "Diagram Studio → Entity list panel: empty state shown when the diagram has no entities at all."
+        },
+        "locate_tooltip": {
+          "value": "在画布上定位",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row button that centers the canvas on the entity."
+        },
+        "no_matches": {
+          "value": "没有与搜索匹配的实体。",
+          "location": "Diagram Studio → Entity list panel: shown when the search filter hides every entity."
+        },
+        "notes_header": {
+          "value": "注释 ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for notes; {count} is the note count."
+        },
+        "search_placeholder": {
+          "value": "搜索实体",
+          "location": "Diagram Studio → Entity list panel: placeholder of the search field that filters the list."
+        },
+        "title": {
+          "value": "实体",
+          "location": "Diagram Studio → Entity list panel: the panel's header title."
+        },
+        "toggle_area_collapse_tooltip": {
+          "value": "折叠或展开区域",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the button that collapses or expands an area."
+        },
+        "toggle_area_visibility_tooltip": {
+          "value": "切换区域可见性",
+          "location": "Diagram Studio → Entity list panel → Areas section: tooltip of the eye button that hides or shows an area on canvas."
+        },
+        "toggle_entity_visibility_tooltip": {
+          "value": "切换实体可见性",
+          "location": "Diagram Studio → Entity list panel: tooltip of the row eye button that hides or shows the entity on canvas."
+        },
+        "toggle_relationships_tooltip": {
+          "value": "切换关系线显示",
+          "location": "Diagram Studio → Entity list panel: tooltip of the header button that hides or shows relationship lines."
+        },
+        "toggle_schema_visibility_tooltip": {
+          "value": "切换架构可见性",
+          "location": "Diagram Studio → Entity list panel: tooltip of the schema group eye button that hides or shows the schema on canvas."
+        },
+        "types_header": {
+          "value": "类型 ({count})",
+          "location": "Diagram Studio → Entity list panel: collapsible section header for custom types; {count} is the custom type count."
+        }
+      },
+      "inspector": {
+        "action_cascade": {
+          "value": "CASCADE",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action CASCADE."
+        },
+        "action_no_action": {
+          "value": "NO ACTION",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action NO ACTION."
+        },
+        "action_none": {
+          "value": "无",
+          "location": "Diagram Studio → Inspector panel → Relationship: label when no referential action is set."
+        },
+        "action_restrict": {
+          "value": "RESTRICT",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action RESTRICT."
+        },
+        "action_set_default": {
+          "value": "SET DEFAULT",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action SET DEFAULT."
+        },
+        "action_set_null": {
+          "value": "SET NULL",
+          "location": "Diagram Studio → Inspector panel → Relationship: referential action SET NULL."
+        },
+        "add_check_constraint": {
+          "value": "添加检查",
+          "location": "Diagram Studio → Inspector panel → Constraints: button that adds a CHECK constraint from the entered expression."
+        },
+        "add_column": {
+          "value": "添加列",
+          "location": "Diagram Studio → Inspector panel → Columns: the add-column action under the column list."
+        },
+        "add_constraint": {
+          "value": "添加唯一约束",
+          "location": "Diagram Studio → Inspector panel → Constraints: the add-constraint action under the constraint list; adds a UNIQUE constraint."
+        },
+        "add_index": {
+          "value": "添加索引",
+          "location": "Diagram Studio → Inspector panel → Indexes: the add-index action under the index list."
+        },
+        "apply_definition": {
+          "value": "应用定义",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: button that stages the edited SQL definition."
+        },
+        "apply_note": {
+          "value": "应用注释",
+          "location": "Diagram Studio → Inspector panel → Note: button that saves the edited note text."
+        },
+        "apply_type_definition": {
+          "value": "应用定义",
+          "location": "Diagram Studio → Inspector panel → Custom type: button that saves the edited custom type definition."
+        },
+        "area_collapsed": {
+          "value": "已折叠",
+          "location": "Diagram Studio → Inspector panel → Area: checkbox controlling whether the area is collapsed."
+        },
+        "area_header": {
+          "value": "区域",
+          "location": "Diagram Studio → Inspector panel → Area: section header at the top of the area inspector."
+        },
+        "area_members_count": {
+          "value": "{count} 个成员",
+          "location": "Diagram Studio → Inspector panel → Area: label showing how many entities belong to the area; {count} is the number."
+        },
+        "area_name_placeholder": {
+          "value": "区域名称",
+          "location": "Diagram Studio → Inspector panel → Area: placeholder for the area name input."
+        },
+        "check_expression_placeholder": {
+          "value": "检查表达式（如 amount > 0）",
+          "location": "Diagram Studio → Inspector panel → Constraints: placeholder for the new CHECK constraint SQL expression input."
+        },
+        "clear_color": {
+          "value": "清除",
+          "location": "Diagram Studio → Inspector panel → Entity: button that clears the entity's custom accent color."
+        },
+        "color_header": {
+          "value": "颜色",
+          "location": "Diagram Studio → Inspector panel: label to the left of the color swatch presets."
+        },
+        "column_comment_placeholder": {
+          "value": "注释",
+          "location": "Diagram Studio → Inspector panel → Columns: placeholder for the column comment input."
+        },
+        "column_default_placeholder": {
+          "value": "默认值",
+          "location": "Diagram Studio → Inspector panel → Columns: placeholder for the column default expression input."
+        },
+        "column_identity": {
+          "value": "自增",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button switching the column's identity/auto-increment flag."
+        },
+        "column_move_down": {
+          "value": "下移列",
+          "location": "Diagram Studio → Inspector panel → Columns: tooltip of the button that moves a column down one position."
+        },
+        "column_move_up": {
+          "value": "上移列",
+          "location": "Diagram Studio → Inspector panel → Columns: tooltip of the button that moves a column up one position."
+        },
+        "column_pk": {
+          "value": "主键",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button adding or removing the column from the primary key."
+        },
+        "column_unique": {
+          "value": "唯一",
+          "location": "Diagram Studio → Inspector panel → Columns: toggle button adding or removing a single-column UNIQUE constraint."
+        },
+        "columns_header": {
+          "value": "列",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's columns."
+        },
+        "comment_placeholder": {
+          "value": "表注释",
+          "location": "Diagram Studio → Inspector panel → Entity: placeholder of the entity comment text field."
+        },
+        "constraint_kind_check": {
+          "value": "检查",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the CHECK constraint kind in the summary line."
+        },
+        "constraint_kind_fk": {
+          "value": "外键",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the FOREIGN KEY constraint kind in the summary line."
+        },
+        "constraint_kind_pk": {
+          "value": "主键",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the PRIMARY KEY constraint kind in the summary line."
+        },
+        "constraint_kind_unique": {
+          "value": "唯一",
+          "location": "Diagram Studio → Inspector panel → Constraints: the name of the UNIQUE constraint kind in the summary line."
+        },
+        "constraint_summary": {
+          "value": "{kind} · {columns} 列",
+          "location": "Diagram Studio → Inspector panel → Constraints: a constraint's summary line; {kind} is the kind's name and {columns} the number of constrained columns."
+        },
+        "constraints_header": {
+          "value": "约束",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's constraints."
+        },
+        "definition_header": {
+          "value": "SQL 定义",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: section header above the SQL definition editor."
+        },
+        "definition_placeholder": {
+          "value": "SELECT …",
+          "location": "Diagram Studio → Inspector panel → View/MaterializedView: placeholder inside the SQL definition input."
+        },
+        "delete_area": {
+          "value": "删除区域",
+          "location": "Diagram Studio → Inspector panel → Area: tooltip of the button that deletes the inspected area."
+        },
+        "delete_entity": {
+          "value": "删除实体",
+          "location": "Diagram Studio → Inspector panel: tooltip of the button that deletes the selected entity (with its dependents)."
+        },
+        "delete_note": {
+          "value": "删除注释",
+          "location": "Diagram Studio → Inspector panel → Note: tooltip of the button that deletes the inspected note."
+        },
+        "delete_relationship": {
+          "value": "删除关系",
+          "location": "Diagram Studio → Inspector panel → Relationship: tooltip of the button that deletes the selected relationship."
+        },
+        "delete_type": {
+          "value": "删除类型",
+          "location": "Diagram Studio → Inspector panel → Custom type: tooltip of the button that deletes the inspected custom type."
+        },
+        "display_mode_compact": {
+          "value": "紧凑",
+          "location": "Diagram Studio → Inspector panel → Entity: display-mode button label when the entity shows only its header."
+        },
+        "display_mode_expanded": {
+          "value": "展开",
+          "location": "Diagram Studio → Inspector panel → Entity: display-mode button label when the entity shows all columns."
+        },
+        "duplicate_entity": {
+          "value": "复制实体",
+          "location": "Diagram Studio → Inspector panel → Entity: tooltip of the button that duplicates the inspected entity."
+        },
+        "index_summary": {
+          "value": "{keys} 个键{unique}",
+          "location": "Diagram Studio → Inspector panel → Indexes: an index's summary line; {keys} is the number of key members and {unique} a marker shown for unique indexes."
+        },
+        "indexes_header": {
+          "value": "索引",
+          "location": "Diagram Studio → Inspector panel: section header above the selected entity's secondary indexes."
+        },
+        "no_selection": {
+          "value": "选择一个实体以编辑其属性。",
+          "location": "Diagram Studio → Inspector panel: empty state shown when nothing is selected."
+        },
+        "note_header": {
+          "value": "注释",
+          "location": "Diagram Studio → Inspector panel → Note: section header at the top of the note inspector."
+        },
+        "note_text_placeholder": {
+          "value": "注释内容",
+          "location": "Diagram Studio → Inspector panel → Note: placeholder inside the multiline note text editor."
+        },
+        "nullable_label": {
+          "value": "可空",
+          "location": "Diagram Studio → Inspector panel → Columns: checkbox controlling whether the column accepts NULL."
+        },
+        "on_delete_label": {
+          "value": "ON DELETE：{action}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button cycling the ON DELETE referential action; {action} is the current action."
+        },
+        "on_update_label": {
+          "value": "ON UPDATE：{action}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button cycling the ON UPDATE referential action; {action} is the current action."
+        },
+        "rel_card_many_to_many": {
+          "value": "N:M",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for N:M."
+        },
+        "rel_card_many_to_one": {
+          "value": "N:1",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for N:1."
+        },
+        "rel_card_one_to_many": {
+          "value": "1:N",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for 1:N."
+        },
+        "rel_card_one_to_one": {
+          "value": "1:1",
+          "location": "Diagram Studio → Inspector panel → Relationship: cardinality value for 1:1."
+        },
+        "rel_kind_dependency": {
+          "value": "依赖",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a dependency edge."
+        },
+        "rel_kind_fk": {
+          "value": "外键",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a foreign key relationship."
+        },
+        "rel_kind_logical": {
+          "value": "逻辑",
+          "location": "Diagram Studio → Inspector panel → Relationship: kind label for a logical/association relationship."
+        },
+        "relationship_cardinality_label": {
+          "value": "基数：{cardinality}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button displaying and cycling cardinality; {cardinality} is the cardinality label."
+        },
+        "relationship_constraint_placeholder": {
+          "value": "约束名称",
+          "location": "Diagram Studio → Inspector panel → Relationship: placeholder of the constraint name input."
+        },
+        "relationship_header": {
+          "value": "关系",
+          "location": "Diagram Studio → Inspector panel → Relationship: section header at the top of the relationship inspector."
+        },
+        "relationship_kind_label": {
+          "value": "类型：{kind}",
+          "location": "Diagram Studio → Inspector panel → Relationship: button displaying and cycling the relationship kind; {kind} is the localized kind name."
+        },
+        "schema_label": {
+          "value": "架构：{schema}",
+          "location": "Diagram Studio → Inspector panel → Entity: button label displaying and cycling the entity's schema; {schema} is the schema name."
+        },
+        "type_definition_placeholder": {
+          "value": "定义或枚举值",
+          "location": "Diagram Studio → Inspector panel → Custom type: placeholder inside the custom type definition editor."
+        },
+        "type_header": {
+          "value": "自定义类型",
+          "location": "Diagram Studio → Inspector panel → Custom type: section header at the top of the custom type inspector."
+        },
+        "type_kind_composite": {
+          "value": "复合类型",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for a composite type."
+        },
+        "type_kind_domain": {
+          "value": "域",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for a domain type."
+        },
+        "type_kind_enum": {
+          "value": "枚举",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for an enum type."
+        },
+        "type_kind_label": {
+          "value": "种类：{kind}",
+          "location": "Diagram Studio → Inspector panel → Custom type: button cycling the custom type kind; {kind} is the localized kind name."
+        },
+        "type_kind_opaque": {
+          "value": "不透明类型",
+          "location": "Diagram Studio → Inspector panel → Custom type: kind label for an opaque vendor type."
+        },
+        "type_name_placeholder": {
+          "value": "类型名称",
+          "location": "Diagram Studio → Inspector panel → Custom type: placeholder for the custom type name input."
+        },
+        "unnamed_constraint": {
+          "value": "(未命名)",
+          "location": "Diagram Studio → Inspector panel → Constraints: placeholder name for an anonymous inline constraint."
+        }
+      },
+      "io": {
+        "action_failed": {
+          "value": "更改被拒绝（{error}）",
+          "location": "Diagram Studio → Status bar: shown when the room or the local pre-check rejects a staged change; {error} names the reason."
+        },
+        "export_failed": {
+          "value": "导出失败：{error}",
+          "location": "Diagram Studio → Status bar: shown when an export codec fails; {error} is the codec's diagnostic."
+        },
+        "import_diagnostics": {
+          "value": "导入完成，有 {count} 条警告。",
+          "location": "Diagram Studio → Status bar: shown after an import whose codec reported degradations; {count} is the number of diagnostics."
+        },
+        "import_failed": {
+          "value": "导入失败：{error}",
+          "location": "Diagram Studio → Status bar: shown when an import's bytes fail to decode; {error} is the codec's diagnostic."
+        }
+      },
+      "status": {
+        "dirty": {
+          "value": "有未保存的更改",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator while edits await the room's confirmation."
+        },
+        "entity_count": {
+          "value": "{count} 个实体",
+          "location": "Diagram Studio → Status bar: the diagram's entity count; {count} is the number."
+        },
+        "presence_count": {
+          "value": "{count} 人协作中",
+          "location": "Diagram Studio → Status bar: the number of remote collaborators currently present; {count} is the number."
+        },
+        "saved": {
+          "value": "所有更改已保存",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator when no edits are in flight."
+        },
+        "selection_count": {
+          "value": "已选中 {count} 个",
+          "location": "Diagram Studio → Status bar: how many entities the selection holds; {count} is the number."
+        },
+        "state_disconnected": {
+          "value": "离线",
+          "location": "Diagram Studio → Status bar: the room state when no room is connected."
+        },
+        "state_handshaking": {
+          "value": "正在连接…",
+          "location": "Diagram Studio → Status bar: the room state while the open handshake runs."
+        },
+        "state_open": {
+          "value": "已连接",
+          "location": "Diagram Studio → Status bar: the room state when the session is editing (connected)."
+        },
+        "state_resyncing": {
+          "value": "正在同步…",
+          "location": "Diagram Studio → Status bar: the room state while a snapshot resync repairs the session."
+        },
+        "syncing": {
+          "value": "正在同步…",
+          "location": "Diagram Studio → Status bar and → Toolbar: the save-state indicator while a resync suspends prediction."
+        }
+      },
+      "toolbar": {
+        "add_area": {
+          "value": "区域",
+          "location": "Diagram Studio → Toolbar: button that adds a named area (or wraps the current selection)."
+        },
+        "add_column": {
+          "value": "添加列",
+          "location": "Diagram Studio → Toolbar: the Add column button; appends a column to the selected entity."
+        },
+        "add_note": {
+          "value": "注释",
+          "location": "Diagram Studio → Toolbar: button that adds a free-standing note to the diagram."
+        },
+        "ai_convert": {
+          "value": "AI 转换",
+          "location": "Diagram Studio → Toolbar: button that launches AI dialect or schema conversion."
+        },
+        "auto_layout_menu": {
+          "value": "自动布局",
+          "location": "Diagram Studio → Toolbar: dropdown menu button for automatic diagram layout algorithms."
+        },
+        "copy_smart_query": {
+          "value": "复制智能查询 SQL",
+          "location": "Diagram Studio → Toolbar → Import menu: item that copies the read-only smart-query catalog SQL for the current dialect."
+        },
+        "dbml": {
+          "value": "DBML",
+          "location": "Diagram Studio → Toolbar: toggle button that shows or hides the split DBML editor pane."
+        },
+        "diagram_title": {
+          "value": "{name} · {dialect}",
+          "location": "Diagram Studio → Toolbar: the diagram's title, showing the diagram name and its dialect's display name."
+        },
+        "export_dbml": {
+          "value": "DBML (.dbml)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that emits the diagram as DBML."
+        },
+        "export_json": {
+          "value": "图表 JSON (.json)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that saves the canonical .sqllydiagram.json file."
+        },
+        "export_menu": {
+          "value": "导出",
+          "location": "Diagram Studio → Toolbar: the Export dropdown menu button."
+        },
+        "export_native": {
+          "value": "原生包 (.sqllydiagram)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that saves a native .sqllydiagram package."
+        },
+        "export_png": {
+          "value": "PNG 图像 (.png)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that exports the diagram as a PNG raster image."
+        },
+        "export_sql": {
+          "value": "SQL DDL (.sql)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that emits the diagram as same-dialect SQL DDL."
+        },
+        "export_svg": {
+          "value": "SVG 图片 (.svg)",
+          "location": "Diagram Studio → Toolbar → Export menu: item that exports the diagram as an SVG image."
+        },
+        "fit": {
+          "value": "适应",
+          "location": "Diagram Studio → Toolbar: the Fit button; asks the canvas to fit the whole diagram in view."
+        },
+        "import_dbml": {
+          "value": "DBML (.dbml)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a DBML file."
+        },
+        "import_json": {
+          "value": "图表 JSON (.json)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that opens a canonical .sqllydiagram.json file."
+        },
+        "import_menu": {
+          "value": "导入",
+          "location": "Diagram Studio → Toolbar: the Import dropdown menu button."
+        },
+        "import_native": {
+          "value": "原生包 (.sqllydiagram)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that opens a native .sqllydiagram package."
+        },
+        "import_smart_query": {
+          "value": "智能查询 JSON (.json)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a smart-query metadata JSON file."
+        },
+        "import_sql": {
+          "value": "SQL DDL (.sql)…",
+          "location": "Diagram Studio → Toolbar → Import menu: item that imports a SQL DDL script for the diagram's dialect."
+        },
+        "layout_grid": {
+          "value": "紧凑网格",
+          "location": "Diagram Studio → Toolbar → Auto-layout menu: item that runs the compact grid layout."
+        },
+        "layout_layered": {
+          "value": "依赖分层布局",
+          "location": "Diagram Studio → Toolbar → Auto-layout menu: item that runs the dependency-layered layout."
+        },
+        "library": {
+          "value": "图库",
+          "location": "Diagram Studio → Toolbar: button that opens the diagram library and switcher."
+        },
+        "new_entity": {
+          "value": "新建实体",
+          "location": "Diagram Studio → Toolbar: the New entity button; adds an empty table to the first schema."
+        },
+        "redo": {
+          "value": "重做",
+          "location": "Diagram Studio → Toolbar: the Redo button; replays the last undone editor action."
+        },
+        "refresh": {
+          "value": "刷新",
+          "location": "Diagram Studio → Toolbar: button that refreshes live schema metadata from the database source."
+        },
+        "relationship_mode": {
+          "value": "关系",
+          "location": "Diagram Studio → Toolbar: the Relationship toggle; turns on the canvas's relationship draw mode."
+        },
+        "save": {
+          "value": "保存",
+          "location": "Diagram Studio → Toolbar: the Save button; hands the current document to the app's persistence."
+        },
+        "undo": {
+          "value": "撤销",
+          "location": "Diagram Studio → Toolbar: the Undo button; undoes the last committed editor action."
+        },
+        "zoom_percent": {
+          "value": "{percent}%",
+          "location": "Diagram Studio → Toolbar: the current canvas zoom level as a percentage; {percent} is the rounded number."
+        }
+      }
+    },
+    "shell": {
+      "palette": {
+        "new_diagram": {
+          "value": "新建图表工作室",
+          "location": "Command palette → File commands: command title to open a new blank Diagram Studio tab."
+        },
+        "diagram_library": {
+          "value": "打开图表库",
+          "location": "Command palette → File commands: command title to open the Diagram Studio library modal."
+        }
+      }
+    },
+    "studio": {
+      "canvas_placeholder": {
+        "value": "画布正在加载…",
+        "location": "Diagram Studio → Center pane: placeholder shown before a canvas view is injected."
+      },
+      "empty_hint": {
+        "value": "打开 .sqllydiagram 包，或从“导入”菜单导入 JSON、SQL DDL 或 DBML。",
+        "location": "Diagram Studio → Empty state: the hint under the title, naming the import paths."
+      },
+      "empty_title": {
+        "value": "未打开图表",
+        "location": "Diagram Studio → Empty state: the title shown when no diagram is open."
+      }
+    },
+    "host": {
+      "library": {
+        "title": {
+          "value": "图表库",
+          "location": "Diagram Studio → Library modal: modal header title."
+        },
+        "subtitle": {
+          "value": "浏览最近图表、新建空白图表或管理本地备份。",
+          "location": "Diagram Studio → Library modal: subtitle beneath the modal title explaining library actions."
+        },
+        "close": {
+          "value": "关闭",
+          "location": "Diagram Studio → Library modal: button in the header that closes the library modal."
+        },
+        "new_section_title": {
+          "value": "新建空白图表",
+          "location": "Diagram Studio → Library modal: section heading above the new blank diagram controls."
+        },
+        "new_name_placeholder": {
+          "value": "图表名称（可选）",
+          "location": "Diagram Studio → Library modal → New blank diagram: placeholder inside the optional diagram name input."
+        },
+        "new_create_button": {
+          "value": "创建空白图表",
+          "location": "Diagram Studio → Library modal → New blank diagram: button that creates and opens a new blank diagram in the selected dialect."
+        },
+        "recent_section_title": {
+          "value": "已保存的图表",
+          "location": "Diagram Studio → Library modal: section heading above the list of saved diagrams sorted by most recently updated."
+        },
+        "empty": {
+          "value": "尚无已保存的图表。请保存当前图表或在上方创建新的空白图表。",
+          "location": "Diagram Studio → Library modal → Saved diagrams: empty state message shown when the local diagram repository has no saved diagrams."
+        },
+        "entity_count": {
+          "value": "{count} 个实体",
+          "location": "Diagram Studio → Library modal → Saved diagram row: badge showing how many entities the saved diagram contains."
+        },
+        "open_button": {
+          "value": "打开",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that opens the saved diagram in the studio."
+        },
+        "rename_button": {
+          "value": "重命名",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that enters inline rename mode for the diagram."
+        },
+        "rename_placeholder": {
+          "value": "输入图表名称",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: placeholder inside the rename text input."
+        },
+        "rename_save": {
+          "value": "保存",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: button that saves the new diagram name."
+        },
+        "rename_cancel": {
+          "value": "取消",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Inline rename: button that cancels inline renaming."
+        },
+        "duplicate_button": {
+          "value": "复制",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that clones the saved diagram with a fresh diagram identity."
+        },
+        "duplicate_name_template": {
+          "value": "{name}（副本）",
+          "location": "Diagram Studio → Library modal → Duplicate action: default name template for a duplicated diagram."
+        },
+        "delete_button": {
+          "value": "删除",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that initiates two-step delete confirmation for the diagram."
+        },
+        "delete_confirm_prompt": {
+          "value": "永久删除 {name}？",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: inline warning asking the user to confirm permanent deletion of the named diagram."
+        },
+        "delete_confirm_yes": {
+          "value": "删除",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: danger button confirming permanent deletion."
+        },
+        "delete_confirm_cancel": {
+          "value": "取消",
+          "location": "Diagram Studio → Library modal → Saved diagram row → Delete confirmation: button that cancels deletion."
+        },
+        "backups_button": {
+          "value": "备份",
+          "location": "Diagram Studio → Library modal → Saved diagram row: button that toggles the inline backup and restore drawer for the diagram."
+        },
+        "backups_title": {
+          "value": "快照备份",
+          "location": "Diagram Studio → Library modal → Backups drawer: heading above the snapshot backup list."
+        },
+        "backups_create_button": {
+          "value": "创建备份",
+          "location": "Diagram Studio → Library modal → Backups drawer: button that cuts a new snapshot backup into the rolling backup ring."
+        },
+        "backups_empty": {
+          "value": "尚无可用备份。请创建快照备份以启用时间点恢复。",
+          "location": "Diagram Studio → Library modal → Backups drawer: message shown when no rolling backups exist yet."
+        },
+        "backups_slot_label": {
+          "value": "备份 #{seq}",
+          "location": "Diagram Studio → Library modal → Backups drawer: label identifying a rolling backup slot by sequence number."
+        },
+        "backups_restore_button": {
+          "value": "恢复",
+          "location": "Diagram Studio → Library modal → Backups drawer: button that restores the selected diagram from a backup slot."
+        }
+      },
+      "refresh": {
+        "title": {
+          "value": "实时架构刷新",
+          "location": "Diagram Studio → Live Schema Refresh modal: modal header title."
+        },
+        "subtitle": {
+          "value": "查看实时数据库的架构变更。手动布局位置、尺寸、区域和注释都将保留。",
+          "location": "Diagram Studio → Live Schema Refresh modal: subtitle explaining that manual layout, areas, and notes are preserved."
+        },
+        "close": {
+          "value": "关闭",
+          "location": "Diagram Studio → Live Schema Refresh modal: button in the header that closes the diff modal without applying changes."
+        },
+        "summary": {
+          "value": "{additions} 项新增 · {updates} 项更新 · {removals} 项移除 · {conflicts} 项冲突 · {unchanged} 项未变",
+          "location": "Diagram Studio → Live Schema Refresh modal: summary bar listing counts of additions, updates, removals, conflicts, and unchanged items."
+        },
+        "section_additions": {
+          "value": "新增",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for newly discovered tables, views, or types."
+        },
+        "section_updates": {
+          "value": "更新",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for modified entities and column changes."
+        },
+        "section_removals": {
+          "value": "移除",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for entities, columns, or types removed from the live source."
+        },
+        "section_relationships": {
+          "value": "关系变更",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for added or removed foreign-key relationships."
+        },
+        "section_conflicts": {
+          "value": "冲突",
+          "location": "Diagram Studio → Live Schema Refresh modal: section heading for objects with conflicting source and local edits."
+        },
+        "relationship_added": {
+          "value": "+ {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Relationship changes: line showing a relationship present in the live schema."
+        },
+        "relationship_removed": {
+          "value": "- {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Relationship changes: line showing a relationship absent from the live schema."
+        },
+        "removal_entity_label": {
+          "value": "移除表 {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing an entity absent from the live schema."
+        },
+        "removal_column_label": {
+          "value": "移除列 {entity}.{column}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing a column absent from the live schema."
+        },
+        "removal_type_label": {
+          "value": "移除类型 {name}",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: checkbox label for removing a custom type absent from the live schema."
+        },
+        "removal_cascade_note": {
+          "value": "同时移除 {count} 个依赖项",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: warning note showing how many dependent diagram items will also be removed."
+        },
+        "removal_kept_local": {
+          "value": "保留在本地",
+          "location": "Diagram Studio → Live Schema Refresh modal → Removals: badge indicating an object is preserved locally despite source deletion."
+        },
+        "accept_all_button": {
+          "value": "全部接受",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that applies every addition, update, and non-kept-local removal."
+        },
+        "accept_non_destructive_button": {
+          "value": "仅接受非破坏性变更",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that applies additions and updates while skipping removals."
+        },
+        "apply_selected_button": {
+          "value": "应用所选项",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: primary button that applies only the items currently checked in the diff."
+        },
+        "cancel_button": {
+          "value": "取消",
+          "location": "Diagram Studio → Live Schema Refresh modal → Footer: button that cancels the refresh without modifying the diagram."
+        }
+      },
+      "ai_convert": {
+        "title": {
+          "value": "AI 辅助 DDL 转换",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: modal header title."
+        },
+        "subtitle": {
+          "value": "经明确同意后生成仅含架构信息的转换提示词，并在使用前对返回的 DDL 进行静态验证。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: subtitle explaining consent gating and static validation."
+        },
+        "close": {
+          "value": "关闭",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button in the header that closes the modal."
+        },
+        "target_dialect_label": {
+          "value": "目标方言",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: label above the target SQL dialect picker."
+        },
+        "redaction_section_title": {
+          "value": "隐私与脱敏",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above privacy and redaction checkboxes."
+        },
+        "redact_comments": {
+          "value": "移除架构、表和列注释",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip schema, table, and column comments."
+        },
+        "redact_defaults": {
+          "value": "移除列默认值表达式",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip column default expressions."
+        },
+        "redact_definitions": {
+          "value": "移除视图、检查约束、索引和自定义类型定义",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to strip view, check, index, and custom type definitions."
+        },
+        "anonymize_identifiers": {
+          "value": "匿名化架构、表和列标识符",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Privacy & redaction: checkbox to anonymize schema, table, and column names."
+        },
+        "consent_checkbox": {
+          "value": "我明确同意生成并发送仅含架构信息的元数据（不包含凭据、连接引用、备注或行数据）。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: explicit opt-in consent checkbox required before building or sending the prompt."
+        },
+        "consent_required_notice": {
+          "value": "请先勾选上方的明确同意以生成脱敏转换提示词。未经您的同意绝不会发起任何网络请求。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: notice displayed in place of the prompt preview until explicit consent is checked."
+        },
+        "prompt_section_title": {
+          "value": "脱敏提示词预览",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above the redacted prompt preview."
+        },
+        "copy_prompt_button": {
+          "value": "复制提示词",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that copies the redacted conversion prompt to the clipboard."
+        },
+        "run_ai_button": {
+          "value": "使用 AI 运行",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that sends the consented, redacted prompt to the configured AI provider."
+        },
+        "run_ai_running": {
+          "value": "正在运行 AI 转换…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: label on the Run with AI button while an AI conversion request is in flight."
+        },
+        "load_baseline_button": {
+          "value": "加载确定性基线 DDL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: button that loads the deterministic baseline DDL into the validation box."
+        },
+        "review_section_title": {
+          "value": "审核并验证生成的 DDL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal: section heading above the static DDL review and validation textarea."
+        },
+        "ddl_placeholder": {
+          "value": "在此粘贴或生成目标方言的 SQL DDL 以进行静态验证…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: placeholder inside the proposed DDL textarea."
+        },
+        "validation_empty": {
+          "value": "输入或生成 DDL 以运行静态语法与模型验证。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status line when the DDL textarea is empty."
+        },
+        "validation_ok": {
+          "value": "静态验证通过（已解析 {entities} 个实体，0 个错误）。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status badge when static DDL validation succeeds with zero errors."
+        },
+        "validation_failed": {
+          "value": "静态验证发现 {count} 条诊断。请先修复错误再标记为已审核。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: status badge when static DDL validation reports errors or opaque statements."
+        },
+        "mark_reviewed_checkbox": {
+          "value": "我已审核此 DDL，确认可以复制或导出（绝不会自动执行）。",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Review & validate: explicit human review checkbox required to unlock Copy/Export SQL."
+        },
+        "copy_sql_button": {
+          "value": "复制已验证的 SQL",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that copies the validated, reviewed SQL DDL to the clipboard."
+        },
+        "export_sql_button": {
+          "value": "导出 SQL…",
+          "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that exports the validated, reviewed SQL DDL to a .sql file."
+        }
       }
     }
   }

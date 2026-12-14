@@ -427,6 +427,199 @@ impl AppView {
         }
     }
 
+    /// Opens a new Diagram Studio tab from an Object Explorer database, schema,
+    /// or table node, introspecting and auto-laying out its tables, columns,
+    /// primary keys, and foreign keys when connected.
+    pub(super) fn open_diagram_studio_from_explorer(
+        &mut self,
+        context: &crate::schema_tree::ExplorerActionContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = context
+            .profile
+            .as_deref()
+            .cloned()
+            .or_else(|| {
+                self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                )
+            })
+            .or_else(|| self.active_profile.clone());
+
+        let dialect = profile
+            .as_ref()
+            .map(|p| super::diagram_host::dialect_for_database_type(p.database_type))
+            .unwrap_or(sqlly_diagram_model::Dialect::Postgres);
+
+        let database = context
+            .database
+            .clone()
+            .or_else(|| profile.as_ref().and_then(|p| p.database.clone()))
+            .filter(|d| !d.trim().is_empty());
+
+        let schema_filter = match &context.kind {
+            crate::schema_tree::NodeKind::SchemaFolder { schema } => {
+                Some(schema.clone()).filter(|s| !s.trim().is_empty())
+            }
+            _ => None,
+        };
+        let table_filter = match &context.kind {
+            crate::schema_tree::NodeKind::Table { schema, name } => {
+                Some((schema.clone(), name.clone()))
+            }
+            _ => None,
+        };
+
+        let title = if let Some((ref schema, ref table)) = table_filter {
+            if schema.is_empty() {
+                table.clone()
+            } else {
+                format!("{schema}.{table}")
+            }
+        } else if let Some(ref schema) = schema_filter {
+            schema.clone()
+        } else if let Some(ref db) = database {
+            db.clone()
+        } else {
+            crate::tabs::auto_diagram_title(u32::try_from(self.tab_counter + 1).unwrap_or(1))
+        };
+
+        let initial_diagram = super::diagram_host::build_blank_diagram(title.clone(), dialect);
+        let tab_idx = self.new_diagram_tab_with_diagram(initial_diagram, window, cx);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(profile), Some(database), Some(host)) = (
+            profile,
+            database,
+            self.tabs.get(tab_idx).and_then(|t| t.diagram.clone()),
+        ) {
+            let services = self.services_for_profile(&profile);
+            let connection_ref = Some(profile.id.0.to_string());
+            let binding_conn = connection_ref.clone();
+            let binding_db = database.clone();
+            let binding_schema = schema_filter.clone();
+            let binding_table = table_filter.clone();
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<
+                Result<
+                    (
+                        sqlly_diagram_introspection::ImportResult,
+                        sqlly_diagram_model::Diagram,
+                    ),
+                    String,
+                >,
+            >(1);
+
+            cx.background_spawn(async move {
+                crate::tokio_handle()
+                    .spawn(async move {
+                        let tables_res = services
+                            .metadata
+                            .list_tables(&profile, &database, None)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let outcome = match tables_res {
+                            Ok(tables) => {
+                                let columns = services
+                                    .metadata
+                                    .list_all_columns(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let primary_keys = services
+                                    .metadata
+                                    .list_primary_keys(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let foreign_keys = services
+                                    .metadata
+                                    .list_foreign_keys(&profile, &database)
+                                    .await
+                                    .unwrap_or_default();
+                                let table_filter_ref =
+                                    table_filter.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
+                                let import_result =
+                                    super::diagram_host::build_import_result_from_metadata(
+                                        &database,
+                                        dialect,
+                                        connection_ref,
+                                        schema_filter.as_deref(),
+                                        table_filter_ref,
+                                        &tables,
+                                        &columns,
+                                        &primary_keys,
+                                        &foreign_keys,
+                                    );
+                                let diagram = super::diagram_host::materialize_diagram_from_import(
+                                    &import_result,
+                                    &title,
+                                );
+                                Ok((import_result, diagram))
+                            }
+                            Err(err) => Err(err),
+                        };
+                        let _ = tx.send(outcome).await;
+                    })
+                    .await
+                    .ok();
+            })
+            .detach();
+
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(outcome) = rx.recv().await else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| match outcome {
+                    Ok((import_result, diagram)) => {
+                        let table_count = diagram.entities.len().to_string();
+                        let source_ctx = super::diagram_host::LiveSourceBinding {
+                            connection_ref: binding_conn,
+                            database: binding_db,
+                            dialect,
+                            schema_filter: binding_schema,
+                            table_filter: binding_table,
+                        };
+                        host.update(cx, |host, cx| {
+                            host.replace_diagram_with_source(
+                                diagram,
+                                Some(source_ctx),
+                                Some(import_result),
+                                window,
+                                cx,
+                            );
+                        });
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_status(
+                                StatusLevel::Success,
+                                crate::localization::format(
+                                    "shell.diagram.imported_schema",
+                                    &[("count", &table_count)],
+                                ),
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.set_status(
+                                StatusLevel::Warning,
+                                crate::localization::format(
+                                    "shell.diagram.import_schema_failed",
+                                    &[("error", &err)],
+                                ),
+                            );
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = tab_idx;
+    }
+
     /// Open the Connection Health dashboard (Tools menu / palette).
     pub(super) fn handle_connection_health(
         &mut self,
@@ -1962,6 +2155,9 @@ impl AppView {
                 } else {
                     self.open_schema_history(profile, window, cx);
                 }
+            }
+            ExplorerMenuAction::NewDiagramStudio => {
+                self.open_diagram_studio_from_explorer(&context, window, cx);
             }
             ExplorerMenuAction::HideSchema | ExplorerMenuAction::ShowHiddenSchemas => {
                 self.handle_hidden_schema_action(&action, &context, cx);

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0" width="0" height="0">
+  <title>empty</title>
+  <defs>
+    <marker id="card-one" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M1,1 L1,9" fill="none" stroke="#475569" stroke-width="1.5"/>
+    </marker>
+    <marker id="card-many" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M1,5 L9,1 M1,5 L9,5 M1,5 L9,9" fill="none" stroke="#475569" stroke-width="1.5"/>
+    </marker>
+  </defs>
+</svg>

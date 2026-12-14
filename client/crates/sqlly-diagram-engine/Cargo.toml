@@ -1,0 +1,21 @@
+[package]
+name = "sqlly-diagram-engine"
+version = "1.56.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
+# Mirrors sqlly-diagram-model: selects uuid/getrandom's wasm32 randomness
+# backend so the crate passes a standalone `cargo check
+# --target wasm32-unknown-unknown`. Inert on native targets; the engine
+# itself never draws entropy (command inputs carry every ID).
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+proptest = { workspace = true }

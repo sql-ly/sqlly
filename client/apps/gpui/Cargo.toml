@@ -28,11 +28,23 @@ async-trait = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.33.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.34.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
 sqlly-lsp = { workspace = true }
+sqlly-diagram-ui-gpui = { path = "../../crates/sqlly-diagram-ui-gpui", version = "1.56.0" }
+sqlly-diagram-client = { path = "../../crates/sqlly-diagram-client", version = "1.56.0" }
+sqlly-diagram-model = { path = "../../crates/sqlly-diagram-model", version = "1.56.0" }
+sqlly-diagram-engine = { path = "../../crates/sqlly-diagram-engine", version = "1.56.0" }
+sqlly-diagram-protocol = { path = "../../crates/sqlly-diagram-protocol", version = "1.56.0" }
+sqlly-diagram-room = { path = "../../crates/sqlly-diagram-room", version = "1.56.0" }
+sqlly-diagram-io = { path = "../../crates/sqlly-diagram-io", version = "1.56.0" }
+sqlly-diagram-geometry = { path = "../../crates/sqlly-diagram-geometry", version = "1.56.0" }
+sqlly-diagram-scene = { path = "../../crates/sqlly-diagram-scene", version = "1.56.0" }
+sqlly-diagram-transport-local = { path = "../../crates/sqlly-diagram-transport-local", version = "1.56.0" }
+sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", version = "1.56.0" }
+sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", version = "1.56.0" }
 sqlly-datatable = "13.4.0"
 gpui-component = "0.11.0"
 gpui-kit-assets = "0.11.0"
@@ -124,6 +136,8 @@ sqlly-remote = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-wire = { workspace = true }
 sqlly-engines = { workspace = true }
+sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.56.0" }
+sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", features = ["sqlite"], version = "1.56.0" }
 dirs = "7"
 # Query execution history lives in a local SQLite file (bundled engine,
 # already compiled for the SQLite driver — no new native code).

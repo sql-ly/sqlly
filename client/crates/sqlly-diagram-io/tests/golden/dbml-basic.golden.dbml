@@ -1,0 +1,37 @@
+Project "Shop" {
+  database_type: 'postgres'
+  note: 'the shop schema'
+}
+
+Enum "order_status" {
+  "draft"
+  "paid"
+}
+
+Table "public"."posts" {
+  "id" integer [pk]
+  "author_id" integer [not null, ref: > "public"."users"."id" [delete: cascade]]
+  "title" varchar(200) [not null]
+}
+
+Table "public"."users" as "U" {
+  "id" integer [pk, increment, note: 'row id']
+  "email" varchar(255) [not null, unique]
+  "role" order_status [default: 'draft']
+  Note: 'user accounts'
+}
+
+Table "shop"."items" {
+  "id" integer [pk]
+  "user_id" integer [not null]
+}
+
+Ref "fk_items_users": "shop"."items".("user_id") > "public"."users".("id") [update: no action]
+
+TableGroup "core" [color: #ff8800] {
+  "public"."users"
+  "public"."posts"
+}
+
+Note 'top-level note'
+

@@ -76,6 +76,7 @@ pub(crate) use azure::split_discovered_server;
 pub(crate) mod browser_proxy;
 mod commands;
 mod connection;
+pub(crate) mod diagram_host;
 mod execute;
 mod explain;
 mod explorer;
@@ -207,6 +208,8 @@ actions!(
         QuickOpen,
         NewQueryTab,
         NewNotebook,
+        NewDiagram,
+        OpenDiagramLibrary,
         OpenNotebook,
         SaveNotebook,
         RunNotebookCell,
@@ -2403,6 +2406,7 @@ impl AppView {
         // force-quit session — untitled history must never persist.
         #[cfg(not(target_arch = "wasm32"))]
         crate::query_version_history::VersionStore::purge_untitled_stores();
+        sqlly_diagram_ui_gpui::studio::DiagramStudioView::register_keybindings(cx);
         // Actions that operate on a window, dispatched to whichever `AppView`
         // is frontmost. These no-op when no window is open, which is correct:
         // there is nothing for "Refresh Object Explorer" to refresh.
@@ -2435,6 +2439,8 @@ impl AppView {
         g!(QuickOpen, handle_quick_open);
         g!(NewQueryTab, handle_new_query_tab_action);
         g!(NewNotebook, handle_new_notebook);
+        g!(NewDiagram, handle_new_diagram);
+        g!(OpenDiagramLibrary, handle_open_diagram_library);
         g!(OpenNotebook, handle_open_notebook);
         g!(SaveNotebook, handle_save_notebook);
         g!(RunNotebookCell, handle_run_notebook_cell);
@@ -7789,6 +7795,7 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         let extent_xray = tab.extent_xray.clone();
         let notebook = tab.notebook.clone();
+        let diagram = tab.diagram.clone();
         let ddl_split = keep_split_out_panel(tab.ddl_split);
         let ddl_panel = tab.ddl_panel.clone().filter(|_| ddl_split);
         let ddl_panel_width = tab.ddl_panel_width;
@@ -7872,6 +7879,20 @@ impl AppView {
                         .overflow_hidden()
                         .child(notebook),
                 ),
+            );
+        }
+
+        if let Some(diagram) = diagram {
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(diagram),
             );
         }
 
@@ -8718,7 +8739,7 @@ impl Render for AppView {
             && sql_to_kql_view.is_none()
             && extent_xray_view.is_none()
             && self.active_tab().is_some_and(|tab| {
-                !tab.is_notebook() && tab.results.read(cx).is_pristine() && {
+                !tab.is_notebook() && !tab.is_tool_tab() && tab.results.read(cx).is_pristine() && {
                     let text = tab.editor.read(cx).text().trim();
                     text.is_empty() || text == DEFAULT_TAB_SQL
                 }

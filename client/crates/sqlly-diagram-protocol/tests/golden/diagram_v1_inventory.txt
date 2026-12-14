@@ -1,0 +1,535 @@
+enum sqlly.diagram.v1.Cardinality::CARDINALITY_MANY_TO_MANY = 4
+enum sqlly.diagram.v1.Cardinality::CARDINALITY_MANY_TO_ONE = 3
+enum sqlly.diagram.v1.Cardinality::CARDINALITY_ONE_TO_MANY = 2
+enum sqlly.diagram.v1.Cardinality::CARDINALITY_ONE_TO_ONE = 1
+enum sqlly.diagram.v1.Cardinality::CARDINALITY_UNSPECIFIED = 0
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_COLLATION = 11
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_COMMENT = 12
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_DEFAULT_EXPR = 9
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_GENERATION = 10
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_LENGTH = 5
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_NAME = 1
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_NORMALIZED_TYPE = 3
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_NULLABLE = 8
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_ORDINAL = 2
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_PRECISION = 6
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_RAW_TYPE = 4
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_SCALE = 7
+enum sqlly.diagram.v1.ColumnField::COLUMN_FIELD_UNSPECIFIED = 0
+enum sqlly.diagram.v1.ConstraintKind::CONSTRAINT_KIND_CHECK = 4
+enum sqlly.diagram.v1.ConstraintKind::CONSTRAINT_KIND_FOREIGN_KEY = 2
+enum sqlly.diagram.v1.ConstraintKind::CONSTRAINT_KIND_PRIMARY_KEY = 1
+enum sqlly.diagram.v1.ConstraintKind::CONSTRAINT_KIND_UNIQUE = 3
+enum sqlly.diagram.v1.ConstraintKind::CONSTRAINT_KIND_UNSPECIFIED = 0
+enum sqlly.diagram.v1.CustomTypeKind::CUSTOM_TYPE_KIND_COMPOSITE = 3
+enum sqlly.diagram.v1.CustomTypeKind::CUSTOM_TYPE_KIND_DOMAIN = 2
+enum sqlly.diagram.v1.CustomTypeKind::CUSTOM_TYPE_KIND_ENUM = 1
+enum sqlly.diagram.v1.CustomTypeKind::CUSTOM_TYPE_KIND_OPAQUE = 4
+enum sqlly.diagram.v1.CustomTypeKind::CUSTOM_TYPE_KIND_UNSPECIFIED = 0
+enum sqlly.diagram.v1.DiagnosticSeverity::DIAGNOSTIC_SEVERITY_ERROR = 2
+enum sqlly.diagram.v1.DiagnosticSeverity::DIAGNOSTIC_SEVERITY_UNSPECIFIED = 0
+enum sqlly.diagram.v1.DiagnosticSeverity::DIAGNOSTIC_SEVERITY_WARNING = 1
+enum sqlly.diagram.v1.Dialect::DIALECT_CLICK_HOUSE = 7
+enum sqlly.diagram.v1.Dialect::DIALECT_COCKROACH_DB = 6
+enum sqlly.diagram.v1.Dialect::DIALECT_MARIADB = 4
+enum sqlly.diagram.v1.Dialect::DIALECT_MYSQL = 3
+enum sqlly.diagram.v1.Dialect::DIALECT_POSTGRES = 2
+enum sqlly.diagram.v1.Dialect::DIALECT_SQLITE = 5
+enum sqlly.diagram.v1.Dialect::DIALECT_SQL_SERVER = 1
+enum sqlly.diagram.v1.Dialect::DIALECT_UNSPECIFIED = 0
+enum sqlly.diagram.v1.DisplayMode::DISPLAY_MODE_COMPACT = 1
+enum sqlly.diagram.v1.DisplayMode::DISPLAY_MODE_EXPANDED = 2
+enum sqlly.diagram.v1.DisplayMode::DISPLAY_MODE_UNSPECIFIED = 0
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_COMMENT = 3
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_DEFINITION = 4
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_KIND = 2
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_SCHEMA = 1
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_SOURCE_IDENTITY = 5
+enum sqlly.diagram.v1.EntityField::ENTITY_FIELD_UNSPECIFIED = 0
+enum sqlly.diagram.v1.EntityKind::ENTITY_KIND_EXTERNAL_PLACEHOLDER = 4
+enum sqlly.diagram.v1.EntityKind::ENTITY_KIND_MATERIALIZED_VIEW = 3
+enum sqlly.diagram.v1.EntityKind::ENTITY_KIND_TABLE = 1
+enum sqlly.diagram.v1.EntityKind::ENTITY_KIND_UNSPECIFIED = 0
+enum sqlly.diagram.v1.EntityKind::ENTITY_KIND_VIEW = 2
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_ALREADY_EXISTS = 17
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_CAPACITY_EXCEEDED = 9
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_CORRUPT_HISTORY = 19
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_DIAGRAM_MISMATCH = 12
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_DUPLICATE_COMMAND = 14
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_DUPLICATE_NAME = 5
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_EMPTY_BATCH = 15
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_EMPTY_CHANGE = 16
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_INTERNAL = 11
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_INVALID_OPERATION = 18
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_NOT_FOUND = 6
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_PRECONDITION_FAILED = 1
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_PROTOCOL_MISMATCH = 8
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_RATE_LIMITED = 10
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_REVISION_CONFLICT = 4
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_UNAUTHORIZED = 7
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_UNKNOWN_OPERATION = 3
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_UNKNOWN_PRECONDITION_FIELD = 13
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_UNSPECIFIED = 0
+enum sqlly.diagram.v1.ErrorCode::ERROR_CODE_VALIDATION_FAILED = 2
+enum sqlly.diagram.v1.GenerationKind::GENERATION_KIND_COMPUTED_STORED = 3
+enum sqlly.diagram.v1.GenerationKind::GENERATION_KIND_COMPUTED_VIRTUAL = 4
+enum sqlly.diagram.v1.GenerationKind::GENERATION_KIND_GENERATED_ALWAYS = 2
+enum sqlly.diagram.v1.GenerationKind::GENERATION_KIND_IDENTITY = 1
+enum sqlly.diagram.v1.GenerationKind::GENERATION_KIND_UNSPECIFIED = 0
+enum sqlly.diagram.v1.NameComparison::NAME_COMPARISON_CASE_INSENSITIVE = 2
+enum sqlly.diagram.v1.NameComparison::NAME_COMPARISON_CASE_INSENSITIVE_ACCENT_INSENSITIVE = 3
+enum sqlly.diagram.v1.NameComparison::NAME_COMPARISON_CASE_SENSITIVE = 1
+enum sqlly.diagram.v1.NameComparison::NAME_COMPARISON_UNSPECIFIED = 0
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_CASCADE = 3
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_NO_ACTION = 1
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_RESTRICT = 2
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_SET_DEFAULT = 5
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_SET_NULL = 4
+enum sqlly.diagram.v1.ReferentialAction::REFERENTIAL_ACTION_UNSPECIFIED = 0
+enum sqlly.diagram.v1.RelationshipKind::RELATIONSHIP_KIND_DEPENDENCY = 2
+enum sqlly.diagram.v1.RelationshipKind::RELATIONSHIP_KIND_FOREIGN_KEY = 1
+enum sqlly.diagram.v1.RelationshipKind::RELATIONSHIP_KIND_LOGICAL = 3
+enum sqlly.diagram.v1.RelationshipKind::RELATIONSHIP_KIND_UNSPECIFIED = 0
+enum sqlly.diagram.v1.SessionRole::SESSION_ROLE_ADMIN = 4
+enum sqlly.diagram.v1.SessionRole::SESSION_ROLE_EDITOR = 2
+enum sqlly.diagram.v1.SessionRole::SESSION_ROLE_OWNER = 1
+enum sqlly.diagram.v1.SessionRole::SESSION_ROLE_UNSPECIFIED = 0
+enum sqlly.diagram.v1.SessionRole::SESSION_ROLE_VIEWER = 3
+enum sqlly.diagram.v1.SortDirection::SORT_DIRECTION_ASC = 1
+enum sqlly.diagram.v1.SortDirection::SORT_DIRECTION_DESC = 2
+enum sqlly.diagram.v1.SortDirection::SORT_DIRECTION_UNSPECIFIED = 0
+field sqlly.diagram.v1.Area.collapsed tag=7 type=bool
+field sqlly.diagram.v1.Area.color_rgba tag=4 type=fixed32
+field sqlly.diagram.v1.Area.id tag=1 type=bytes
+field sqlly.diagram.v1.Area.members tag=5 type=repeated bytes
+field sqlly.diagram.v1.Area.name tag=3 type=string
+field sqlly.diagram.v1.Area.parent tag=2 type=optional bytes
+field sqlly.diagram.v1.Area.rect tag=6 type=.sqlly.diagram.v1.Rect
+field sqlly.diagram.v1.AreaChange.remove tag=2 type=bytes oneof=change
+field sqlly.diagram.v1.AreaChange.set tag=1 type=.sqlly.diagram.v1.Area oneof=change
+field sqlly.diagram.v1.AreaEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.AreaEntry.value tag=2 type=.sqlly.diagram.v1.Area
+field sqlly.diagram.v1.ChangesRequest.after_revision tag=2 type=uint64
+field sqlly.diagram.v1.ChangesRequest.diagram_id tag=1 type=bytes
+field sqlly.diagram.v1.ChangesRequest.limit tag=3 type=uint32
+field sqlly.diagram.v1.ChangesResponse.events tag=1 type=repeated .sqlly.diagram.v1.CommittedBatch
+field sqlly.diagram.v1.ChangesResponse.snapshot_required tag=2 type=bool
+field sqlly.diagram.v1.ClientEnvelope.command tag=1 type=.sqlly.diagram.v1.CommandBatch oneof=body
+field sqlly.diagram.v1.ClientEnvelope.ping tag=4 type=.sqlly.diagram.v1.Heartbeat oneof=body
+field sqlly.diagram.v1.ClientEnvelope.presence tag=2 type=.sqlly.diagram.v1.Presence oneof=body
+field sqlly.diagram.v1.ClientEnvelope.resume tag=3 type=.sqlly.diagram.v1.Resume oneof=body
+field sqlly.diagram.v1.Column.collation tag=12 type=optional string
+field sqlly.diagram.v1.Column.comment tag=13 type=optional string
+field sqlly.diagram.v1.Column.default_expr tag=10 type=.sqlly.diagram.v1.DefaultExpr
+field sqlly.diagram.v1.Column.generation tag=11 type=.sqlly.diagram.v1.GenerationKind
+field sqlly.diagram.v1.Column.id tag=1 type=bytes
+field sqlly.diagram.v1.Column.length tag=6 type=optional uint32
+field sqlly.diagram.v1.Column.name tag=2 type=string
+field sqlly.diagram.v1.Column.normalized_type tag=4 type=string
+field sqlly.diagram.v1.Column.nullable tag=9 type=bool
+field sqlly.diagram.v1.Column.ordinal tag=3 type=uint32
+field sqlly.diagram.v1.Column.precision tag=7 type=optional uint32
+field sqlly.diagram.v1.Column.raw_type tag=5 type=string
+field sqlly.diagram.v1.Column.scale tag=8 type=optional int32
+field sqlly.diagram.v1.ColumnEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.ColumnEntry.value tag=2 type=.sqlly.diagram.v1.Column
+field sqlly.diagram.v1.ColumnPair.source_column tag=1 type=bytes
+field sqlly.diagram.v1.ColumnPair.target_column tag=2 type=bytes
+field sqlly.diagram.v1.ColumnPatch.collation tag=12 type=optional string
+field sqlly.diagram.v1.ColumnPatch.comment tag=13 type=optional string
+field sqlly.diagram.v1.ColumnPatch.default_expr tag=10 type=.sqlly.diagram.v1.DefaultExpr
+field sqlly.diagram.v1.ColumnPatch.generation tag=11 type=.sqlly.diagram.v1.GenerationKind
+field sqlly.diagram.v1.ColumnPatch.length tag=6 type=optional uint32
+field sqlly.diagram.v1.ColumnPatch.name tag=2 type=optional string
+field sqlly.diagram.v1.ColumnPatch.normalized_type tag=4 type=optional string
+field sqlly.diagram.v1.ColumnPatch.nullable tag=9 type=optional bool
+field sqlly.diagram.v1.ColumnPatch.ordinal tag=3 type=optional uint32
+field sqlly.diagram.v1.ColumnPatch.precision tag=7 type=optional uint32
+field sqlly.diagram.v1.ColumnPatch.raw_type tag=5 type=optional string
+field sqlly.diagram.v1.ColumnPatch.scale tag=8 type=optional int32
+field sqlly.diagram.v1.ColumnPatch.set_fields tag=1 type=repeated .sqlly.diagram.v1.ColumnField
+field sqlly.diagram.v1.CommandBatch.base_revision tag=3 type=uint64
+field sqlly.diagram.v1.CommandBatch.command_id tag=2 type=bytes
+field sqlly.diagram.v1.CommandBatch.diagram_id tag=1 type=bytes
+field sqlly.diagram.v1.CommandBatch.operations tag=4 type=repeated .sqlly.diagram.v1.Operation
+field sqlly.diagram.v1.CommandBatch.preconditions tag=5 type=repeated .sqlly.diagram.v1.Precondition
+field sqlly.diagram.v1.CommandResult.accepted tag=3 type=bool oneof=result
+field sqlly.diagram.v1.CommandResult.command_id tag=1 type=bytes
+field sqlly.diagram.v1.CommandResult.rejected tag=4 type=.sqlly.diagram.v1.Rejection oneof=result
+field sqlly.diagram.v1.CommandResult.revision tag=2 type=uint64
+field sqlly.diagram.v1.CommittedBatch.actor_id tag=3 type=bytes
+field sqlly.diagram.v1.CommittedBatch.command_id tag=2 type=bytes
+field sqlly.diagram.v1.CommittedBatch.operations tag=4 type=repeated .sqlly.diagram.v1.Operation
+field sqlly.diagram.v1.CommittedBatch.revision tag=1 type=uint64
+field sqlly.diagram.v1.CommittedBatch.state_hash tag=5 type=bytes
+field sqlly.diagram.v1.Constraint.columns tag=3 type=repeated bytes
+field sqlly.diagram.v1.Constraint.enforcement tag=6 type=.sqlly.diagram.v1.EnforcementMeta
+field sqlly.diagram.v1.Constraint.expression tag=5 type=optional string
+field sqlly.diagram.v1.Constraint.id tag=1 type=bytes
+field sqlly.diagram.v1.Constraint.kind tag=2 type=.sqlly.diagram.v1.ConstraintKind
+field sqlly.diagram.v1.Constraint.name tag=4 type=optional string
+field sqlly.diagram.v1.Constraint.on_delete tag=9 type=optional .sqlly.diagram.v1.ReferentialAction
+field sqlly.diagram.v1.Constraint.on_update tag=10 type=optional .sqlly.diagram.v1.ReferentialAction
+field sqlly.diagram.v1.Constraint.referenced_columns tag=8 type=repeated bytes
+field sqlly.diagram.v1.Constraint.referenced_entity tag=7 type=optional bytes
+field sqlly.diagram.v1.ConstraintChange.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.ConstraintChange.remove tag=3 type=bytes oneof=change
+field sqlly.diagram.v1.ConstraintChange.set tag=2 type=.sqlly.diagram.v1.Constraint oneof=change
+field sqlly.diagram.v1.ConstraintEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.ConstraintEntry.value tag=2 type=.sqlly.diagram.v1.Constraint
+field sqlly.diagram.v1.Cursor.visible tag=3 type=bool
+field sqlly.diagram.v1.Cursor.x tag=1 type=sint64
+field sqlly.diagram.v1.Cursor.y tag=2 type=sint64
+field sqlly.diagram.v1.CustomType.definition tag=5 type=optional string
+field sqlly.diagram.v1.CustomType.dependencies tag=6 type=repeated bytes
+field sqlly.diagram.v1.CustomType.id tag=1 type=bytes
+field sqlly.diagram.v1.CustomType.kind tag=4 type=.sqlly.diagram.v1.CustomTypeKind
+field sqlly.diagram.v1.CustomType.name tag=3 type=string
+field sqlly.diagram.v1.CustomType.schema tag=2 type=optional bytes
+field sqlly.diagram.v1.DefaultExpr.expression tag=2 type=string oneof=kind
+field sqlly.diagram.v1.DefaultExpr.literal tag=1 type=string oneof=kind
+field sqlly.diagram.v1.DeleteColumn.cascade tag=3 type=bool
+field sqlly.diagram.v1.DeleteColumn.column_id tag=2 type=bytes
+field sqlly.diagram.v1.DeleteColumn.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.DeleteEntity.cascade tag=2 type=bool
+field sqlly.diagram.v1.DeleteEntity.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.DeleteRelationship.relationship_id tag=1 type=bytes
+field sqlly.diagram.v1.Diagnostic.code tag=2 type=string
+field sqlly.diagram.v1.Diagnostic.message tag=3 type=string
+field sqlly.diagram.v1.Diagnostic.severity tag=1 type=.sqlly.diagram.v1.DiagnosticSeverity
+field sqlly.diagram.v1.Diagnostic.subject tag=4 type=.sqlly.diagram.v1.Subject
+field sqlly.diagram.v1.DiagramLayout.display_modes tag=3 type=repeated .sqlly.diagram.v1.DisplayModeEntry
+field sqlly.diagram.v1.DiagramLayout.edge_waypoints tag=5 type=repeated .sqlly.diagram.v1.WaypointsEntry
+field sqlly.diagram.v1.DiagramLayout.entity_colors tag=4 type=repeated .sqlly.diagram.v1.EntityColorEntry
+field sqlly.diagram.v1.DiagramLayout.positions tag=1 type=repeated .sqlly.diagram.v1.PositionEntry
+field sqlly.diagram.v1.DiagramLayout.sizes tag=2 type=repeated .sqlly.diagram.v1.SizeEntry
+field sqlly.diagram.v1.DiagramLayout.z_order tag=6 type=repeated bytes
+field sqlly.diagram.v1.DisplayModeEntry.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.DisplayModeEntry.mode tag=2 type=.sqlly.diagram.v1.DisplayMode
+field sqlly.diagram.v1.Document.areas tag=10 type=repeated .sqlly.diagram.v1.AreaEntry
+field sqlly.diagram.v1.Document.custom_types tag=9 type=repeated .sqlly.diagram.v1.TypeEntry
+field sqlly.diagram.v1.Document.dialect tag=4 type=.sqlly.diagram.v1.Dialect
+field sqlly.diagram.v1.Document.entities tag=7 type=repeated .sqlly.diagram.v1.EntityEntry
+field sqlly.diagram.v1.Document.extensions tag=13 type=.sqlly.diagram.v1.ExtensionBag
+field sqlly.diagram.v1.Document.format_version tag=2 type=uint32
+field sqlly.diagram.v1.Document.id tag=1 type=bytes
+field sqlly.diagram.v1.Document.layout tag=12 type=.sqlly.diagram.v1.DiagramLayout
+field sqlly.diagram.v1.Document.name tag=3 type=string
+field sqlly.diagram.v1.Document.notes tag=11 type=repeated .sqlly.diagram.v1.NoteEntry
+field sqlly.diagram.v1.Document.relationships tag=8 type=repeated .sqlly.diagram.v1.RelationshipEntry
+field sqlly.diagram.v1.Document.schemas tag=6 type=repeated .sqlly.diagram.v1.SchemaEntry
+field sqlly.diagram.v1.Document.sources tag=5 type=repeated .sqlly.diagram.v1.SourceEntry
+field sqlly.diagram.v1.EnforcementMeta.enforced tag=1 type=bool
+field sqlly.diagram.v1.EnforcementMeta.validated tag=2 type=bool
+field sqlly.diagram.v1.Entity.column_data tag=6 type=repeated .sqlly.diagram.v1.ColumnEntry
+field sqlly.diagram.v1.Entity.columns tag=5 type=repeated bytes
+field sqlly.diagram.v1.Entity.comment tag=9 type=optional string
+field sqlly.diagram.v1.Entity.constraints tag=7 type=repeated .sqlly.diagram.v1.ConstraintEntry
+field sqlly.diagram.v1.Entity.definition tag=10 type=optional string
+field sqlly.diagram.v1.Entity.id tag=1 type=bytes
+field sqlly.diagram.v1.Entity.indexes tag=8 type=repeated .sqlly.diagram.v1.IndexEntry
+field sqlly.diagram.v1.Entity.kind tag=3 type=.sqlly.diagram.v1.EntityKind
+field sqlly.diagram.v1.Entity.name tag=4 type=string
+field sqlly.diagram.v1.Entity.schema tag=2 type=bytes
+field sqlly.diagram.v1.Entity.source_identity tag=11 type=.sqlly.diagram.v1.SourceIdentity
+field sqlly.diagram.v1.EntityColorEntry.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.EntityColorEntry.rgba tag=2 type=fixed32
+field sqlly.diagram.v1.EntityEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.EntityEntry.value tag=2 type=.sqlly.diagram.v1.Entity
+field sqlly.diagram.v1.EntityPatch.comment tag=4 type=optional string
+field sqlly.diagram.v1.EntityPatch.definition tag=5 type=optional string
+field sqlly.diagram.v1.EntityPatch.kind tag=3 type=optional .sqlly.diagram.v1.EntityKind
+field sqlly.diagram.v1.EntityPatch.schema tag=2 type=optional bytes
+field sqlly.diagram.v1.EntityPatch.set_fields tag=1 type=repeated .sqlly.diagram.v1.EntityField
+field sqlly.diagram.v1.EntityPatch.source_identity tag=6 type=.sqlly.diagram.v1.SourceIdentity
+field sqlly.diagram.v1.EntityPosition.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.EntityPosition.position tag=2 type=.sqlly.diagram.v1.Point
+field sqlly.diagram.v1.ExtensionBag.namespaces tag=1 type=repeated .sqlly.diagram.v1.ExtensionNamespace
+field sqlly.diagram.v1.ExtensionChange.remove tag=2 type=.sqlly.diagram.v1.ExtensionRemove oneof=change
+field sqlly.diagram.v1.ExtensionChange.set tag=1 type=.sqlly.diagram.v1.ExtensionSet oneof=change
+field sqlly.diagram.v1.ExtensionField.key tag=1 type=string
+field sqlly.diagram.v1.ExtensionField.value_json tag=2 type=bytes
+field sqlly.diagram.v1.ExtensionNamespace.fields tag=2 type=repeated .sqlly.diagram.v1.ExtensionField
+field sqlly.diagram.v1.ExtensionNamespace.name tag=1 type=string
+field sqlly.diagram.v1.ExtensionRemove.key tag=2 type=string
+field sqlly.diagram.v1.ExtensionRemove.namespace tag=1 type=string
+field sqlly.diagram.v1.ExtensionSet.key tag=2 type=string
+field sqlly.diagram.v1.ExtensionSet.namespace tag=1 type=string
+field sqlly.diagram.v1.ExtensionSet.value_json tag=3 type=bytes
+field sqlly.diagram.v1.Heartbeat.nonce tag=1 type=uint64
+field sqlly.diagram.v1.ImportedProvenance.constraint tag=2 type=optional bytes
+field sqlly.diagram.v1.ImportedProvenance.source tag=1 type=bytes
+field sqlly.diagram.v1.Index.VendorPropertiesEntry.key tag=1 type=string
+field sqlly.diagram.v1.Index.VendorPropertiesEntry.value tag=2 type=string
+field sqlly.diagram.v1.Index.id tag=1 type=bytes
+field sqlly.diagram.v1.Index.includes tag=5 type=repeated bytes
+field sqlly.diagram.v1.Index.keys tag=4 type=repeated .sqlly.diagram.v1.IndexKey
+field sqlly.diagram.v1.Index.method tag=3 type=optional string
+field sqlly.diagram.v1.Index.name tag=2 type=string
+field sqlly.diagram.v1.Index.predicate tag=6 type=optional string
+field sqlly.diagram.v1.Index.unique tag=7 type=bool
+field sqlly.diagram.v1.Index.vendor_properties tag=8 type=repeated .sqlly.diagram.v1.Index.VendorPropertiesEntry
+field sqlly.diagram.v1.IndexChange.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.IndexChange.remove tag=3 type=bytes oneof=change
+field sqlly.diagram.v1.IndexChange.set tag=2 type=.sqlly.diagram.v1.Index oneof=change
+field sqlly.diagram.v1.IndexEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.IndexEntry.value tag=2 type=.sqlly.diagram.v1.Index
+field sqlly.diagram.v1.IndexKey.column_id tag=1 type=optional bytes
+field sqlly.diagram.v1.IndexKey.direction tag=2 type=.sqlly.diagram.v1.SortDirection
+field sqlly.diagram.v1.IndexKey.expression tag=3 type=optional string
+field sqlly.diagram.v1.InsertColumn.after_column_id tag=3 type=optional bytes
+field sqlly.diagram.v1.InsertColumn.column tag=2 type=.sqlly.diagram.v1.Column
+field sqlly.diagram.v1.InsertColumn.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.MoveArea.area_id tag=1 type=bytes
+field sqlly.diagram.v1.MoveArea.dx tag=2 type=sint64
+field sqlly.diagram.v1.MoveArea.dy tag=3 type=sint64
+field sqlly.diagram.v1.MoveEntities.positions tag=1 type=repeated .sqlly.diagram.v1.EntityPosition
+field sqlly.diagram.v1.Note.anchor tag=3 type=.sqlly.diagram.v1.NoteAnchor
+field sqlly.diagram.v1.Note.id tag=1 type=bytes
+field sqlly.diagram.v1.Note.rect tag=5 type=.sqlly.diagram.v1.Rect
+field sqlly.diagram.v1.Note.style tag=4 type=.sqlly.diagram.v1.NoteStyle
+field sqlly.diagram.v1.Note.text tag=2 type=string
+field sqlly.diagram.v1.NoteAnchor.ColumnAnchor.column_id tag=2 type=bytes
+field sqlly.diagram.v1.NoteAnchor.ColumnAnchor.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.NoteAnchor.EntityAnchor.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.NoteAnchor.column tag=2 type=.sqlly.diagram.v1.NoteAnchor.ColumnAnchor oneof=kind
+field sqlly.diagram.v1.NoteAnchor.entity tag=1 type=.sqlly.diagram.v1.NoteAnchor.EntityAnchor oneof=kind
+field sqlly.diagram.v1.NoteChange.remove tag=2 type=bytes oneof=change
+field sqlly.diagram.v1.NoteChange.set tag=1 type=.sqlly.diagram.v1.Note oneof=change
+field sqlly.diagram.v1.NoteEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.NoteEntry.value tag=2 type=.sqlly.diagram.v1.Note
+field sqlly.diagram.v1.NoteStyle.color_rgba tag=1 type=fixed32
+field sqlly.diagram.v1.NoteStyle.font_size tag=2 type=sint64
+field sqlly.diagram.v1.OpenRoomRequest.capability_mask tag=5 type=uint64
+field sqlly.diagram.v1.OpenRoomRequest.diagram_id tag=1 type=bytes
+field sqlly.diagram.v1.OpenRoomRequest.last_revision tag=4 type=uint64
+field sqlly.diagram.v1.OpenRoomRequest.protocol_major tag=2 type=uint32
+field sqlly.diagram.v1.OpenRoomRequest.protocol_minor tag=3 type=uint32
+field sqlly.diagram.v1.OpenRoomResponse.capability_mask tag=5 type=uint64
+field sqlly.diagram.v1.OpenRoomResponse.color_rgba tag=7 type=fixed32
+field sqlly.diagram.v1.OpenRoomResponse.protocol_minor tag=3 type=uint32
+field sqlly.diagram.v1.OpenRoomResponse.revision tag=2 type=uint64
+field sqlly.diagram.v1.OpenRoomResponse.role tag=6 type=.sqlly.diagram.v1.SessionRole
+field sqlly.diagram.v1.OpenRoomResponse.session_id tag=1 type=bytes
+field sqlly.diagram.v1.OpenRoomResponse.snapshot_required tag=4 type=bool
+field sqlly.diagram.v1.Operation.create_entity tag=3 type=.sqlly.diagram.v1.Entity oneof=kind
+field sqlly.diagram.v1.Operation.create_relationship tag=8 type=.sqlly.diagram.v1.Relationship oneof=kind
+field sqlly.diagram.v1.Operation.delete_column tag=7 type=.sqlly.diagram.v1.DeleteColumn oneof=kind
+field sqlly.diagram.v1.Operation.delete_entity tag=4 type=.sqlly.diagram.v1.DeleteEntity oneof=kind
+field sqlly.diagram.v1.Operation.delete_relationship tag=10 type=.sqlly.diagram.v1.DeleteRelationship oneof=kind
+field sqlly.diagram.v1.Operation.insert_column tag=5 type=.sqlly.diagram.v1.InsertColumn oneof=kind
+field sqlly.diagram.v1.Operation.move_area tag=21 type=.sqlly.diagram.v1.MoveArea oneof=kind
+field sqlly.diagram.v1.Operation.move_entities tag=2 type=.sqlly.diagram.v1.MoveEntities oneof=kind
+field sqlly.diagram.v1.Operation.rename_diagram tag=17 type=string oneof=kind
+field sqlly.diagram.v1.Operation.rename_entity tag=1 type=.sqlly.diagram.v1.RenameEntity oneof=kind
+field sqlly.diagram.v1.Operation.reorder_columns tag=20 type=.sqlly.diagram.v1.ReorderColumns oneof=kind
+field sqlly.diagram.v1.Operation.set_area tag=14 type=.sqlly.diagram.v1.AreaChange oneof=kind
+field sqlly.diagram.v1.Operation.set_constraint tag=12 type=.sqlly.diagram.v1.ConstraintChange oneof=kind
+field sqlly.diagram.v1.Operation.set_custom_type tag=13 type=.sqlly.diagram.v1.TypeChange oneof=kind
+field sqlly.diagram.v1.Operation.set_extension tag=23 type=.sqlly.diagram.v1.ExtensionChange oneof=kind
+field sqlly.diagram.v1.Operation.set_index tag=11 type=.sqlly.diagram.v1.IndexChange oneof=kind
+field sqlly.diagram.v1.Operation.set_note tag=15 type=.sqlly.diagram.v1.NoteChange oneof=kind
+field sqlly.diagram.v1.Operation.set_presentation tag=16 type=.sqlly.diagram.v1.PresentationChange oneof=kind
+field sqlly.diagram.v1.Operation.set_schema tag=18 type=.sqlly.diagram.v1.SchemaChange oneof=kind
+field sqlly.diagram.v1.Operation.set_source tag=22 type=.sqlly.diagram.v1.SourceChange oneof=kind
+field sqlly.diagram.v1.Operation.update_column tag=6 type=.sqlly.diagram.v1.UpdateColumn oneof=kind
+field sqlly.diagram.v1.Operation.update_entity tag=19 type=.sqlly.diagram.v1.UpdateEntity oneof=kind
+field sqlly.diagram.v1.Operation.update_relationship tag=9 type=.sqlly.diagram.v1.Relationship oneof=kind
+field sqlly.diagram.v1.Point.x tag=1 type=sint64
+field sqlly.diagram.v1.Point.y tag=2 type=sint64
+field sqlly.diagram.v1.PositionEntry.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.PositionEntry.position tag=2 type=.sqlly.diagram.v1.Point
+field sqlly.diagram.v1.Precondition.expected_version tag=3 type=uint64
+field sqlly.diagram.v1.Precondition.field tag=2 type=string
+field sqlly.diagram.v1.Precondition.object_id tag=1 type=bytes
+field sqlly.diagram.v1.Presence.cursor tag=2 type=.sqlly.diagram.v1.Cursor
+field sqlly.diagram.v1.Presence.drag_preview tag=4 type=.sqlly.diagram.v1.EntityPosition
+field sqlly.diagram.v1.Presence.selection tag=3 type=repeated bytes
+field sqlly.diagram.v1.Presence.sequence tag=1 type=uint64
+field sqlly.diagram.v1.PresenceEvent.departed tag=4 type=bool
+field sqlly.diagram.v1.PresenceEvent.display_name tag=2 type=string
+field sqlly.diagram.v1.PresenceEvent.presence tag=3 type=.sqlly.diagram.v1.Presence
+field sqlly.diagram.v1.PresenceEvent.session_id tag=1 type=bytes
+field sqlly.diagram.v1.PresentationChange.clear_display_modes tag=8 type=repeated bytes
+field sqlly.diagram.v1.PresentationChange.clear_edge_waypoints tag=10 type=repeated bytes
+field sqlly.diagram.v1.PresentationChange.clear_entity_colors tag=9 type=repeated bytes
+field sqlly.diagram.v1.PresentationChange.clear_positions tag=6 type=repeated bytes
+field sqlly.diagram.v1.PresentationChange.clear_sizes tag=7 type=repeated bytes
+field sqlly.diagram.v1.PresentationChange.clear_z_order tag=11 type=bool
+field sqlly.diagram.v1.PresentationChange.display_modes tag=1 type=repeated .sqlly.diagram.v1.DisplayModeEntry
+field sqlly.diagram.v1.PresentationChange.edge_waypoints tag=3 type=repeated .sqlly.diagram.v1.WaypointsEntry
+field sqlly.diagram.v1.PresentationChange.entity_colors tag=2 type=repeated .sqlly.diagram.v1.EntityColorEntry
+field sqlly.diagram.v1.PresentationChange.sizes tag=5 type=repeated .sqlly.diagram.v1.SizeEntry
+field sqlly.diagram.v1.PresentationChange.z_order tag=4 type=repeated bytes
+field sqlly.diagram.v1.Provenance.imported tag=1 type=.sqlly.diagram.v1.ImportedProvenance oneof=kind
+field sqlly.diagram.v1.Provenance.inferred tag=3 type=.sqlly.diagram.v1.InferredProvenance oneof=kind
+field sqlly.diagram.v1.Provenance.user_created tag=2 type=.sqlly.diagram.v1.UserCreatedProvenance oneof=kind
+field sqlly.diagram.v1.Rect.origin tag=1 type=.sqlly.diagram.v1.Point
+field sqlly.diagram.v1.Rect.size tag=2 type=.sqlly.diagram.v1.Size
+field sqlly.diagram.v1.Rejection.code tag=1 type=.sqlly.diagram.v1.ErrorCode
+field sqlly.diagram.v1.Rejection.current_revision tag=5 type=uint64
+field sqlly.diagram.v1.Rejection.current_value tag=6 type=optional string
+field sqlly.diagram.v1.Rejection.diagnostics tag=4 type=repeated .sqlly.diagram.v1.Diagnostic
+field sqlly.diagram.v1.Rejection.message tag=2 type=string
+field sqlly.diagram.v1.Rejection.object_ids tag=3 type=repeated bytes
+field sqlly.diagram.v1.Relationship.cardinality tag=6 type=.sqlly.diagram.v1.Cardinality
+field sqlly.diagram.v1.Relationship.column_pairs tag=4 type=repeated .sqlly.diagram.v1.ColumnPair
+field sqlly.diagram.v1.Relationship.constraint_name tag=10 type=optional string
+field sqlly.diagram.v1.Relationship.id tag=1 type=bytes
+field sqlly.diagram.v1.Relationship.kind tag=5 type=.sqlly.diagram.v1.RelationshipKind
+field sqlly.diagram.v1.Relationship.on_delete tag=7 type=optional .sqlly.diagram.v1.ReferentialAction
+field sqlly.diagram.v1.Relationship.on_update tag=8 type=optional .sqlly.diagram.v1.ReferentialAction
+field sqlly.diagram.v1.Relationship.provenance tag=9 type=.sqlly.diagram.v1.Provenance
+field sqlly.diagram.v1.Relationship.source_entity tag=2 type=bytes
+field sqlly.diagram.v1.Relationship.target_entity tag=3 type=bytes
+field sqlly.diagram.v1.RelationshipEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.RelationshipEntry.value tag=2 type=.sqlly.diagram.v1.Relationship
+field sqlly.diagram.v1.RenameEntity.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.RenameEntity.name tag=2 type=string
+field sqlly.diagram.v1.ReorderColumns.columns tag=2 type=repeated bytes
+field sqlly.diagram.v1.ReorderColumns.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.Resume.last_revision tag=1 type=uint64
+field sqlly.diagram.v1.Resume.pending_command_ids tag=2 type=repeated bytes
+field sqlly.diagram.v1.ResyncRequired.reason tag=2 type=string
+field sqlly.diagram.v1.ResyncRequired.revision tag=1 type=uint64
+field sqlly.diagram.v1.Schema.comment tag=4 type=optional string
+field sqlly.diagram.v1.Schema.comparison tag=5 type=.sqlly.diagram.v1.NameComparison
+field sqlly.diagram.v1.Schema.id tag=1 type=bytes
+field sqlly.diagram.v1.Schema.name tag=3 type=string
+field sqlly.diagram.v1.Schema.source tag=2 type=optional bytes
+field sqlly.diagram.v1.SchemaChange.remove tag=2 type=bytes oneof=change
+field sqlly.diagram.v1.SchemaChange.set tag=1 type=.sqlly.diagram.v1.Schema oneof=change
+field sqlly.diagram.v1.SchemaEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.SchemaEntry.value tag=2 type=.sqlly.diagram.v1.Schema
+field sqlly.diagram.v1.ServerEnvelope.commit tag=1 type=.sqlly.diagram.v1.CommittedBatch oneof=body
+field sqlly.diagram.v1.ServerEnvelope.pong tag=5 type=.sqlly.diagram.v1.Heartbeat oneof=body
+field sqlly.diagram.v1.ServerEnvelope.presence tag=3 type=.sqlly.diagram.v1.PresenceEvent oneof=body
+field sqlly.diagram.v1.ServerEnvelope.result tag=2 type=.sqlly.diagram.v1.CommandResult oneof=body
+field sqlly.diagram.v1.ServerEnvelope.resync tag=4 type=.sqlly.diagram.v1.ResyncRequired oneof=body
+field sqlly.diagram.v1.Size.h tag=2 type=sint64
+field sqlly.diagram.v1.Size.w tag=1 type=sint64
+field sqlly.diagram.v1.SizeEntry.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.SizeEntry.size tag=2 type=.sqlly.diagram.v1.Size
+field sqlly.diagram.v1.SnapshotChunk.chunk_count tag=2 type=uint32
+field sqlly.diagram.v1.SnapshotChunk.chunk_index tag=1 type=uint32
+field sqlly.diagram.v1.SnapshotChunk.data tag=3 type=bytes
+field sqlly.diagram.v1.SnapshotPage.chunks tag=2 type=repeated .sqlly.diagram.v1.SnapshotChunk
+field sqlly.diagram.v1.SnapshotPage.final_page tag=4 type=bool
+field sqlly.diagram.v1.SnapshotPage.next_page_token tag=5 type=optional bytes
+field sqlly.diagram.v1.SnapshotPage.revision tag=1 type=uint64
+field sqlly.diagram.v1.SnapshotPage.sha256 tag=3 type=bytes
+field sqlly.diagram.v1.SnapshotRequest.diagram_id tag=1 type=bytes
+field sqlly.diagram.v1.SnapshotRequest.page_size tag=2 type=uint32
+field sqlly.diagram.v1.SnapshotRequest.page_token tag=3 type=optional bytes
+field sqlly.diagram.v1.SnapshotResponse.document tag=2 type=bytes oneof=payload
+field sqlly.diagram.v1.SnapshotResponse.page tag=4 type=.sqlly.diagram.v1.SnapshotPage oneof=payload
+field sqlly.diagram.v1.SnapshotResponse.revision tag=1 type=uint64
+field sqlly.diagram.v1.SnapshotResponse.sha256 tag=3 type=bytes
+field sqlly.diagram.v1.SourceCapabilities.supports_check_constraints tag=5 type=bool
+field sqlly.diagram.v1.SourceCapabilities.supports_custom_types tag=3 type=bool
+field sqlly.diagram.v1.SourceCapabilities.supports_indexes tag=2 type=bool
+field sqlly.diagram.v1.SourceCapabilities.supports_materialized_views tag=4 type=bool
+field sqlly.diagram.v1.SourceCapabilities.supports_referential_actions tag=6 type=bool
+field sqlly.diagram.v1.SourceCapabilities.supports_schemas tag=1 type=bool
+field sqlly.diagram.v1.SourceChange.remove tag=2 type=bytes oneof=change
+field sqlly.diagram.v1.SourceChange.set tag=1 type=.sqlly.diagram.v1.SourceEntry oneof=change
+field sqlly.diagram.v1.SourceDescriptor.capabilities tag=5 type=.sqlly.diagram.v1.SourceCapabilities
+field sqlly.diagram.v1.SourceDescriptor.catalog tag=2 type=string
+field sqlly.diagram.v1.SourceDescriptor.connection_ref tag=3 type=optional string
+field sqlly.diagram.v1.SourceDescriptor.engine tag=1 type=string
+field sqlly.diagram.v1.SourceDescriptor.snapshot_fingerprint tag=4 type=bytes
+field sqlly.diagram.v1.SourceEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.SourceEntry.value tag=2 type=.sqlly.diagram.v1.SourceDescriptor
+field sqlly.diagram.v1.SourceIdentity.fingerprint tag=4 type=bytes
+field sqlly.diagram.v1.SourceIdentity.object_ref tag=3 type=optional string
+field sqlly.diagram.v1.SourceIdentity.qualified_name tag=2 type=string
+field sqlly.diagram.v1.SourceIdentity.source tag=1 type=bytes
+field sqlly.diagram.v1.Subject.area tag=9 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.column tag=5 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.constraint tag=6 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.diagram tag=1 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.entity tag=4 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.index tag=7 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.note tag=10 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.relationship tag=11 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.schema tag=3 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.source tag=2 type=bytes oneof=kind
+field sqlly.diagram.v1.Subject.type_id tag=8 type=bytes oneof=kind
+field sqlly.diagram.v1.TypeChange.remove tag=2 type=bytes oneof=change
+field sqlly.diagram.v1.TypeChange.set tag=1 type=.sqlly.diagram.v1.CustomType oneof=change
+field sqlly.diagram.v1.TypeEntry.id tag=1 type=bytes
+field sqlly.diagram.v1.TypeEntry.value tag=2 type=.sqlly.diagram.v1.CustomType
+field sqlly.diagram.v1.UpdateColumn.column_id tag=2 type=bytes
+field sqlly.diagram.v1.UpdateColumn.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.UpdateColumn.patch tag=3 type=.sqlly.diagram.v1.ColumnPatch
+field sqlly.diagram.v1.UpdateEntity.entity_id tag=1 type=bytes
+field sqlly.diagram.v1.UpdateEntity.patch tag=2 type=.sqlly.diagram.v1.EntityPatch
+field sqlly.diagram.v1.WaypointsEntry.points tag=2 type=repeated .sqlly.diagram.v1.Point
+field sqlly.diagram.v1.WaypointsEntry.relationship_id tag=1 type=bytes
+oneof sqlly.diagram.v1.Area._parent
+oneof sqlly.diagram.v1.AreaChange.change
+oneof sqlly.diagram.v1.ClientEnvelope.body
+oneof sqlly.diagram.v1.Column._collation
+oneof sqlly.diagram.v1.Column._comment
+oneof sqlly.diagram.v1.Column._length
+oneof sqlly.diagram.v1.Column._precision
+oneof sqlly.diagram.v1.Column._scale
+oneof sqlly.diagram.v1.ColumnPatch._collation
+oneof sqlly.diagram.v1.ColumnPatch._comment
+oneof sqlly.diagram.v1.ColumnPatch._length
+oneof sqlly.diagram.v1.ColumnPatch._name
+oneof sqlly.diagram.v1.ColumnPatch._normalized_type
+oneof sqlly.diagram.v1.ColumnPatch._nullable
+oneof sqlly.diagram.v1.ColumnPatch._ordinal
+oneof sqlly.diagram.v1.ColumnPatch._precision
+oneof sqlly.diagram.v1.ColumnPatch._raw_type
+oneof sqlly.diagram.v1.ColumnPatch._scale
+oneof sqlly.diagram.v1.CommandResult.result
+oneof sqlly.diagram.v1.Constraint._expression
+oneof sqlly.diagram.v1.Constraint._name
+oneof sqlly.diagram.v1.Constraint._on_delete
+oneof sqlly.diagram.v1.Constraint._on_update
+oneof sqlly.diagram.v1.Constraint._referenced_entity
+oneof sqlly.diagram.v1.ConstraintChange.change
+oneof sqlly.diagram.v1.CustomType._definition
+oneof sqlly.diagram.v1.CustomType._schema
+oneof sqlly.diagram.v1.DefaultExpr.kind
+oneof sqlly.diagram.v1.Entity._comment
+oneof sqlly.diagram.v1.Entity._definition
+oneof sqlly.diagram.v1.EntityPatch._comment
+oneof sqlly.diagram.v1.EntityPatch._definition
+oneof sqlly.diagram.v1.EntityPatch._kind
+oneof sqlly.diagram.v1.EntityPatch._schema
+oneof sqlly.diagram.v1.ExtensionChange.change
+oneof sqlly.diagram.v1.ImportedProvenance._constraint
+oneof sqlly.diagram.v1.Index._method
+oneof sqlly.diagram.v1.Index._predicate
+oneof sqlly.diagram.v1.IndexChange.change
+oneof sqlly.diagram.v1.IndexKey._column_id
+oneof sqlly.diagram.v1.IndexKey._expression
+oneof sqlly.diagram.v1.InsertColumn._after_column_id
+oneof sqlly.diagram.v1.NoteAnchor.kind
+oneof sqlly.diagram.v1.NoteChange.change
+oneof sqlly.diagram.v1.Operation.kind
+oneof sqlly.diagram.v1.Provenance.kind
+oneof sqlly.diagram.v1.Rejection._current_value
+oneof sqlly.diagram.v1.Relationship._constraint_name
+oneof sqlly.diagram.v1.Relationship._on_delete
+oneof sqlly.diagram.v1.Relationship._on_update
+oneof sqlly.diagram.v1.Schema._comment
+oneof sqlly.diagram.v1.Schema._source
+oneof sqlly.diagram.v1.SchemaChange.change
+oneof sqlly.diagram.v1.ServerEnvelope.body
+oneof sqlly.diagram.v1.SnapshotPage._next_page_token
+oneof sqlly.diagram.v1.SnapshotRequest._page_token
+oneof sqlly.diagram.v1.SnapshotResponse.payload
+oneof sqlly.diagram.v1.SourceChange.change
+oneof sqlly.diagram.v1.SourceDescriptor._connection_ref
+oneof sqlly.diagram.v1.SourceIdentity._object_ref
+oneof sqlly.diagram.v1.Subject.kind
+oneof sqlly.diagram.v1.TypeChange.change
+rpc sqlly.diagram.v1.DiagramService.Connect(stream .sqlly.diagram.v1.ClientEnvelope) -> (stream .sqlly.diagram.v1.ServerEnvelope)
+rpc sqlly.diagram.v1.DiagramService.GetChanges(.sqlly.diagram.v1.ChangesRequest) -> (.sqlly.diagram.v1.ChangesResponse)
+rpc sqlly.diagram.v1.DiagramService.GetSnapshot(.sqlly.diagram.v1.SnapshotRequest) -> (.sqlly.diagram.v1.SnapshotResponse)
+rpc sqlly.diagram.v1.DiagramService.OpenRoom(.sqlly.diagram.v1.OpenRoomRequest) -> (.sqlly.diagram.v1.OpenRoomResponse)
+rpc sqlly.diagram.v1.DiagramService.Submit(.sqlly.diagram.v1.CommandBatch) -> (.sqlly.diagram.v1.CommandResult)

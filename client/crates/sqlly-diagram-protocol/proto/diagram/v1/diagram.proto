@@ -1,0 +1,599 @@
+// Realtime + RPC contract for SQLLY Diagram Studio, wire version 1.
+//
+// `diagram.proto` carries the room service, the typed command operations, the
+// client/server stream envelopes, presence, session handshake metadata, error
+// codes and paginated snapshots. The canonical document records live in
+// `document.proto` (same package); this file imports it.
+//
+// Transport mapping (Spec §6.1): the `DiagramService` RPCs map to unary
+// protobuf RPC (tonic natively, gRPC-Web in the browser); `Connect` maps to the
+// realtime binary WebSocket path carrying one `ClientEnvelope`/`ServerEnvelope`
+// per message under subprotocol `sqlly.diagram.v1`. prost-build ignores the
+// service declaration itself; transport crates own the I/O.
+//
+// Compatibility rules (Spec §6.2):
+// * Every `Operation` variant is a typed message — never opaque SQL or JSON.
+// * UUIDs are 16-byte `bytes`; conversions validate the exact length.
+// * Unknown oneof variants MUST fail explicitly. prost silently drops fields it
+//   does not know, so a decoder that sees no `kind`/`body` variant must reject
+//   the message instead of treating it as a no-op.
+// * Tags are never reused; removed tags are reserved here in comments.
+syntax = "proto3";
+
+package sqlly.diagram.v1;
+
+import "diagram/v1/document.proto";
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+// Unary RPC surface plus the realtime stream. Transport crates implement the
+// bindings; prost-build does not generate service code.
+service DiagramService {
+  // Initial room handshake: version negotiation, capability exchange, role.
+  rpc OpenRoom(OpenRoomRequest) returns (OpenRoomResponse);
+  // Snapshot of the canonical document, single-shot or paginated.
+  rpc GetSnapshot(SnapshotRequest) returns (SnapshotResponse);
+  // Submit a command batch (idempotent per (actor, command_id)).
+  rpc Submit(CommandBatch) returns (CommandResult);
+  // Replay committed events after a revision gap.
+  rpc GetChanges(ChangesRequest) returns (ChangesResponse);
+  // Realtime bidirectional stream: commands, commits, presence, resume, heartbeat.
+  rpc Connect(stream ClientEnvelope) returns (stream ServerEnvelope);
+}
+
+// ---------------------------------------------------------------------------
+// Session handshake
+// ---------------------------------------------------------------------------
+
+// Verified session role. Assigned by the server from the authenticated
+// principal — never taken from client-supplied identity (Spec §5).
+enum SessionRole {
+  SESSION_ROLE_UNSPECIFIED = 0;
+  SESSION_ROLE_OWNER = 1;
+  SESSION_ROLE_EDITOR = 2;
+  SESSION_ROLE_VIEWER = 3;
+  SESSION_ROLE_ADMIN = 4;
+}
+
+message OpenRoomRequest {
+  bytes diagram_id = 1; // 16-byte DiagramId UUID
+  uint32 protocol_major = 2;
+  uint32 protocol_minor = 3;
+  // Highest revision this client already holds; 0 for a cold open.
+  uint64 last_revision = 4;
+  // Capability bits the client supports (`sqlly_diagram_protocol::capability`).
+  uint64 capability_mask = 5;
+}
+
+message OpenRoomResponse {
+  bytes session_id = 1; // 16-byte SessionId UUID
+  uint64 revision = 2;
+  // Minor version the room negotiated (<= the client's declared minor).
+  uint32 protocol_minor = 3;
+  bool snapshot_required = 4;
+  // Capabilities granted to this session (intersection of client and room).
+  uint64 capability_mask = 5;
+  SessionRole role = 6;
+  // Server-assigned presence color, packed 0xRRGGBBAA.
+  fixed32 color_rgba = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
+message SnapshotRequest {
+  bytes diagram_id = 1; // 16-byte DiagramId UUID
+  // Ask for chunked delivery with at most this many chunks per page. Leave 0
+  // for single-shot delivery (small documents).
+  uint32 page_size = 2;
+  // Opaque continuation token from a previous `SnapshotPage`; absent for the
+  // first page.
+  optional bytes page_token = 3;
+}
+
+message SnapshotResponse {
+  uint64 revision = 1;
+  // SHA-256 over the full canonical `Document` encoding, exactly 32 bytes.
+  bytes sha256 = 3;
+  // The starter contract had a plain `bytes document = 2`; it moved into this
+  // oneof before v1 froze to make room for chunked delivery. Wire format of
+  // field 2 is unchanged.
+  oneof payload {
+    bytes document = 2;
+    SnapshotPage page = 4;
+  }
+}
+
+// One page of a chunked snapshot.
+message SnapshotPage {
+  uint64 revision = 1;
+  repeated SnapshotChunk chunks = 2;
+  // SHA-256 over the full reassembled document, for validation after the last
+  // chunk; exactly 32 bytes.
+  bytes sha256 = 3;
+  bool final_page = 4;
+  // Opaque token to request the next page; absent on the final page.
+  optional bytes next_page_token = 5;
+}
+
+// One chunk of an encoded `Document`.
+message SnapshotChunk {
+  uint32 chunk_index = 1;
+  uint32 chunk_count = 2;
+  bytes data = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Changes replay
+// ---------------------------------------------------------------------------
+
+message ChangesRequest {
+  bytes diagram_id = 1; // 16-byte DiagramId UUID
+  uint64 after_revision = 2;
+  uint32 limit = 3;
+}
+
+message ChangesResponse {
+  repeated CommittedBatch events = 1;
+  bool snapshot_required = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Commands and operations
+// ---------------------------------------------------------------------------
+
+// An atomic batch of typed operations (Spec §5). Idempotent per (actor,
+// command_id); `base_revision` drives optimistic concurrency.
+message CommandBatch {
+  bytes diagram_id = 1; // 16-byte DiagramId UUID
+  bytes command_id = 2; // 16-byte CommandId UUID
+  uint64 base_revision = 3;
+  repeated Operation operations = 4;
+  repeated Precondition preconditions = 5;
+}
+
+// A typed operation. Every engine operation has a message variant — never
+// opaque SQL or JSON patches.
+message Operation {
+  oneof kind {
+    RenameEntity rename_entity = 1;
+    // The §6.2 starter had `MoveEntity move_entity = 2` (single entity, raw
+    // coordinates). It was folded into the typed multi-entity move before v1
+    // froze; tag 2 now carries `MoveEntities`. Never reused after the freeze.
+    MoveEntities move_entities = 2;
+    Entity create_entity = 3;
+    DeleteEntity delete_entity = 4;
+    InsertColumn insert_column = 5;
+    UpdateColumn update_column = 6;
+    DeleteColumn delete_column = 7;
+    Relationship create_relationship = 8;
+    Relationship update_relationship = 9;
+    DeleteRelationship delete_relationship = 10;
+    IndexChange set_index = 11;
+    ConstraintChange set_constraint = 12;
+    TypeChange set_custom_type = 13;
+    AreaChange set_area = 14;
+    NoteChange set_note = 15;
+    PresentationChange set_presentation = 16;
+    string rename_diagram = 17;
+    SchemaChange set_schema = 18;
+    UpdateEntity update_entity = 19;
+    ReorderColumns reorder_columns = 20;
+    MoveArea move_area = 21;
+    SourceChange set_source = 22;
+    ExtensionChange set_extension = 23;
+    // Reserved for future variants; new variants append here with the next
+    // free tag. A decoder that does not know a variant drops the field and
+    // must reject the resulting `kind == None`.
+  }
+}
+
+message RenameEntity {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  string name = 2;
+}
+
+// One entity reposition.
+message EntityPosition {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  Point position = 2;
+}
+
+// Move entities to explicit positions (group drags are expanded to explicit
+// positions before commit, Spec §5.1).
+message MoveEntities {
+  repeated EntityPosition positions = 1;
+}
+
+message DeleteEntity {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  bool cascade = 2;
+}
+
+message InsertColumn {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  Column column = 2;
+  // Insert after this column; absent inserts at the front (the engine's
+  // anchor semantics: deletion inverses must be expressible, so the anchor
+  // is required to append — pass the entity's last column explicitly). A
+  // missing anchor is a conflict (Spec §5.1).
+  optional bytes after_column_id = 3; // 16-byte ColumnId UUID
+}
+
+message UpdateColumn {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  bytes column_id = 2; // 16-byte ColumnId UUID
+  ColumnPatch patch = 3;
+}
+
+message DeleteColumn {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  bytes column_id = 2; // 16-byte ColumnId UUID
+  bool cascade = 3;
+}
+
+message DeleteRelationship {
+  bytes relationship_id = 1; // 16-byte RelationshipId UUID
+}
+
+// Upsert or remove an index of an entity.
+message IndexChange {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  oneof change {
+    Index set = 2;
+    bytes remove = 3; // 16-byte IndexId UUID of the index to drop
+  }
+}
+
+// Upsert or remove a constraint of an entity.
+message ConstraintChange {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  oneof change {
+    Constraint set = 2;
+    bytes remove = 3; // 16-byte ConstraintId UUID of the constraint to drop
+  }
+}
+
+// Upsert or remove a user-defined type (diagram-level).
+message TypeChange {
+  oneof change {
+    CustomType set = 1;
+    bytes remove = 2; // 16-byte TypeId UUID of the type to drop
+  }
+}
+
+// Upsert or remove an area.
+message AreaChange {
+  oneof change {
+    Area set = 1;
+    bytes remove = 2; // 16-byte AreaId UUID of the area to drop
+  }
+}
+
+// Upsert or remove a note.
+message NoteChange {
+  oneof change {
+    Note set = 1;
+    bytes remove = 2; // 16-byte NoteId UUID of the note to drop
+  }
+}
+
+// Patch over the shared canonical presentation (`DiagramLayout` fields).
+// Absent/empty fields are untouched; populated lists upsert per entry;
+// `clear_*` lists remove entries so first-time writes undo cleanly; non-empty
+// `z_order` replaces the whole ordering while `clear_z_order` clears it.
+message PresentationChange {
+  repeated DisplayModeEntry display_modes = 1;
+  repeated EntityColorEntry entity_colors = 2;
+  repeated WaypointsEntry edge_waypoints = 3;
+  repeated bytes z_order = 4; // 16-byte EntityId UUIDs
+  repeated SizeEntry sizes = 5;
+  repeated bytes clear_positions = 6; // 16-byte EntityId UUIDs
+  repeated bytes clear_sizes = 7; // 16-byte EntityId UUIDs
+  repeated bytes clear_display_modes = 8; // 16-byte EntityId UUIDs
+  repeated bytes clear_entity_colors = 9; // 16-byte EntityId UUIDs
+  repeated bytes clear_edge_waypoints = 10; // 16-byte RelationshipId UUIDs
+  bool clear_z_order = 11;
+}
+
+// Upsert or remove a schema.
+message SchemaChange {
+  oneof change {
+    Schema set = 1;
+    bytes remove = 2; // 16-byte SchemaId UUID of the schema to drop
+  }
+}
+
+// Explicit field mask for `EntityPatch` (Spec §5: distinguish unset from clear).
+enum EntityField {
+  ENTITY_FIELD_UNSPECIFIED = 0;
+  ENTITY_FIELD_SCHEMA = 1;
+  ENTITY_FIELD_KIND = 2;
+  ENTITY_FIELD_COMMENT = 3;
+  ENTITY_FIELD_DEFINITION = 4;
+  ENTITY_FIELD_SOURCE_IDENTITY = 5;
+}
+
+// Patch for `UpdateEntity`. Distinguishes "unset" (not in `set_fields`) from
+// "clear" (in `set_fields`, no wire value).
+message EntityPatch {
+  repeated EntityField set_fields = 1;
+  optional bytes schema = 2; // 16-byte SchemaId UUID
+  optional EntityKind kind = 3;
+  optional string comment = 4;
+  optional string definition = 5;
+  SourceIdentity source_identity = 6;
+}
+
+message UpdateEntity {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  EntityPatch patch = 2;
+}
+
+message ReorderColumns {
+  bytes entity_id = 1; // 16-byte EntityId UUID
+  repeated bytes columns = 2; // 16-byte ColumnId UUIDs
+}
+
+// Group move of an area and its members by a fixed-point delta; expanded to
+// explicit `SetArea` + `MoveEntities` before commit (Spec §5.1).
+message MoveArea {
+  bytes area_id = 1; // 16-byte AreaId UUID
+  sint64 dx = 2;
+  sint64 dy = 3;
+}
+
+// Upsert or remove a database source descriptor.
+message SourceChange {
+  oneof change {
+    SourceEntry set = 1;
+    bytes remove = 2; // 16-byte SourceId UUID of the source to drop
+  }
+}
+
+// Set or remove a namespaced extension entry on the diagram.
+message ExtensionChange {
+  oneof change {
+    ExtensionSet set = 1;
+    ExtensionRemove remove = 2;
+  }
+}
+
+message ExtensionSet {
+  string namespace = 1;
+  string key = 2;
+  bytes value_json = 3;
+}
+
+message ExtensionRemove {
+  string namespace = 1;
+  string key = 2;
+}
+
+// Explicit field mask for `ColumnPatch`: the `set_fields` list names the fields
+// the patch assigns. A field absent from the mask is untouched. For model
+// fields of type `Option<T>`, a masked field with no wire value clears it; for
+// non-optional model fields a masked field must carry a value.
+enum ColumnField {
+  COLUMN_FIELD_UNSPECIFIED = 0;
+  COLUMN_FIELD_NAME = 1;
+  COLUMN_FIELD_ORDINAL = 2;
+  COLUMN_FIELD_NORMALIZED_TYPE = 3;
+  COLUMN_FIELD_RAW_TYPE = 4;
+  COLUMN_FIELD_LENGTH = 5;
+  COLUMN_FIELD_PRECISION = 6;
+  COLUMN_FIELD_SCALE = 7;
+  COLUMN_FIELD_NULLABLE = 8;
+  COLUMN_FIELD_DEFAULT_EXPR = 9;
+  COLUMN_FIELD_GENERATION = 10;
+  COLUMN_FIELD_COLLATION = 11;
+  COLUMN_FIELD_COMMENT = 12;
+}
+
+// Patch for `UpdateColumn`. Distinguishes "unset" (not in `set_fields`) from
+// "clear" (in `set_fields`, no wire value) per Spec §5.
+message ColumnPatch {
+  repeated ColumnField set_fields = 1;
+  optional string name = 2;
+  optional uint32 ordinal = 3;
+  optional string normalized_type = 4;
+  optional string raw_type = 5;
+  optional uint32 length = 6;
+  optional uint32 precision = 7;
+  optional int32 scale = 8;
+  optional bool nullable = 9;
+  DefaultExpr default_expr = 10;
+  GenerationKind generation = 11;
+  optional string collation = 12;
+  optional string comment = 13;
+}
+
+// Expected (field, object) version a batch relies on (Spec §5).
+message Precondition {
+  bytes object_id = 1; // 16-byte UUID of the object the precondition pins
+  string field = 2;
+  uint64 expected_version = 3;
+}
+
+// Per-command result: accepted (the ACK) or rejected with a machine-readable
+// code. The ACK alone never advances confirmed state (Spec §6).
+message CommandResult {
+  bytes command_id = 1; // 16-byte CommandId UUID
+  uint64 revision = 2;
+  oneof result {
+    bool accepted = 3;
+    Rejection rejected = 4;
+  }
+}
+
+// Machine-readable rejection codes, mapped from `engine::DiagramError::code()`.
+// Values are append-only; never renumber.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_PRECONDITION_FAILED = 1;
+  ERROR_CODE_VALIDATION_FAILED = 2;
+  ERROR_CODE_UNKNOWN_OPERATION = 3;
+  ERROR_CODE_REVISION_CONFLICT = 4;
+  ERROR_CODE_DUPLICATE_NAME = 5;
+  ERROR_CODE_NOT_FOUND = 6;
+  ERROR_CODE_UNAUTHORIZED = 7;
+  ERROR_CODE_PROTOCOL_MISMATCH = 8;
+  ERROR_CODE_CAPACITY_EXCEEDED = 9;
+  ERROR_CODE_RATE_LIMITED = 10;
+  ERROR_CODE_INTERNAL = 11;
+  ERROR_CODE_DIAGRAM_MISMATCH = 12;
+  ERROR_CODE_UNKNOWN_PRECONDITION_FIELD = 13;
+  ERROR_CODE_DUPLICATE_COMMAND = 14;
+  ERROR_CODE_EMPTY_BATCH = 15;
+  ERROR_CODE_EMPTY_CHANGE = 16;
+  ERROR_CODE_ALREADY_EXISTS = 17;
+  ERROR_CODE_INVALID_OPERATION = 18;
+  ERROR_CODE_CORRUPT_HISTORY = 19;
+}
+
+// A rejected command. The starter carried `string code = 1`; the enum replaced
+// it before v1 froze (same tag, richer type).
+message Rejection {
+  ErrorCode code = 1;
+  string message = 2;
+  // Objects the rejection is about (16-byte UUIDs).
+  repeated bytes object_ids = 3;
+  // Validator diagnostics for ERROR_CODE_VALIDATION_FAILED.
+  repeated Diagnostic diagnostics = 4;
+  // Room revision the rejection was evaluated against; a stale client compares
+  // its base revision against this before retrying.
+  uint64 current_revision = 5;
+  // Current value of the conflicting field for ERROR_CODE_PRECONDITION_FAILED
+  // when the object still exists (Spec §5.1).
+  optional string current_value = 6;
+}
+
+enum DiagnosticSeverity {
+  DIAGNOSTIC_SEVERITY_UNSPECIFIED = 0;
+  DIAGNOSTIC_SEVERITY_WARNING = 1;
+  DIAGNOSTIC_SEVERITY_ERROR = 2;
+}
+
+// One validation diagnostic.
+message Diagnostic {
+  DiagnosticSeverity severity = 1;
+  // Stable machine-readable diagnostic code from the model validator.
+  string code = 2;
+  string message = 3;
+  // The object the finding is about, when there is one.
+  Subject subject = 4;
+}
+
+// The object a diagnostic or rejection is about. Exactly one variant must be
+// set when present; an empty oneof is a conversion error.
+message Subject {
+  oneof kind {
+    bytes diagram = 1; // 16-byte DiagramId UUID
+    bytes source = 2; // 16-byte SourceId UUID
+    bytes schema = 3; // 16-byte SchemaId UUID
+    bytes entity = 4; // 16-byte EntityId UUID
+    bytes column = 5; // 16-byte ColumnId UUID
+    bytes constraint = 6; // 16-byte ConstraintId UUID
+    bytes index = 7; // 16-byte IndexId UUID
+    bytes type_id = 8; // 16-byte TypeId UUID
+    bytes area = 9; // 16-byte AreaId UUID
+    bytes note = 10; // 16-byte NoteId UUID
+    bytes relationship = 11; // 16-byte RelationshipId UUID
+  }
+}
+
+// A committed batch. Revision increases by one per accepted atomic batch.
+message CommittedBatch {
+  uint64 revision = 1;
+  bytes command_id = 2; // 16-byte CommandId UUID
+  bytes actor_id = 3; // 16-byte ActorId UUID
+  repeated Operation operations = 4;
+  // SHA-256 over the canonical post-commit serialization; exactly 32 bytes.
+  bytes state_hash = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Presence
+// ---------------------------------------------------------------------------
+
+// Remote cursor position in world coordinates (1/16-logical-pixel units).
+message Cursor {
+  sint64 x = 1;
+  sint64 y = 2;
+  bool visible = 3;
+}
+
+// Live presence state published by a client. The server enriches it with the
+// verified actor, display name and session ID; clients never assert identity.
+message Presence {
+  uint64 sequence = 1;
+  Cursor cursor = 2;
+  // Selected object IDs (16-byte UUIDs).
+  repeated bytes selection = 3;
+  // Transient drag preview, separate from a durable move (Spec §7).
+  EntityPosition drag_preview = 4;
+}
+
+// Presence update for one session.
+message PresenceEvent {
+  bytes session_id = 1; // 16-byte SessionId UUID
+  string display_name = 2;
+  Presence presence = 3;
+  bool departed = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Resume, heartbeat, resync
+// ---------------------------------------------------------------------------
+
+// Client asks to resume after a reconnect: replay from `last_revision`, then
+// re-submit the commands it never saw acknowledged.
+message Resume {
+  uint64 last_revision = 1;
+  repeated bytes pending_command_ids = 2; // 16-byte CommandId UUIDs
+}
+
+// Application-level heartbeat (Spec §6.3: ping/pong every 15s; presence expiry
+// ~45s). The pong echoes the nonce.
+message Heartbeat {
+  uint64 nonce = 1;
+}
+
+// Server tells a client its confirmed state is unrecoverable from the replay
+// log and it must resync from a snapshot.
+message ResyncRequired {
+  uint64 revision = 1;
+  string reason = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Stream envelopes
+// ---------------------------------------------------------------------------
+
+// One message from client to server on the realtime stream.
+message ClientEnvelope {
+  oneof body {
+    CommandBatch command = 1;
+    Presence presence = 2;
+    Resume resume = 3;
+    Heartbeat ping = 4;
+    // New variants append here with the next free tag. A decoder that does not
+    // know a variant drops the field and must reject the resulting
+    // `body == None` instead of silently ignoring the message.
+  }
+}
+
+// One message from server to client on the realtime stream.
+message ServerEnvelope {
+  oneof body {
+    CommittedBatch commit = 1;
+    CommandResult result = 2;
+    PresenceEvent presence = 3;
+    ResyncRequired resync = 4;
+    Heartbeat pong = 5;
+    // New variants append here with the next free tag (see ClientEnvelope).
+  }
+}

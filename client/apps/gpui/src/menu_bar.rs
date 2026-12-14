@@ -24,8 +24,8 @@ use crate::app::{
     ZoomEditorIn, ZoomEditorOut, ZoomEditorReset, ZoomWindow,
 };
 use crate::app::{
-    ConvertNotebookToScript, NewNotebook, OpenAsNotebook, OpenNotebook, RunAllNotebookCells,
-    RunNotebookCell, SaveNotebook, StopNotebookRun,
+    ConvertNotebookToScript, NewDiagram, NewNotebook, OpenAsNotebook, OpenDiagramLibrary,
+    OpenNotebook, RunAllNotebookCells, RunNotebookCell, SaveNotebook, StopNotebookRun,
 };
 use crate::editor::{
     AddCursorAbove, AddCursorBelow, AddCursorForNextOccurrence, AddLineComment,
@@ -119,6 +119,8 @@ fn file_menu(style: FileMenuStyle) -> Menu {
         action!("menu.file.new_query", NewQueryTab),
         action!("menu.file.new_window", NewWindow),
         action!("notebook.shell.menu.new_notebook", NewNotebook),
+        action!("menu.file.new_diagram", NewDiagram),
+        action!("menu.file.diagram_library", OpenDiagramLibrary),
         MenuItem::separator(),
         action!("menu.file.open_sql", OpenSql),
         action!("menu.file.open_sql_file", OpenSqlFile),

@@ -1,0 +1,14 @@
+CREATE TABLE users (
+  id INT IDENTITY(1,1) NOT NULL,
+  email NVARCHAR(190) NOT NULL,
+  bio NVARCHAR(MAX),
+  balance NUMERIC(12,2) DEFAULT ((0)) NOT NULL,
+  CONSTRAINT pk_users PRIMARY KEY(id)
+);
+CREATE TABLE orders (
+  id INT IDENTITY(1,1) NOT NULL,
+  user_id INT NOT NULL,
+  total NUMERIC(12,2) NOT NULL,
+  CONSTRAINT pk_orders PRIMARY KEY(id)
+);
+ALTER TABLE orders ADD CONSTRAINT fk_orders_users FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE;
