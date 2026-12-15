@@ -95,11 +95,12 @@ impl AppView {
                     cx.notify();
                 }
                 UnlockDialogEvent::Unlocked => {
-                    this.show_nag_dialog = false;
-                    this.set_status(
-                        StatusLevel::Success,
-                        crate::localization::text("unlock.status.unlocked_short"),
-                    );
+                    this.note_workbench_unlocked();
+                    cx.notify();
+                }
+                UnlockDialogEvent::SignInRequested => {
+                    this.overlays.unlock_dialog = None;
+                    this.on_account_button_clicked(cx);
                     cx.notify();
                 }
             },
@@ -107,6 +108,15 @@ impl AppView {
         .detach();
         self.overlays.unlock_dialog = Some(view);
         cx.notify();
+    }
+
+    /// Clear free-tier reminder state and show the status-bar unlock confirmation.
+    pub(super) fn note_workbench_unlocked(&mut self) {
+        self.show_nag_dialog = false;
+        self.set_status(
+            StatusLevel::Success,
+            crate::localization::text("unlock.status.unlocked_short"),
+        );
     }
 
     /// Where every "buy a license" surface goes: the web store in the
@@ -135,6 +145,24 @@ impl AppView {
         }
         if let Some(limit) = limit {
             self.open_unlock_dialog(Some(crate::license::connection_limit_reason(limit)), cx);
+        }
+        false
+    }
+
+    /// The free-tier gate in front of signing in an additional cloud account
+    /// after the 14-day trial on direct downloads.
+    pub(super) fn ensure_room_for_cloud_accounts(
+        &mut self,
+        existing: usize,
+        adding: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let limit = crate::license::cloud_account_limit_now();
+        if crate::license::fits_cloud_account_limit(limit, existing, adding) {
+            return true;
+        }
+        if let Some(limit) = limit {
+            self.open_unlock_dialog(Some(crate::license::cloud_account_limit_reason(limit)), cx);
         }
         false
     }

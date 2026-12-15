@@ -216,11 +216,28 @@ impl StoreSignInPanel {
                         }
                         match poll {
                             Ok(Ok(PairingPoll::Ready(session))) => {
+                                let mut saved_for_app = None;
                                 match store::session::save(&session) {
                                     Ok(()) => {
                                         // App Store edition: link an owned
                                         // unlock to the account just signed in.
                                         crate::app_store::sync_with_account_soon();
+                                        // Fetch subscription immediately in the
+                                        // background so persisted entitlement
+                                        // updates even if no AppView window is
+                                        // active at this instant.
+                                        let token = session.access_token.clone();
+                                        crate::tokio_handle().spawn(async move {
+                                            if let Ok(sub) = store::fetch_subscription(&token).await
+                                            {
+                                                crate::license::record_entitlement(
+                                                    crate::license::entitlement_from_subscription(
+                                                        sub.as_ref(),
+                                                    ),
+                                                );
+                                            }
+                                        });
+                                        saved_for_app = Some(session.clone());
                                         this.status = Some((
                                             StatusTone::Success,
                                             signed_in_message(session.email.as_deref()),
@@ -239,6 +256,16 @@ impl StoreSignInPanel {
                                 this.session = Some(session);
                                 this.phase = Phase::SignedIn;
                                 cx.notify();
+                                if let Some(session_for_app) = saved_for_app {
+                                    cx.defer(move |cx| {
+                                        let _ = crate::app::AppView::update_active_app_view(
+                                            cx,
+                                            |app, _window, cx| {
+                                                app.on_store_signin_completed(session_for_app, cx);
+                                            },
+                                        );
+                                    });
+                                }
                                 true
                             }
                             Ok(Ok(PairingPoll::Pending)) => false,

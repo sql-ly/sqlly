@@ -177,11 +177,93 @@ pub fn record_app_store_entitlement(owned: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// Free-tier saved-connection limit (Mac App Store edition)
+// Free-tier trial, saved-connection limit, and cloud-account limit
 // ---------------------------------------------------------------------------
 
-/// How many saved connections the free tier keeps.
+/// Length of the uncapped evaluation period on direct desktop downloads.
+pub const FREE_TRIAL_DAYS: i64 = 14;
+
+/// How many saved connections the free tier keeps once enforced.
 pub const FREE_SAVED_CONNECTIONS: usize = 2;
+
+/// How many signed-in cloud accounts (Entra ID) the free tier keeps once enforced.
+pub const FREE_CLOUD_ACCOUNTS: usize = 1;
+
+/// Minimum queries run before the pay reminder dialog may appear.
+pub const NAG_MIN_QUERIES: u64 = 30;
+
+/// Minimum days since first launch before the pay reminder dialog may appear.
+pub const NAG_MIN_DAYS: i64 = 3;
+
+/// Where the persisted "first time SQLLY was launched" timestamp lives.
+const FIRST_LAUNCHED_ARTIFACT: &str = "first-launched.txt";
+
+/// Load the persisted first-launch timestamp, if recorded.
+pub fn load_first_launch() -> Option<DateTime<Utc>> {
+    let raw = crate::host_storage::load_text(
+        crate::host_storage::StorageArea::Data,
+        FIRST_LAUNCHED_ARTIFACT,
+    )?;
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Record `now` as the first-launch timestamp if none is stored yet, returning
+/// the effective first-launch timestamp.
+pub fn ensure_first_launch_recorded(now: DateTime<Utc>) -> DateTime<Utc> {
+    if let Some(existing) = load_first_launch() {
+        return existing;
+    }
+    let _ = crate::host_storage::store_text(
+        crate::host_storage::StorageArea::Data,
+        FIRST_LAUNCHED_ARTIFACT,
+        &now.to_rfc3339(),
+    );
+    now
+}
+
+/// Record first launch on real application startup (never mutates developer
+/// storage under `cargo test`).
+pub fn ensure_first_launch_recorded_now() {
+    if !cfg!(test) && crate::distribution::license_checks_enabled() {
+        let _ = ensure_first_launch_recorded(Utc::now());
+    }
+}
+
+/// Whether the 14-day uncapped trial has ended at `now`. Pure.
+/// When `first_launch` is `None` (fresh install), the trial is still active.
+pub fn free_trial_expired_at(first_launch: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    first_launch
+        .is_some_and(|first| now.signed_duration_since(first) >= Duration::days(FREE_TRIAL_DAYS))
+}
+
+/// Whether free-tier caps apply at `now` given edition flags and `first_launch`. Pure.
+pub fn free_limits_enforced_at(
+    immediate: bool,
+    after_trial: bool,
+    first_launch: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    immediate || (after_trial && free_trial_expired_at(first_launch, now))
+}
+
+/// Live check for whether free-tier caps apply on this copy right now.
+/// Under `cargo test`, ignores unredirected host disk state so developer test
+/// runs remain deterministic regardless of local app install age.
+pub fn free_limits_enforced_now() -> bool {
+    let after_trial = !cfg!(test) && crate::distribution::enforces_free_limits_after_trial();
+    free_limits_enforced_at(
+        crate::distribution::enforces_free_connection_limit(),
+        after_trial,
+        if after_trial {
+            load_first_launch()
+        } else {
+            None
+        },
+        Utc::now(),
+    )
+}
 
 /// The saved-connection cap that applies, or `None` for unlimited. Pure.
 pub fn saved_connection_limit(enforced: bool, paying: bool) -> Option<usize> {
@@ -196,7 +278,7 @@ pub fn saved_connection_limit(enforced: bool, paying: bool) -> Option<usize> {
 /// may hold any number of servers and databases.
 pub fn saved_connection_limit_now() -> Option<usize> {
     saved_connection_limit_for(
-        crate::distribution::enforces_free_connection_limit(),
+        free_limits_enforced_now(),
         is_paying(),
         crate::connection::connections_are_proxied(),
     )
@@ -208,6 +290,33 @@ pub fn saved_connection_limit_for(enforced: bool, paying: bool, proxied: bool) -
         return None;
     }
     saved_connection_limit(enforced, paying)
+}
+
+/// The signed-in cloud account cap that applies, or `None` for unlimited. Pure.
+pub fn cloud_account_limit(enforced: bool, paying: bool) -> Option<usize> {
+    (enforced && !paying).then_some(FREE_CLOUD_ACCOUNTS)
+}
+
+/// [`cloud_account_limit`] with the proxied-list exemption. Pure.
+pub fn cloud_account_limit_for(enforced: bool, paying: bool, proxied: bool) -> Option<usize> {
+    if proxied {
+        return None;
+    }
+    cloud_account_limit(enforced, paying)
+}
+
+/// [`cloud_account_limit`] for this edition and the live license.
+pub fn cloud_account_limit_now() -> Option<usize> {
+    cloud_account_limit_for(
+        free_limits_enforced_now(),
+        is_paying(),
+        crate::connection::connections_are_proxied(),
+    )
+}
+
+/// Whether `adding` more cloud accounts fit next to `existing` ones. Pure.
+pub fn fits_cloud_account_limit(limit: Option<usize>, existing: usize, adding: usize) -> bool {
+    limit.is_none_or(|limit| existing.saturating_add(adding) <= limit)
 }
 
 /// Whether `adding` more saved connections fit next to `existing` ones. Pure.
@@ -222,9 +331,17 @@ pub fn saved_connection_usable(limit: Option<usize>, position: usize) -> bool {
     limit.is_none_or(|limit| position < limit)
 }
 
-/// Why the unlock window opened, shown as its lead line.
+/// Why the unlock window opened for saved connections, shown as its lead line.
 pub fn connection_limit_reason(limit: usize) -> String {
     crate::localization::format("license.connection_limit", &[("limit", &limit.to_string())])
+}
+
+/// Why the unlock window opened for cloud accounts, shown as its lead line.
+pub fn cloud_account_limit_reason(limit: usize) -> String {
+    crate::localization::format(
+        "license.cloud_account_limit",
+        &[("limit", &limit.to_string())],
+    )
 }
 
 /// Store the freshest entitlement answer from the store: the subscription's
@@ -328,6 +445,10 @@ pub fn nag_dialog_pay_label() -> String {
     crate::localization::text("license.reminder_pay_button")
 }
 
+pub fn nag_dialog_signin_label() -> String {
+    crate::localization::text("license.reminder_signin_button")
+}
+
 /// Secondary (dismiss) button. Names the real re-nag cadence.
 pub fn nag_dialog_later_label() -> String {
     crate::localization::format(
@@ -352,9 +473,24 @@ pub fn nag_dialog_heading(days_in_use: i64) -> String {
     )
 }
 
-/// [`nag_dialog_heading`] against the baked build date and today.
+/// Days this user has used SQLLY, counting from `first_launch` (inclusive,
+/// minimum 1) when recorded, or `fallback_build_date` otherwise. Pure.
+pub fn user_days_with_sqlly(
+    first_launch: Option<DateTime<Utc>>,
+    fallback_build_date: NaiveDate,
+    today: NaiveDate,
+) -> i64 {
+    let start = first_launch
+        .map(|dt| dt.date_naive())
+        .unwrap_or(fallback_build_date);
+    days_in_use(start, today).saturating_add(1).max(1)
+}
+
+/// [`nag_dialog_heading`] against the user's first-launch date (or the baked
+/// build date as fallback) and today.
 pub fn nag_dialog_heading_now() -> String {
-    nag_dialog_heading(days_in_use(
+    nag_dialog_heading(user_days_with_sqlly(
+        load_first_launch(),
         crate::build_info::build_date(),
         crate::build_info::today(),
     ))
@@ -425,6 +561,19 @@ pub fn format_thousands(n: u64) -> String {
     out
 }
 
+/// Whether the user has experienced enough value in SQLLY for the pay reminder
+/// dialog to appear: at least [`NAG_MIN_QUERIES`] queries run and at least
+/// [`NAG_MIN_DAYS`] days since first launch. Pure.
+pub fn has_experienced_value_for_nag(
+    query_count: u64,
+    first_launch: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    query_count >= NAG_MIN_QUERIES
+        && first_launch
+            .is_some_and(|first| now.signed_duration_since(first) >= Duration::days(NAG_MIN_DAYS))
+}
+
 /// Whether the pay dialog should be shown now.
 ///
 /// Pure. Shown only when the nag is active AND it has either never been shown
@@ -443,8 +592,8 @@ pub fn should_show_nag_dialog(
     }
 }
 
-/// [`should_show_nag_dialog`] against the live nag gate, the persisted
-/// last-shown time, and the current clock.
+/// [`should_show_nag_dialog`] gated on [`has_experienced_value_for_nag`] plus
+/// the live nag gate, persisted last-shown time, and current clock.
 ///
 /// Never in the Mac App Store edition: App Review guideline 2.4.5(vii) bars
 /// a license or purchase screen at launch. There the unlock lives behind
@@ -452,8 +601,10 @@ pub fn should_show_nag_dialog(
 /// limit prompts.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn should_show_nag_dialog_now() -> bool {
+    let now = Utc::now();
     !crate::distribution::is_app_store()
-        && should_show_nag_dialog(should_nag_now(), load_last_nag_shown(), Utc::now())
+        && has_experienced_value_for_nag(load_query_count(), load_first_launch(), now)
+        && should_show_nag_dialog(should_nag_now(), load_last_nag_shown(), now)
 }
 
 /// The in-tab browser preview is a labeled demo with nothing to license — it
@@ -677,8 +828,92 @@ mod tests {
     #[test]
     fn dialog_copy_is_friendly_and_keeps_the_purchase_cta() {
         assert_eq!(nag_dialog_pay_label(), "Okay, fine — take my money");
+        assert_eq!(nag_dialog_signin_label(), "Already bought? Sign in");
         assert!(nag_dialog_body().contains("No rush"));
         assert!(nag_dialog_removal_note().contains("turns off these reminders"));
         assert!(nag_dialog_later_label().starts_with("Maybe later"));
+    }
+
+    #[test]
+    fn free_trial_lasts_fourteen_days_from_first_launch() {
+        let first = at(2026, 12, 1, 9);
+        assert!(!free_trial_expired_at(None, first));
+        assert!(!free_trial_expired_at(
+            Some(first),
+            first + Duration::days(13) + Duration::hours(23)
+        ));
+        assert!(free_trial_expired_at(
+            Some(first),
+            first + Duration::days(FREE_TRIAL_DAYS)
+        ));
+
+        // Direct download: uncapped during the 14-day trial, enforced after.
+        assert!(!free_limits_enforced_at(
+            false,
+            true,
+            Some(first),
+            first + Duration::days(7)
+        ));
+        assert!(free_limits_enforced_at(
+            false,
+            true,
+            Some(first),
+            first + Duration::days(14)
+        ));
+        // Mac App Store: enforced immediately even on day zero.
+        assert!(free_limits_enforced_at(true, false, None, first));
+    }
+
+    #[test]
+    fn cloud_account_limit_caps_unpaid_enforced_users_at_one() {
+        assert_eq!(
+            cloud_account_limit_for(true, false, false),
+            Some(FREE_CLOUD_ACCOUNTS)
+        );
+        assert_eq!(cloud_account_limit_for(true, true, false), None);
+        assert_eq!(cloud_account_limit_for(false, false, false), None);
+        assert_eq!(cloud_account_limit_for(true, false, true), None);
+        assert!(fits_cloud_account_limit(Some(1), 0, 1));
+        assert!(!fits_cloud_account_limit(Some(1), 1, 1));
+        assert!(cloud_account_limit_reason(1).contains("1 cloud account"));
+    }
+
+    #[test]
+    fn nag_requires_value_before_first_showing() {
+        let first = at(2026, 12, 1, 9);
+        // Zero queries on cold first launch: never nag.
+        assert!(!has_experienced_value_for_nag(0, Some(first), first));
+        // Enough queries, but still day 1 (< 3 days): wait.
+        assert!(!has_experienced_value_for_nag(
+            50,
+            Some(first),
+            first + Duration::days(2)
+        ));
+        // 3+ days, but fewer than 30 queries: wait.
+        assert!(!has_experienced_value_for_nag(
+            29,
+            Some(first),
+            first + Duration::days(5)
+        ));
+        // 30+ queries AND 3+ days: eligible.
+        assert!(has_experienced_value_for_nag(
+            NAG_MIN_QUERIES,
+            Some(first),
+            first + Duration::days(NAG_MIN_DAYS)
+        ));
+    }
+
+    #[test]
+    fn user_days_counts_from_first_launch_instead_of_stale_build_date() {
+        let build = date(2026, 10, 1);
+        let first = at(2026, 12, 10, 14);
+        assert_eq!(
+            user_days_with_sqlly(Some(first), build, date(2026, 12, 10)),
+            1
+        );
+        assert_eq!(
+            user_days_with_sqlly(Some(first), build, date(2026, 12, 13)),
+            4
+        );
     }
 }

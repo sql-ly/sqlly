@@ -120,9 +120,18 @@ mod windows_package {
     }
 }
 
-/// Whether the free tier's saved-connection limit is enforced.
+/// Whether the free tier's saved-connection limit is enforced immediately from
+/// first launch (no 14-day uncapped trial).
 pub const fn enforces_free_connection_limit() -> bool {
     is_app_store()
+}
+
+/// Whether the free tier's limits (saved connections and cloud accounts) take
+/// effect after the 14-day uncapped trial. True for direct desktop downloads
+/// (including Microsoft Store installs); false for the Mac App Store edition
+/// (which enforces immediately), standalone builds, and the browser demo.
+pub const fn enforces_free_limits_after_trial() -> bool {
+    !is_standalone() && !is_app_store() && !cfg!(target_arch = "wasm32")
 }
 
 /// Whether the app may launch programs installed outside its bundle.
@@ -230,6 +239,10 @@ mod tests {
         }
         assert_eq!(license_checks_enabled(), !is_standalone());
         assert_eq!(enforces_free_connection_limit(), is_app_store());
+        assert_eq!(
+            enforces_free_limits_after_trial(),
+            !is_standalone() && !is_app_store() && !cfg!(target_arch = "wasm32")
+        );
         assert_eq!(can_launch_user_programs(), !is_app_store());
     }
 

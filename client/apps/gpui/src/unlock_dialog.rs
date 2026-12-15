@@ -19,6 +19,8 @@ pub enum UnlockDialogEvent {
     Closed,
     /// The unlock is now owned; the workbench refreshes license-gated UI.
     Unlocked,
+    /// User asked to sign in / pair this computer to activate a web license.
+    SignInRequested,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,9 +51,17 @@ impl EventEmitter<UnlockDialogEvent> for UnlockDialog {}
 /// The fallback price shown while (or if) the App Store can't be reached.
 const LIST_PRICE: &str = "$69.99";
 
-/// What the unlock includes, one line each.
+/// What the Mac App Store unlock includes, one line each.
 pub const UNLOCK_BENEFITS: [&str; 3] = [
     "unlock.benefits.unlimited_connections",
+    "unlock.benefits.no_reminders",
+    "unlock.benefits.one_time_purchase",
+];
+
+/// What the direct-download web license includes, one line each.
+pub const WEB_UNLOCK_BENEFITS: [&str; 4] = [
+    "unlock.benefits.unlimited_connections",
+    "unlock.benefits.unlimited_cloud_accounts",
     "unlock.benefits.no_reminders",
     "unlock.benefits.one_time_purchase",
 ];
@@ -84,7 +94,9 @@ pub fn restore_message(outcome: &RestoreOutcome) -> Option<String> {
 }
 
 impl UnlockDialog {
-    /// Open the window and start loading the product from the App Store.
+    /// Open the window and, in the Mac App Store edition, start loading the
+    /// product from the App Store. Direct downloads sell through the web store
+    /// and need no StoreKit lookup.
     pub fn new(reason: Option<String>, cx: &mut Context<Self>) -> Self {
         let this = Self {
             frame: DialogFrame::new_auto(Theme::scaled(460.0)),
@@ -93,20 +105,22 @@ impl UnlockDialog {
             activity: Activity::Idle,
             message: None,
         };
-        cx.spawn(async move |weak, cx| {
-            let loaded = cx
-                .background_spawn(async move { crate::app_store::load_product() })
-                .await;
-            weak.update(cx, |this, cx| {
-                this.product = match loaded {
-                    Ok(info) => ProductState::Ready(info),
-                    Err(error) => ProductState::Failed(error),
-                };
-                cx.notify();
+        if !crate::distribution::sells_through_web_store() {
+            cx.spawn(async move |weak, cx| {
+                let loaded = cx
+                    .background_spawn(async move { crate::app_store::load_product() })
+                    .await;
+                weak.update(cx, |this, cx| {
+                    this.product = match loaded {
+                        Ok(info) => ProductState::Ready(info),
+                        Err(error) => ProductState::Failed(error),
+                    };
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
         this
     }
 
@@ -163,17 +177,26 @@ impl Render for UnlockDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
         let owned = crate::license::is_paying();
-        let (title, price, description) = match &self.product {
-            ProductState::Ready(info) => (
-                info.display_name.clone(),
-                info.display_price.clone(),
-                Some(info.description.clone()).filter(|d| !d.trim().is_empty()),
-            ),
-            _ => (
-                crate::localization::text("unlock.product.fallback_title"),
-                LIST_PRICE.to_string(),
-                None,
-            ),
+        let web_store = crate::distribution::sells_through_web_store();
+        let (title, price, description) = if web_store {
+            (
+                crate::localization::text("unlock.web.product_title"),
+                crate::localization::text("unlock.web.price_from"),
+                Some(crate::localization::text("unlock.web.product_description")),
+            )
+        } else {
+            match &self.product {
+                ProductState::Ready(info) => (
+                    info.display_name.clone(),
+                    info.display_price.clone(),
+                    Some(info.description.clone()).filter(|d| !d.trim().is_empty()),
+                ),
+                _ => (
+                    crate::localization::text("unlock.product.fallback_title"),
+                    LIST_PRICE.to_string(),
+                    None,
+                ),
+            }
         };
 
         let mut body = div().flex().flex_col().gap(px(s(10.0)));
@@ -214,7 +237,12 @@ impl Render for UnlockDialog {
                     .child(description),
             );
         }
-        for benefit in UNLOCK_BENEFITS {
+        let benefits = if web_store {
+            WEB_UNLOCK_BENEFITS.as_slice()
+        } else {
+            UNLOCK_BENEFITS.as_slice()
+        };
+        for &benefit in benefits {
             body = body.child(
                 div()
                     .text_size(px(Theme::font_size()))
@@ -227,6 +255,8 @@ impl Render for UnlockDialog {
         }
         let status = if owned {
             Some(crate::localization::text("unlock.status.unlocked"))
+        } else if web_store {
+            self.message.clone()
         } else {
             match (&self.activity, &self.product) {
                 (Activity::Purchasing, _) => {
@@ -255,7 +285,7 @@ impl Render for UnlockDialog {
                     .child(status),
             );
         }
-        if let Some(problem) = crate::app_store::account_link_problem() {
+        if !web_store && let Some(problem) = crate::app_store::account_link_problem() {
             body = body.child(
                 div()
                     .text_size(px(Theme::font_size_ratio(0.9)))
@@ -272,20 +302,41 @@ impl Render for UnlockDialog {
             .on_close(|_this, _window, cx| cx.emit(UnlockDialogEvent::Closed))
             .child(body);
         if !owned {
-            dialog = dialog
-                .leading_button(
-                    Button::new("unlock-restore")
-                        .label(crate::localization::text("unlock.actions.restore"))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _window, cx| this.restore(cx))),
-                )
-                .button(
-                    Button::new("unlock-buy")
-                        .primary()
-                        .label(crate::localization::text("unlock.actions.buy"))
-                        .disabled(!can_buy)
-                        .on_click(cx.listener(|this, _, _window, cx| this.buy(cx))),
-                );
+            if web_store {
+                dialog = dialog
+                    .leading_button(
+                        Button::new("unlock-signin")
+                            .label(crate::localization::text("unlock.actions.sign_in_activate"))
+                            .on_click(cx.listener(|_this, _, _window, cx| {
+                                cx.emit(UnlockDialogEvent::SignInRequested);
+                            })),
+                    )
+                    .button(
+                        Button::new("unlock-buy-web")
+                            .primary()
+                            .label(crate::localization::text("unlock.actions.buy_web"))
+                            .on_click(cx.listener(|_this, _, _window, _cx| {
+                                let _ = crate::browser_open::open_in_browser(
+                                    crate::license::PRICING_URL,
+                                );
+                            })),
+                    );
+            } else {
+                dialog = dialog
+                    .leading_button(
+                        Button::new("unlock-restore")
+                            .label(crate::localization::text("unlock.actions.restore"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _window, cx| this.restore(cx))),
+                    )
+                    .button(
+                        Button::new("unlock-buy")
+                            .primary()
+                            .label(crate::localization::text("unlock.actions.buy"))
+                            .disabled(!can_buy)
+                            .on_click(cx.listener(|this, _, _window, cx| this.buy(cx))),
+                    );
+            }
         }
         dialog.build(self, window, cx)
     }

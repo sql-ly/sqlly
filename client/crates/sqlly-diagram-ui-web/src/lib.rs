@@ -21,8 +21,9 @@ pub mod events;
 pub mod wasm;
 
 pub use canvas2d::{
-    Canvas2dOp, Canvas2dStroke, CanvasTextAlign, CanvasTextBaseline, DEFAULT_DASH_PATTERN,
-    arrow_wings, emit_canvas2d_ops, emit_canvas2d_ops_from_primitives, format_font, format_rgba,
+    Canvas2dOp, Canvas2dStroke, CanvasTextAlign, CanvasTextBaseline, CanvasTheme,
+    DEFAULT_DASH_PATTERN, MinimapCard, MinimapOverlay, arrow_wings, emit_canvas2d_ops,
+    emit_canvas2d_ops_from_primitives, format_font, format_rgba, header_ink_for,
 };
 pub use events::{
     DOM_DELTA_LINE, DOM_DELTA_PAGE, DOM_DELTA_PIXEL, DomEvent, DomKeyEvent, DomModifiers,
@@ -30,6 +31,9 @@ pub use events::{
 };
 
 #[cfg(target_arch = "wasm32")]
-pub use canvas2d::{execute_canvas2d_ops, execute_draw_list_on_canvas2d};
+pub use canvas2d::{
+    draw_minimap_on_canvas2d, execute_canvas2d_ops, execute_draw_list_on_canvas2d,
+    execute_draw_list_on_canvas2d_themed,
+};
 #[cfg(target_arch = "wasm32")]
 pub use wasm::DiagramWebCanvas;

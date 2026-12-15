@@ -2374,11 +2374,6 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "row_checkbox receives &'static str label keys from its callers and reads them through text()",
     ),
     (
-        "src/editor/dialogs.rs",
-        "column_format_choices",
-        "choice label keys come from the local (key, directive) table matched on the column type and are read through text()",
-    ),
-    (
         "src/menu_bar.rs",
         "<module>",
         "menu macros take the key as a macro argument ($key) and read it through text()",
@@ -3298,6 +3293,23 @@ impl<'a> CallContext<'a> {
             if keys.is_empty() {
                 keys = self.called_keys(from, to);
             }
+            if keys.is_empty()
+                && let Some(iterated) = single_ident(self.tokens, from, to)
+                && let Some(binding) = let_binding(self.tokens, self.scope_start(), from, &iterated)
+            {
+                keys = expression_catalog_literals(
+                    self.tokens,
+                    binding.equals + 1,
+                    binding.end,
+                    self.catalog,
+                )
+                .into_iter()
+                .map(|(_, key)| key)
+                .collect();
+                if keys.is_empty() {
+                    keys = self.called_keys(binding.equals + 1, binding.end);
+                }
+            }
             if !keys.is_empty() {
                 return Resolved::Value(Keys {
                     keys,
@@ -4127,6 +4139,18 @@ fn placeholder_contract_scanner_resolves_bindings_pairs_and_wrappers() {
                 _ => "t.plain",
             };
             crate::localization::text(key)
+        }
+        const PLAIN_KEYS: [&str; 2] = ["t.one", "t.plain"];
+        const SINGLE_PLAIN_KEYS: [&str; 1] = ["t.plain"];
+        fn iterated_table_binding(flag: bool) {
+            let keys = if flag {
+                PLAIN_KEYS.as_slice()
+            } else {
+                SINGLE_PLAIN_KEYS.as_slice()
+            };
+            for &key in keys {
+                crate::localization::text(key);
+            }
         }
         fn uses() {
             layout("t.named", &[("name", "a"), ("server", "b")]);

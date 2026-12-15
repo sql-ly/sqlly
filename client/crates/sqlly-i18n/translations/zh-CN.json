@@ -29859,6 +29859,14 @@
     "supporter_status": {
       "value": "我爱 SQLLY，你也会喜欢的！",
       "location": "Workbench → Status bar → Supporter message: upbeat link that opens pricing for free users or account management for supporters."
+    },
+    "cloud_account_limit": {
+      "location": "Unlock SQLLY and connection management → Free-tier limit: explanation of the signed-in cloud account cap after the 14-day trial and the benefit of unlocking the application.",
+      "value": "SQLLY 免费版最多可连接 {limit} 个云账户。解锁 SQLLY 即可连接不限数量的云账户。"
+    },
+    "reminder_signin_button": {
+      "location": "SQLLY → License reminder dialog: button that opens the account sign-in window so a user who already owns a license can pair this device and unlock immediately.",
+      "value": "已购买？登录激活"
     }
   },
   "map_view": {
@@ -66178,6 +66186,14 @@
       "restore": {
         "value": "恢复购买",
         "location": "Unlock SQLLY dialog (Mac App Store edition) → Footer: button at the left that restores a previous purchase made with the same Apple Account."
+      },
+      "buy_web": {
+        "location": "Unlock SQLLY dialog (direct-download edition) → Footer: primary button that opens the SQLLY pricing page in the default web browser to purchase a license.",
+        "value": "购买许可证"
+      },
+      "sign_in_activate": {
+        "location": "Unlock SQLLY dialog (direct-download edition) → Footer: button at the left that opens the account sign-in and device-pairing window to activate an already-purchased license.",
+        "value": "登录以激活"
       }
     },
     "benefits": {
@@ -66196,6 +66212,10 @@
       "unlimited_connections": {
         "value": "可保存无限个连接",
         "location": "Unlock SQLLY dialog (Mac App Store edition) → Benefits list: benefit line saying the unlock removes the free edition's limit on saved connections."
+      },
+      "unlimited_cloud_accounts": {
+        "location": "Unlock SQLLY dialog → Benefits list: benefit line saying the unlock removes the free edition's limit on signed-in cloud accounts.",
+        "value": "不限数量的云账户（Entra ID 与 AWS IAM）"
       }
     },
     "dialog": {
@@ -66280,6 +66300,20 @@
       "unlocked_short": {
         "value": "已解锁",
         "location": "Workbench → Status bar: one-word success message shown right after a purchase or restore unlocks the Mac App Store edition."
+      }
+    },
+    "web": {
+      "price_from": {
+        "location": "Unlock SQLLY dialog (direct-download edition) → Product row: starting price label shown beside the direct-download license title.",
+        "value": "$100 起"
+      },
+      "product_title": {
+        "location": "Unlock SQLLY dialog (direct-download edition) → Product row: product heading for one-time web licenses covering macOS, Windows, and Linux.",
+        "value": "SQLLY 1.x 或 Lifetime"
+      },
+      "product_description": {
+        "location": "Unlock SQLLY dialog (direct-download edition) → Product summary: short description explaining that web licenses unlock macOS, Windows, and Linux and can be activated immediately by signing in.",
+        "value": "一次购买，支持 macOS、Windows 和 Linux。即时提供税务发票并享 30 天退款保障。已购买？登录即可绑定此电脑。"
       }
     }
   },

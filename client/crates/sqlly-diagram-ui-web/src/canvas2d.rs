@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 
 use sqlly_diagram_model::{EntityKind, Rgba8};
 #[cfg(target_arch = "wasm32")]
+use sqlly_diagram_scene::HandleId;
 use sqlly_diagram_scene::Rect;
 use sqlly_diagram_scene::primitive::{
     AREA_RADIUS, ARROW_SIZE, CARD_RADIUS, CURSOR_ICON_SIZE, HANDLE_RADIUS, HEADER_ICON_SIZE,
@@ -48,6 +49,144 @@ const MAX_GRID_LINES_PER_AXIS: usize = 2048;
 /// Minimum effective font size (logical px) drawn directly onto Canvas2D.
 #[cfg(target_arch = "wasm32")]
 const MIN_CANVAS2D_FONT_SIZE: f64 = 4.0;
+
+/// Alpha for area background fills (~10%, matching GPUI's `AREA_FILL_ALPHA`).
+#[cfg(target_arch = "wasm32")]
+const AREA_FILL_ALPHA: u8 = 26;
+/// Alpha for area borders (~50%, matching GPUI's `AREA_BORDER_ALPHA`).
+#[cfg(target_arch = "wasm32")]
+const AREA_BORDER_ALPHA: u8 = 128;
+/// Alpha for note background tints (~25%, matching GPUI's `NOTE_FILL_ALPHA`).
+#[cfg(target_arch = "wasm32")]
+const NOTE_FILL_ALPHA: u8 = 64;
+
+/// Theme palette for Canvas2D rendering, matching SQLly's `DESIGN.md` tokens.
+///
+/// Chrome surfaces, hairlines, ink, and accents come from this palette while
+/// per-entity, per-area, and per-note data colors from the [`DrawList`] are
+/// preserved and blended appropriately in both Light and Dark themes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CanvasTheme {
+    /// Canvas background fill (`#ffffff` light / `#1e1e1e` dark).
+    pub canvas_bg: Rgba8,
+    /// Subtle grid line stroke color.
+    pub grid: Rgba8,
+    /// Card body background fill (`#ffffff` light / `#2c2c2d` dark).
+    pub card_bg: Rgba8,
+    /// Default hairline border for cards, row dividers, and notes.
+    pub border: Rgba8,
+    /// Primary text ink (`#1e1e1e` light / `#d4d4d4` dark).
+    pub ink: Rgba8,
+    /// Secondary muted text ink (`#6b6b70` light / `#8a8a8e` dark).
+    pub muted_ink: Rgba8,
+    /// Default unselected edge stroke color.
+    pub edge: Rgba8,
+    /// Accent color for selection, active handles, ports, and snap guides
+    /// (`#d97706` light / `#f59e0b` dark).
+    pub accent: Rgba8,
+    /// Hover outline color.
+    pub hover: Rgba8,
+    /// Translucent marquee selection fill.
+    pub marquee_fill: Rgba8,
+    /// Translucent highlighted column row fill.
+    pub row_highlight: Rgba8,
+    /// Handle / port interior fill (`#ffffff` light / `#1e1e1e` dark).
+    pub handle_fill: Rgba8,
+    /// Default neutral card header fill when an entity has no custom color.
+    pub default_header: Rgba8,
+    /// Minimap background fill.
+    pub minimap_bg: Rgba8,
+    /// Minimap viewport rectangle fill.
+    pub minimap_viewport_fill: Rgba8,
+}
+
+impl CanvasTheme {
+    /// SQLly Light palette (from `DESIGN.md`).
+    #[must_use]
+    pub const fn light() -> Self {
+        Self {
+            canvas_bg: Rgba8::new(255, 255, 255, 255),
+            grid: Rgba8::new(235, 235, 237, 255),
+            card_bg: Rgba8::new(255, 255, 255, 255),
+            border: Rgba8::new(229, 229, 229, 255),
+            ink: Rgba8::new(30, 30, 30, 255),
+            muted_ink: Rgba8::new(107, 107, 112, 255),
+            edge: Rgba8::new(138, 138, 146, 255),
+            accent: Rgba8::new(217, 119, 6, 255),
+            hover: Rgba8::new(217, 119, 6, 120),
+            marquee_fill: Rgba8::new(217, 119, 6, 26),
+            row_highlight: Rgba8::new(217, 119, 6, 28),
+            handle_fill: Rgba8::new(255, 255, 255, 255),
+            default_header: Rgba8::new(244, 244, 245, 255),
+            minimap_bg: Rgba8::new(255, 255, 255, 235),
+            minimap_viewport_fill: Rgba8::new(217, 119, 6, 36),
+        }
+    }
+
+    /// SQLly Dark palette (from `DESIGN.md`).
+    #[must_use]
+    pub const fn dark() -> Self {
+        Self {
+            canvas_bg: Rgba8::new(30, 30, 30, 255),
+            grid: Rgba8::new(45, 45, 48, 255),
+            card_bg: Rgba8::new(44, 44, 45, 255),
+            border: Rgba8::new(58, 58, 60, 255),
+            ink: Rgba8::new(212, 212, 212, 255),
+            muted_ink: Rgba8::new(138, 138, 142, 255),
+            edge: Rgba8::new(130, 130, 138, 255),
+            accent: Rgba8::new(245, 158, 11, 255),
+            hover: Rgba8::new(245, 158, 11, 135),
+            marquee_fill: Rgba8::new(245, 158, 11, 30),
+            row_highlight: Rgba8::new(245, 158, 11, 34),
+            handle_fill: Rgba8::new(30, 30, 30, 255),
+            default_header: Rgba8::new(56, 56, 60, 255),
+            minimap_bg: Rgba8::new(30, 30, 30, 235),
+            minimap_viewport_fill: Rgba8::new(245, 158, 11, 40),
+        }
+    }
+}
+
+/// High-contrast ink color (light or dark) for text drawn over an accent fill,
+/// matching GPUI's luminance threshold so card titles stay readable on every
+/// entity color in Light and Dark modes.
+#[must_use]
+pub fn header_ink_for(accent: Rgba8) -> Rgba8 {
+    let luma =
+        (0.299 * f64::from(accent.r) + 0.587 * f64::from(accent.g) + 0.114 * f64::from(accent.b))
+            / 255.0;
+    if luma > 0.62 {
+        Rgba8::new(17, 24, 39, 255)
+    } else {
+        Rgba8::new(248, 250, 252, 255)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+const fn with_alpha(color: Rgba8, alpha: u8) -> Rgba8 {
+    Rgba8::new(color.r, color.g, color.b, alpha)
+}
+
+/// One projected entity card rectangle inside a [`MinimapOverlay`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MinimapCard {
+    /// Card rectangle in viewport logical pixels.
+    pub rect: Rect,
+    /// Accent color for the card dot/rectangle.
+    pub color: Rgba8,
+    /// True when the card is currently selected.
+    pub selected: bool,
+}
+
+/// Pre-projected minimap overlay drawn in the bottom-right corner of the canvas.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MinimapOverlay {
+    /// Outer minimap frame in viewport logical pixels.
+    pub frame: Rect,
+    /// Projected entity cards inside the minimap.
+    pub cards: Vec<MinimapCard>,
+    /// Current camera viewport rectangle projected into the minimap.
+    pub viewport: Rect,
+}
 
 /// Stroke parameters for a Canvas2D path or rectangle.
 #[derive(Clone, PartialEq, Debug)]
@@ -1348,7 +1487,7 @@ impl<'a> DirectCanvas2d<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text(
+    fn text_with_baseline(
         &mut self,
         x: f64,
         y: f64,
@@ -1358,9 +1497,10 @@ impl<'a> DirectCanvas2d<'a> {
         weight: TextWeight,
         color: Rgba8,
         align: CanvasTextAlign,
-    ) -> Result<(), wasm_bindgen::JsValue> {
+        baseline: CanvasTextBaseline,
+    ) -> Result<f64, wasm_bindgen::JsValue> {
         if content.is_empty() || !font_size.is_finite() || font_size < MIN_CANVAS2D_FONT_SIZE {
-            return Ok(());
+            return Ok(0.0);
         }
         let font_key = (font_size.to_bits(), weight);
         if self.state.font != Some(font_key) {
@@ -1373,19 +1513,79 @@ impl<'a> DirectCanvas2d<'a> {
             self.ctx.set_text_align(align.as_str());
             self.state.align = Some(align);
         }
-        if self.state.baseline != Some(CanvasTextBaseline::Middle) {
-            self.ctx
-                .set_text_baseline(CanvasTextBaseline::Middle.as_str());
-            self.state.baseline = Some(CanvasTextBaseline::Middle);
+        if self.state.baseline != Some(baseline) {
+            self.ctx.set_text_baseline(baseline.as_str());
+            self.state.baseline = Some(baseline);
         }
-        if max_width.is_finite() && max_width > 0.0 {
-            self.ctx
-                .fill_text_with_max_width(content, x, y, max_width)?;
+        let drawn_width = if max_width.is_finite() && max_width > 0.0 {
+            let measured = self
+                .ctx
+                .measure_text(content)
+                .map(|m| m.width())
+                .unwrap_or(0.0);
+            if measured <= max_width {
+                self.ctx.fill_text(content, x, y)?;
+                measured
+            } else {
+                let truncated = truncate_with_ellipsis(self.ctx, content, max_width);
+                let w = self
+                    .ctx
+                    .measure_text(&truncated)
+                    .map(|m| m.width())
+                    .unwrap_or(max_width);
+                self.ctx.fill_text(&truncated, x, y)?;
+                w
+            }
         } else {
             self.ctx.fill_text(content, x, y)?;
-        }
+            self.ctx
+                .measure_text(content)
+                .map(|m| m.width())
+                .unwrap_or(0.0)
+        };
         self.ops_count += 1;
-        Ok(())
+        Ok(drawn_width)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        x: f64,
+        y: f64,
+        content: &str,
+        font_size: f64,
+        max_width: f64,
+        weight: TextWeight,
+        color: Rgba8,
+        align: CanvasTextAlign,
+    ) -> Result<f64, wasm_bindgen::JsValue> {
+        self.text_with_baseline(
+            x,
+            y,
+            content,
+            font_size,
+            max_width,
+            weight,
+            color,
+            align,
+            CanvasTextBaseline::Middle,
+        )
+    }
+
+    fn measure_width(&mut self, content: &str, font_size: f64, weight: TextWeight) -> f64 {
+        if content.is_empty() || !font_size.is_finite() || font_size < MIN_CANVAS2D_FONT_SIZE {
+            return 0.0;
+        }
+        let font_key = (font_size.to_bits(), weight);
+        if self.state.font != Some(font_key) {
+            let f = self.styles.font_str(font_size, weight);
+            self.ctx.set_font(f);
+            self.state.font = Some(font_key);
+        }
+        self.ctx
+            .measure_text(content)
+            .map(|m| m.width())
+            .unwrap_or(0.0)
     }
 
     fn icon(
@@ -1402,15 +1602,73 @@ impl<'a> DirectCanvas2d<'a> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn truncate_with_ellipsis(
+    ctx: &web_sys::CanvasRenderingContext2d,
+    content: &str,
+    max_width: f64,
+) -> String {
+    let ellipsis = "…";
+    let ellipsis_w = ctx.measure_text(ellipsis).map(|m| m.width()).unwrap_or(6.0);
+    if max_width <= ellipsis_w {
+        return ellipsis.to_owned();
+    }
+    let char_indices: Vec<usize> = content.char_indices().map(|(idx, _)| idx).collect();
+    let mut lo = 0usize;
+    let mut hi = char_indices.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let byte_end = if mid == char_indices.len() {
+            content.len()
+        } else {
+            char_indices[mid]
+        };
+        let prefix = &content[..byte_end];
+        let w = ctx
+            .measure_text(prefix)
+            .map(|m| m.width())
+            .unwrap_or(max_width);
+        if w + ellipsis_w <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let byte_end = if lo == char_indices.len() {
+        content.len()
+    } else {
+        char_indices[lo]
+    };
+    let mut out = String::with_capacity(byte_end + ellipsis.len());
+    out.push_str(&content[..byte_end]);
+    out.push_str(ellipsis);
+    out
+}
+
 /// Executes a [`DrawList`] directly onto a browser
-/// [`web_sys::CanvasRenderingContext2d`] with state deduplication, reused dash
-/// arrays, single-path batched grid lines, and sub-4px text LOD culling.
+/// [`web_sys::CanvasRenderingContext2d`] using [`CanvasTheme::light`].
 ///
 /// Returns the number of Canvas2D operations executed.
 #[cfg(target_arch = "wasm32")]
 pub fn execute_draw_list_on_canvas2d(
     ctx: &web_sys::CanvasRenderingContext2d,
     list: &DrawList,
+) -> Result<usize, wasm_bindgen::JsValue> {
+    execute_draw_list_on_canvas2d_themed(ctx, list, &CanvasTheme::light())
+}
+
+/// Executes a [`DrawList`] directly onto a browser
+/// [`web_sys::CanvasRenderingContext2d`] using the supplied [`CanvasTheme`],
+/// with state deduplication, reused dash arrays, single-path batched grid
+/// lines, ellipsis text truncation, multi-line notes, luminance-adaptive card
+/// headers, and sub-4px text LOD culling.
+///
+/// Returns the number of Canvas2D operations executed.
+#[cfg(target_arch = "wasm32")]
+pub fn execute_draw_list_on_canvas2d_themed(
+    ctx: &web_sys::CanvasRenderingContext2d,
+    list: &DrawList,
+    theme: &CanvasTheme,
 ) -> Result<usize, wasm_bindgen::JsValue> {
     let (vw, vh) = list.viewport;
     let mut dc = DirectCanvas2d::new(ctx);
@@ -1422,7 +1680,7 @@ pub fn execute_draw_list_on_canvas2d(
     }
 
     // 1. Background fill + batched single-path grid lines.
-    dc.fill_rect(Rect::new(0.0, 0.0, vw, vh), list.background.fill);
+    dc.fill_rect(Rect::new(0.0, 0.0, vw, vh), theme.canvas_bg);
     if let Some(grid) = &list.background.grid
         && grid.spacing.is_finite()
         && grid.spacing > 0.0
@@ -1431,7 +1689,7 @@ pub fn execute_draw_list_on_canvas2d(
         && vw > 0.0
         && vh > 0.0
     {
-        dc.set_stroke(grid.color, 1.0, false)?;
+        dc.set_stroke(theme.grid, 1.0, false)?;
         dc.ctx.begin_path();
         let mut x = grid.offset.0.rem_euclid(grid.spacing);
         let mut count = 0;
@@ -1453,32 +1711,36 @@ pub fn execute_draw_list_on_canvas2d(
         dc.ops_count += 1;
     }
 
-    // 2. Areas.
+    // 2. Areas (tinted fill + crisp border + top-aligned label).
     for area in &list.areas {
+        let fill = with_alpha(area.fill, AREA_FILL_ALPHA);
+        let border = if area.selected {
+            theme.accent
+        } else {
+            with_alpha(area.border, AREA_BORDER_ALPHA)
+        };
         dc.rounded_rect(
             area.rect,
             AREA_RADIUS,
-            Some(area.fill),
-            Some((
-                area.border,
-                if area.selected { 2.0 } else { 1.0 },
-                area.dragging,
-            )),
+            Some(fill),
+            Some((border, if area.selected { 2.0 } else { 1.0 }, area.dragging)),
         )?;
         dc.push_clip(area.rect, AREA_RADIUS);
-        dc.text(
+        let label_max = (area.rect.w - 16.0).max(0.0);
+        dc.text_with_baseline(
             area.rect.x + 8.0,
             area.rect.y + 6.0,
             &area.label.content,
             area.label.font_size,
-            area.label.max_width,
+            label_max,
             if area.collapsed {
                 TextWeight::Bold
             } else {
                 TextWeight::Regular
             },
-            area.border,
+            theme.ink,
             CanvasTextAlign::Left,
+            CanvasTextBaseline::Top,
         )?;
         if area.collapsed {
             dc.icon(
@@ -1489,7 +1751,7 @@ pub fn execute_draw_list_on_canvas2d(
                     HEADER_ICON_SIZE,
                 ),
                 IconKind::Collapsed,
-                area.border,
+                theme.muted_ink,
             )?;
         }
         dc.restore();
@@ -1498,37 +1760,47 @@ pub fn execute_draw_list_on_canvas2d(
     // 3. Edges.
     for edge in &list.edges {
         let dashed = edge.kind != EdgeKind::ForeignKey;
-        dc.polyline(&edge.polyline, edge.color, edge.width, dashed)?;
+        let color = if edge.selected {
+            theme.accent
+        } else {
+            theme.edge
+        };
+        let width = if edge.selected {
+            edge.width.max(2.0)
+        } else {
+            edge.width.max(1.25)
+        };
+        dc.polyline(&edge.polyline, color, width, dashed)?;
         if edge.arrow_end && edge.polyline.len() >= 2 {
             let n = edge.polyline.len();
             dc.arrow(
                 edge.polyline[n - 1],
                 edge.polyline[n - 2],
                 ARROW_SIZE,
-                edge.color,
+                color,
             );
         }
         if let (Some(run), Some(&start)) = (&edge.start_cardinality, edge.polyline.first()) {
             dc.text(
-                start.0 + 4.0,
-                start.1 - 4.0,
+                start.0 + 5.0,
+                start.1 - 7.0,
                 &run.content,
                 run.font_size,
                 run.max_width,
                 TextWeight::Regular,
-                edge.color,
+                theme.muted_ink,
                 CanvasTextAlign::Left,
             )?;
         }
         if let (Some(run), Some(&end)) = (&edge.end_cardinality, edge.polyline.last()) {
             dc.text(
-                end.0 - 4.0,
-                end.1 - 4.0,
+                end.0 - 5.0,
+                end.1 - 7.0,
                 &run.content,
                 run.font_size,
                 run.max_width,
                 TextWeight::Regular,
-                edge.color,
+                theme.muted_ink,
                 CanvasTextAlign::Right,
             )?;
         }
@@ -1536,14 +1808,31 @@ pub fn execute_draw_list_on_canvas2d(
 
     // 4. Cards.
     for card in &list.cards {
+        let border = if card.selected {
+            theme.accent
+        } else if card.dragging {
+            theme.accent
+        } else {
+            theme.border
+        };
+        let border_w = if card.selected { 2.0 } else { 1.0 };
         dc.rounded_rect(
             card.frame,
             CARD_RADIUS,
-            Some(card.fill),
-            Some((card.border, 1.0, card.dragging)),
+            Some(theme.card_bg),
+            Some((border, border_w, card.dragging)),
         )?;
         dc.push_clip(card.frame, CARD_RADIUS);
-        dc.fill_rect(card.header, card.accent);
+
+        let header_bg = if card.accent == Rgba8::NEUTRAL {
+            theme.default_header
+        } else {
+            card.accent
+        };
+        let header_ink = header_ink_for(header_bg);
+        let header_muted = with_alpha(header_ink, 196);
+        dc.fill_rect(card.header, header_bg);
+
         let icon_y = card.header.y + (card.header.h - HEADER_ICON_SIZE).max(0.0) * 0.5;
         dc.icon(
             Rect::new(
@@ -1553,39 +1842,17 @@ pub fn execute_draw_list_on_canvas2d(
                 HEADER_ICON_SIZE,
             ),
             entity_kind_icon(card.kind),
-            TEXT_COLOR,
+            header_ink,
         )?;
-        let title_x = card.header.x + 6.0 + HEADER_ICON_SIZE + 4.0;
-        let title_y = card.header.y + card.header.h * 0.5;
-        dc.text(
-            title_x,
-            title_y,
-            &card.title.content,
-            card.title.font_size,
-            card.title.max_width,
-            TextWeight::Bold,
-            TEXT_COLOR,
-            CanvasTextAlign::Left,
-        )?;
-        if let Some(schema) = &card.schema {
-            dc.text(
-                card.header.x + card.header.w - 6.0,
-                title_y,
-                &schema.content,
-                schema.font_size,
-                schema.max_width,
-                TextWeight::Regular,
-                MUTED_TEXT_COLOR,
-                CanvasTextAlign::Right,
-            )?;
-        }
+
+        // Lay out right-side header icons first so schema & title never collide with them.
         let mut right_cursor = card.header.x + card.header.w - 6.0;
         if card.locked {
             right_cursor -= HEADER_ICON_SIZE;
             dc.icon(
                 Rect::new(right_cursor, icon_y, HEADER_ICON_SIZE, HEADER_ICON_SIZE),
                 IconKind::Lock,
-                MUTED_TEXT_COLOR,
+                header_muted,
             )?;
             right_cursor -= 4.0;
         }
@@ -1594,62 +1861,131 @@ pub fn execute_draw_list_on_canvas2d(
             dc.icon(
                 Rect::new(right_cursor, icon_y, HEADER_ICON_SIZE, HEADER_ICON_SIZE),
                 IconKind::Comment,
-                MUTED_TEXT_COLOR,
+                header_muted,
+            )?;
+            right_cursor -= 4.0;
+        }
+
+        let title_x = card.header.x + 6.0 + HEADER_ICON_SIZE + 5.0;
+        let title_y = card.header.y + card.header.h * 0.5;
+
+        if let Some(schema) = &card.schema {
+            let schema_max = ((right_cursor - title_x) * 0.38).clamp(0.0, 96.0);
+            if schema_max > 12.0 {
+                let drawn_schema_w = dc.text(
+                    right_cursor,
+                    title_y,
+                    &schema.content,
+                    schema.font_size,
+                    schema_max,
+                    TextWeight::Regular,
+                    header_muted,
+                    CanvasTextAlign::Right,
+                )?;
+                right_cursor -= drawn_schema_w + 6.0;
+            }
+        }
+
+        let title_budget = (right_cursor - title_x).max(0.0);
+        if title_budget > 4.0 {
+            dc.text(
+                title_x,
+                title_y,
+                &card.title.content,
+                card.title.font_size,
+                title_budget,
+                TextWeight::Bold,
+                header_ink,
+                CanvasTextAlign::Left,
             )?;
         }
+
         for row in &card.rows {
+            // Subtle hairline divider above each row.
+            dc.fill_rect(
+                Rect::new(row.rect.x, row.rect.y, row.rect.w, 1.0),
+                with_alpha(theme.border, 140),
+            );
             if row.highlighted {
-                dc.fill_rect(row.rect, ROW_HIGHLIGHT_FILL);
+                dc.fill_rect(row.rect, theme.row_highlight);
             }
             let row_mid_y = row.rect.y + row.rect.h * 0.5;
             let row_text_color = if row.highlighted {
-                ACCENT_COLOR
+                theme.accent
             } else {
-                TEXT_COLOR
+                theme.ink
             };
             let row_type_color = if row.highlighted {
-                ACCENT_COLOR
+                theme.accent
             } else {
-                MUTED_TEXT_COLOR
+                theme.muted_ink
             };
-            dc.text(
-                row.rect.x + 6.0,
-                row_mid_y,
-                &row.name.content,
-                row.name.font_size,
-                row.name.max_width,
-                if row.highlighted {
-                    TextWeight::Bold
-                } else {
-                    TextWeight::Regular
-                },
-                row_text_color,
-                CanvasTextAlign::Left,
-            )?;
+
+            // Paint badges first and advance name X past them so badges never overlap text.
+            let mut name_x = row.rect.x + 8.0;
             for &(badge, badge_rect) in &row.badges {
-                dc.icon(badge_rect, badge_icon(badge), row_text_color)?;
+                let badge_color = match badge {
+                    Badge::PrimaryKey => theme.accent,
+                    Badge::ForeignKey => theme.ink,
+                    Badge::Unique | Badge::Nullable => theme.muted_ink,
+                };
+                dc.icon(badge_rect, badge_icon(badge), badge_color)?;
+                let badge_right = badge_rect.x + badge_rect.w + 4.0;
+                if badge_right > name_x {
+                    name_x = badge_right;
+                }
             }
-            dc.text(
-                row.rect.x + row.rect.w - 6.0,
-                row_mid_y,
-                &row.type_text.content,
-                row.type_text.font_size,
-                row.type_text.max_width,
-                TextWeight::Regular,
-                row_type_color,
-                CanvasTextAlign::Right,
-            )?;
+
+            let mut row_right = row.rect.x + row.rect.w - 8.0;
             if row.has_comment {
                 let sz = (row.rect.h - 6.0).clamp(6.0, HEADER_ICON_SIZE);
+                row_right -= sz;
                 dc.icon(
-                    Rect::new(
-                        row.rect.x + row.rect.w - sz - 4.0,
-                        row.rect.y + (row.rect.h - sz) * 0.5,
-                        sz,
-                        sz,
-                    ),
+                    Rect::new(row_right, row.rect.y + (row.rect.h - sz) * 0.5, sz, sz),
                     IconKind::Comment,
-                    MUTED_TEXT_COLOR,
+                    theme.muted_ink,
+                )?;
+                row_right -= 4.0;
+            }
+
+            // Measure and draw right-aligned type text, reserving a clean gutter for column name.
+            let avail_row_w = (row_right - name_x).max(0.0);
+            let type_max = (avail_row_w * 0.45).max(0.0);
+            let raw_type_w = dc.measure_width(
+                &row.type_text.content,
+                row.type_text.font_size,
+                TextWeight::Regular,
+            );
+            let drawn_type_w = if type_max > 8.0 && !row.type_text.content.is_empty() {
+                dc.text(
+                    row_right,
+                    row_mid_y,
+                    &row.type_text.content,
+                    row.type_text.font_size,
+                    type_max.min(raw_type_w.max(type_max)),
+                    TextWeight::Regular,
+                    row_type_color,
+                    CanvasTextAlign::Right,
+                )?
+            } else {
+                0.0
+            };
+
+            let name_budget = (row_right - drawn_type_w - 8.0 - name_x).max(0.0);
+            if name_budget > 4.0 {
+                dc.text(
+                    name_x,
+                    row_mid_y,
+                    &row.name.content,
+                    row.name.font_size,
+                    name_budget,
+                    if row.highlighted {
+                        TextWeight::Bold
+                    } else {
+                        TextWeight::Regular
+                    },
+                    row_text_color,
+                    CanvasTextAlign::Left,
                 )?;
             }
         }
@@ -1661,41 +1997,58 @@ pub fn execute_draw_list_on_canvas2d(
     let d = 2.0 * r;
     for port in &list.ports {
         let fill = if port.highlighted || port.hovered {
-            ACCENT_COLOR
+            theme.accent
         } else {
-            HANDLE_FILL
+            theme.handle_fill
         };
         dc.rounded_rect(
             Rect::new(port.position.0 - r, port.position.1 - r, d, d),
             r,
             Some(fill),
-            Some((ACCENT_COLOR, 1.0, false)),
+            Some((theme.accent, 1.25, false)),
         )?;
     }
 
-    // 6. Notes.
+    // 6. Notes (tinted fill + crisp border + multi-line top-aligned text).
     for note in &list.notes {
+        let fill = with_alpha(note.fill, NOTE_FILL_ALPHA);
+        let border = if note.selected {
+            theme.accent
+        } else {
+            theme.border
+        };
         dc.rounded_rect(
             note.rect,
             NOTE_RADIUS,
-            Some(note.fill),
-            Some((
-                note.border,
-                if note.selected { 2.0 } else { 1.0 },
-                note.dragging,
-            )),
+            Some(fill),
+            Some((border, if note.selected { 2.0 } else { 1.0 }, note.dragging)),
         )?;
         dc.push_clip(note.rect, NOTE_RADIUS);
-        dc.text(
-            note.rect.x + 6.0,
-            note.rect.y + 6.0,
-            &note.text.content,
-            note.text.font_size,
-            note.text.max_width,
-            TextWeight::Regular,
-            TEXT_COLOR,
-            CanvasTextAlign::Left,
-        )?;
+        let pad_x = 8.0;
+        let pad_y = 6.0;
+        let max_line_w = (note.rect.w - pad_x * 2.0).max(0.0);
+        let line_h = (note.text.font_size * 1.35).max(1.0);
+        let max_y = note.rect.y + note.rect.h - pad_y;
+        let mut cursor_y = note.rect.y + pad_y;
+        for line in note.text.content.lines() {
+            if cursor_y + line_h * 0.7 > max_y {
+                break;
+            }
+            if !line.is_empty() && max_line_w > 4.0 {
+                dc.text_with_baseline(
+                    note.rect.x + pad_x,
+                    cursor_y,
+                    line,
+                    note.text.font_size,
+                    max_line_w,
+                    TextWeight::Regular,
+                    theme.ink,
+                    CanvasTextAlign::Left,
+                    CanvasTextBaseline::Top,
+                )?;
+            }
+            cursor_y += line_h;
+        }
         dc.restore();
     }
 
@@ -1703,38 +2056,63 @@ pub fn execute_draw_list_on_canvas2d(
     for overlay in &list.overlays {
         match overlay {
             OverlayDraw::SelectionOutline { rect } => {
-                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((ACCENT_COLOR, 2.0, false)))?;
+                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((theme.accent, 2.0, false)))?;
             }
             OverlayDraw::HoverOutline { rect } => {
-                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((HOVER_COLOR, 1.5, false)))?;
+                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((theme.hover, 1.5, false)))?;
             }
             OverlayDraw::Marquee { rect } => {
-                dc.fill_rect(*rect, MARQUEE_FILL);
-                dc.stroke_rect(*rect, ACCENT_COLOR, 1.0, true)?;
+                dc.fill_rect(*rect, theme.marquee_fill);
+                dc.stroke_rect(*rect, theme.accent, 1.0, true)?;
             }
-            OverlayDraw::ConnectPreview { polyline, color } => {
-                dc.polyline(polyline, *color, 1.5, true)?;
+            OverlayDraw::ConnectPreview { polyline, color: _ } => {
+                dc.polyline(polyline, theme.accent, 1.75, true)?;
                 if polyline.len() >= 2 {
                     let n = polyline.len();
-                    dc.arrow(polyline[n - 1], polyline[n - 2], ARROW_SIZE, *color);
+                    dc.arrow(polyline[n - 1], polyline[n - 2], ARROW_SIZE, theme.accent);
                 }
             }
             OverlayDraw::ConnectTarget { rect } => {
-                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((ACCENT_COLOR, 2.0, false)))?;
+                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((theme.accent, 2.0, false)))?;
             }
             OverlayDraw::DragOutline { rect } => {
-                dc.rounded_rect(*rect, CARD_RADIUS, None, Some((ACCENT_COLOR, 1.5, true)))?;
-            }
-            OverlayDraw::Handle { rect, .. } => {
                 dc.rounded_rect(
                     *rect,
-                    HANDLE_RADIUS,
-                    Some(HANDLE_FILL),
-                    Some((ACCENT_COLOR, 1.5, false)),
+                    CARD_RADIUS,
+                    None,
+                    Some((with_alpha(theme.accent, 180), 1.5, true)),
                 )?;
             }
+            OverlayDraw::Handle { rect, handle } => match handle {
+                HandleId::Resize { .. } => {
+                    dc.rounded_rect(
+                        *rect,
+                        HANDLE_RADIUS,
+                        Some(theme.handle_fill),
+                        Some((theme.accent, 1.5, false)),
+                    )?;
+                }
+                HandleId::Waypoint { .. } => {
+                    let radius = rect.w.min(rect.h) * 0.5;
+                    dc.rounded_rect(
+                        *rect,
+                        radius,
+                        Some(theme.accent),
+                        Some((theme.handle_fill, 1.25, false)),
+                    )?;
+                }
+                HandleId::WaypointInsert { .. } => {
+                    let radius = rect.w.min(rect.h) * 0.5;
+                    dc.rounded_rect(
+                        *rect,
+                        radius,
+                        Some(theme.handle_fill),
+                        Some((with_alpha(theme.accent, 200), 1.5, false)),
+                    )?;
+                }
+            },
             OverlayDraw::SnapGuide { from, to } => {
-                dc.polyline(&[*from, *to], ACCENT_COLOR, 1.0, true)?;
+                dc.polyline(&[*from, *to], theme.accent, 1.0, true)?;
             }
             OverlayDraw::RemoteSelection { rect, color } => {
                 dc.rounded_rect(*rect, CARD_RADIUS, None, Some((*color, 2.0, false)))?;
@@ -1778,11 +2156,52 @@ pub fn execute_draw_list_on_canvas2d(
             cursor.label.font_size,
             cursor.label.max_width,
             TextWeight::Bold,
-            HANDLE_FILL,
+            header_ink_for(cursor.color),
             CanvasTextAlign::Left,
         )?;
     }
 
+    dc.restore();
+    Ok(dc.ops_count)
+}
+
+/// Paints a [`MinimapOverlay`] in the canvas corner using `theme`.
+#[cfg(target_arch = "wasm32")]
+pub fn draw_minimap_on_canvas2d(
+    ctx: &web_sys::CanvasRenderingContext2d,
+    minimap: &MinimapOverlay,
+    theme: &CanvasTheme,
+) -> Result<usize, wasm_bindgen::JsValue> {
+    let mut dc = DirectCanvas2d::new(ctx);
+    dc.save();
+    dc.rounded_rect(
+        minimap.frame,
+        4.0,
+        Some(theme.minimap_bg),
+        Some((theme.border, 1.0, false)),
+    )?;
+    dc.push_clip(minimap.frame, 4.0);
+    for card in &minimap.cards {
+        let fill = if card.selected {
+            theme.accent
+        } else if card.color == Rgba8::NEUTRAL {
+            theme.muted_ink
+        } else {
+            card.color
+        };
+        dc.fill_rect(
+            Rect::new(
+                card.rect.x,
+                card.rect.y,
+                card.rect.w.max(2.0),
+                card.rect.h.max(2.0),
+            ),
+            fill,
+        );
+    }
+    dc.fill_rect(minimap.viewport, theme.minimap_viewport_fill);
+    dc.stroke_rect(minimap.viewport, theme.accent, 1.25, false)?;
+    dc.restore();
     dc.restore();
     Ok(dc.ops_count)
 }

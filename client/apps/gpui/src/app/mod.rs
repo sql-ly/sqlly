@@ -1549,8 +1549,9 @@ impl AppView {
             file_watch_ticker: None,
             firewall_prompt_target: None,
             show_nag_dialog: {
-                // Decide once at launch. Record immediately so a relaunch
-                // inside the interval stays quiet — "once per 8-hour window".
+                crate::license::ensure_first_launch_recorded_now();
+                // Decide once at launch (gated on value + interval). Record
+                // immediately so a relaunch inside the interval stays quiet.
                 let show = crate::license::should_show_nag_dialog_now();
                 if show {
                     crate::license::record_nag_shown(chrono::Utc::now());

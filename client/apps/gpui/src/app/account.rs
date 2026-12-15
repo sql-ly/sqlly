@@ -220,6 +220,15 @@ impl AppView {
         .use_default_close(false)
         .dismiss_on_scrim_click(true)
         .child(body)
+        .leading_button(
+            Button::new("nag-dialog-signin")
+                .label(crate::license::nag_dialog_signin_label())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_nag_dialog = false;
+                    this.on_account_button_clicked(cx);
+                    cx.notify();
+                })),
+        )
         .button(
             Button::new("nag-dialog-later")
                 .label(crate::license::nag_dialog_later_label())
@@ -1660,6 +1669,33 @@ impl AppView {
         .detach();
     }
 
+    /// Called when the browser device-pairing window ([`crate::store_signin`])
+    /// completes a fresh sign-in: immediately adopt the session and fetch the
+    /// account's subscription so an active license unlocks the workbench right
+    /// away without restarting or opening the Account dialog manually.
+    pub(crate) fn on_store_signin_completed(
+        &mut self,
+        session: crate::store::StoreSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.account_session = Some(session);
+        self.refresh_entitlement(cx);
+        cx.notify();
+    }
+
+    /// Check whether a completed query milestone should surface the free-tier
+    /// reminder dialog during a long-running session. Never fires under `cargo test`.
+    pub(super) fn maybe_show_nag_after_query(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || self.show_nag_dialog {
+            return;
+        }
+        if crate::license::should_show_nag_dialog_now() {
+            crate::license::record_nag_shown(chrono::Utc::now());
+            self.show_nag_dialog = true;
+            cx.notify();
+        }
+    }
+
     /// Background entitlement refresh at startup: if a store session exists,
     /// fetch the subscription and update the persisted licensed-until marker —
     /// so a licensed user's nag surfaces stay off without them ever opening
@@ -1687,8 +1723,13 @@ impl AppView {
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |this, cx| {
-                    if crate::license::is_paying() && this.show_nag_dialog {
-                        this.show_nag_dialog = false;
+                    if crate::license::is_paying() {
+                        if this.show_nag_dialog {
+                            this.show_nag_dialog = false;
+                        }
+                        if this.overlays.unlock_dialog.take().is_some() {
+                            this.note_workbench_unlocked();
+                        }
                     }
                     // The supporter chip/banner re-evaluate on render.
                     cx.notify();

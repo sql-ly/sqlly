@@ -620,6 +620,9 @@ impl AppView {
         if dialog.read(cx).is_in_flight() {
             return;
         }
+        if !self.ensure_room_for_cloud_accounts(self.entra_accounts_registry.list().len(), 1, cx) {
+            return;
+        }
         dialog.update(cx, |dlg, cx| {
             dlg.begin_signin(cx);
         });

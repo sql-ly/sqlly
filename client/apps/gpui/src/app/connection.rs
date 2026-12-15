@@ -467,6 +467,9 @@ impl AppView {
         management: Entity<ConnectionManagement>,
         cx: &mut Context<Self>,
     ) {
+        if !self.ensure_room_for_cloud_accounts(self.entra_accounts_registry.list().len(), 1, cx) {
+            return;
+        }
         management.update(cx, |cm, cx| {
             cm.begin_entra_signin(cx);
         });

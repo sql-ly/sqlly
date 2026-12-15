@@ -1191,6 +1191,7 @@ impl AppView {
         // history log: per-run bookkeeping written once the run has cleared
         // every gate above (connection, empty buffer, mutation review).
         crate::license::increment_query_count();
+        self.maybe_show_nag_after_query(cx);
         if origin.reveals_results() {
             self.show_results();
         }
@@ -2244,6 +2245,7 @@ impl AppView {
             tab.last_multi_target_ids = target_ids.clone();
         }
         crate::license::increment_query_count();
+        self.maybe_show_nag_after_query(cx);
         if origin.reveals_results() {
             self.show_results();
         }

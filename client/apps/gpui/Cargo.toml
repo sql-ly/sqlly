@@ -28,7 +28,7 @@ async-trait = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.34.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.35.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
