@@ -820,9 +820,10 @@ impl<V: 'static> Dialog<V> {
             && let Some(on_detach) = self.on_detach.clone()
         {
             titlebar = titlebar.child(
+                // Outlined: as a ghost, "Pop out ↗" read as part of the title.
                 Button::new(SharedString::from(format!("{}-popout", self.id)))
                     .xsmall()
-                    .ghost()
+                    .outline()
                     .label(crate::localization::text("dialog.titlebar.pop_out"))
                     .on_click(Self::callback_click(on_detach, cx)),
             );

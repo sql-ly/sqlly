@@ -24,13 +24,13 @@
 //! it does not recognise where the caret is.
 
 use sqlly_core::ObjectKind;
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
-use super::context::statement_tokens;
+use super::context::statement_tokens_for;
 use super::query_local::add_script_table_drop_items;
 use super::scan::ScanTokenKind;
 use super::text::current_prefix;
-use crate::intellisense::builtins::builtins;
+use crate::intellisense::builtins::{builtins, builtins_for};
 use crate::intellisense::score::{
     finalize_completion_items, fuzzy, push_match, push_scored, qualified_object_score,
     qualified_object_score_qualified, reset_push_cap_state,
@@ -68,11 +68,24 @@ pub fn ddl_items(
     cursor: usize,
     catalog: &CompletionCatalog,
 ) -> Option<Vec<CompletionItem>> {
-    ddl_items_in_statement(dialect, sql, cursor, sql, cursor, catalog)
+    ddl_items_for_server(dialect.default_database_type(), sql, cursor, catalog)
+}
+
+/// [`ddl_items`] for the concrete server a connection talks to (preserves
+/// ClickHouse data-type casing, separates engines and codecs from column types,
+/// and offers ClickHouse DDL clauses).
+pub fn ddl_items_for_server(
+    server: DatabaseType,
+    sql: &str,
+    cursor: usize,
+    catalog: &CompletionCatalog,
+) -> Option<Vec<CompletionItem>> {
+    ddl_items_in_statement_for_server(server, sql, cursor, sql, cursor, catalog)
 }
 
 /// Like [`ddl_items`], scanning only `stmt_sql` for the DDL head while
 /// preserving full-script access for script-wide `DROP TABLE` temp tables.
+#[allow(dead_code)]
 pub(crate) fn ddl_items_in_statement(
     dialect: Dialect,
     full_sql: &str,
@@ -81,10 +94,29 @@ pub(crate) fn ddl_items_in_statement(
     rel_cursor: usize,
     catalog: &CompletionCatalog,
 ) -> Option<Vec<CompletionItem>> {
+    ddl_items_in_statement_for_server(
+        dialect.default_database_type(),
+        full_sql,
+        full_cursor,
+        stmt_sql,
+        rel_cursor,
+        catalog,
+    )
+}
+
+pub(crate) fn ddl_items_in_statement_for_server(
+    server: DatabaseType,
+    full_sql: &str,
+    full_cursor: usize,
+    stmt_sql: &str,
+    rel_cursor: usize,
+    catalog: &CompletionCatalog,
+) -> Option<Vec<CompletionItem>> {
+    let dialect = server.family();
     let cursor = rel_cursor.min(stmt_sql.len());
     let prefix = current_prefix(stmt_sql, cursor);
     let prefix_start = cursor - prefix.len();
-    let (scanned, _) = statement_tokens(stmt_sql, cursor);
+    let (scanned, _) = statement_tokens_for(stmt_sql, cursor, server);
     let first = scanned.first()?;
     if first.kind != ScanTokenKind::Word || !is_head_word(first.text.as_str()) {
         return None;
@@ -103,6 +135,7 @@ pub(crate) fn ddl_items_in_statement(
     let last_end = tokens.last()?.end;
     let cx = Cx {
         dialect,
+        server,
         sql: stmt_sql,
         full_sql,
         full_cursor: full_cursor.min(full_sql.len()),
@@ -133,6 +166,7 @@ struct Tok<'a> {
 
 struct Cx<'a> {
     dialect: Dialect,
+    server: DatabaseType,
     sql: &'a str,
     full_sql: &'a str,
     full_cursor: usize,
@@ -147,6 +181,10 @@ struct Cx<'a> {
 impl Cx<'_> {
     fn tsql(&self) -> bool {
         self.dialect == Dialect::SqlServer
+    }
+
+    fn clickhouse(&self) -> bool {
+        self.server == DatabaseType::ClickHouse
     }
 }
 
@@ -169,6 +207,8 @@ struct Offer {
     /// Tables the script itself creates (`DROP TABLE ▏`).
     script_tables: bool,
     types: bool,
+    engines: bool,
+    codecs: bool,
     columns: Vec<String>,
     /// Built-in functions and the operators of a condition: the slot holds
     /// an expression (a `DEFAULT`, a `CHECK`, a computed column).
@@ -647,16 +687,176 @@ enum ColumnMode {
     Redefine,
 }
 
-fn create_table(cx: &Cx<'_>, rest: &[Tok<'_>], base: usize) -> Option<Offer> {
+fn create_table(cx: &Cx<'_>, mut rest: &[Tok<'_>], base: usize) -> Option<Offer> {
+    if cx.clickhouse() && word(rest, 0) == "ON" && word(rest, 1) == "CLUSTER" {
+        if rest.len() <= 2 {
+            return Offer::nothing();
+        }
+        rest = &rest[3..];
+    }
     let Some(open) = rest.first() else {
+        if cx.clickhouse() {
+            return Offer::keywords(&["ON CLUSTER", "AS", "ENGINE ="]);
+        }
         // `CREATE TABLE t ▏`: the column list's parenthesis comes next.
         return Offer::nothing();
     };
     if open.kind != ScanTokenKind::LeftParen {
+        if cx.clickhouse() {
+            return clickhouse_create_table_tail(cx, rest, Vec::new(), base);
+        }
         // `CREATE TABLE t AS SELECT …` and table options.
         return None;
     }
-    column_list(cx, &rest[1..], base + 1, ColumnMode::Create)
+    let inner = &rest[1..];
+    if end_depth(inner, base + 1) < base + 1 {
+        if cx.clickhouse()
+            && let Some(closing) = rest
+                .iter()
+                .position(|tok| tok.kind == ScanTokenKind::RightParen && tok.depth == base)
+        {
+            let cols = defined_columns(&rest[1..closing], base + 1);
+            return clickhouse_create_table_tail(cx, &rest[closing + 1..], cols, base);
+        }
+        return None;
+    }
+    column_list(cx, inner, base + 1, ColumnMode::Create)
+}
+
+/// ClickHouse `CREATE TABLE` clauses after `(columns)` (or before/without
+/// columns): `ENGINE = MergeTree()`, `ORDER BY`, `PARTITION BY`, `PRIMARY KEY`,
+/// `SAMPLE BY`, `TTL`, `SETTINGS`, `COMMENT`, and `AS SELECT`.
+fn clickhouse_create_table_tail(
+    cx: &Cx<'_>,
+    tail: &[Tok<'_>],
+    defined_cols: Vec<String>,
+    base: usize,
+) -> Option<Offer> {
+    // Once `AS SELECT` / `AS WITH` starts, hand off to the query completion path.
+    for i in 0..tail.len() {
+        if tail[i].depth == base
+            && tail[i].kind == ScanTokenKind::Word
+            && tail[i].up == "AS"
+            && tail
+                .get(i + 1)
+                .is_some_and(|n| matches!(n.up.as_str(), "SELECT" | "WITH"))
+        {
+            return None;
+        }
+    }
+
+    let depth_now = end_depth(tail, base);
+    if depth_now > base {
+        let open = tail
+            .iter()
+            .rposition(|tok| tok.kind == ScanTokenKind::LeftParen && tok.depth == base)?;
+        let before = &tail[..open];
+        let prev = last_word(before);
+        let prev2 = if before.len() >= 2 {
+            word(before, before.len() - 2)
+        } else {
+            ""
+        };
+        if (prev == "BY" && matches!(prev2, "ORDER" | "PARTITION" | "SAMPLE"))
+            || (prev == "KEY" && prev2 == "PRIMARY")
+        {
+            if depth_now == base + 1 {
+                return key_columns(&tail[open + 1..], base + 1, defined_cols, false);
+            }
+            return Offer::expression(defined_cols);
+        }
+        return Offer::nothing();
+    }
+
+    if tail.is_empty() {
+        return Offer::keywords(&[
+            "ENGINE =",
+            "ORDER BY",
+            "PARTITION BY",
+            "PRIMARY KEY",
+            "SAMPLE BY",
+            "TTL",
+            "SETTINGS",
+            "COMMENT",
+            "AS SELECT",
+        ]);
+    }
+
+    let last = tail.last()?;
+    let prev_word = if tail.len() >= 2 {
+        word(tail, tail.len() - 2)
+    } else {
+        ""
+    };
+    // `ENGINE = ▏` or `ENGINE ▏`
+    if (last.kind == ScanTokenKind::Other && last.text == "=" && prev_word == "ENGINE")
+        || last.up == "ENGINE"
+    {
+        return Some(Offer {
+            engines: true,
+            ..Offer::default()
+        });
+    }
+    if last.up == "ORDER" || last.up == "PARTITION" || last.up == "SAMPLE" {
+        return Offer::keywords(&["BY"]);
+    }
+    if last.up == "PRIMARY" {
+        return Offer::keywords(&["KEY"]);
+    }
+    if (last.up == "BY" && matches!(prev_word, "ORDER" | "PARTITION" | "SAMPLE"))
+        || (last.up == "KEY" && prev_word == "PRIMARY")
+    {
+        return Offer::expression(defined_cols);
+    }
+    if last.up == "TTL" {
+        return Offer::expression(defined_cols);
+    }
+    if last.up == "AS" {
+        let mut offer = Offer::tables()?;
+        offer.keywords.push("SELECT");
+        return Some(offer);
+    }
+    if last.up == "SETTINGS" || last.up == "COMMENT" || last.kind == ScanTokenKind::Other {
+        return Offer::nothing();
+    }
+    if cx.fresh_line
+        && tail
+            .iter()
+            .any(|tok| tok.depth == base && tok.up == "ENGINE")
+        && (tail
+            .iter()
+            .any(|tok| tok.depth == base && tok.up == "ORDER")
+            || tail.iter().any(|tok| {
+                tok.depth == base
+                    && matches!(
+                        tok.up.as_str(),
+                        "MEMORY" | "LOG" | "TINYLOG" | "STRIPELOG" | "NULL"
+                    )
+            }))
+    {
+        // Offer remaining optional table clauses even on the next line.
+    }
+
+    let all = [
+        ("ENGINE =", "ENGINE"),
+        ("ORDER BY", "ORDER"),
+        ("PARTITION BY", "PARTITION"),
+        ("PRIMARY KEY", "PRIMARY"),
+        ("SAMPLE BY", "SAMPLE"),
+        ("TTL", "TTL"),
+        ("SETTINGS", "SETTINGS"),
+        ("COMMENT", "COMMENT"),
+        ("AS SELECT", "AS"),
+    ];
+    let unused: Vec<&'static str> = all
+        .into_iter()
+        .filter(|(_, head)| !tail.iter().any(|tok| tok.depth == base && tok.up == *head))
+        .map(|(kw, _)| kw)
+        .collect();
+    Some(Offer {
+        keywords: unused,
+        ..Offer::default()
+    })
 }
 
 /// A parenthesised list of column and constraint definitions whose items
@@ -855,12 +1055,15 @@ fn column_definition(
         // The default's expression is being written.
         return Offer::expression(Vec::new());
     }
+    if cx.clickhouse() && matches!(last, "MATERIALIZED" | "ALIAS" | "TTL") {
+        return Offer::expression(table_columns());
+    }
     if let Some(offer) = constraint_tail(cx, last, segment) {
         return Some(offer);
     }
     match last {
         "NOT" => return Offer::keywords(&["NULL"]),
-        "CONSTRAINT" | "COLLATE" | "CHECK" | "IDENTITY" => return Offer::nothing(),
+        "CONSTRAINT" | "COLLATE" | "CHECK" | "IDENTITY" | "COMMENT" => return Offer::nothing(),
         "GENERATED" => {
             return Offer::keywords(&["ALWAYS AS IDENTITY", "BY DEFAULT AS IDENTITY", "ALWAYS AS"]);
         }
@@ -868,6 +1071,18 @@ fn column_definition(
     }
     if maybe_done {
         return None;
+    }
+    if cx.clickhouse() {
+        return Offer::keywords(&[
+            "DEFAULT",
+            "MATERIALIZED",
+            "ALIAS",
+            "CODEC",
+            "TTL",
+            "COMMENT",
+            "NULL",
+            "NOT NULL",
+        ]);
     }
     let mut keywords = vec![
         "NOT NULL",
@@ -959,7 +1174,19 @@ fn nested_in_definition(
         let table = name_text(&segment[reference + 1..open]);
         return key_columns(inner, depth + 1, columns_of(cx.catalog, &table), false);
     }
-    if before.iter().any(|w| matches!(*w, "CHECK" | "AS")) {
+    if cx.clickhouse() && opener == "CODEC" {
+        if deeper {
+            return Offer::nothing();
+        }
+        return Some(Offer {
+            codecs: true,
+            ..Offer::default()
+        });
+    }
+    if before
+        .iter()
+        .any(|w| matches!(*w, "CHECK" | "AS" | "MATERIALIZED" | "ALIAS" | "TTL"))
+    {
         return Offer::expression(table_columns());
     }
     if before.contains(&"DEFAULT") {
@@ -976,10 +1203,17 @@ fn nested_in_definition(
 }
 
 /// A type's argument list: sizes are typed, not completed — apart from
-/// SQL Server's `MAX`.
+/// SQL Server's `MAX` and ClickHouse's parametric wrapper types.
 fn type_arguments(cx: &Cx<'_>, type_word: &str) -> Option<Offer> {
     if cx.tsql() && matches!(type_word, "VARCHAR" | "NVARCHAR" | "VARBINARY") {
         Offer::keywords(&["MAX"])
+    } else if cx.clickhouse()
+        && matches!(
+            type_word,
+            "NULLABLE" | "LOWCARDINALITY" | "ARRAY" | "TUPLE" | "MAP"
+        )
+    {
+        Offer::types(&[])
     } else {
         Offer::nothing()
     }
@@ -1038,11 +1272,38 @@ fn columns_of(catalog: &CompletionCatalog, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn alter_table(cx: &Cx<'_>, table: &str, rest: &[Tok<'_>], base: usize) -> Option<Offer> {
+fn alter_table(cx: &Cx<'_>, table: &str, mut rest: &[Tok<'_>], base: usize) -> Option<Offer> {
+    if cx.clickhouse() && word(rest, 0) == "ON" && word(rest, 1) == "CLUSTER" {
+        if rest.len() <= 2 {
+            return Offer::nothing();
+        }
+        rest = &rest[3..];
+    }
     let columns = || columns_of(cx.catalog, table);
     if rest.is_empty() {
         if cx.fresh_line {
             return None;
+        }
+        if cx.clickhouse() {
+            return Offer::keywords(&[
+                "ADD COLUMN",
+                "DROP COLUMN",
+                "MODIFY COLUMN",
+                "RENAME COLUMN",
+                "COMMENT COLUMN",
+                "CLEAR COLUMN",
+                "ADD INDEX",
+                "DROP INDEX",
+                "MATERIALIZE INDEX",
+                "ADD PROJECTION",
+                "DROP PROJECTION",
+                "MATERIALIZE PROJECTION",
+                "MODIFY TTL",
+                "REMOVE TTL",
+                "MODIFY SETTING",
+                "DELETE WHERE",
+                "UPDATE",
+            ]);
         }
         return match cx.dialect {
             Dialect::SqlServer => Offer::keywords(&[
@@ -2009,17 +2270,109 @@ fn build(cx: &Cx<'_>, offer: Offer) -> Vec<CompletionItem> {
         }
     }
     if offer.types && !prefix.contains('.') {
-        let common = common_types(cx.dialect);
-        for doc in builtins(cx.dialect).type_docs() {
-            let name = doc.name.to_ascii_uppercase();
-            let base = match common.iter().position(|c| *c == name) {
+        if cx.clickhouse() {
+            const CH_COMMON_TYPES: &[&str] = &[
+                "UInt64",
+                "String",
+                "DateTime64",
+                "LowCardinality",
+                "Int64",
+                "Float64",
+                "UInt32",
+                "Date",
+                "UUID",
+                "Bool",
+                "Nullable",
+                "Array",
+                "Map",
+                "Tuple",
+            ];
+            for doc in builtins_for(DatabaseType::ClickHouse).type_docs() {
+                let name = &doc.name;
+                let base = match CH_COMMON_TYPES.iter().position(|c| *c == name) {
+                    Some(rank) => COMMON_TYPE_SCORE - rank as i32,
+                    None => TYPE_SCORE,
+                };
+                push_match(
+                    &mut items,
+                    name,
+                    name,
+                    CompletionKind::Type,
+                    CompletionSource::Builtin,
+                    base,
+                    prefix,
+                );
+            }
+        } else {
+            let common = common_types(cx.dialect);
+            for doc in builtins(cx.dialect).type_docs() {
+                let name = doc.name.to_ascii_uppercase();
+                let base = match common.iter().position(|c| *c == name) {
+                    Some(rank) => COMMON_TYPE_SCORE - rank as i32,
+                    None => TYPE_SCORE,
+                };
+                push_match(
+                    &mut items,
+                    &name,
+                    &name,
+                    CompletionKind::Type,
+                    CompletionSource::Builtin,
+                    base,
+                    prefix,
+                );
+            }
+        }
+    }
+    if offer.engines && !prefix.contains('.') {
+        const CH_COMMON_ENGINES: &[&str] = &[
+            "MergeTree",
+            "ReplacingMergeTree",
+            "SummingMergeTree",
+            "AggregatingMergeTree",
+            "CollapsingMergeTree",
+            "ReplicatedMergeTree",
+            "SharedMergeTree",
+            "Memory",
+            "Distributed",
+        ];
+        for doc in builtins_for(DatabaseType::ClickHouse).engine_docs() {
+            let name = &doc.name;
+            let base = match CH_COMMON_ENGINES.iter().position(|e| *e == name) {
                 Some(rank) => COMMON_TYPE_SCORE - rank as i32,
                 None => TYPE_SCORE,
             };
             push_match(
                 &mut items,
-                &name,
-                &name,
+                name,
+                name,
+                CompletionKind::Type,
+                CompletionSource::Builtin,
+                base,
+                prefix,
+            );
+        }
+    }
+    if offer.codecs && !prefix.contains('.') {
+        const CH_COMMON_CODECS: &[&str] = &[
+            "ZSTD",
+            "LZ4",
+            "Delta",
+            "DoubleDelta",
+            "Gorilla",
+            "T64",
+            "LZ4HC",
+            "NONE",
+        ];
+        for doc in builtins_for(DatabaseType::ClickHouse).codec_docs() {
+            let name = &doc.name;
+            let base = match CH_COMMON_CODECS.iter().position(|c| *c == name) {
+                Some(rank) => COMMON_TYPE_SCORE - rank as i32,
+                None => TYPE_SCORE,
+            };
+            push_match(
+                &mut items,
+                name,
+                name,
                 CompletionKind::Type,
                 CompletionSource::Builtin,
                 base,
@@ -2029,11 +2382,15 @@ fn build(cx: &Cx<'_>, offer: Offer) -> Vec<CompletionItem> {
     }
     if offer.expression && !prefix.contains('.') {
         let first_function = items.len();
-        super::add_builtin_function_items(&mut items, cx.dialect, prefix);
+        super::add_builtin_function_items_for_server(&mut items, cx.server, prefix);
         // A default is nearly always "now", a new id or the current user:
         // those lead instead of the alphabet's `ABS`.
         if offer.columns.is_empty() {
-            let usual = usual_defaults(cx.dialect);
+            let usual: &[&str] = if cx.clickhouse() {
+                &["now", "now64", "today", "generateUUIDv4", "generateUUIDv7"]
+            } else {
+                usual_defaults(cx.dialect)
+            };
             for item in &mut items[first_function..] {
                 if let Some(rank) = usual
                     .iter()

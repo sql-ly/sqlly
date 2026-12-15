@@ -152,6 +152,8 @@ pub enum AdminToolLink {
     DiskUsage,
     RedisMemoryAnalyzer,
     RedisClusterTopology,
+    ClickHouseHealthDoctor,
+    ClickHouseStorageStudio,
 }
 
 /// One result set from an admin query, with its column metadata (unlike the
@@ -522,6 +524,37 @@ async fn collect_on_background(
             .await
             .ok()
     }
+}
+
+/// Run an arbitrary `sqlly-services` future off the UI thread (native:
+/// `tokio_handle().block_on` on a gpui background thread so TestScheduler local
+/// wakes stay on gpui threads; wasm: reactor-free shim) and deliver its result
+/// to the entity on the foreground thread.
+pub fn run_async_service<V, T, Fut>(
+    cx: &mut Context<V>,
+    fut: Fut,
+    on_done: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) where
+    V: 'static,
+    T: Send + 'static,
+    Fut: std::future::Future<Output = T> + Send + 'static,
+{
+    let task = cx.background_spawn(async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(crate::tokio_handle().block_on(fut))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::tokio_handle().spawn(fut).await.ok()
+        }
+    });
+    cx.spawn(async move |this, cx| {
+        if let Some(outcome) = task.await {
+            this.update(cx, |this, cx| on_done(this, outcome, cx)).ok();
+        }
+    })
+    .detach();
 }
 
 /// Build a themed `SqllyDataTable` for one result set. `None` when the set

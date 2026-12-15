@@ -722,6 +722,12 @@ fn tile_link_tooltip(tool: AdminToolLink) -> String {
                 AdminToolLink::RedisClusterTopology => {
                     crate::capabilities::AdminTool::RedisClusterTopology.label()
                 }
+                AdminToolLink::ClickHouseHealthDoctor => {
+                    crate::capabilities::AdminTool::ClickHouseHealthDoctor.label()
+                }
+                AdminToolLink::ClickHouseStorageStudio => {
+                    crate::capabilities::AdminTool::ClickHouseStorageStudio.label()
+                }
             },
         )],
     )
@@ -1863,6 +1869,20 @@ impl Render for ServerDashboardPane {
                     AdminToolLink::RedisClusterTopology,
                 ));
             }
+        }
+        if self.context.profile.database_type.connection_kind()
+            == sqlly_lang::sqlmodel::ConnectionKind::ClickHouseHttp
+        {
+            links.push((
+                "ch-health",
+                crate::capabilities::AdminTool::ClickHouseHealthDoctor.label(),
+                AdminToolLink::ClickHouseHealthDoctor,
+            ));
+            links.push((
+                "ch-storage",
+                crate::capabilities::AdminTool::ClickHouseStorageStudio.label(),
+                AdminToolLink::ClickHouseStorageStudio,
+            ));
         }
         for (id, label, tool) in links {
             dialog = dialog.leading_button(

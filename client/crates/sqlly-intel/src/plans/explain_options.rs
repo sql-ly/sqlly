@@ -89,11 +89,100 @@ pub struct MySqlExplainOptions {
     pub analyze: bool,
 }
 
+/// Which ClickHouse `EXPLAIN` subcommand to capture.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, Default,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ClickHouseExplainMode {
+    #[default]
+    #[serde(alias = "PLAN")]
+    Plan,
+    #[serde(alias = "ESTIMATE")]
+    Estimate,
+    #[serde(alias = "PIPELINE")]
+    Pipeline,
+    #[serde(alias = "SYNTAX")]
+    Syntax,
+    #[serde(alias = "AST")]
+    Ast,
+    #[serde(alias = "query_tree", alias = "QUERY_TREE")]
+    QueryTree,
+}
+
+impl ClickHouseExplainMode {
+    pub const ALL: [Self; 6] = [
+        Self::Plan,
+        Self::Estimate,
+        Self::Pipeline,
+        Self::Syntax,
+        Self::Ast,
+        Self::QueryTree,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Plan => "Plan",
+            Self::Estimate => "Estimate",
+            Self::Pipeline => "Pipeline",
+            Self::Syntax => "Syntax",
+            Self::Ast => "AST",
+            Self::QueryTree => "Query Tree",
+        }
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClickHouseExplainOptions {
+    /// Which ClickHouse `EXPLAIN` mode to run (`Plan` by default).
+    pub mode: ClickHouseExplainMode,
+    /// Legacy alias for `mode == Estimate`: when `true` and `mode == Plan`,
+    /// captures `EXPLAIN ESTIMATE {sql}`.
+    pub estimate: bool,
+    /// Include `indexes = 1` on `EXPLAIN [PLAN]` (default `true`).
+    #[serde(default = "default_true")]
+    pub indexes: bool,
+    /// Include `actions = 1` on `EXPLAIN [PLAN]` (default `true`).
+    #[serde(default = "default_true")]
+    pub actions: bool,
+    /// Include `projections = 1` on `EXPLAIN [PLAN]` (default `true`).
+    #[serde(default = "default_true")]
+    pub projections: bool,
+}
+
+impl Default for ClickHouseExplainOptions {
+    fn default() -> Self {
+        Self {
+            mode: ClickHouseExplainMode::Plan,
+            estimate: false,
+            indexes: true,
+            actions: true,
+            projections: true,
+        }
+    }
+}
+
+impl ClickHouseExplainOptions {
+    pub fn effective_mode(&self) -> ClickHouseExplainMode {
+        if self.estimate && self.mode == ClickHouseExplainMode::Plan {
+            ClickHouseExplainMode::Estimate
+        } else {
+            self.mode
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ExplainOptions {
     pub pg: PgExplainOptions,
     pub mysql: MySqlExplainOptions,
+    pub clickhouse: ClickHouseExplainOptions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +204,7 @@ impl ExplainOptions {
                 ..PgExplainOptions::default()
             },
             mysql: MySqlExplainOptions { analyze: true },
+            clickhouse: ClickHouseExplainOptions::default(),
         }
     }
 
@@ -125,6 +215,7 @@ impl ExplainOptions {
                 ..PgExplainOptions::default()
             },
             mysql: MySqlExplainOptions { analyze: false },
+            clickhouse: ClickHouseExplainOptions::default(),
         }
     }
 
@@ -200,7 +291,7 @@ impl ExplainOptions {
     }
 }
 
-/// Build the capture SQL. PG: `EXPLAIN (FLAG [, FLAG]…, FORMAT JSON) {sql}` with only true flags listed (`ANALYZE, VERBOSE, COSTS, BUFFERS, TIMING, SUMMARY, SETTINGS, WAL, GENERIC_PLAN, MEMORY` in that order; `FORMAT JSON` always last). MySQL: analyze → `EXPLAIN ANALYZE {sql}`, else `EXPLAIN FORMAT=JSON {sql}`. MariaDB: analyze → `ANALYZE FORMAT=JSON {sql}`, else `EXPLAIN FORMAT=JSON {sql}`. SQL Server: `kind_is_actual` → `crate::plans::include_actual_plan_sql`, else `crate::plans::estimated_plan_sql`. SQLite: `EXPLAIN QUERY PLAN {sql}`.
+/// Build the capture SQL. PG: `EXPLAIN (FLAG [, FLAG]…, FORMAT JSON) {sql}` with only true flags listed (`ANALYZE, VERBOSE, COSTS, BUFFERS, TIMING, SUMMARY, SETTINGS, WAL, GENERIC_PLAN, MEMORY` in that order; `FORMAT JSON` always last). MySQL: analyze → `EXPLAIN ANALYZE {sql}`, else `EXPLAIN FORMAT=JSON {sql}`. MariaDB: analyze → `ANALYZE FORMAT=JSON {sql}`, else `EXPLAIN FORMAT=JSON {sql}`. SQL Server: `kind_is_actual` → `crate::plans::include_actual_plan_sql`, else `crate::plans::estimated_plan_sql`. SQLite: `EXPLAIN QUERY PLAN {sql}`. ClickHouse: `clickhouse.estimate` → `EXPLAIN ESTIMATE {sql}`, else `EXPLAIN json = 1, indexes = 1 {sql}`.
 ///
 /// PostgreSQL emits `COSTS`/`TIMING`/`SUMMARY` only when they differ from the
 /// server default (`COSTS` default true → `COSTS OFF` when false; `TIMING` and
@@ -246,9 +337,7 @@ pub fn explain_sql_with_options(
                 format!("EXPLAIN (FORMAT JSON) {sql}")
             }
         }
-        // One JSON document with the index analysis on every read step;
-        // the same for both kinds since nothing executes.
-        PlanDialect::ClickHouse => format!("EXPLAIN json = 1, indexes = 1 {sql}"),
+        PlanDialect::ClickHouse => clickhouse_explain_sql(&opts.clickhouse, sql),
         // Estimated: EXPLAIN PLAN into PLAN_TABLE, read back as lines.
         // Actual: run the statement with STATISTICS_LEVEL = ALL and read
         // the cursor's row-source statistics back in the same line format.
@@ -259,6 +348,29 @@ pub fn explain_sql_with_options(
                 super::dialects::oracle_capture_sql(sql)
             }
         }
+    }
+}
+
+fn clickhouse_explain_sql(ch: &ClickHouseExplainOptions, sql: &str) -> String {
+    match ch.effective_mode() {
+        ClickHouseExplainMode::Plan => {
+            let mut settings = vec!["json = 1"];
+            if ch.indexes {
+                settings.push("indexes = 1");
+            }
+            if ch.actions {
+                settings.push("actions = 1");
+            }
+            if ch.projections {
+                settings.push("projections = 1");
+            }
+            format!("EXPLAIN {} {sql}", settings.join(", "))
+        }
+        ClickHouseExplainMode::Estimate => format!("EXPLAIN ESTIMATE {sql}"),
+        ClickHouseExplainMode::Pipeline => format!("EXPLAIN PIPELINE {sql}"),
+        ClickHouseExplainMode::Syntax => format!("EXPLAIN SYNTAX {sql}"),
+        ClickHouseExplainMode::Ast => format!("EXPLAIN AST {sql}"),
+        ClickHouseExplainMode::QueryTree => format!("EXPLAIN QUERY TREE {sql}"),
     }
 }
 
@@ -410,11 +522,11 @@ mod tests {
         );
         assert_eq!(
             explain_sql_with_options(PlanDialect::ClickHouse, &actual, true, sql),
-            "EXPLAIN json = 1, indexes = 1 SELECT 1"
+            "EXPLAIN json = 1, indexes = 1, actions = 1, projections = 1 SELECT 1"
         );
         assert_eq!(
             explain_sql_with_options(PlanDialect::ClickHouse, &estimated, false, sql),
-            "EXPLAIN json = 1, indexes = 1 SELECT 1"
+            "EXPLAIN json = 1, indexes = 1, actions = 1, projections = 1 SELECT 1"
         );
         assert_eq!(
             crate::plans::explain_capture_sql(PlanDialect::Postgres, sql),
@@ -424,6 +536,59 @@ mod tests {
             crate::plans::estimated_capture_sql(PlanDialect::Postgres, sql),
             "EXPLAIN (FORMAT JSON) SELECT 1"
         );
+    }
+
+    #[test]
+    fn clickhouse_explain_modes_and_flags_emit_expected_sql() {
+        let mut opts = ExplainOptions::default();
+        assert!(opts.clickhouse.indexes);
+        assert!(opts.clickhouse.actions);
+        assert!(opts.clickhouse.projections);
+        opts.clickhouse.estimate = true;
+        assert_eq!(
+            explain_sql_with_options(PlanDialect::ClickHouse, &opts, false, "SELECT 1"),
+            "EXPLAIN ESTIMATE SELECT 1"
+        );
+        for (mode, expected) in [
+            (
+                ClickHouseExplainMode::Plan,
+                "EXPLAIN json = 1, indexes = 1, actions = 1, projections = 1 SELECT 1",
+            ),
+            (ClickHouseExplainMode::Estimate, "EXPLAIN ESTIMATE SELECT 1"),
+            (ClickHouseExplainMode::Pipeline, "EXPLAIN PIPELINE SELECT 1"),
+            (ClickHouseExplainMode::Syntax, "EXPLAIN SYNTAX SELECT 1"),
+            (ClickHouseExplainMode::Ast, "EXPLAIN AST SELECT 1"),
+            (
+                ClickHouseExplainMode::QueryTree,
+                "EXPLAIN QUERY TREE SELECT 1",
+            ),
+        ] {
+            let mut mopts = ExplainOptions::default();
+            mopts.clickhouse.mode = mode;
+            assert_eq!(
+                explain_sql_with_options(PlanDialect::ClickHouse, &mopts, false, "SELECT 1"),
+                expected
+            );
+        }
+        let mut minimal = ExplainOptions::default();
+        minimal.clickhouse.indexes = false;
+        minimal.clickhouse.actions = false;
+        minimal.clickhouse.projections = false;
+        assert_eq!(
+            explain_sql_with_options(PlanDialect::ClickHouse, &minimal, false, "SELECT 1"),
+            "EXPLAIN json = 1 SELECT 1"
+        );
+        for opts in [
+            ExplainOptions::default(),
+            ExplainOptions::actual_defaults(),
+            ExplainOptions::estimated_defaults(),
+            ExplainOptions::profile_defaults(None, PlanDialect::ClickHouse),
+        ] {
+            assert_eq!(
+                explain_sql_with_options(PlanDialect::ClickHouse, &opts, true, "SELECT 1"),
+                "EXPLAIN json = 1, indexes = 1, actions = 1, projections = 1 SELECT 1"
+            );
+        }
     }
 
     #[test]

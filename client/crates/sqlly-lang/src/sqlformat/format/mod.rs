@@ -56,7 +56,8 @@ use crate::sqllex::{
     CommentShape, IdentQuote, LexErrorKind, NumberShape, ParamStyle, StringShape, Token, TokenKind,
 };
 use crate::sqlmodel::{
-    Dialect, is_builtin_function, is_builtin_function_in_any_dialect, is_builtin_type,
+    DatabaseType, Dialect, is_builtin_function, is_builtin_function_for_server,
+    is_builtin_function_in_any_dialect, is_builtin_type, is_builtin_type_for_server,
     is_builtin_type_in_any_dialect,
 };
 pub use describe::{describe_decline, human_size, line_column};
@@ -189,7 +190,7 @@ pub fn format_sql_report_with_limits(
             }),
         };
     }
-    let (dialect, tokens) = resolve_dialect(input, prefs.dialect);
+    let (dialect, is_clickhouse, tokens) = resolve_dialect(input, prefs.dialect);
     let unchanged = |declined| FormatReport {
         output: input.to_string(),
         dialect,
@@ -204,7 +205,13 @@ pub fn format_sql_report_with_limits(
     } else {
         true
     };
-    let mut opts = Options::resolve(prefs, editor_indent, dialect, surrounding_upper);
+    let mut opts = Options::resolve(
+        prefs,
+        editor_indent,
+        dialect,
+        is_clickhouse,
+        surrounding_upper,
+    );
     opts.crlf = crlf_dominant(input);
 
     let items = collect_items(input, &tokens, dialect);
@@ -314,6 +321,7 @@ fn lex_dialect_for_limits(input: &str, dialect: SqlDialect) -> Dialect {
 struct Options<'p> {
     p: &'p SqlFormattingPreferences,
     dialect: Dialect,
+    is_clickhouse: bool,
     indent_style: IndentStyle,
     indent_width: i32,
     /// Resolution of `KeywordCase::MatchSurroundingStyle`: true when the
@@ -329,6 +337,7 @@ impl<'p> Options<'p> {
         p: &'p SqlFormattingPreferences,
         editor_indent: Option<EditorIndent>,
         dialect: Dialect,
+        is_clickhouse: bool,
         surrounding_upper: bool,
     ) -> Self {
         let (indent_style, indent_width) = match (p.use_editor_indentation, editor_indent) {
@@ -338,6 +347,7 @@ impl<'p> Options<'p> {
         Self {
             p,
             dialect,
+            is_clickhouse,
             indent_style,
             indent_width,
             surrounding_upper,
@@ -349,20 +359,23 @@ impl<'p> Options<'p> {
     /// Snowflake, Redshift), or whose dialect is only a guess, check every
     /// dialect's built-in names.
     fn checks_every_catalog(&self) -> bool {
-        matches!(
-            self.p.dialect,
-            SqlDialect::AutoDetect
-                | SqlDialect::Bigquery
-                | SqlDialect::Snowflake
-                | SqlDialect::Redshift
-        )
+        !self.is_clickhouse
+            && matches!(
+                self.p.dialect,
+                SqlDialect::AutoDetect
+                    | SqlDialect::Bigquery
+                    | SqlDialect::Snowflake
+                    | SqlDialect::Redshift
+            )
     }
 
     /// Whether a call target spelled `name` is a built-in (system)
     /// function. Only those take the function casing; a user's function
     /// keeps the spelling it was written with.
     fn is_system_function(&self, name: &str) -> bool {
-        if casing::word_in_sorted(casing::GRAMMAR_CALL_WORDS, name) {
+        if self.is_clickhouse {
+            is_builtin_function_for_server(DatabaseType::ClickHouse, name)
+        } else if casing::word_in_sorted(casing::GRAMMAR_CALL_WORDS, name) {
             true
         } else if self.checks_every_catalog() {
             is_builtin_function_in_any_dialect(name)
@@ -374,12 +387,16 @@ impl<'p> Options<'p> {
     /// Whether `name` in a type position is a built-in data type. A
     /// user-defined type (`OrderIdList`, `dbo.Money2`) keeps its spelling.
     fn is_system_type(&self, name: &str) -> bool {
-        casing::word_in_sorted(casing::TYPE_WORDS, name)
-            || if self.checks_every_catalog() {
-                is_builtin_type_in_any_dialect(name)
-            } else {
-                is_builtin_type(self.dialect, name)
-            }
+        if self.is_clickhouse {
+            is_builtin_type_for_server(DatabaseType::ClickHouse, name)
+        } else {
+            casing::word_in_sorted(casing::TYPE_WORDS, name)
+                || if self.checks_every_catalog() {
+                    is_builtin_type_in_any_dialect(name)
+                } else {
+                    is_builtin_type(self.dialect, name)
+                }
+        }
     }
 
     fn indent_unit(&self) -> &'static str {
@@ -411,6 +428,23 @@ pub fn lex_dialect_for(input: &str, dialect: SqlDialect) -> Dialect {
     resolve_dialect(input, dialect).0
 }
 
+/// Sniff the user-facing [`SqlDialect`] for `input` using the same rules as
+/// [`SqlDialect::AutoDetect`].
+pub fn detect_sql_dialect(input: &str) -> SqlDialect {
+    let (dialect, is_ch, _) = resolve_dialect(input, SqlDialect::AutoDetect);
+    if is_ch {
+        SqlDialect::ClickHouse
+    } else {
+        match dialect {
+            Dialect::SqlServer => SqlDialect::Tsql,
+            Dialect::Postgres => SqlDialect::Postgresql,
+            Dialect::MySql => SqlDialect::Mysql,
+            Dialect::Oracle => SqlDialect::Oracle,
+            Dialect::Sqlite => SqlDialect::Sqlite,
+        }
+    }
+}
+
 /// The first lexical error in `tokens`: its kind and byte offset.
 fn first_lex_error(tokens: &[Token<'_>]) -> Option<(LexErrorKind, usize)> {
     tokens.iter().find_map(|t| match t.kind {
@@ -438,25 +472,30 @@ const FALLBACK_DIALECTS: [Dialect; 5] = [
 /// unterminated quoted name or block comment is broken in every dialect, so
 /// it is not retried: another dialect reading `[name` as an operator would
 /// reflow text the author meant as one name.
-fn resolve_dialect(input: &str, dialect: SqlDialect) -> (Dialect, Vec<Token<'_>>) {
+fn resolve_dialect(input: &str, dialect: SqlDialect) -> (Dialect, bool, Vec<Token<'_>>) {
     if dialect != SqlDialect::AutoDetect {
         let d = fixed_dialect(dialect);
-        return (d, script_tokens(input, d));
+        return (
+            d,
+            dialect == SqlDialect::ClickHouse,
+            script_tokens(input, d),
+        );
     }
-    let (sniffed, probe) = detect_dialect(input);
+    let (sniffed, is_ch, probe) = detect_dialect(input);
     let tokens = probe.unwrap_or_else(|| script_tokens(input, sniffed));
     match first_lex_error(&tokens) {
         None
         | Some((
             LexErrorKind::UnterminatedQuotedIdent | LexErrorKind::UnterminatedBlockComment,
             _,
-        )) => (sniffed, tokens),
+        )) => (sniffed, is_ch, tokens),
         Some(_) => FALLBACK_DIALECTS
             .into_iter()
             .filter(|&d| d != sniffed)
             .map(|d| (d, script_tokens(input, d)))
             .find(|(_, t)| first_lex_error(t).is_none())
-            .unwrap_or((sniffed, tokens)),
+            .map(|(d, t)| (d, d == Dialect::MySql && has_clickhouse_markers(&t), t))
+            .unwrap_or((sniffed, is_ch, tokens)),
     }
 }
 
@@ -467,7 +506,7 @@ fn fixed_dialect(dialect: SqlDialect) -> Dialect {
         | SqlDialect::Postgresql
         | SqlDialect::Snowflake
         | SqlDialect::Redshift => Dialect::Postgres,
-        SqlDialect::Mysql | SqlDialect::Bigquery => Dialect::MySql,
+        SqlDialect::Mysql | SqlDialect::Bigquery | SqlDialect::ClickHouse => Dialect::MySql,
         SqlDialect::Sqlite => Dialect::Sqlite,
         SqlDialect::Tsql => Dialect::SqlServer,
         SqlDialect::Oracle => Dialect::Oracle,
@@ -477,12 +516,21 @@ fn fixed_dialect(dialect: SqlDialect) -> Dialect {
 /// Best-effort dialect sniffing for `SqlDialect::AutoDetect`. When the probe
 /// lexer's dialect matches the detected dialect, the token vec is returned for
 /// reuse by the main format pass.
-fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
+fn detect_dialect<'a>(input: &'a str) -> (Dialect, bool, Option<Vec<Token<'a>>>) {
     let probe = script_tokens(input, Dialect::SqlServer);
+    if has_clickhouse_markers(&probe) {
+        return (Dialect::MySql, true, None);
+    }
+    if first_lex_error(&probe).is_some() {
+        let mysql_probe = script_tokens(input, Dialect::MySql);
+        if first_lex_error(&mysql_probe).is_none() && has_clickhouse_markers(&mysql_probe) {
+            return (Dialect::MySql, true, Some(mysql_probe));
+        }
+    }
     // A Snowflake stage path is read with the PostgreSQL rules Snowflake
     // uses; read as T-SQL, `@stage/dir/file.csv` divides a variable.
     if has_stage_path(&probe) {
-        return (Dialect::Postgres, None);
+        return (Dialect::Postgres, false, None);
     }
     let mut prev_word: Option<&str> = None;
     let mut prev: Option<&Token<'_>> = None;
@@ -490,35 +538,37 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
     for t in &probe {
         let before = prev.replace(t);
         match t.kind {
-            // `arr[1]`, `a[1:2]`, `int[]` written against a name: a
-            // PostgreSQL subscript or array type, not a T-SQL `[name]`.
+            // `arr[1]`, `a[1:2]`, `int[]`, `m['k']` written against a name: a
+            // subscript or array type, not a T-SQL `[name]`.
             TokenKind::Ident(IdentQuote::Bracket) if is_subscript(before, t) => {}
-            TokenKind::Ident(IdentQuote::Bracket) => return (Dialect::SqlServer, Some(probe)),
+            TokenKind::Ident(IdentQuote::Bracket) => {
+                return (Dialect::SqlServer, false, Some(probe));
+            }
             // A `[name` never closed: T-SQL's to refuse. Read as PostgreSQL
             // it would be an operator, and the name's spacing reflowed.
             TokenKind::Error(LexErrorKind::UnterminatedQuotedIdent)
                 if t.text.starts_with('[') && !is_subscript(before, t) =>
             {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // A bare `@` / `@@` is no T-SQL variable (Snowflake's `@~` user
             // stage, PostgreSQL's `@>` / `@@` operators).
             TokenKind::ParamMarker(ParamStyle::AtName)
                 if !t.text.trim_start_matches('@').is_empty() =>
             {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // `$100.50` / `$.5`: a T-SQL money literal. (`$5` alone reads
             // as a PostgreSQL parameter just as well.)
             TokenKind::Number(_) if t.text.starts_with('$') && t.text.contains('.') => {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // sqlcmd `:setvar` / `:r` lines and `$(var)` references.
             TokenKind::Comment(CommentShape::ClientLine) => {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             TokenKind::StringLit(StringShape::Verbatim) if !t.text.starts_with('{') => {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // A `#temp` / `##global` table where a table name goes. Read as
             // PostgreSQL the `#` is an operator and `CREATE TABLE #t` comes
@@ -527,18 +577,18 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
                 if t.text.starts_with('#')
                     && prev_word.is_some_and(|w| casing::word_in_sorted(TEMP_TABLE_LEADERS, w)) =>
             {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             TokenKind::Whitespace | TokenKind::Comment(_) => continue,
             // `dbo.Orders`: SQL Server's default schema.
             TokenKind::Dot if prev_word.is_some_and(|w| w.eq_ignore_ascii_case("dbo")) => {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // `NVARCHAR(MAX)`, `SET NOCOUNT ON`, `UNIQUEIDENTIFIER`: words
             // only T-SQL spells. Read as PostgreSQL, `ALTER TABLE … add` and
             // a trigger's `after` are plain names and keep the typed case.
             _ if t.is_word() && casing::word_in_sorted(TSQL_ONLY_WORDS, t.text) => {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             // `AS BEGIN` / `ELSE BEGIN`: a T-SQL block (PostgreSQL bodies sit
             // in a dollar-quoted string, MySQL ones follow `)` or `DO`), and
@@ -555,7 +605,7 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
                     }
                 }) =>
             {
-                return (Dialect::SqlServer, Some(probe));
+                return (Dialect::SqlServer, false, Some(probe));
             }
             _ => {}
         }
@@ -566,11 +616,11 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
     }
     // `GO` on its own line is the T-SQL batch separator.
     if saw_go_word && has_go_batch_separator(&probe) {
-        return (Dialect::SqlServer, Some(probe));
+        return (Dialect::SqlServer, false, Some(probe));
     }
     // Oracle `q'[it's]'` / `q'{a}'` alternative-quoting strings.
     if has_oracle_q_quote(&probe) {
-        return (Dialect::Oracle, None);
+        return (Dialect::Oracle, false, None);
     }
     // Only lex as MySQL if the raw input can contain backticks, `?` params,
     // or a line starting with `DELIMITER`.
@@ -581,14 +631,17 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
             && !input.contains("?&"))
         || has_delimiter_line(input.as_bytes());
     if !maybe_mysql {
-        return (Dialect::Postgres, None);
+        return (Dialect::Postgres, false, None);
     }
     let probe = script_tokens(input, Dialect::MySql);
+    if has_clickhouse_markers(&probe) {
+        return (Dialect::MySql, true, Some(probe));
+    }
     if probe
         .iter()
         .any(|t| matches!(t.kind, TokenKind::Ident(IdentQuote::Backtick)))
     {
-        return (Dialect::MySql, Some(probe));
+        return (Dialect::MySql, false, Some(probe));
     }
     // A `DELIMITER //` client line: a MySQL routine script.
     let mut line_start = true;
@@ -596,7 +649,7 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
         match t.kind {
             TokenKind::Whitespace => line_start |= t.text.contains('\n'),
             _ if line_start && t.is_word() && t.text.eq_ignore_ascii_case("delimiter") => {
-                return (Dialect::MySql, Some(probe));
+                return (Dialect::MySql, false, Some(probe));
             }
             _ => line_start = false,
         }
@@ -611,9 +664,9 @@ fn detect_dialect<'a>(input: &'a str) -> (Dialect, Option<Vec<Token<'a>>>) {
         && !input.contains("?|")
         && !input.contains("?&")
     {
-        return (Dialect::MySql, Some(probe));
+        return (Dialect::MySql, false, Some(probe));
     }
-    (Dialect::Postgres, None)
+    (Dialect::Postgres, false, None)
 }
 
 /// Fast single-pass check on raw input bytes for a line starting with
@@ -747,13 +800,157 @@ fn is_subscript(before: Option<&Token<'_>>, t: &Token<'_>) -> bool {
         return false;
     };
     // `ARRAY[1, 2]`, `ARRAY['a']`.
-    (p.is_word() && p.text.eq_ignore_ascii_case("array"))
-        || ((p.is_word() || p.kind == TokenKind::RParen)
-            && t.text
-                .get(1..t.text.len().saturating_sub(1))
-                .unwrap_or("")
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b':' | b',' | b' ' | b'-')))
+    if p.is_word() && p.text.eq_ignore_ascii_case("array") {
+        return true;
+    }
+    // `m['k']`, `arr[1]`, `a[1:2]`, `int[]` written directly against an
+    // identifier or `)`. `FROM[Tbl]` (a keyword touching `[Tbl]`) stays T-SQL.
+    if p.kind == TokenKind::RParen || matches!(p.kind, TokenKind::Ident(_)) {
+        return true;
+    }
+    p.is_word()
+        && t.text
+            .get(1..t.text.len().saturating_sub(1))
+            .unwrap_or("")
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b':' | b',' | b' ' | b'-'))
+}
+
+const CLICKHOUSE_ONLY_WORDS: &[&str] = &[
+    "aggregatingmergetree",
+    "arrayall",
+    "arrayexists",
+    "arrayfilter",
+    "arrayfirst",
+    "arrayjoin",
+    "arraymap",
+    "collapsingmergetree",
+    "countif",
+    "datetime64",
+    "fixedstring",
+    "jsonextract",
+    "jsonextractstring",
+    "lowcardinality",
+    "mergetree",
+    "prewhere",
+    "replacingmergetree",
+    "replicatedmergetree",
+    "sharedmergetree",
+    "simpleaggregatefunction",
+    "sumif",
+    "summingmergetree",
+    "tostartofday",
+    "tostartofhour",
+    "tostartofinterval",
+    "tostartofminute",
+    "tostartofmonth",
+    "uint128",
+    "uint16",
+    "uint256",
+    "uint32",
+    "uint64",
+    "uint8",
+    "uniqexact",
+];
+
+/// True when `tokens` carry an unambiguous ClickHouse clause, engine, type or
+/// function (`PREWHERE`, `ARRAY JOIN`, `SETTINGS k = v`, `FINAL`, `MergeTree`,
+/// `UInt64`, `LowCardinality`, `toStartOf*`, …).
+fn has_clickhouse_markers(tokens: &[Token<'_>]) -> bool {
+    let sig: Vec<&Token<'_>> = tokens.iter().filter(|t| !t.is_trivia()).collect();
+    let mut seen_from_or_join = false;
+    let mut depth = 0usize;
+    for (idx, &t) in sig.iter().enumerate() {
+        match t.kind {
+            TokenKind::Semicolon => {
+                seen_from_or_join = false;
+                depth = 0;
+                continue;
+            }
+            TokenKind::LParen => {
+                depth += 1;
+                continue;
+            }
+            TokenKind::RParen => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => {}
+        }
+        let prev = idx.checked_sub(1).map(|j| sig[j]);
+        let next = sig.get(idx + 1).copied();
+        let next2 = sig.get(idx + 2).copied();
+        let after_dot = prev.is_some_and(|p| p.kind == TokenKind::Dot);
+        if depth == 0 && (tree::is_word(t, "from") || tree::is_word(t, "join")) {
+            seen_from_or_join = true;
+        }
+        if matches!(
+            t.kind,
+            TokenKind::Ident(IdentQuote::None) | TokenKind::Keyword
+        ) && !after_dot
+        {
+            let w = t.text;
+            if casing::word_in_sorted(CLICKHOUSE_ONLY_WORDS, w) {
+                return true;
+            }
+            if w.len() >= 9 && w[..9].eq_ignore_ascii_case("tostartof") {
+                return true;
+            }
+            if w.len() >= 9 && w.as_bytes()[w.len() - 9..].eq_ignore_ascii_case(b"mergetree") {
+                return true;
+            }
+            if matches!(
+                w,
+                "Int8" | "Int16" | "Int32" | "Int64" | "Float32" | "Float64"
+            ) {
+                return true;
+            }
+            if w.eq_ignore_ascii_case("nullable")
+                && next.is_some_and(|n| n.kind == TokenKind::LParen)
+            {
+                return true;
+            }
+            // `ARRAY JOIN` / `LEFT ARRAY JOIN`
+            if w.eq_ignore_ascii_case("array") && next.is_some_and(|n| tree::is_word(n, "join")) {
+                return true;
+            }
+            // `FROM events FINAL`
+            if w.eq_ignore_ascii_case("final")
+                && seen_from_or_join
+                && prev.is_some_and(|p| matches!(p.kind, TokenKind::Ident(_) | TokenKind::RParen))
+                && next.is_none_or(|n| {
+                    matches!(
+                        n.kind,
+                        TokenKind::Semicolon | TokenKind::RParen | TokenKind::Comma
+                    ) || [
+                        "where", "prewhere", "sample", "array", "join", "left", "right", "inner",
+                        "full", "cross", "global", "any", "all", "asof", "on", "using", "group",
+                        "order", "having", "limit", "offset", "settings", "format", "union",
+                    ]
+                    .iter()
+                    .any(|kw| tree::is_word(n, kw))
+                })
+            {
+                return true;
+            }
+            // `SETTINGS max_threads = 4`
+            if w.eq_ignore_ascii_case("settings")
+                && prev.is_some_and(|p| {
+                    !matches!(
+                        p.kind,
+                        TokenKind::Comma | TokenKind::Dot | TokenKind::LParen
+                    ) && !["select", "from", "join", "into", "update", "table", "view"]
+                        .iter()
+                        .any(|kw| tree::is_word(p, kw))
+                })
+                && next.is_some_and(|n| matches!(n.kind, TokenKind::Ident(IdentQuote::None)))
+                && next2.is_some_and(|n| n.kind == TokenKind::Operator && n.text == "=")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A Snowflake stage reference in a script read as T-SQL: `@stage/dir`
@@ -883,7 +1080,7 @@ mod sniff_tests {
 
     #[test]
     fn sniff_sorted_tables_are_strictly_sorted_and_lowercase() {
-        for table in [TSQL_ONLY_WORDS, TEMP_TABLE_LEADERS] {
+        for table in [TSQL_ONLY_WORDS, TEMP_TABLE_LEADERS, CLICKHOUSE_ONLY_WORDS] {
             assert!(
                 table.windows(2).all(|w| w[0] < w[1]),
                 "table not strictly sorted: {:?}",

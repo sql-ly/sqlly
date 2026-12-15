@@ -4,9 +4,9 @@
 //! (`builtins`). Pure; runs on the completion debounce, never on the raw
 //! keystroke path.
 
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
-use crate::intellisense::builtins::builtins;
+use crate::intellisense::builtins::{BuiltinCatalog, builtins, builtins_for};
 use crate::intellisense::complete::scan::{self, ScanTokenKind};
 use crate::intellisense::goto::RoutineKind;
 use crate::intellisense::hover::{HoverParameter, RoutineSignature};
@@ -26,7 +26,14 @@ pub struct CallContext {
 /// cursor is not inside a call or the token before `(` is not a Word
 /// (e.g. `(SELECT …)` subquery, `IN (…)` list, `VALUES (…)`).
 pub fn call_context_at(sql: &str, cursor: usize) -> Option<CallContext> {
-    let tokens = scan::scan_tokens(sql);
+    call_context_at_for(sql, cursor, DatabaseType::SqlServer)
+}
+
+/// Server-aware [`call_context_at`]: uses `scan_tokens_for` so ClickHouse/MySQL
+/// `\'` escapes, `#` comments, and `$tag$` heredocs never desynchronize paren
+/// tracking.
+pub fn call_context_at_for(sql: &str, cursor: usize, server: DatabaseType) -> Option<CallContext> {
+    let tokens = scan::scan_tokens_for(sql, server);
     let mut last_before: Option<usize> = None;
     for (i, tok) in tokens.iter().enumerate() {
         if tok.byte_offset < cursor {
@@ -65,8 +72,9 @@ pub fn call_context_at(sql: &str, cursor: usize) -> Option<CallContext> {
 }
 
 const NON_CALL_KEYWORDS: &[&str] = &[
-    "IN", "VALUES", "EXISTS", "AND", "OR", "NOT", "SELECT", "WHERE", "ON", "AS", "OVER", "FROM",
-    "JOIN", "SET", "WITH", "INSERT", "INTO", "UPDATE", "DELETE", "THEN", "ELSE", "WHEN", "CASE",
+    "IN", "VALUES", "EXISTS", "AND", "OR", "NOT", "SELECT", "WHERE", "PREWHERE", "ON", "AS",
+    "OVER", "FROM", "JOIN", "SET", "WITH", "INSERT", "INTO", "UPDATE", "DELETE", "THEN", "ELSE",
+    "WHEN", "CASE",
 ];
 
 fn call_at_open_paren(
@@ -78,6 +86,20 @@ fn call_at_open_paren(
         return None;
     }
     let prev = &tokens[open_idx - 1];
+    // ClickHouse parametric call: `quantile(0.95)(|)` or `sequenceMatch('…')(t, |)`.
+    if prev.kind == ScanTokenKind::RightParen {
+        let target_depth = prev.paren_depth;
+        let mut j = open_idx - 1;
+        while j > 0 {
+            j -= 1;
+            if tokens[j].kind == ScanTokenKind::LeftParen && tokens[j].paren_depth == target_depth {
+                let mut outer = call_at_open_paren(tokens, j, commas)?;
+                outer.open_paren = tokens[open_idx].byte_offset;
+                return Some(outer);
+            }
+        }
+        return None;
+    }
     if prev.kind != ScanTokenKind::Word {
         return None;
     }
@@ -154,7 +176,34 @@ pub fn signature_help_for(
     cursor: usize,
     routines: &[RoutineSignature],
 ) -> Option<SignatureHelp> {
-    let ctx = call_context_at(sql, cursor)?;
+    signature_help_for_catalog(builtins(dialect), sql, cursor, routines)
+}
+
+/// [`signature_help_for`] for the concrete server a connection talks to.
+/// ClickHouse parses with the MySQL family, so a [`Dialect`] alone cannot
+/// select its built-in functions; the server type does. Every other server
+/// resolves to its family's catalog.
+pub fn signature_help_for_server(
+    server: DatabaseType,
+    sql: &str,
+    cursor: usize,
+    routines: &[RoutineSignature],
+) -> Option<SignatureHelp> {
+    signature_help_for_catalog(builtins_for(server), sql, cursor, routines)
+}
+
+fn signature_help_for_catalog(
+    catalog: &BuiltinCatalog,
+    sql: &str,
+    cursor: usize,
+    routines: &[RoutineSignature],
+) -> Option<SignatureHelp> {
+    let server = if catalog.is_clickhouse {
+        DatabaseType::ClickHouse
+    } else {
+        catalog.dialect.default_database_type()
+    };
+    let ctx = call_context_at_for(sql, cursor, server)?;
     if let Some(sig) = match_live_routine(routines, &ctx.callee) {
         let parameters = sig
             .parameters
@@ -182,7 +231,7 @@ pub fn signature_help_for(
     if ctx.callee.contains('.') {
         return None;
     }
-    let function = builtins(dialect).function(last)?;
+    let function = catalog.resolve_function(last)?;
     let overload_index = function.best_signature(ctx.active_parameter);
     let signature = &function.signatures[overload_index];
     let (label, parameter_ranges) = function.label(overload_index);
@@ -434,5 +483,43 @@ mod tests {
         assert!(signature_help_for(Dialect::Oracle, &text, cursor, &[]).is_some());
         let (text, cursor) = pipe("SELECT date_trunc(|");
         assert!(signature_help_for(Dialect::Postgres, &text, cursor, &[]).is_some());
+    }
+
+    /// ClickHouse parses as MySQL, so only the server type can pick its
+    /// catalog: signature help must resolve ClickHouse's own functions.
+    #[test]
+    fn clickhouse_signature_help_follows_the_server() {
+        let (text, cursor) = pipe("SELECT countIf(|");
+        let h = signature_help_for_server(DatabaseType::ClickHouse, &text, cursor, &[])
+            .expect("countIf help");
+        assert!(h.label.starts_with("countIf("), "{}", h.label);
+        assert_eq!(h.active_parameter, Some(0));
+        assert!(h.summary.is_some());
+        // MySQL-only names have no ClickHouse signature help.
+        let (text, cursor) = pipe("SELECT GROUP_CONCAT(|");
+        assert!(signature_help_for_server(DatabaseType::ClickHouse, &text, cursor, &[]).is_none());
+        // And a MySQL connection still resolves its own vocabulary.
+        let (text, cursor) = pipe("SELECT GROUP_CONCAT(|");
+        assert!(signature_help_for(Dialect::MySql, &text, cursor, &[]).is_some());
+    }
+
+    #[test]
+    fn clickhouse_parametric_and_combinator_calls_show_signature_help() {
+        let (text, cursor) = pipe("SELECT quantile(0.95)(|)");
+        let h = signature_help_for_server(DatabaseType::ClickHouse, &text, cursor, &[])
+            .expect("quantile(0.95)(|)");
+        assert_eq!(h.parameters, vec!["x"]);
+        assert_eq!(h.active_parameter, Some(0));
+
+        let (text, cursor) = pipe("SELECT quantileIf(0.95)(latency_ms, |)");
+        let h = signature_help_for_server(DatabaseType::ClickHouse, &text, cursor, &[])
+            .expect("quantileIf(0.95)(latency_ms, |)");
+        assert_eq!(h.parameters, vec!["x", "cond"]);
+        assert_eq!(h.active_parameter, Some(1));
+
+        let (text, cursor) = pipe("SELECT sequenceMatch('(?1)(.*)(?2)')(ts, c1, |)");
+        let h = signature_help_for_server(DatabaseType::ClickHouse, &text, cursor, &[])
+            .expect("sequenceMatch parametric");
+        assert_eq!(h.active_parameter, Some(1));
     }
 }

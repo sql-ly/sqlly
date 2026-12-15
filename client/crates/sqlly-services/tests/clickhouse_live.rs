@@ -1313,3 +1313,186 @@ async fn backup_statement_is_parsed_by_the_server() {
         }
     }
 }
+
+/// Server info capability checklist, Storage Studio queries & codec advisor on
+/// Wide parts, Benchmark Lab interleaved A/B execution, and version-safe
+/// ClickHouse object dependencies all execute cleanly against a real server.
+#[tokio::test]
+async fn server_capabilities_storage_studio_benchmark_lab_and_dependencies_live() {
+    let Some(fx) = fixture().await else {
+        eprintln!("skipping: SQLLY_CLICKHOUSE_URL not set");
+        return;
+    };
+    use sqlly_services::admin::clickhouse_benchmark::{BenchmarkConfig, run_query_benchmark};
+    use sqlly_services::admin::clickhouse_dependencies;
+    use sqlly_services::admin::clickhouse_storage::{
+        fetch_active_merges, fetch_active_parts, fetch_column_compression, fetch_mutations,
+        fetch_partitions_overview, script_modify_column_codec, script_optimize_partition,
+    };
+    use sqlly_services::{CapabilityCheckState, Services, collect_server_info};
+
+    let services = Services::new();
+
+    // 1. Server info + ClickHouse capability checklist.
+    let info = collect_server_info(&*services.queries, &fx.profile)
+        .await
+        .expect("collect_server_info");
+    assert_eq!(info.product, "ClickHouse");
+    assert_eq!(
+        info.tls_in_use,
+        Some(fx.profile.effective_tls_mode() != sqlly_core::TlsMode::Disable)
+    );
+    let cap_names: Vec<&str> = info
+        .capabilities
+        .iter()
+        .map(|c| c.capability.as_str())
+        .collect();
+    assert_eq!(
+        cap_names,
+        vec![
+            "query",
+            "deployment_mode",
+            "schema_discovery",
+            "query_log",
+            "parts_catalog",
+            "lightweight_mutations",
+        ]
+    );
+    let dep_mode = info
+        .capabilities
+        .iter()
+        .find(|c| c.capability == "deployment_mode")
+        .unwrap();
+    assert_eq!(dep_mode.state, CapabilityCheckState::Ok);
+    assert_eq!(dep_mode.detail.as_deref(), Some("Self-hosted"));
+
+    // 2. Storage Studio against a Wide MergeTree table so per-column bytes &
+    //    codec advisor trigger on real `system.parts_columns` data.
+    execute_batch_on_client(
+        &fx.client,
+        &format!(
+            "DROP TABLE IF EXISTS {DB}.wide_storage_demo;\n\
+             CREATE TABLE {DB}.wide_storage_demo (\
+               ts DateTime CODEC(NONE),\
+               metric Float64 CODEC(NONE),\
+               tag LowCardinality(Nullable(String))\
+             ) ENGINE = MergeTree PARTITION BY toYYYYMM(ts) ORDER BY ts \
+             SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;\n\
+             INSERT INTO {DB}.wide_storage_demo \
+             SELECT toDateTime('2025-01-01 00:00:00') + number, sin(number), 'host-a' \
+             FROM numbers(500)"
+        ),
+    )
+    .await
+    .expect("create wide storage fixture");
+
+    let partitions = fetch_partitions_overview(
+        &*services.queries,
+        &fx.profile,
+        Some(DB),
+        Some("wide_storage_demo"),
+        50,
+    )
+    .await
+    .expect("partitions overview");
+    assert_eq!(partitions.len(), 1);
+    assert_eq!(partitions[0].partition_id, "202501");
+    assert_eq!(partitions[0].rows, 500);
+
+    let active_parts = fetch_active_parts(
+        &*services.queries,
+        &fx.profile,
+        Some(DB),
+        Some("wide_storage_demo"),
+        50,
+    )
+    .await
+    .expect("active parts");
+    assert!(!active_parts.is_empty());
+    assert_eq!(active_parts[0].part_type, "Wide");
+
+    let _merges = fetch_active_merges(&*services.queries, &fx.profile, Some(DB), None, 50)
+        .await
+        .expect("active merges");
+    let _mutations = fetch_mutations(&*services.queries, &fx.profile, Some(DB), None, 50)
+        .await
+        .expect("mutations");
+
+    let cols = fetch_column_compression(
+        &*services.queries,
+        &fx.profile,
+        Some(DB),
+        Some("wide_storage_demo"),
+        50,
+    )
+    .await
+    .expect("column compression");
+    let ts_col = cols.iter().find(|c| c.column == "ts").expect("ts column");
+    assert!(ts_col.compressed_bytes > 0);
+    assert_eq!(
+        ts_col
+            .suggestion
+            .as_ref()
+            .map(|s| s.recommended_codec.as_str()),
+        Some("CODEC(Delta, ZSTD(1))")
+    );
+
+    // Execute the generated codec & partition scripts to prove ClickHouse accepts them.
+    let codec_sql =
+        script_modify_column_codec(DB, "wide_storage_demo", "ts", "DateTime", "Delta, ZSTD(1)");
+    execute_batch_on_client(&fx.client, &codec_sql)
+        .await
+        .expect("apply codec script");
+    let opt_sql = script_optimize_partition(DB, "wide_storage_demo", "202501", true);
+    execute_batch_on_client(&fx.client, &opt_sql)
+        .await
+        .expect("apply optimize partition script");
+
+    // 3. Benchmark Lab interleaved A/B comparison on real ClickHouse.
+    let cmp = run_query_benchmark(
+        &*services.queries,
+        &fx.profile,
+        "Count scan",
+        &format!("SELECT customer_id, sum(amount) FROM {DB}.orders GROUP BY customer_id"),
+        "Ordered scan",
+        &format!(
+            "SELECT customer_id, sum(amount) FROM {DB}.orders GROUP BY customer_id ORDER BY customer_id DESC"
+        ),
+        &BenchmarkConfig {
+            warmup_runs: 1,
+            measured_runs: 2,
+        },
+        None,
+    )
+    .await
+    .expect("run_query_benchmark");
+    assert!(cmp.equivalent_results, "{cmp:?}");
+    assert_eq!(cmp.a.row_count, 2);
+    assert_eq!(cmp.b.row_count, 2);
+
+    let rejected = run_query_benchmark(
+        &*services.queries,
+        &fx.profile,
+        "Mutate",
+        &format!("INSERT INTO {DB}.orders VALUES (99, 1, 1.0, now())"),
+        "Select",
+        "SELECT 1",
+        &BenchmarkConfig::default(),
+        None,
+    )
+    .await;
+    assert!(rejected.is_err());
+
+    // 4. Version-safe ClickHouse object dependencies (no system.view_refreshes).
+    let dep_sql = clickhouse_dependencies::dependencies_sql(DB, "orders", 100);
+    let dep_rows = rows(&fx.client, &dep_sql).await;
+    assert!(
+        dep_rows
+            .iter()
+            .any(|r| text(&r[1]).contains("order_totals") || text(&r[1]).contains("big_orders")),
+        "{dep_rows:?}"
+    );
+    let usage_sql = clickhouse_dependencies::usages_sql(DB, "orders", 100);
+    let usage_rows = rows(&fx.client, &usage_sql).await;
+    assert!(!usage_rows.is_empty());
+}

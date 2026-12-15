@@ -92,6 +92,12 @@ pub enum AdminTool {
     /// The Redis Cluster topology pane: nodes, roles, slots, advertised vs
     /// dialed addresses, and the per-node connection trace.
     RedisClusterTopology,
+    /// ClickHouse Health Doctor: read-only operational diagnostics across parts,
+    /// merges, mutations, workload, replication, disk, memory, and schema.
+    ClickHouseHealthDoctor,
+    /// ClickHouse Storage Studio: partitions, active parts, merges, mutations,
+    /// per-column codec breakdown, and A/B query benchmarking.
+    ClickHouseStorageStudio,
 }
 
 impl AdminTool {
@@ -120,6 +126,8 @@ impl AdminTool {
             "tools.redisKeyView" => Some(Self::RedisKeyView),
             "tools.redisClusterTopology" => Some(Self::RedisClusterTopology),
             "tools.redisCommands" => Some(Self::RedisCommandHelper),
+            "tools.clickhouseHealthDoctor" => Some(Self::ClickHouseHealthDoctor),
+            "tools.clickhouseStorageStudio" => Some(Self::ClickHouseStorageStudio),
             _ => None,
         }
     }
@@ -149,6 +157,8 @@ impl AdminTool {
             Self::RedisKeyView => "explorer.capabilities.tool_redis_key_view",
             Self::RedisClusterTopology => "explorer.capabilities.tool_redis_cluster_topology",
             Self::RedisCommandHelper => "explorer.capabilities.tool_redis_command_helper",
+            Self::ClickHouseHealthDoctor => "explorer.capabilities.tool_clickhouse_health_doctor",
+            Self::ClickHouseStorageStudio => "explorer.capabilities.tool_clickhouse_storage_studio",
         })
     }
 }
@@ -590,6 +600,18 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             ConnectionKind::Resp => Capability::Available,
             _ => Capability::Unavailable("explorer.capabilities.reason_redis_commands_unsupported"),
         },
+        ClickHouseHealthDoctor => match db.connection_kind() {
+            ConnectionKind::ClickHouseHttp => Capability::Available,
+            _ => Capability::Unavailable(
+                "explorer.capabilities.reason_clickhouse_health_doctor_unsupported",
+            ),
+        },
+        ClickHouseStorageStudio => match db.connection_kind() {
+            ConnectionKind::ClickHouseHttp => Capability::Available,
+            _ => Capability::Unavailable(
+                "explorer.capabilities.reason_clickhouse_storage_studio_unsupported",
+            ),
+        },
         // SQLite has no sessions or counters, but the file's size, free list
         // and contents make a real (if smaller) dashboard.
         ServerDashboard => match db.connection_kind() {
@@ -976,6 +998,8 @@ mod tests {
             RedisMemoryAnalyzer,
             RedisKeyView,
             RedisClusterTopology,
+            ClickHouseHealthDoctor,
+            ClickHouseStorageStudio,
         ];
         let mut checked = 0;
         for db in DatabaseType::ALL {

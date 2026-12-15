@@ -558,6 +558,7 @@ fn clause_start(
             ClauseKind::Into
         }
         "where" => ClauseKind::Where,
+        "prewhere" if item.is_context_keyword => ClauseKind::Where,
         "group" if next_word(0).is_some_and(|n| n.eq_ignore_ascii_case("by")) => {
             ClauseKind::GroupBy
         }
@@ -569,7 +570,14 @@ fn clause_start(
         "order" if next_word(0).is_some_and(|n| n.eq_ignore_ascii_case("by")) => {
             ClauseKind::OrderBy
         }
-        "limit" | "offset" | "fetch" => ClauseKind::LimitOffset,
+        "limit" | "fetch" => ClauseKind::LimitOffset,
+        "offset" => {
+            if offset_belongs_to_sample_or_limit_by(nodes, i) {
+                return None;
+            }
+            ClauseKind::LimitOffset
+        }
+        "settings" | "format" if item.is_context_keyword => ClauseKind::Other,
         "with" if only_comments_before => ClauseKind::With,
         "union" | "intersect" | "except" | "minus" => ClauseKind::SetOp,
         "set" if shape.in_update => ClauseKind::UpdateSet,
@@ -596,6 +604,61 @@ fn clause_start(
         _ => return None,
     };
     Some(kind)
+}
+
+/// True when `nodes[i]` (`OFFSET`) belongs to ClickHouse `SAMPLE k OFFSET m`
+/// or `LIMIT n OFFSET m BY ...` rather than starting a top-level `OFFSET`
+/// clause.
+fn offset_belongs_to_sample_or_limit_by(nodes: &[Node<'_>], i: usize) -> bool {
+    let mut back = nodes[..i].iter().rev().filter(|n| !n.is_comment());
+    let mut saw_sample_num = false;
+    let mut after_sample_or_limit: Option<&str> = None;
+    for node in &mut back {
+        match node {
+            Node::Tok(it)
+                if matches!(
+                    it.tok.kind,
+                    TokenKind::Number(_) | TokenKind::ParamMarker(_)
+                ) || (it.tok.kind == TokenKind::Operator && it.tok.text == "/") =>
+            {
+                saw_sample_num = true;
+            }
+            Node::Paren { .. } => {
+                saw_sample_num = true;
+            }
+            Node::Tok(it) => {
+                after_sample_or_limit = word_text(&it.tok);
+                break;
+            }
+        }
+    }
+    if saw_sample_num && after_sample_or_limit.is_some_and(|w| w.eq_ignore_ascii_case("sample")) {
+        return true;
+    }
+    if saw_sample_num && after_sample_or_limit.is_some_and(|w| w.eq_ignore_ascii_case("limit")) {
+        let mut fwd = nodes[i + 1..].iter().filter(|n| !n.is_comment());
+        let mut saw_offset_val = false;
+        for node in &mut fwd {
+            match node {
+                Node::Tok(it)
+                    if matches!(
+                        it.tok.kind,
+                        TokenKind::Number(_) | TokenKind::ParamMarker(_)
+                    ) =>
+                {
+                    saw_offset_val = true;
+                }
+                Node::Paren { .. } => {
+                    saw_offset_val = true;
+                }
+                Node::Tok(it) => {
+                    return saw_offset_val
+                        && word_text(&it.tok).is_some_and(|w| w.eq_ignore_ascii_case("by"));
+                }
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn segment_clauses<'a, 'n>(nodes: &'n [Node<'a>]) -> Vec<Clause<'a, 'n>> {

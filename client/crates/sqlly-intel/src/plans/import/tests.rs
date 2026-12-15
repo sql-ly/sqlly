@@ -311,6 +311,14 @@ fn each_format_is_detected_from_a_real_capture() {
             PlanFormat::ClickHouseJson,
         ),
         (
+            fx!("clickhouse/clickhouse269-estimate-single.txt"),
+            PlanFormat::ClickHouseEstimate,
+        ),
+        (
+            fx!("clickhouse/clickhouse269-estimate-join.txt"),
+            PlanFormat::ClickHouseEstimate,
+        ),
+        (
             fx!("cockroachdb/crdb243-q2-explain-table.txt"),
             PlanFormat::CockroachText,
         ),
@@ -343,7 +351,14 @@ fn each_format_is_detected_from_a_real_capture() {
         let imported = import(doc);
         assert_eq!(imported.format, *expected);
         assert!(!imported.plans.is_empty());
-        assert!(imported.plans.iter().any(|plan| !plan.nodes.is_empty()));
+        // An EXPLAIN ESTIMATE capture has no operators: the numbers are
+        // the payload.
+        assert!(
+            *expected == PlanFormat::ClickHouseEstimate
+                || imported.plans.iter().any(|plan| !plan.nodes.is_empty()),
+            "{}",
+            expected.id()
+        );
     }
 }
 
@@ -801,6 +816,42 @@ fn errors_name_the_format_the_place_and_how_to_capture_a_plan() {
     // A plan that is certainly another engine's is read as that engine.
     let other = import_plan_document_as(PlanEngine::Oracle, PG_TEXT).unwrap();
     assert_eq!(other.format, PlanFormat::PostgresText);
+}
+
+#[test]
+fn an_explain_estimate_table_imports_as_its_own_format() {
+    let imported = import(fx!("clickhouse/clickhouse269-estimate-join.txt"));
+    assert_eq!(imported.format, PlanFormat::ClickHouseEstimate);
+    assert_eq!(imported.plans.len(), 1);
+    let plan = &imported.plans[0];
+    assert!(
+        plan.nodes.is_empty(),
+        "an estimate capture has no operators"
+    );
+    assert_eq!(plan.estimates.len(), 2);
+    assert_eq!(plan.source_format.as_deref(), Some("clickhouse-estimate"));
+    assert_eq!(plan.dialect, Some(PlanDialect::ClickHouse));
+
+    // Arbitrary headerless 5-column TSV is not misdetected; an explicit header
+    // imports both with auto-detection and when ClickHouse is picked.
+    assert!(
+        import_plan_document("default\torders\t10\t10240\t10\ndefault\tno_merge_tree\t0\t0\t0\n")
+            .is_err()
+    );
+    let picked = import_plan_document_as(
+        PlanEngine::ClickHouse,
+        "database\ttable\tparts\trows\tmarks\ndefault\torders\t10\t10240\t10\ndefault\tno_merge_tree\t0\t0\t0\n",
+    )
+    .unwrap();
+    assert_eq!(picked.format, PlanFormat::ClickHouseEstimate);
+    assert_eq!(picked.plans[0].estimates.len(), 2);
+
+    // A query that reads no MergeTree table: the header alone is the
+    // answer, and it still imports.
+    let empty = import("database\ttable\tparts\trows\tmarks");
+    assert_eq!(empty.format, PlanFormat::ClickHouseEstimate);
+    assert!(empty.plans[0].estimates.is_empty());
+    assert!(empty.plans[0].nodes.is_empty());
 }
 
 #[test]

@@ -58,15 +58,23 @@ pub fn script_tokens(src: &str, dialect: Dialect) -> Vec<Token<'_>> {
     let jinja = has_jinja(bytes);
     let sqlserver = dialect == Dialect::SqlServer;
     let postgres = dialect == Dialect::Postgres;
+    let mysql = dialect == Dialect::MySql;
     let sqlcmd_vars = sqlserver && src.contains("$(");
-    if !jinja && !sqlserver && !postgres {
+    let ch_params = mysql && src.contains('{');
+    if !jinja && !sqlserver && !postgres && !ch_params {
         return StrictLexer::tokenize(src, dialect);
     }
     let reader = Reader { src, bytes };
     StrictLexer::tokenize_with(src, dialect, |pos, out| {
         let c = bytes[pos];
-        if jinja && c == b'{' {
-            return reader.jinja(pos, out);
+        if jinja
+            && c == b'{'
+            && let Some(end) = reader.jinja(pos, out)
+        {
+            return Some(end);
+        }
+        if ch_params && c == b'{' {
+            return reader.clickhouse_param(pos, out);
         }
         if sqlserver {
             if matches!(c, b':' | b'!') && reader.at_line_start(pos) {
@@ -464,6 +472,78 @@ impl<'a> Reader<'a> {
         }
         self.push(out, TokenKind::StringLit(StringShape::Verbatim), pos, i);
         Some(i)
+    }
+
+    /// ClickHouse typed query parameter `{name:Type}` (for example
+    /// `{user_id:UInt64}` or `{ts:DateTime64(3, 'UTC')}`), kept whole as a
+    /// verbatim value token.
+    fn clickhouse_param(&self, pos: usize, out: &mut Vec<Token<'a>>) -> Option<usize> {
+        let mut i = pos + 1;
+        if !self.bytes.get(i).is_some_and(|&b| is_ident_start(b)) {
+            return None;
+        }
+        i += 1;
+        while self.bytes.get(i).is_some_and(|&b| is_ident_continue(b)) {
+            i += 1;
+        }
+        while self.bytes.get(i).is_some_and(|&b| b == b' ' || b == b'\t') {
+            i += 1;
+        }
+        if self.bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i += 1;
+        let mut paren_depth = 0usize;
+        let mut has_type = false;
+        while i < self.bytes.len() {
+            let b = self.bytes[i];
+            if b == b'\n' || b == b'\r' {
+                return None;
+            }
+            if b == b'\'' {
+                has_type = true;
+                i += 1;
+                while i < self.bytes.len() && self.bytes[i] != b'\'' {
+                    if self.bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    if self.bytes.get(i) == Some(&b'\n') {
+                        return None;
+                    }
+                    i += 1;
+                }
+                if self.bytes.get(i) != Some(&b'\'') {
+                    return None;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'(' => {
+                    has_type = true;
+                    paren_depth += 1;
+                }
+                b')' => {
+                    if paren_depth == 0 {
+                        return None;
+                    }
+                    paren_depth -= 1;
+                }
+                b'}' if paren_depth == 0 => {
+                    if !has_type {
+                        return None;
+                    }
+                    let end = i + 1;
+                    self.push(out, TokenKind::StringLit(StringShape::Verbatim), pos, end);
+                    return Some(end);
+                }
+                b'{' => return None,
+                _ if !b.is_ascii_whitespace() => has_type = true,
+                _ => {}
+            }
+            i += 1;
+        }
+        None
     }
 }
 

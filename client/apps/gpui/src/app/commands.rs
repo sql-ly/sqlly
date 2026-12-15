@@ -781,6 +781,8 @@ impl AppView {
             "tools.redisKeyView" => self.handle_redis_key_view_palette(cx),
             #[cfg(not(target_arch = "wasm32"))]
             "tools.redisClusterTopology" => self.open_redis_cluster_topology(cx),
+            "tools.clickhouseHealthDoctor" => self.open_clickhouse_health_doctor(None, cx),
+            "tools.clickhouseStorageStudio" => self.open_clickhouse_storage_studio(None, None, cx),
             "tools.objectBrowser" => self.handle_object_browser(&ObjectBrowserTool, window, cx),
             "tools.indexAnalyzer" => self.handle_index_analyzer(&IndexAnalyzerTool, window, cx),
             "tools.testDataGenerator" => {
@@ -1215,6 +1217,8 @@ impl AppView {
         "tools.redisMemoryAnalyzer",
         "tools.redisKeyView",
         "tools.redisClusterTopology",
+        "tools.clickhouseHealthDoctor",
+        "tools.clickhouseStorageStudio",
         "tools.objectBrowser",
         "tools.indexAnalyzer",
         "tools.testDataGenerator",
@@ -2836,6 +2840,10 @@ mod menu_gating_tests {
             "tools.redisClusterTopology",
             // Redis-only searchable command reference; palette only.
             "tools.redisCommands",
+            // ClickHouse-only studios; opened from the palette, Server Dashboard,
+            // or a ClickHouse server/database/table menu.
+            "tools.clickhouseHealthDoctor",
+            "tools.clickhouseStorageStudio",
         ];
         let registry = crate::command_palette::CommandRegistry::default_registry();
         let pairings = AppView::engine_gated_action_commands();

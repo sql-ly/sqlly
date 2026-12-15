@@ -204,6 +204,10 @@ pub(super) struct OverlayHost {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) redis_cluster_topology:
         Option<Entity<crate::redis_cluster_topology::RedisClusterTopologyPane>>,
+    pub(super) clickhouse_health_doctor:
+        Option<Entity<crate::clickhouse_health_doctor::ClickHouseHealthDoctorPane>>,
+    pub(super) clickhouse_storage_studio:
+        Option<Entity<crate::clickhouse_storage_studio::ClickHouseStorageStudioPane>>,
     pub(super) object_browser_pane: Option<Entity<crate::object_browser::ObjectBrowserPane>>,
     pub(super) index_analyzer_pane: Option<Entity<crate::index_analyzer::IndexAnalyzerPane>>,
     pub(super) test_data_generator_pane:

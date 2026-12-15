@@ -1909,6 +1909,10 @@ const DIALECT_CORPUS: &[(SqlDialect, &str)] = &[
         SqlDialect::Bigquery,
         "select arr[offset(0)], [1, 2, 3] as xs, r'\\d+' from `p.d.t` where x = @param qualify count(*) over (partition by y) > 1 # note\n",
     ),
+    (
+        SqlDialect::ClickHouse,
+        "with '2026-01-01' as start_date select toStartOfHour(ts) as hr, JSONExtractString(payload, 'kind') as kind, countIf(status = 200), t.1, arr[1].2 from default.events final sample 1/10 offset 1/2 left array join tags as tag prewhere dt >= start_date and user_id = {uid:UInt64} where tag != '' group by hr, kind order by hr desc limit 3 by kind limit 50 settings max_threads = 4 format JSONEachRow",
+    ),
 ];
 
 #[test]
@@ -2409,4 +2413,134 @@ fn a_line_comment_inside_a_values_row_keeps_the_code_after_it() {
     assert!(out.contains("(1, -- first\n"), "{out}");
     assert!(out.contains("(3, 4);"), "{out}");
     assert_eq!(fmt(&out, &p), out);
+}
+
+#[test]
+fn clickhouse_dialect_serde_display_and_parse_round_trip() {
+    assert_eq!(SqlDialect::ClickHouse.display_title(), "ClickHouse");
+    assert_eq!(SqlDialect::ClickHouse.to_string(), "ClickHouse");
+    assert_eq!(
+        serde_json::to_string(&SqlDialect::ClickHouse).unwrap(),
+        "\"clickhouse\""
+    );
+    for raw in ["\"clickhouse\"", "\"clickHouse\"", "\"ClickHouse\""] {
+        let parsed: SqlDialect = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed, SqlDialect::ClickHouse, "{raw}");
+    }
+    assert_eq!(
+        "clickhouse".parse::<SqlDialect>().unwrap(),
+        SqlDialect::ClickHouse
+    );
+    assert_eq!(
+        "ClickHouse".parse::<SqlDialect>().unwrap(),
+        SqlDialect::ClickHouse
+    );
+}
+
+#[test]
+fn clickhouse_preserves_case_sensitive_functions_and_types_even_when_shouting() {
+    let mut p = shouting_prefs(SqlDialect::ClickHouse);
+    p.function_case = FunctionCase::Uppercase;
+    p.keyword_case = KeywordCase::Uppercase;
+    let query = "select toStartOfHour(ts), JSONExtractString(raw, 'a'), countIf(x > 0), any(user_id), CAST(id AS UInt64), x::DateTime64(3) from default.events final";
+    let out = fmt(query, &p);
+    for exact in [
+        "toStartOfHour(",
+        "JSONExtractString(",
+        "countIf(",
+        "any(",
+        "UInt64",
+        "DateTime64(3)",
+        "default.events",
+    ] {
+        assert!(
+            out.contains(exact),
+            "expected {exact:?} preserved in:\n{out}"
+        );
+    }
+    assert!(out.starts_with("SELECT"), "{out}");
+    assert!(out.contains("FROM"), "{out}");
+    assert!(out.contains("FINAL"), "{out}");
+
+    let ddl = "create table events (id UInt64, score Float64, delta Int8, ts DateTime64(3, 'UTC'), status LowCardinality(String), note Nullable(FixedString(16)), tags Array(String), pair Tuple(UInt32, String), attrs Map(String, String), uid UUID codec(ZSTD(3))) engine = MergeTree() order by (id, ts)";
+    let ddl_out = fmt(ddl, &p);
+    for exact in [
+        "UInt64",
+        "Float64",
+        "Int8",
+        "DateTime64(3, 'UTC')",
+        "LowCardinality(String)",
+        "Nullable(FixedString(16))",
+        "Array(String)",
+        "Tuple(UInt32, String)",
+        "Map(String, String)",
+        "UUID",
+        "CODEC(ZSTD(3))",
+        "MergeTree()",
+    ] {
+        assert!(
+            ddl_out.contains(exact),
+            "expected {exact:?} preserved in:\n{ddl_out}"
+        );
+    }
+}
+
+#[test]
+fn clickhouse_preserves_tuple_element_access_and_clauses() {
+    let mut p = dialect_prefs(SqlDialect::ClickHouse);
+    p.keep_short_queries_on_one_line = false;
+    let sql = "select t.1, t.2, arr[1].2, (a, b).1 from events final sample 1/10 offset 1/2 left array join tags as tag array join scores as sc prewhere active = 1 and tenant_id = 42 where sc > 0 limit 5 by tenant_id settings max_threads = 4 format Null";
+    let out = fmt(sql, &p);
+    assert!(out.contains("t.1"), "{out}");
+    assert!(out.contains("t.2"), "{out}");
+    assert!(out.contains("arr[1].2"), "{out}");
+    assert!(out.contains("(a, b).1"), "{out}");
+    assert!(!out.contains(" .1") && !out.contains(" .2"), "{out}");
+    assert!(
+        out.contains("events FINAL SAMPLE 1 / 10 OFFSET 1 / 2"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("\nOFFSET 1 / 2"),
+        "SAMPLE OFFSET must not split:\n{out}"
+    );
+    assert!(out.contains("\nLEFT ARRAY JOIN tags AS tag"), "{out}");
+    assert!(!out.contains("LEFT ARRAY\nJOIN"), "{out}");
+    assert!(out.contains("\nARRAY JOIN scores AS sc"), "{out}");
+    assert!(out.contains("\nPREWHERE"), "{out}");
+    assert!(out.contains("\nLIMIT 5 BY tenant_id"), "{out}");
+    assert!(out.contains("\nSETTINGS max_threads = 4"), "{out}");
+    assert!(out.ends_with("\nFORMAT Null"), "{out}");
+    assert_eq!(fmt(&out, &p), out);
+}
+
+#[test]
+fn auto_detect_recognizes_clickhouse_markers_and_array_literals() {
+    use crate::sqlformat::detect_sql_dialect;
+    let samples = [
+        "SELECT [1, 2] AS xs FROM events PREWHERE id > 10",
+        "SELECT [1, 2], tag FROM events ARRAY JOIN tags AS tag",
+        "SELECT [1, 2], id FROM events FINAL",
+        "SELECT [1, 2], count() FROM events SETTINGS max_threads = 4",
+        "CREATE TABLE t (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id",
+        "SELECT toStartOfHour(ts), [1, 2] FROM events",
+    ];
+    let auto = SqlFormattingPreferences {
+        dialect: SqlDialect::AutoDetect,
+        function_case: FunctionCase::Uppercase,
+        ..Default::default()
+    };
+    for sql in samples {
+        assert_eq!(detect_sql_dialect(sql), SqlDialect::ClickHouse, "{sql}");
+        let report = format_sql_report(sql, &auto, None);
+        assert_eq!(report.declined, None, "{sql}");
+        assert_eq!(report.dialect, Dialect::MySql, "{sql}");
+        if sql.contains("toStartOfHour") {
+            assert!(
+                report.output.contains("toStartOfHour("),
+                "{}",
+                report.output
+            );
+        }
+    }
 }

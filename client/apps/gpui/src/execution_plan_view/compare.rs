@@ -114,7 +114,22 @@ impl ExecutionPlanView {
         match self.comparison_result.clone() {
             None => {}
             Some(Err(issue)) => {
+                let is_diff_query = matches!(issue, super::CompareIssue::DifferentQuery);
                 body = body.child(paragraph(issue.text(), Theme::warning()));
+                if is_diff_query {
+                    body = body.child(
+                        div().flex().flex_row().child(
+                            Button::new("plan-compare-allow-different-query")
+                                .small()
+                                .label(crate::localization::text(
+                                    "query.execution_plan.compare_different_query_button",
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.allow_comparing_different_queries(cx);
+                                })),
+                        ),
+                    );
+                }
             }
             Some(Ok(report)) => {
                 body = body.child(

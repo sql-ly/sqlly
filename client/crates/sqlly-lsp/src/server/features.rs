@@ -38,13 +38,19 @@ impl LspServer {
             return vec![Message::response(id, serde_json::json!([]))];
         };
         let cursor = position_to_offset(text, params.position);
-        let items = self.services.intellisense.complete_enriched(
+        let mut req = sqlly_services::CompletionRequest::auto(
             text,
             cursor,
             &guard.completion_catalog,
             &guard.completion_procedures,
             &guard.completion_rules,
         );
+        req.database_type = guard.profile.as_ref().map(|p| p.database_type);
+        let items = self
+            .services
+            .intellisense
+            .complete_enriched_response(&req)
+            .items;
         // Release the shared lock before mapping items and serializing JSON so
         // background tasks (diagnostics, workspace symbols, catalog refreshes)
         // never wait on response encoding.
@@ -66,9 +72,8 @@ impl LspServer {
             return vec![Message::response(id, serde_json::Value::Null)];
         };
         let cursor = position_to_offset(text, params.position);
-        // Hover: if the cursor is on a procedure name (schema.name or bare
-        // name matching a procedure), show its parameter list.
-        let hover = build_hover(text, cursor, &guard.completion_procedures);
+        let server = guard.profile.as_ref().map(|p| p.database_type);
+        let hover = build_hover_for_server(text, cursor, &guard.completion_procedures, server);
         drop(guard);
         vec![Message::response(
             id,
@@ -261,7 +266,7 @@ impl LspServer {
             Ok(p) => p,
             Err((id, err)) => return vec![Message::error(id, err.code, err.message)],
         };
-        let (text, dialect) = {
+        let (text, server) = {
             let guard = self.shared.lock().unwrap();
             let Some(text) = guard.docs.get(&params.uri).map(|d| d.text.clone()) else {
                 return vec![Message::response(
@@ -269,14 +274,14 @@ impl LspServer {
                     serde_json::to_value(&SemanticTokens { data: Vec::new() }).unwrap(),
                 )];
             };
-            let dialect = guard
+            let server = guard
                 .profile
                 .as_ref()
-                .map(|p| p.database_type.family())
-                .unwrap_or(sqlly_lang::sqlmodel::Dialect::SqlServer);
-            (text, dialect)
+                .map(|p| p.database_type)
+                .unwrap_or(sqlly_lang::sqlmodel::DatabaseType::SqlServer);
+            (text, server)
         };
-        let tokens = semantic_tokens_for(&text, dialect);
+        let tokens = semantic_tokens_for_server(&text, server);
         vec![Message::response(
             id,
             serde_json::to_value(&tokens).unwrap(),
@@ -315,7 +320,7 @@ impl LspServer {
             Err((id, err)) => return vec![Message::error(id, err.code, err.message)],
         };
         let guard = self.shared.lock().unwrap();
-        let dialect = guard.profile.as_ref().map(|p| p.database_type.family());
+        let server = guard.profile.as_ref().map(|p| p.database_type);
         let Some(text) = guard
             .docs
             .get(&params.text_document.uri)
@@ -324,7 +329,7 @@ impl LspServer {
             return vec![Message::response(id, serde_json::json!([]))];
         };
         drop(guard);
-        let edits = format_document(&text, dialect, &params.options);
+        let edits = format_document_for_server(&text, server, &params.options);
         vec![Message::response(id, serde_json::to_value(&edits).unwrap())]
     }
 }
@@ -362,14 +367,23 @@ pub fn completion_to_lsp(items: &[CompletionItem]) -> Vec<CompletionItemLsp> {
 /// `handle_hover`. Returns `None` when the cursor is not on a known procedure
 /// name (the server replies `null` in that case).
 pub fn build_hover(text: &str, cursor: usize, procedures: &[ProcedureInfo]) -> Option<Hover> {
+    build_hover_for_server(text, cursor, procedures, None)
+}
+
+/// Server-typed [`build_hover`]: checks live procedures first, then resolves
+/// `server`'s built-in vocabulary (ClickHouse functions, combinators, data
+/// types, engines, codecs, and slot words) when `server` is provided.
+pub fn build_hover_for_server(
+    text: &str,
+    cursor: usize,
+    procedures: &[ProcedureInfo],
+    server: Option<sqlly_lang::sqlmodel::DatabaseType>,
+) -> Option<Hover> {
     let prefix = sqlly_intel::intellisense::current_prefix(text, cursor);
-    procedures
-        .iter()
-        .find(|proc| {
-            proc.qualified_name().eq_ignore_ascii_case(prefix)
-                || proc.name.eq_ignore_ascii_case(prefix)
-        })
-        .map(|proc| Hover {
+    if let Some(proc) = procedures.iter().find(|proc| {
+        proc.qualified_name().eq_ignore_ascii_case(prefix) || proc.name.eq_ignore_ascii_case(prefix)
+    }) {
+        return Some(Hover {
             contents: MarkupContent {
                 kind: "markdown".to_string(),
                 value: format!(
@@ -380,7 +394,42 @@ pub fn build_hover(text: &str, cursor: usize, procedures: &[ProcedureInfo]) -> O
                 ),
             },
             range: None,
-        })
+        });
+    }
+    let server = server?;
+    let (info, (start, end)) = sqlly_intel::intellisense::builtin_hover_for(server, text, cursor)?;
+    let markdown = match info {
+        sqlly_intel::intellisense::HoverInfo::Builtin(func) => {
+            let sig = func
+                .signatures
+                .first()
+                .map(|s| format!("{} → {}", func.label(0).0, s.returns))
+                .unwrap_or_else(|| func.name.clone());
+            format!(
+                "**{}** _{}_\n\n```sql\n{}\n```\n\n{}",
+                func.name, func.category, sig, func.summary
+            )
+        }
+        sqlly_intel::intellisense::HoverInfo::DataType(doc) => match doc.syntax {
+            Some(syntax) => format!("**{}**\n\n```sql\n{}\n```\n\n{}", doc.name, syntax, doc.doc),
+            None => format!("**{}**\n\n{}", doc.name, doc.doc),
+        },
+        sqlly_intel::intellisense::HoverInfo::Constant { doc, slot } => match slot {
+            Some(where_slot) => format!("**{}** ({})\n\n{}", doc.name, where_slot, doc.doc),
+            None => format!("**{}**\n\n{}", doc.name, doc.doc),
+        },
+        sqlly_intel::intellisense::HoverInfo::SystemVariable(doc) => {
+            format!("**{}**\n\n{}", doc.name, doc.doc)
+        }
+        _ => return None,
+    };
+    Some(Hover {
+        contents: MarkupContent {
+            kind: "markdown".to_string(),
+            value: markdown,
+        },
+        range: Some(byte_span_to_range(text, start, end)),
+    })
 }
 
 /// One identifier occurrence in a SQL script: its byte span (including any
@@ -592,8 +641,17 @@ pub fn semantic_tokens(text: &str) -> SemanticTokens {
 /// [`semantic_tokens`] in an explicit dialect (quote forms and keyword tables
 /// differ per engine).
 pub fn semantic_tokens_for(text: &str, dialect: sqlly_lang::sqlmodel::Dialect) -> SemanticTokens {
+    semantic_tokens_for_server(text, dialect.default_database_type())
+}
+
+/// [`semantic_tokens_for`] for a concrete [`sqlly_lang::sqlmodel::DatabaseType`]
+/// (distinguishes ClickHouse types, engines, codecs, and keywords from MySQL's).
+pub fn semantic_tokens_for_server(
+    text: &str,
+    server: sqlly_lang::sqlmodel::DatabaseType,
+) -> SemanticTokens {
     let legend = semantic_token_legend();
-    let data = tokenize_semantic_for(text, &legend, dialect);
+    let data = tokenize_semantic_for_server(text, &legend, server);
     SemanticTokens { data }
 }
 
@@ -615,11 +673,22 @@ pub fn tokenize_semantic_for(
     legend: &[String],
     dialect: sqlly_lang::sqlmodel::Dialect,
 ) -> Vec<u32> {
-    use sqlly_lang::sqllex::{StrictLexer, TokenKind};
+    tokenize_semantic_for_server(text, legend, dialect.default_database_type())
+}
+
+pub fn tokenize_semantic_for_server(
+    text: &str,
+    legend: &[String],
+    server: sqlly_lang::sqlmodel::DatabaseType,
+) -> Vec<u32> {
+    use sqlly_lang::sqllex::{IdentQuote, StrictLexer, TokenKind};
+    let dialect = server.family();
+    let vocab = sqlly_intel::intellisense::builtins_for(server);
     let type_index =
         |name: &str| -> Option<u32> { legend.iter().position(|t| t == name).map(|i| i as u32) };
     let keyword_type = type_index("keyword");
     let function_type = type_index("function");
+    let data_type = type_index("type");
     let parameter_type = type_index("parameter");
     let string_type = type_index("string");
     let comment_type = type_index("comment");
@@ -627,20 +696,74 @@ pub fn tokenize_semantic_for(
 
     let tokens = StrictLexer::tokenize(text, dialect);
     let mut spans: Vec<(usize, usize, u32)> = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let token = &tokens[i];
+        if server == sqlly_lang::sqlmodel::DatabaseType::ClickHouse && token.text == "{" {
+            // ClickHouse typed parameter `{name:Type}` (e.g. `{uid:UInt64}`, `{ts:DateTime64(3)}`).
+            let mut close = None;
+            let mut saw_colon = false;
+            let mut depth = 0i32;
+            for (offset, t) in tokens[i + 1..].iter().enumerate() {
+                if t.text == ":" && depth == 0 {
+                    saw_colon = true;
+                } else if t.kind == TokenKind::LParen {
+                    depth += 1;
+                } else if t.kind == TokenKind::RParen {
+                    depth -= 1;
+                } else if t.text == "}" && depth == 0 {
+                    close = Some(i + 1 + offset);
+                    break;
+                } else if matches!(t.kind, TokenKind::Semicolon) {
+                    break;
+                }
+            }
+            if saw_colon && let Some(end_idx) = close {
+                if let Some(pt) = parameter_type {
+                    spans.push((token.span.start, tokens[end_idx].span.end, pt));
+                }
+                i = end_idx + 1;
+                continue;
+            }
+        }
+        let next_non_ws = tokens[i + 1..]
+            .iter()
+            .find(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment(_)));
+        let prev_non_ws = tokens[..i]
+            .iter()
+            .rev()
+            .find(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment(_)));
+        let after_dot = prev_non_ws.is_some_and(|p| p.kind == TokenKind::Dot);
         let classified = match token.kind {
             TokenKind::Keyword => keyword_type,
             TokenKind::StringLit(_) => string_type,
             TokenKind::Comment(_) => comment_type,
             TokenKind::Number(_) => number_type,
             TokenKind::ParamMarker(_) => parameter_type,
-            TokenKind::Ident(_) => {
-                if tokens
-                    .get(i + 1)
-                    .map(|next| next.kind == TokenKind::LParen)
-                    .unwrap_or(false)
+            TokenKind::Ident(quote) => {
+                if next_non_ws.is_some_and(|next| next.kind == TokenKind::LParen) {
+                    if quote == IdentQuote::None
+                        && server == sqlly_lang::sqlmodel::DatabaseType::ClickHouse
+                        && (vocab.data_type(token.text).is_some()
+                            || vocab.engine(token.text).is_some()
+                            || vocab.codec(token.text).is_some())
+                    {
+                        data_type.or(function_type)
+                    } else {
+                        function_type
+                    }
+                } else if quote == IdentQuote::None
+                    && !after_dot
+                    && server == sqlly_lang::sqlmodel::DatabaseType::ClickHouse
                 {
-                    function_type
+                    let lower = token.text.to_ascii_lowercase();
+                    if vocab.is_type_word(&lower) {
+                        data_type
+                    } else if vocab.is_keyword_word(&lower) {
+                        keyword_type
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -652,6 +775,7 @@ pub fn tokenize_semantic_for(
         {
             spans.push((token.span.start, token.span.end, token_type));
         }
+        i += 1;
     }
 
     // Line index for byte → (line, UTF-16 column) conversion.
@@ -803,15 +927,32 @@ pub fn format_document(
     dialect: Option<sqlly_lang::sqlmodel::Dialect>,
     options: &FormattingOptions,
 ) -> Vec<TextEdit> {
+    format_document_for_server(text, dialect.map(|d| d.default_database_type()), options)
+}
+
+/// [`format_document`] for a concrete [`sqlly_lang::sqlmodel::DatabaseType`]:
+/// maps `DatabaseType::ClickHouse` to `SqlDialect::ClickHouse` so ClickHouse
+/// function/type casing and clauses are preserved instead of falling back to
+/// MySQL.
+pub fn format_document_for_server(
+    text: &str,
+    server: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    options: &FormattingOptions,
+) -> Vec<TextEdit> {
     use sqlly_lang::sqlformat::{EditorIndent, IndentStyle, SqlDialect, SqlFormattingPreferences};
+    use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
     let mut prefs = SqlFormattingPreferences::default();
-    if let Some(dialect) = dialect {
-        prefs.dialect = match dialect {
-            sqlly_lang::sqlmodel::Dialect::SqlServer => SqlDialect::Tsql,
-            sqlly_lang::sqlmodel::Dialect::Postgres => SqlDialect::Postgresql,
-            sqlly_lang::sqlmodel::Dialect::MySql => SqlDialect::Mysql,
-            sqlly_lang::sqlmodel::Dialect::Oracle => SqlDialect::Oracle,
-            sqlly_lang::sqlmodel::Dialect::Sqlite => SqlDialect::Sqlite,
+    if let Some(server) = server {
+        prefs.dialect = match server {
+            DatabaseType::ClickHouse => SqlDialect::ClickHouse,
+            DatabaseType::Snowflake => SqlDialect::Snowflake,
+            other => match other.family() {
+                Dialect::SqlServer => SqlDialect::Tsql,
+                Dialect::Postgres => SqlDialect::Postgresql,
+                Dialect::MySql => SqlDialect::Mysql,
+                Dialect::Oracle => SqlDialect::Oracle,
+                Dialect::Sqlite => SqlDialect::Sqlite,
+            },
         };
     }
     let editor_indent = options.tab_size.map(|tab_size| EditorIndent {
@@ -950,5 +1091,42 @@ mod tests {
             );
             assert!(again.is_empty(), "dialect {dialect:?}: {again:?}");
         }
+    }
+
+    #[test]
+    fn clickhouse_lsp_formatting_hover_and_semantic_tokens_follow_server_type() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        let sql = "select toStartOfHour(ts), t.1 from events final prewhere id = {uid:UInt64} settings max_threads = 4 format JSONEachRow";
+        let edits = format_document_for_server(
+            sql,
+            Some(DatabaseType::ClickHouse),
+            &FormattingOptions::default(),
+        );
+        assert_eq!(edits.len(), 1);
+        let formatted = &edits[0].new_text;
+        assert!(formatted.contains("toStartOfHour("), "{formatted}");
+        assert!(formatted.contains("t.1"), "{formatted}");
+        assert!(formatted.contains("PREWHERE"), "{formatted}");
+
+        let hover = build_hover_for_server(
+            "SELECT uniqExactIf(user_id, active = 1)",
+            12,
+            &[],
+            Some(DatabaseType::ClickHouse),
+        )
+        .expect("combinator hover");
+        assert!(hover.contents.value.contains("uniqExactIf"));
+
+        let legend = semantic_token_legend();
+        let type_idx = legend.iter().position(|t| t == "type").unwrap() as u32;
+        let param_idx = legend.iter().position(|t| t == "parameter").unwrap() as u32;
+        let data = tokenize_semantic_for_server(
+            "CREATE TABLE t (id UInt64) ENGINE = MergeTree; SELECT {p:UInt32}",
+            &legend,
+            DatabaseType::ClickHouse,
+        );
+        let tok_types: Vec<u32> = data.chunks(5).map(|c| c[3]).collect();
+        assert!(tok_types.contains(&type_idx), "{tok_types:?}");
+        assert!(tok_types.contains(&param_idx), "{tok_types:?}");
     }
 }

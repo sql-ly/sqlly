@@ -16,14 +16,37 @@ use crate::alter::script::{
 use crate::alter::snapshot::{ColumnDef, IndexDef, TableDraft, TableSnapshot};
 
 /// `Nullable(T)` for a nullable column whose declared type is not already
-/// wrapped; ClickHouse columns are non-nullable by default.
+/// wrapped; ClickHouse columns are non-nullable by default. ClickHouse forbids
+/// `Nullable(LowCardinality(T))` — nullability must sit *inside*
+/// `LowCardinality(Nullable(T))`.
 fn column_type(def: &ColumnDef) -> String {
     let ty = def.data_type.trim();
-    if def.nullable && !ty.starts_with("Nullable(") && !ty.starts_with("LowCardinality(Nullable(") {
-        format!("Nullable({ty})")
-    } else {
-        ty.to_string()
+    if let Some(inner) = ty
+        .strip_prefix("Nullable(LowCardinality(")
+        .and_then(|rest| rest.strip_suffix("))"))
+    {
+        let inner = inner.trim();
+        if inner.starts_with("Nullable(") {
+            return format!("LowCardinality({inner})");
+        }
+        return format!("LowCardinality(Nullable({inner}))");
     }
+    if def.nullable {
+        if let Some(inner) = ty
+            .strip_prefix("LowCardinality(")
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            let inner = inner.trim();
+            if inner.starts_with("Nullable(") {
+                return ty.to_string();
+            }
+            return format!("LowCardinality(Nullable({inner}))");
+        }
+        if !ty.starts_with("Nullable(") {
+            return format!("Nullable({ty})");
+        }
+    }
+    ty.to_string()
 }
 
 fn add_column_sql(db: DatabaseType, table_q: &str, col: &ColumnDef) -> String {
@@ -496,5 +519,52 @@ mod tests {
             script.sql
         );
         assert!(!script.sql.contains("ALGORITHM"), "{}", script.sql);
+    }
+
+    #[test]
+    fn nullable_low_cardinality_wraps_nullable_inside_low_cardinality() {
+        let script = render_sql(vec![
+            Change::AddColumn(col("country", "LowCardinality(String)", true)),
+            Change::AddColumn(col("region", "LowCardinality(Nullable(String))", true)),
+            Change::AddColumn(col(
+                "bad_order",
+                "Nullable(LowCardinality(FixedString(2)))",
+                false,
+            )),
+            Change::AlterColumnType {
+                name: "note".into(),
+                from: col("note", "String", false),
+                to: col("note", "LowCardinality(String)", true),
+            },
+        ]);
+        let sql = script.sql;
+        assert!(
+            sql.contains(
+                "ALTER TABLE `shop`.`orders` ADD COLUMN `country` LowCardinality(Nullable(String));"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "ALTER TABLE `shop`.`orders` ADD COLUMN `region` LowCardinality(Nullable(String));"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "ALTER TABLE `shop`.`orders` ADD COLUMN `bad_order` LowCardinality(Nullable(FixedString(2)));"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "ALTER TABLE `shop`.`orders` MODIFY COLUMN `note` LowCardinality(Nullable(String));"
+            ),
+            "{sql}"
+        );
+        assert!(
+            !sql.contains("Nullable(LowCardinality("),
+            "illegal Nullable(LowCardinality(T)) emitted:\n{sql}"
+        );
     }
 }

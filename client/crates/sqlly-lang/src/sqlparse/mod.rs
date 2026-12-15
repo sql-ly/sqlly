@@ -73,6 +73,8 @@ pub(crate) fn parse_with_tokens<'a>(
                 references: &mut references,
                 ctes: &mut cte_definitions,
                 derived: &mut derived_sources,
+                scalar_ctes: Vec::new(),
+                lambda_params: Vec::new(),
             };
             if let Some(stmt) = parser.parse_statement() {
                 statements.push(stmt);

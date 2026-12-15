@@ -989,6 +989,114 @@ impl AppView {
         }
     }
 
+    /// Open (or retarget) ClickHouse Health Doctor on the active connection.
+    pub(super) fn open_clickhouse_health_doctor(
+        &mut self,
+        initial_database: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::ClickHouseHealthDoctor, cx)
+        else {
+            return;
+        };
+        let db = initial_database.or_else(|| {
+            profile
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        if let Some(pane) = &self.overlays.clickhouse_health_doctor {
+            pane.update(cx, |pane, cx| {
+                pane.retarget(context, db, cx);
+            });
+        } else {
+            let pane = cx.new(|cx| {
+                crate::clickhouse_health_doctor::ClickHouseHealthDoctorPane::new(context, db, cx)
+            });
+            cx.subscribe(&pane, Self::handle_clickhouse_health_doctor_event)
+                .detach();
+            self.overlays.clickhouse_health_doctor = Some(pane);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_clickhouse_health_doctor_event(
+        &mut self,
+        _view: Entity<crate::clickhouse_health_doctor::ClickHouseHealthDoctorPane>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.clickhouse_health_doctor = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
+    /// Open (or retarget) ClickHouse Storage Studio on the active connection.
+    pub(super) fn open_clickhouse_storage_studio(
+        &mut self,
+        initial_database: Option<String>,
+        initial_table: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::ClickHouseStorageStudio, cx)
+        else {
+            return;
+        };
+        let db = initial_database.or_else(|| {
+            profile
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        if let Some(pane) = &self.overlays.clickhouse_storage_studio {
+            pane.update(cx, |pane, cx| {
+                pane.retarget(context, db, initial_table, cx);
+            });
+        } else {
+            let pane = cx.new(|cx| {
+                crate::clickhouse_storage_studio::ClickHouseStorageStudioPane::new(
+                    context,
+                    db,
+                    initial_table,
+                    cx,
+                )
+            });
+            cx.subscribe(&pane, Self::handle_clickhouse_storage_studio_event)
+                .detach();
+            self.overlays.clickhouse_storage_studio = Some(pane);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_clickhouse_storage_studio_event(
+        &mut self,
+        _view: Entity<crate::clickhouse_storage_studio::ClickHouseStorageStudioPane>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.clickhouse_storage_studio = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
     /// The command palette's Redis Key View: opens on the active connection
     /// with a key-name prompt (the explorer opens it on a key directly).
     #[cfg(not(target_arch = "wasm32"))]
@@ -2001,6 +2109,12 @@ impl AppView {
                     AdminToolLink::RedisClusterTopology => self.open_redis_cluster_topology(cx),
                     #[cfg(target_arch = "wasm32")]
                     AdminToolLink::RedisClusterTopology => {}
+                    AdminToolLink::ClickHouseHealthDoctor => {
+                        self.open_clickhouse_health_doctor(None, cx);
+                    }
+                    AdminToolLink::ClickHouseStorageStudio => {
+                        self.open_clickhouse_storage_studio(None, None, cx);
+                    }
                 }
                 false
             }

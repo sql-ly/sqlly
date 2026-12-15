@@ -87,6 +87,14 @@ pub struct ServerStatistics {
     pub extents_total: Option<u64>,
     pub rows_scanned: Option<u64>,
     pub rows_total: Option<u64>,
+    /// Bytes scanned/read from storage while executing the query (ClickHouse `read_bytes`).
+    #[serde(default)]
+    pub bytes_scanned: Option<u64>,
+    /// Rows and bytes written by the query on the server (ClickHouse `written_rows` / `written_bytes`).
+    #[serde(default)]
+    pub rows_written: Option<u64>,
+    #[serde(default)]
+    pub bytes_written: Option<u64>,
     /// Rows and bytes of the result tables, as the server counted them.
     pub result_rows: Option<u64>,
     pub result_bytes: Option<u64>,
@@ -102,9 +110,14 @@ impl ServerStatistics {
     /// True when the server reported nothing at all.
     pub fn is_empty(&self) -> bool {
         self.raw_json.is_empty()
+            && self.request_id.is_none()
             && self.server_duration_ms.is_none()
             && self.total_cpu_ms.is_none()
             && self.peak_memory_bytes.is_none()
+            && self.rows_scanned.is_none()
+            && self.bytes_scanned.is_none()
+            && self.rows_written.is_none()
+            && self.bytes_written.is_none()
     }
 }
 
@@ -132,6 +145,7 @@ pub struct MaterializedResultSet {
     pub rows: Vec<Vec<CellValue>>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EventPayload {
     ConnectionTesting {

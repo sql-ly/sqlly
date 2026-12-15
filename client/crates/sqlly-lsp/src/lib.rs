@@ -20,8 +20,9 @@ pub mod types;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::LspServer;
 pub use server::{
-    build_hover, completion_kind_to_lsp, completion_to_lsp, compute_diagnostics, initialize_result,
-    offset_to_position, position_to_offset, semantic_token_legend, semantic_tokens,
-    server_capabilities, tokenize_semantic,
+    build_hover, build_hover_for_server, completion_kind_to_lsp, completion_to_lsp,
+    compute_diagnostics, format_document_for_server, initialize_result, offset_to_position,
+    position_to_offset, semantic_token_legend, semantic_tokens, semantic_tokens_for_server,
+    server_capabilities, tokenize_semantic, tokenize_semantic_for_server,
 };
 pub use types::*;

@@ -875,10 +875,10 @@ impl Render for ResultsView {
                         // through to the grid so rows paint as they stream in
                         // instead of popping in all at once on completion.
                         let elapsed = self.query_start.map(|start| start.elapsed());
-                        loading_placeholder(
-                            crate::localization::text("results.loading.query_running"),
-                            elapsed,
-                        )
+                        let label = self.clickhouse_running_placeholder_label().unwrap_or_else(|| {
+                            crate::localization::text("results.loading.query_running")
+                        });
+                        loading_placeholder(label, elapsed)
                     } else if layout_mode == LayoutMode::Stacked && tabs_count > 0 {
                         // Stacked: scrollable column of collapsible cards.
                         self.render_stacked(&all_grids, cx)
@@ -1100,7 +1100,7 @@ impl Render for ResultsView {
                             let current = self.auto_refresh_secs;
                             bar.child(
                                 Button::new("results-auto-refresh")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .label(crate::auto_refresh::interval_label(current))
                                     .app_tooltip_text(crate::localization::text(
@@ -1182,6 +1182,7 @@ impl Render for ResultsView {
                                     ),
                             )
                         })
+                        .children(self.render_clickhouse_status_telemetry(cx))
                         // The per-query timing breakdown is a diagnostics aid,
                         // hidden unless Results ▸ Performance ▸ "Show detailed
                         // query timing" is on. The row counts above always show;

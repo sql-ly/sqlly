@@ -2228,6 +2228,42 @@ impl AppView {
                 #[cfg(target_arch = "wasm32")]
                 let _ = target;
             }
+            ExplorerMenuAction::ClickHouseHealthDoctor => {
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                let db_scope = match &context.kind {
+                    NodeKind::Database(db) => Some(db.clone()),
+                    _ => context.database.clone(),
+                };
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.open_clickhouse_health_doctor(db_scope, cx);
+                });
+            }
+            ExplorerMenuAction::ClickHouseStorageStudio => {
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                let (db_scope, table_scope) = match &context.kind {
+                    NodeKind::Database(db) => (Some(db.clone()), None),
+                    NodeKind::Table { schema, name } => {
+                        let db = if !schema.is_empty() {
+                            Some(schema.clone())
+                        } else {
+                            context.database.clone()
+                        };
+                        (db, Some(name.clone()))
+                    }
+                    _ => (context.database.clone(), None),
+                };
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.open_clickhouse_storage_studio(db_scope, table_scope, cx);
+                });
+            }
             ExplorerMenuAction::RedisCopyCommand => {
                 let command = match &context.kind {
                     NodeKind::RedisKey { key, kind, .. } => {

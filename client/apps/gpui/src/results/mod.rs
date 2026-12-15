@@ -60,6 +60,7 @@ use gpui_component::select::{Select, SelectEvent, SelectState};
 
 mod cell_copy;
 mod chrome;
+mod clickhouse_telemetry;
 mod client_stats;
 mod column_comments;
 mod diff;
@@ -1755,6 +1756,12 @@ pub enum ResultsViewEvent {
     CellDetailSideToggled,
     CellDetailDragStarted {
         pos: f32,
+    },
+    ClickHouseQueryIdCopied {
+        query_id: String,
+    },
+    ClickHouseQueryStatsRequested {
+        query_id: String,
     },
     MaximizeToggleRequested,
     DetachRequested,
@@ -12928,7 +12935,15 @@ impl ResultsView {
                 self.messages.push(text);
             }
             QueryEvent::ServerStatistics { statistics } => {
-                self.server_statistics = Some(*statistics);
+                if self.has_clickhouse_results() {
+                    self.server_statistics =
+                        Some(clickhouse_telemetry::merge_clickhouse_statistics(
+                            self.server_statistics.as_ref(),
+                            *statistics,
+                        ));
+                } else {
+                    self.server_statistics = Some(*statistics);
+                }
                 self.update_recorded_kusto_statistics();
             }
             QueryEvent::Visualization {

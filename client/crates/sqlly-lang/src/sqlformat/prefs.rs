@@ -779,6 +779,8 @@ pub enum SqlDialect {
     Bigquery,
     Snowflake,
     Redshift,
+    #[serde(rename = "clickhouse", alias = "clickHouse", alias = "ClickHouse")]
+    ClickHouse,
 }
 
 impl SqlDialect {
@@ -793,6 +795,40 @@ impl SqlDialect {
             SqlDialect::Bigquery => "BigQuery",
             SqlDialect::Snowflake => "Snowflake",
             SqlDialect::Redshift => "Redshift",
+            SqlDialect::ClickHouse => "ClickHouse",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SqlDialect::AutoDetect => "autoDetect",
+            SqlDialect::Postgresql => "postgresql",
+            SqlDialect::Mysql => "mysql",
+            SqlDialect::Sqlite => "sqlite",
+            SqlDialect::Tsql => "tsql",
+            SqlDialect::Oracle => "oracle",
+            SqlDialect::Bigquery => "bigquery",
+            SqlDialect::Snowflake => "snowflake",
+            SqlDialect::Redshift => "redshift",
+            SqlDialect::ClickHouse => "clickhouse",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "autodetect" | "auto_detect" | "auto-detect" | "auto detect" => {
+                Some(SqlDialect::AutoDetect)
+            }
+            "postgresql" | "postgres" | "pg" => Some(SqlDialect::Postgresql),
+            "mysql" | "mariadb" => Some(SqlDialect::Mysql),
+            "sqlite" | "sqlite3" | "libsql" => Some(SqlDialect::Sqlite),
+            "tsql" | "t-sql" | "sqlserver" | "mssql" => Some(SqlDialect::Tsql),
+            "oracle" | "plsql" => Some(SqlDialect::Oracle),
+            "bigquery" => Some(SqlDialect::Bigquery),
+            "snowflake" => Some(SqlDialect::Snowflake),
+            "redshift" => Some(SqlDialect::Redshift),
+            "clickhouse" => Some(SqlDialect::ClickHouse),
+            _ => None,
         }
     }
 
@@ -807,7 +843,22 @@ impl SqlDialect {
             SqlDialect::Bigquery,
             SqlDialect::Snowflake,
             SqlDialect::Redshift,
+            SqlDialect::ClickHouse,
         ]
+    }
+}
+
+impl std::fmt::Display for SqlDialect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.display_title())
+    }
+}
+
+impl std::str::FromStr for SqlDialect {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| format!("unknown SQL dialect \"{s}\""))
     }
 }
 

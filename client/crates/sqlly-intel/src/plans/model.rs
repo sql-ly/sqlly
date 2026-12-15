@@ -83,6 +83,11 @@ pub struct ExecutionPlan {
     /// Per-table I/O from `SET STATISTICS IO` text pasted with the plan.
     #[serde(default)]
     pub table_io: Vec<PlanTableIo>,
+    /// ClickHouse `EXPLAIN ESTIMATE`: per-table parts, rows and marks the
+    /// query would read. That capture prints no plan steps, so these are
+    /// the whole payload of such a document and `nodes` is empty.
+    #[serde(default)]
+    pub estimates: Vec<PlanTableEstimate>,
     /// PostgreSQL `Trigger <name>: time=... calls=...` lines.
     #[serde(default)]
     pub triggers: Vec<PlanTrigger>,
@@ -613,6 +618,21 @@ pub struct PlanTableIo {
     pub lob_logical_reads: Option<f64>,
     #[serde(default)]
     pub lob_physical_reads: Option<f64>,
+}
+
+/// One table line of ClickHouse's `EXPLAIN ESTIMATE`: the parts, rows and
+/// marks the query would read from it. Only MergeTree-family tables report
+/// estimates, so the tables a query reads from anything else are absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanTableEstimate {
+    pub database: String,
+    pub table: String,
+    #[serde(default)]
+    pub parts: Option<f64>,
+    #[serde(default)]
+    pub rows: Option<f64>,
+    #[serde(default)]
+    pub marks: Option<f64>,
 }
 
 /// One PostgreSQL trigger line of an executed plan.

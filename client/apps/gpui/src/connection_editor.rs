@@ -27,6 +27,7 @@ use crate::scrollbars::DraggableScrollbar;
 use crate::service_router::ServiceRouter;
 use crate::theme::Theme;
 use gpui_component::Disableable;
+use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -966,6 +967,24 @@ impl ConnectionEditor {
                         this.set_environment(ConnectionEnvironment::Local, cx);
                     }
                     this.maybe_prefill_aws_region_from_server(window, cx);
+                    if this.database_type == DatabaseType::ClickHouse
+                        && text
+                            .trim()
+                            .trim_end_matches('.')
+                            .to_ascii_lowercase()
+                            .ends_with(".clickhouse.cloud")
+                    {
+                        if this.tls_mode == TlsMode::Disable {
+                            this.set_tls_mode(TlsMode::VerifyFull, cx);
+                            this.sync_tls_mode_select(window, cx);
+                        }
+                        if this.port.trim().is_empty() || this.port.trim() == "8123" {
+                            let port = "8443".to_string();
+                            this.port = port.clone();
+                            this.port_input
+                                .update(cx, |state, cx| state.set_value(port, window, cx));
+                        }
+                    }
                     if this.engine_auto_detect {
                         let engine =
                             crate::engine_form::auto_detect_engine(&text, this.database_type);
@@ -3716,6 +3735,37 @@ impl ConnectionEditor {
         cx.notify();
     }
 
+    fn apply_clickhouse_preset(
+        &mut self,
+        cloud: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let port = if cloud { "8443" } else { "8123" }.to_string();
+        if self.port != port {
+            self.port = port.clone();
+            self.port_input
+                .update(cx, |state, cx| state.set_value(port, window, cx));
+        }
+        let mode = if cloud {
+            TlsMode::VerifyFull
+        } else {
+            TlsMode::Disable
+        };
+        if self.tls_mode != mode {
+            self.set_tls_mode(mode, cx);
+            self.sync_tls_mode_select(window, cx);
+        }
+        if cloud && self.username.trim().is_empty() {
+            let user = "default".to_string();
+            self.username = user.clone();
+            self.username_input
+                .update(cx, |state, cx| state.set_value(user, window, cx));
+        }
+        self.clear_test_outcome();
+        cx.notify();
+    }
+
     fn toggle_trust_os_roots(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.tls_trust_os_roots = checked;
         cx.notify();
@@ -5906,8 +5956,10 @@ impl ConnectionEditor {
                 let val = *value;
                 div()
                     .id(("ce-production", i))
+                    // Same chip as Environment and Authentication: it was
+                    // control-height, and its selected fill matched hover.
                     .px(px(s(8.0)))
-                    .h(px(Theme::control_height()))
+                    .h(px(s(24.0)))
                     .flex()
                     .items_center()
                     .cursor(gpui::CursorStyle::PointingHand)
@@ -5916,12 +5968,16 @@ impl ConnectionEditor {
                     .rounded(px(s(5.0)))
                     .text_size(px(Theme::font_size()))
                     .bg(if selected {
-                        Theme::row_hover()
+                        Theme::selection_fill()
                     } else {
                         Theme::bg()
                     })
-                    .text_color(Theme::text())
-                    .hover(|st| st.bg(Theme::row_hover()))
+                    .text_color(if selected {
+                        Theme::text()
+                    } else {
+                        Theme::text_dim()
+                    })
+                    .when(!selected, |d| d.hover(|st| st.bg(Theme::row_hover())))
                     .child(label.to_string())
                     .on_mouse_down(MouseButton::Left, {
                         cx.listener(move |this, _, _, cx| {
@@ -6095,9 +6151,12 @@ impl ConnectionEditor {
                 let id = account.id;
                 div()
                     .id(("ce-sql-account-choice", index))
+                    // Same height and corners as the auth-mode chips above it.
                     .px(px(s(8.0)))
-                    .py(px(s(4.0)))
-                    .rounded(px(s(6.0)))
+                    .h(px(s(24.0)))
+                    .flex()
+                    .items_center()
+                    .rounded(px(s(5.0)))
                     .border_1()
                     .border_color(if selected == Some(id) {
                         Theme::accent()
@@ -7317,8 +7376,9 @@ impl Render for ConnectionEditor {
                     // heading), and on a cluster it names what it accepts.
                     .child(
                         div().flex().flex_row().justify_start().child(
+                            // Outlined: as a ghost it read as a stray label.
                             Button::new("ce-paste-url")
-                                .ghost()
+                                .outline()
                                 .small()
                                 .label(if cluster_uri {
                                     crate::localization::text(
@@ -7349,6 +7409,47 @@ impl Render for ConnectionEditor {
                                 .text_size(px(Theme::font_size()))
                                 .text_color(Theme::text_dim())
                                 .child(compat_note.unwrap().to_string()),
+                        )
+                    })
+                    .when(database_type == DatabaseType::ClickHouse, |d| {
+                        let cloud_active =
+                            self.port.trim() == "8443" && self.tls_mode != TlsMode::Disable;
+                        let self_hosted_active =
+                            self.port.trim() == "8123" && self.tls_mode == TlsMode::Disable;
+                        d.child(
+                            div()
+                                .id("ce-ch-presets")
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                // Both presets read as buttons; the one the
+                                // port and TLS mode match is the selected one.
+                                .gap(px(s(6.0)))
+                                .child(
+                                    Button::new("ce-ch-preset-cloud")
+                                        .small()
+                                        .outline()
+                                        .selected(cloud_active)
+                                        .label(crate::localization::text(
+                                            "connections.editor.clickhouse_preset_cloud",
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_clickhouse_preset(true, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ce-ch-preset-self")
+                                        .small()
+                                        .outline()
+                                        .selected(self_hosted_active)
+                                        .label(crate::localization::text(
+                                            "connections.editor.clickhouse_preset_self_hosted",
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_clickhouse_preset(false, window, cx);
+                                        })),
+                                ),
                         )
                     })
                     // 2. Server + Port
@@ -9353,6 +9454,10 @@ pub(crate) fn capability_rows(info: &ServerInfo) -> Vec<CapabilityRow> {
                     "connections.editor.server_info_capability_query",
                     "connections.editor.capability_query_about",
                 ),
+                "deployment_mode" => (
+                    "connections.editor.server_info_capability_deployment_mode",
+                    "connections.editor.capability_deployment_mode_about",
+                ),
                 "schema_discovery" => (
                     "connections.editor.server_info_capability_schema_discovery",
                     "connections.editor.capability_schema_discovery_about",
@@ -9364,6 +9469,18 @@ pub(crate) fn capability_rows(info: &ServerInfo) -> Vec<CapabilityRow> {
                 "statistics" => (
                     "connections.editor.server_info_capability_statistics",
                     "connections.editor.capability_statistics_about",
+                ),
+                "query_log" => (
+                    "connections.editor.server_info_capability_query_log",
+                    "connections.editor.capability_query_log_about",
+                ),
+                "parts_catalog" => (
+                    "connections.editor.server_info_capability_parts_catalog",
+                    "connections.editor.capability_parts_catalog_about",
+                ),
+                "lightweight_mutations" => (
+                    "connections.editor.server_info_capability_lightweight_mutations",
+                    "connections.editor.capability_lightweight_mutations_about",
                 ),
                 _ => return None,
             };
@@ -9377,7 +9494,10 @@ pub(crate) fn capability_rows(info: &ServerInfo) -> Vec<CapabilityRow> {
                 .detail
                 .as_deref()
                 .map(str::trim)
-                .filter(|d| !d.is_empty() && check.state != State::Ok)
+                .filter(|d| {
+                    !d.is_empty()
+                        && (check.state != State::Ok || check.capability == "deployment_mode")
+                })
                 .map(str::to_string);
             Some(CapabilityRow {
                 label: crate::localization::text(key),

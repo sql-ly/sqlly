@@ -28,8 +28,10 @@ pub mod transfer_types;
 pub mod types;
 
 pub use builtin_names::{
-    builtin_function_names, builtin_type_names, is_builtin_function,
-    is_builtin_function_in_any_dialect, is_builtin_type, is_builtin_type_in_any_dialect,
+    builtin_function_names, builtin_function_names_for_server, builtin_type_names,
+    builtin_type_names_for_server, is_builtin_function, is_builtin_function_for_server,
+    is_builtin_function_in_any_dialect, is_builtin_type, is_builtin_type_for_server,
+    is_builtin_type_in_any_dialect,
 };
 pub use db_type::{
     ConnectionKind, DatabaseType, DbFeature, DbTypeMetadata, IdentifierQuoting, LogicalType,

@@ -193,6 +193,8 @@ pub const CLUSTER_URI_SHAPE: &str = "https://<cluster>.<region>.kusto.windows.ne
 pub fn server_placeholder(engine: DatabaseType) -> &'static str {
     if uses_cluster_uri(engine) {
         "https://mycluster.westeurope.kusto.windows.net"
+    } else if engine == DatabaseType::ClickHouse {
+        "service.region.clickhouse.cloud"
     } else {
         "server.example.com"
     }
@@ -268,11 +270,15 @@ pub const GENERIC_PASTE_PLACEHOLDER: &str =
     "postgres://user@host:5432/db  ·  Server=…;Database=…  ·  jdbc:…";
 /// [`GENERIC_PASTE_PLACEHOLDER`] for a cluster-URI engine.
 pub const KUSTO_PASTE_PLACEHOLDER: &str = "https://dataexplorer.azure.com/clusters/help/databases/Samples  ·  Data Source=https://…;Initial Catalog=…";
+/// [`GENERIC_PASTE_PLACEHOLDER`] for ClickHouse Cloud and self-hosted HTTP endpoints.
+pub const CLICKHOUSE_PASTE_PLACEHOLDER: &str = "https://default:password@service.region.clickhouse.cloud:8443/default  ·  clickhouse://host:8123/default";
 
 /// Example text in the Paste field for `engine`.
 pub fn paste_placeholder(engine: DatabaseType) -> &'static str {
     if uses_cluster_uri(engine) {
         KUSTO_PASTE_PLACEHOLDER
+    } else if engine == DatabaseType::ClickHouse {
+        CLICKHOUSE_PASTE_PLACEHOLDER
     } else {
         GENERIC_PASTE_PLACEHOLDER
     }

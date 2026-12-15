@@ -66,13 +66,16 @@ pub use rules::parse;
 pub use rules::strip_jsonc;
 pub use slot_type::base_type;
 pub use slot_type::placeholder_literal;
-pub use sqlly_intel::intellisense::FkRelation;
 use sqlly_intel::intellisense::{
     AcceptHistory, AllowedKindsMask, CompletionCatalog, CompletionItem, CompletionKind,
     CompletionSlotOutcome, CompletionSource, PreparedCompletion, ValueKind,
     apply_identifier_quoting, apply_rank_boosts, column_value_kind_from_catalog,
     comparison_value_items, complete, complete_prepared, current_prefix, default_snippets,
     qualified_object_score, quoted_path_at, value_kind_for_type,
+};
+pub use sqlly_intel::intellisense::{
+    FkRelation, add_builtin_function_items_for_server, at_at_items_for_server,
+    replace_builtin_function_items_for_server, slot_value_items_for_server,
 };
 pub use value_lookup::bracket;
 pub use value_lookup::format_sql_literal;
@@ -315,6 +318,26 @@ pub trait IntellisenseService: Send + Sync {
     ) -> Option<PreparedCompletion> {
         None
     }
+
+    #[doc(hidden)]
+    fn complete_prepared_for_server_pipeline(
+        &self,
+        sql: &str,
+        cursor: usize,
+        catalog: &CompletionCatalog,
+        server: sqlly_core::DatabaseType,
+        allowed_kinds: AllowedKindsMask,
+        stmt_region: Option<std::ops::Range<usize>>,
+    ) -> Option<PreparedCompletion> {
+        self.complete_prepared_for_pipeline(
+            sql,
+            cursor,
+            catalog,
+            server.family(),
+            allowed_kinds,
+            stmt_region,
+        )
+    }
 }
 
 /// The enriched completion pipeline behind
@@ -419,23 +442,39 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         allowed_mask.insert(kind);
     }
 
-    // Core completion from sqlly-intellisense (single-pass dialect-aware +
-    // policy pushdown when available, else fallback to `svc.complete`).
+    // Core completion from sqlly-intellisense (single-pass server/dialect-aware
+    // + policy pushdown when available, else fallback to `svc.complete`).
     let mut ddl_slot = false;
-    let mut items = if let Some(prepared) = svc.complete_prepared_for_pipeline(
-        req.sql,
-        req.cursor,
-        req.catalog,
-        dialect,
-        allowed_mask,
-        Some(stmt_region),
-    ) {
+    let prepared_opt = match req.database_type {
+        Some(server) => svc.complete_prepared_for_server_pipeline(
+            req.sql,
+            req.cursor,
+            req.catalog,
+            server,
+            allowed_mask,
+            Some(stmt_region),
+        ),
+        None => svc.complete_prepared_for_pipeline(
+            req.sql,
+            req.cursor,
+            req.catalog,
+            dialect,
+            allowed_mask,
+            Some(stmt_region),
+        ),
+    };
+    let mut items = if let Some(prepared) = prepared_opt {
         let mut items = prepared.items;
         if let Some(model) = req.model {
             partitions::hide_child_partitions(&mut items, model, dialect, &ctx.prefix);
         }
         match prepared.outcome {
             CompletionSlotOutcome::AtAt => {
+                if let Some(server) = req.database_type
+                    && let Some(system_names) = at_at_items_for_server(server, stmt_sql, rel_cursor)
+                {
+                    items = system_names;
+                }
                 decision.allowed_kinds.insert(CompletionKind::Function);
                 decision.allowed_kinds.insert(CompletionKind::Parameter);
             }
@@ -459,9 +498,22 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
         if let Some(model) = req.model {
             partitions::hide_child_partitions(&mut items, model, dialect, &ctx.prefix);
         }
-        if let Some(system_names) =
-            sqlly_intel::intellisense::at_at_items(dialect, stmt_sql, rel_cursor)
-        {
+        let at_at = match req.database_type {
+            Some(server) => at_at_items_for_server(server, stmt_sql, rel_cursor),
+            None => sqlly_intel::intellisense::at_at_items(dialect, stmt_sql, rel_cursor),
+        };
+        let ddl_override = match req.database_type {
+            Some(server) => sqlly_intel::intellisense::ddl_items_for_server(
+                server,
+                stmt_sql,
+                rel_cursor,
+                req.catalog,
+            ),
+            None => {
+                sqlly_intel::intellisense::ddl_items(dialect, stmt_sql, rel_cursor, req.catalog)
+            }
+        };
+        if let Some(system_names) = at_at {
             items = system_names;
             decision.allowed_kinds.insert(CompletionKind::Function);
             decision.allowed_kinds.insert(CompletionKind::Parameter);
@@ -485,9 +537,7 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
             decision.allowed_kinds = [CompletionKind::Parameter, CompletionKind::Keyword]
                 .into_iter()
                 .collect();
-        } else if let Some(mut ddl) =
-            sqlly_intel::intellisense::ddl_items(dialect, stmt_sql, rel_cursor, req.catalog)
-        {
+        } else if let Some(mut ddl) = ddl_override {
             if stmt_start > 0 {
                 for item in &mut ddl {
                     if let Some((s, e)) = &mut item.replace_span {
@@ -500,21 +550,34 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
             decision.allowed_kinds = sqlly_intel::intellisense::DDL_KINDS.into_iter().collect();
             ddl_slot = true;
         } else {
-            sqlly_intel::intellisense::replace_builtin_function_items(
-                &mut items,
-                dialect,
-                &ctx.prefix,
-            );
-            sqlly_intel::intellisense::retain_rowset_functions_in_table_slot(
-                &mut items, stmt_sql, rel_cursor,
-            );
+            match req.database_type {
+                Some(server) => {
+                    replace_builtin_function_items_for_server(&mut items, server, &ctx.prefix);
+                    sqlly_intel::intellisense::retain_rowset_functions_in_table_slot_for_server(
+                        &mut items, server, stmt_sql, rel_cursor,
+                    );
+                }
+                None => {
+                    sqlly_intel::intellisense::replace_builtin_function_items(
+                        &mut items,
+                        dialect,
+                        &ctx.prefix,
+                    );
+                    sqlly_intel::intellisense::retain_rowset_functions_in_table_slot(
+                        &mut items, stmt_sql, rel_cursor,
+                    );
+                }
+            }
         }
         items
     };
     let slot_values = if ddl_slot {
         Vec::new()
     } else {
-        sqlly_intel::intellisense::slot_value_items(dialect, stmt_sql, rel_cursor)
+        match req.database_type {
+            Some(server) => slot_value_items_for_server(server, stmt_sql, rel_cursor),
+            None => sqlly_intel::intellisense::slot_value_items(dialect, stmt_sql, rel_cursor),
+        }
     };
     if !slot_values.is_empty() {
         decision.allowed_kinds.insert(CompletionKind::Keyword);
@@ -770,6 +833,25 @@ impl IntellisenseService for DefaultIntellisense {
             cursor,
             catalog,
             dialect,
+            allowed_kinds,
+            stmt_region,
+        ))
+    }
+
+    fn complete_prepared_for_server_pipeline(
+        &self,
+        sql: &str,
+        cursor: usize,
+        catalog: &CompletionCatalog,
+        server: sqlly_core::DatabaseType,
+        allowed_kinds: AllowedKindsMask,
+        stmt_region: Option<std::ops::Range<usize>>,
+    ) -> Option<PreparedCompletion> {
+        Some(sqlly_intel::intellisense::complete_prepared_for_server(
+            sql,
+            cursor,
+            catalog,
+            server,
             allowed_kinds,
             stmt_region,
         ))
@@ -2656,5 +2738,41 @@ mod tests {
             "`Order Details`"
         );
         assert_eq!(insert_for(&response.items, "shop.order"), "`order`");
+    }
+
+    #[test]
+    fn clickhouse_enriched_pipeline_offers_clickhouse_builtins_not_mysql_variables() {
+        use sqlly_core::DatabaseType::ClickHouse;
+        let catalog = quoting_catalog("default");
+
+        // ClickHouse-specific aggregate combinator / function (`countIf`, `uniqExact`),
+        // not MySQL's `GROUP_CONCAT` alone.
+        let sql = "SELECT countI";
+        let items = quoting_response(sql, sql.len(), &catalog, Some(ClickHouse)).items;
+        assert!(
+            items.iter().any(|i| i.label == "countIf"),
+            "expected ClickHouse countIf, got {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+
+        // ClickHouse `@@` offers ClickHouse's `@@` vocabulary (or empty), never MySQL's `@@sql_mode`.
+        let sql = "SELECT @@";
+        let at_at = quoting_response(sql, sql.len(), &catalog, Some(ClickHouse)).items;
+        assert!(
+            !at_at
+                .iter()
+                .any(|i| i.label.eq_ignore_ascii_case("@@sql_mode")),
+            "ClickHouse must not offer MySQL @@sql_mode: {:?}",
+            at_at.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+
+        // ClickHouse `dateDiff('` / `dateTrunc('` slot values come from ClickHouse catalog.
+        let sql = "SELECT dateDiff(";
+        let slot = quoting_response(sql, sql.len(), &catalog, Some(ClickHouse)).items;
+        assert!(
+            slot.iter().any(|i| i.source == CompletionSource::Builtin),
+            "expected ClickHouse builtin items in dateDiff( slot, got {:?}",
+            slot.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
     }
 }

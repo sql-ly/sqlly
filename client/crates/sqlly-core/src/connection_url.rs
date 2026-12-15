@@ -400,7 +400,8 @@ fn engine_from_scheme(scheme: &str) -> Result<DatabaseType, ParseUrlError> {
         // Turso's own scheme, plus the plain HTTP(S) endpoint a self-hosted
         // `sqld` (or a Turso database URL) is reached at.
         "libsql" | "http" | "https" => Ok(DatabaseType::LibSql),
-        "clickhouse" => Ok(DatabaseType::ClickHouse),
+        "clickhouse" | "clickhouses" | "ch" | "clickhouse:http" | "clickhouse:https"
+        | "ch:http" | "ch:https" => Ok(DatabaseType::ClickHouse),
         "duckdb" => Ok(DatabaseType::DuckDb),
         "redis" | "rediss" | "redis+sentinel" | "rediss+sentinel" => Ok(DatabaseType::Redis),
         "valkey" | "valkeys" | "valkey+sentinel" | "valkeys+sentinel" => Ok(DatabaseType::Valkey),
@@ -611,7 +612,15 @@ fn parse_schemed(
     }
 
     parsed.extra_options = apply_query_pairs(&mut parsed, query, engine == DatabaseType::SqlServer);
-    if engine == DatabaseType::LibSql {
+    if parsed.engine == DatabaseType::LibSql
+        && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        && is_clickhouse_http_endpoint(&parsed.server, parsed.port)
+    {
+        parsed.engine = DatabaseType::ClickHouse;
+    }
+    if parsed.engine == DatabaseType::ClickHouse {
+        apply_clickhouse_scheme(&mut parsed, scheme);
+    } else if parsed.engine == DatabaseType::LibSql {
         apply_libsql_scheme(&mut parsed, scheme);
     }
     // `rediss://` / `valkeys://` mean TLS; the plain schemes mean plaintext.
@@ -768,6 +777,51 @@ fn apply_libsql_scheme(parsed: &mut ParsedConnectionUrl, scheme: &str) {
     parsed.extra_options = remaining;
     // libSQL has no user names: a `user@` part is not a login.
     parsed.username = None;
+}
+
+fn is_clickhouse_http_endpoint(host: &str, port: Option<u16>) -> bool {
+    let host_lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host_lower.ends_with(".clickhouse.cloud")
+        || host_lower == "clickhouse.cloud"
+        || matches!(port, Some(8123 | 8443))
+}
+
+fn apply_clickhouse_scheme(parsed: &mut ParsedConnectionUrl, scheme: &str) {
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let mut explicit_secure = None;
+    let mut remaining = Vec::with_capacity(parsed.extra_options.len());
+    for (key, value) in parsed.extra_options.drain(..) {
+        if key.eq_ignore_ascii_case("secure") {
+            explicit_secure = Some(parse_bool_value(&value));
+        } else {
+            remaining.push((key, value));
+        }
+    }
+    parsed.extra_options = remaining;
+
+    let tls = match scheme_lower.as_str() {
+        "clickhouses" | "https" | "clickhouse:https" | "ch:https" => Some(true),
+        "http" | "clickhouse:http" | "ch:http" => Some(false),
+        _ => explicit_secure,
+    };
+    if let Some(tls) = tls {
+        if parsed.encrypt.is_none() {
+            parsed.encrypt = Some(tls);
+        }
+        if parsed.tls_mode.is_none() {
+            parsed.tls_mode = Some(if tls {
+                TlsMode::VerifyFull
+            } else {
+                TlsMode::Disable
+            });
+        }
+        if parsed.trust_server_certificate.is_none() {
+            parsed.trust_server_certificate = Some(false);
+        }
+        if parsed.port.is_none() {
+            parsed.port = Some(if tls { 8443 } else { 8123 });
+        }
+    }
 }
 
 fn parse_jdbc_sqlserver(remainder: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
@@ -1102,6 +1156,81 @@ mod tests {
                     database: Some("analytics".into()),
                     username: Some("analyst".into()),
                     password: Some("pw".into()),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "clickhouses://analyst:pw@ch.example.com/analytics",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::ClickHouse,
+                    server: "ch.example.com".into(),
+                    port: Some(8443),
+                    database: Some("analytics".into()),
+                    username: Some("analyst".into()),
+                    password: Some("pw".into()),
+                    encrypt: Some(true),
+                    trust_server_certificate: Some(false),
+                    tls_mode: Some(TlsMode::VerifyFull),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "https://default:s3cret@abc.us-east-1.aws.ClickHouse.Cloud/analytics",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::ClickHouse,
+                    server: "abc.us-east-1.aws.ClickHouse.Cloud".into(),
+                    port: Some(8443),
+                    database: Some("analytics".into()),
+                    username: Some("default".into()),
+                    password: Some("s3cret".into()),
+                    encrypt: Some(true),
+                    trust_server_certificate: Some(false),
+                    tls_mode: Some(TlsMode::VerifyFull),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "http://default:val@127.0.0.1:8123/default",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::ClickHouse,
+                    server: "127.0.0.1".into(),
+                    port: Some(8123),
+                    database: Some("default".into()),
+                    username: Some("default".into()),
+                    password: Some("val".into()),
+                    encrypt: Some(false),
+                    trust_server_certificate: Some(false),
+                    tls_mode: Some(TlsMode::Disable),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "https://analyst:pw@ch.internal:8443/prod",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::ClickHouse,
+                    server: "ch.internal".into(),
+                    port: Some(8443),
+                    database: Some("prod".into()),
+                    username: Some("analyst".into()),
+                    password: Some("pw".into()),
+                    encrypt: Some(true),
+                    trust_server_certificate: Some(false),
+                    tls_mode: Some(TlsMode::VerifyFull),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "jdbc:clickhouse:https://analyst:pw@ch.example.com/analytics",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::ClickHouse,
+                    server: "ch.example.com".into(),
+                    port: Some(8443),
+                    database: Some("analytics".into()),
+                    username: Some("analyst".into()),
+                    password: Some("pw".into()),
+                    encrypt: Some(true),
+                    trust_server_certificate: Some(false),
+                    tls_mode: Some(TlsMode::VerifyFull),
                     ..Default::default()
                 }),
             },

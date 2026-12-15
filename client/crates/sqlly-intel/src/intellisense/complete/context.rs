@@ -5,7 +5,7 @@
 //! names in the cursor's lexical scope, using the depth-filtered token stream
 //! from [`super::scan`].
 
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::DatabaseType;
 
 use super::scan;
 
@@ -81,8 +81,16 @@ pub(crate) struct TableRef {
 /// O(n) in the text before the cursor — well within the intellisense latency
 /// budget.
 pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
+    detect_clause_context_for(sql, cursor, DatabaseType::SqlServer)
+}
+
+pub(crate) fn detect_clause_context_for(
+    sql: &str,
+    cursor: usize,
+    server: DatabaseType,
+) -> ClauseContext {
     let cursor = cursor.min(sql.len());
-    let words = depth_words(sql, cursor, true);
+    let words = depth_words_for(sql, cursor, true, server);
 
     if words.is_empty() {
         return ClauseContext::Unknown;
@@ -93,7 +101,7 @@ pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
         i -= 1;
         let word = &words[i];
 
-        // Multi-word: GROUP BY / ORDER BY — the "BY" token is the anchor.
+        // Multi-word: GROUP BY / ORDER BY / ClickHouse LIMIT … BY — the "BY" token is the anchor.
         if word.eq_ignore_ascii_case("BY") && i > 0 {
             let prev = &words[i - 1];
             if prev.eq_ignore_ascii_case("GROUP") {
@@ -101,6 +109,20 @@ pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
             }
             if prev.eq_ignore_ascii_case("ORDER") {
                 return ClauseContext::OrderByClause;
+            }
+            if let Some(lim) = words[..i]
+                .iter()
+                .rposition(|w| w.eq_ignore_ascii_case("LIMIT"))
+                && !words[lim + 1..i].iter().any(|w| {
+                    [
+                        "SELECT", "FROM", "WHERE", "PREWHERE", "GROUP", "ORDER", "HAVING", "JOIN",
+                        "ON", "UNION",
+                    ]
+                    .iter()
+                    .any(|kw| w.eq_ignore_ascii_case(kw))
+                })
+            {
+                return ClauseContext::GroupByClause;
             }
         }
 
@@ -110,20 +132,30 @@ pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
         if word.eq_ignore_ascii_case("FROM") {
             return ClauseContext::FromClause;
         }
-        if word.eq_ignore_ascii_case("WHERE") {
+        if word.eq_ignore_ascii_case("WHERE") || word.eq_ignore_ascii_case("PREWHERE") {
             return ClauseContext::WhereClause;
         }
-        if word.eq_ignore_ascii_case("HAVING") {
+        if word.eq_ignore_ascii_case("HAVING") || word.eq_ignore_ascii_case("QUALIFY") {
             return ClauseContext::HavingClause;
         }
         if word.eq_ignore_ascii_case("ON") {
             return ClauseContext::JoinOn;
         }
         if word.eq_ignore_ascii_case("JOIN") {
+            // ClickHouse `[LEFT] ARRAY JOIN expr`: targets are array columns/expressions.
+            if i > 0 && words[i - 1].eq_ignore_ascii_case("ARRAY") {
+                return ClauseContext::WhereClause;
+            }
             if join_condition_without_on(sql, cursor) {
                 return ClauseContext::JoinOn;
             }
             return ClauseContext::JoinTarget;
+        }
+        if word.eq_ignore_ascii_case("LIMIT")
+            || word.eq_ignore_ascii_case("SETTINGS")
+            || word.eq_ignore_ascii_case("FORMAT")
+        {
+            return ClauseContext::Unknown;
         }
         if word.eq_ignore_ascii_case("SET") {
             let mut j = i;
@@ -141,6 +173,7 @@ pub(crate) fn detect_clause_context(sql: &str, cursor: usize) -> ClauseContext {
                     || prev.eq_ignore_ascii_case("MERGE")
                     || prev.eq_ignore_ascii_case("FROM")
                     || prev.eq_ignore_ascii_case("WHERE")
+                    || prev.eq_ignore_ascii_case("PREWHERE")
                     || prev.eq_ignore_ascii_case("GROUP")
                     || prev.eq_ignore_ascii_case("ORDER")
                     || prev.eq_ignore_ascii_case("HAVING")
@@ -178,7 +211,16 @@ pub(crate) fn query_table_refs_in_statement(
     rel_cursor: usize,
     full_sql: &str,
 ) -> Vec<TableRef> {
-    let (tokens, depth) = statement_tokens(stmt_sql, rel_cursor);
+    query_table_refs_in_statement_for(stmt_sql, rel_cursor, full_sql, DatabaseType::SqlServer)
+}
+
+pub(crate) fn query_table_refs_in_statement_for(
+    stmt_sql: &str,
+    rel_cursor: usize,
+    full_sql: &str,
+    server: DatabaseType,
+) -> Vec<TableRef> {
+    let (tokens, depth) = statement_tokens_for(stmt_sql, rel_cursor, server);
     let mut refs = query_table_refs_at_depth(&tokens, depth);
     fill_script_table_columns(full_sql, &mut refs);
     refs
@@ -674,7 +716,10 @@ fn join_takes_no_condition(lead: &[String]) -> bool {
     let Some(last) = words.next() else {
         return false;
     };
-    if last.eq_ignore_ascii_case("CROSS") || last.eq_ignore_ascii_case("NATURAL") {
+    if last.eq_ignore_ascii_case("CROSS")
+        || last.eq_ignore_ascii_case("NATURAL")
+        || last.eq_ignore_ascii_case("ARRAY")
+    {
         return true;
     }
     let join_type = if last.eq_ignore_ascii_case("OUTER") {
@@ -700,8 +745,16 @@ fn join_takes_no_condition(lead: &[String]) -> bool {
 /// unbalanced parentheses never leak into the caret's statement (feedback
 /// ifb_3798). See [`crate::intellisense::statement_range`].
 pub(crate) fn statement_tokens(sql: &str, cursor: usize) -> (Vec<scan::ScanToken<'_>>, usize) {
-    let range = crate::intellisense::statement_range(sql, cursor, Dialect::SqlServer);
-    let mut tokens = scan::scan_tokens(&sql[range.clone()]);
+    statement_tokens_for(sql, cursor, DatabaseType::SqlServer)
+}
+
+pub(crate) fn statement_tokens_for(
+    sql: &str,
+    cursor: usize,
+    server: DatabaseType,
+) -> (Vec<scan::ScanToken<'_>>, usize) {
+    let range = crate::intellisense::statement_range(sql, cursor, server.family());
+    let mut tokens = scan::scan_tokens_for(&sql[range.clone()], server);
     for token in &mut tokens {
         token.byte_offset += range.start;
         token.end_byte += range.start;
@@ -727,7 +780,12 @@ pub(crate) fn query_table_refs_at_depth(
     let mut idx = 0;
     while idx < merged.len() {
         let word = merged[idx].text.as_str();
-        if word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN") {
+        let is_array_join = word.eq_ignore_ascii_case("JOIN")
+            && idx > 0
+            && merged[idx - 1].text.eq_ignore_ascii_case("ARRAY");
+        if (word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN"))
+            && !is_array_join
+        {
             idx += 1;
             loop {
                 while idx < merged.len() && merged[idx].is_comma {
@@ -746,6 +804,12 @@ pub(crate) fn query_table_refs_at_depth(
                 let mut alias_idx = idx + 1;
                 if alias_idx < merged.len()
                     && !merged[alias_idx].is_comma
+                    && merged[alias_idx].text.eq_ignore_ascii_case("FINAL")
+                {
+                    alias_idx += 1;
+                }
+                if alias_idx < merged.len()
+                    && !merged[alias_idx].is_comma
                     && merged[alias_idx].text.eq_ignore_ascii_case("AS")
                 {
                     alias_idx += 1;
@@ -759,6 +823,12 @@ pub(crate) fn query_table_refs_at_depth(
                     } else {
                         alias = Some(alias_word.clone());
                         idx = alias_idx;
+                        if idx + 1 < merged.len()
+                            && !merged[idx + 1].is_comma
+                            && merged[idx + 1].text.eq_ignore_ascii_case("FINAL")
+                        {
+                            idx += 1;
+                        }
                     }
                 } else {
                     alias = None;
@@ -909,9 +979,9 @@ pub(crate) struct CteDecl {
 /// whose declaration starts before the cursor. A statement's CTEs are not
 /// visible to the statements after it, and a CTE cannot be read before its
 /// `WITH` list declares it (feedback ifb_b360).
-pub(crate) fn query_cte_names(sql: &str, cursor: usize) -> Vec<String> {
+pub(crate) fn query_cte_names_for(sql: &str, cursor: usize, server: DatabaseType) -> Vec<String> {
     let cursor = cursor.min(sql.len());
-    let (tokens, depth) = statement_tokens(sql, cursor);
+    let (tokens, depth) = statement_tokens_for(sql, cursor, server);
     let mut names: Vec<String> = Vec::new();
     for level in (0..=depth).rev() {
         for cte in detect_ctes(&depth_merged_tokens_at(&tokens, level)) {
@@ -923,8 +993,36 @@ pub(crate) fn query_cte_names(sql: &str, cursor: usize) -> Vec<String> {
     names
 }
 
+/// ClickHouse scalar CTE aliases (`WITH <expr> AS <alias>`) visible in the
+/// active statement before `cursor`.
+pub(crate) fn query_scalar_cte_names_for(
+    sql: &str,
+    cursor: usize,
+    server: DatabaseType,
+) -> Vec<String> {
+    let cursor = cursor.min(sql.len());
+    let (tokens, depth) = statement_tokens_for(sql, cursor, server);
+    let mut names: Vec<String> = Vec::new();
+    for level in (0..=depth).rev() {
+        for (alias, start) in detect_scalar_ctes(&depth_merged_tokens_at(&tokens, level)) {
+            if start < cursor && !names.iter().any(|n| n.eq_ignore_ascii_case(&alias)) {
+                names.push(alias);
+            }
+        }
+    }
+    names
+}
+
+fn is_with_terminator(word: &str) -> bool {
+    word.eq_ignore_ascii_case("SELECT")
+        || word.eq_ignore_ascii_case("INSERT")
+        || word.eq_ignore_ascii_case("UPDATE")
+        || word.eq_ignore_ascii_case("DELETE")
+}
+
 /// Each CTE declared at this depth with its output columns: the explicit
 /// `name (a, b) AS (…)` list when given, otherwise the body's select list.
+/// Excludes ClickHouse scalar CTEs (`WITH <expr> AS <alias>`).
 fn detect_ctes(tokens: &[MergedTok]) -> Vec<CteDecl> {
     let mut refs = Vec::new();
     let mut idx = 0;
@@ -936,11 +1034,7 @@ fn detect_ctes(tokens: &[MergedTok]) -> Vec<CteDecl> {
             idx += 1;
             break;
         }
-        if word.eq_ignore_ascii_case("SELECT")
-            || word.eq_ignore_ascii_case("INSERT")
-            || word.eq_ignore_ascii_case("UPDATE")
-            || word.eq_ignore_ascii_case("DELETE")
-        {
+        if is_with_terminator(word) {
             return refs;
         }
         idx += 1;
@@ -951,11 +1045,7 @@ fn detect_ctes(tokens: &[MergedTok]) -> Vec<CteDecl> {
 
     while idx < tokens.len() {
         let word = tokens[idx].text.as_str();
-        if word.eq_ignore_ascii_case("SELECT")
-            || word.eq_ignore_ascii_case("INSERT")
-            || word.eq_ignore_ascii_case("UPDATE")
-            || word.eq_ignore_ascii_case("DELETE")
-        {
+        if is_with_terminator(word) {
             break;
         }
 
@@ -966,21 +1056,49 @@ fn detect_ctes(tokens: &[MergedTok]) -> Vec<CteDecl> {
         let as_idx = idx + 1 + usize::from(list.is_some());
         if as_idx < tokens.len()
             && tokens[as_idx].text.as_str().eq_ignore_ascii_case("AS")
+            && !tokens[idx].is_comma
+            && tokens[idx].text != DERIVED_TABLE
             && !is_reserved_alias(tokens[idx].text.as_str())
             && !tokens[idx].text.as_str().eq_ignore_ascii_case("WITH")
             && !tokens[idx].text.as_str().eq_ignore_ascii_case("RECURSIVE")
+            && !tokens[idx].text.as_str().eq_ignore_ascii_case("AS")
         {
-            let body = tokens
-                .get(as_idx + 1)
-                .filter(|t| t.text == DERIVED_TABLE)
-                .and_then(|t| t.derived.clone());
-            refs.push(CteDecl {
-                name: tokens[idx].text.clone(),
-                columns: list.or(body),
-                start: tokens[idx].start,
-            });
-            idx = as_idx + 1;
-            continue;
+            let mut body_idx = as_idx + 1;
+            if tokens
+                .get(body_idx)
+                .is_some_and(|t| t.text.eq_ignore_ascii_case("NOT"))
+            {
+                body_idx += 1;
+            }
+            if tokens
+                .get(body_idx)
+                .is_some_and(|t| t.text.eq_ignore_ascii_case("MATERIALIZED"))
+            {
+                body_idx += 1;
+            }
+            // Distinguish `name AS (SELECT …)` (table CTE) from ClickHouse
+            // `<expr> AS <alias>` (scalar CTE, where `body_idx` is the alias word
+            // followed by `,` or `SELECT`).
+            let is_table_cte = match tokens.get(body_idx) {
+                None => true,
+                Some(t) if t.text == DERIVED_TABLE || t.is_comma || is_with_terminator(&t.text) => {
+                    true
+                }
+                _ => false,
+            };
+            if is_table_cte {
+                let body = tokens
+                    .get(body_idx)
+                    .filter(|t| t.text == DERIVED_TABLE)
+                    .and_then(|t| t.derived.clone());
+                refs.push(CteDecl {
+                    name: tokens[idx].text.clone(),
+                    columns: list.or(body),
+                    start: tokens[idx].start,
+                });
+                idx = body_idx + 1;
+                continue;
+            }
         }
 
         idx += 1;
@@ -989,9 +1107,66 @@ fn detect_ctes(tokens: &[MergedTok]) -> Vec<CteDecl> {
     refs
 }
 
+/// Detect ClickHouse scalar CTEs (`WITH <expr> AS <alias>`) in `tokens`.
+fn detect_scalar_ctes(tokens: &[MergedTok]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    let mut found_with = false;
+    while idx < tokens.len() {
+        let word = tokens[idx].text.as_str();
+        if word.eq_ignore_ascii_case("WITH") {
+            found_with = true;
+            idx += 1;
+            break;
+        }
+        if is_with_terminator(word) {
+            return out;
+        }
+        idx += 1;
+    }
+    if !found_with {
+        return out;
+    }
+
+    while idx < tokens.len() {
+        let word = tokens[idx].text.as_str();
+        if is_with_terminator(word) {
+            break;
+        }
+        if word.eq_ignore_ascii_case("AS")
+            && let Some(alias_tok) = tokens.get(idx + 1)
+            && !alias_tok.is_comma
+            && alias_tok.text != DERIVED_TABLE
+            && alias_tok.text != CTE_COLUMN_LIST
+            && !alias_tok.text.eq_ignore_ascii_case("NOT")
+            && !alias_tok.text.eq_ignore_ascii_case("MATERIALIZED")
+            && !is_reserved_alias(&alias_tok.text)
+            && !is_with_terminator(&alias_tok.text)
+            && tokens
+                .get(idx + 2)
+                .is_none_or(|after| after.is_comma || is_with_terminator(&after.text))
+        {
+            out.push((alias_tok.text.clone(), alias_tok.start));
+            idx += 2;
+            continue;
+        }
+        idx += 1;
+    }
+    out
+}
+
 pub(crate) fn is_reserved_alias(word: &str) -> bool {
     word.eq_ignore_ascii_case("ON")
         || word.eq_ignore_ascii_case("WHERE")
+        || word.eq_ignore_ascii_case("PREWHERE")
+        || word.eq_ignore_ascii_case("FINAL")
+        || word.eq_ignore_ascii_case("SAMPLE")
+        || word.eq_ignore_ascii_case("SETTINGS")
+        || word.eq_ignore_ascii_case("FORMAT")
+        || word.eq_ignore_ascii_case("QUALIFY")
+        || word.eq_ignore_ascii_case("ARRAY")
+        || word.eq_ignore_ascii_case("GLOBAL")
+        || word.eq_ignore_ascii_case("ASOF")
         || word.eq_ignore_ascii_case("JOIN")
         || word.eq_ignore_ascii_case("LEFT")
         || word.eq_ignore_ascii_case("RIGHT")
@@ -1035,6 +1210,19 @@ const CTE_COLUMN_LIST: &str = "(columns)";
 /// Returns `true` for SQL keywords that should never be merged across a dot.
 /// Prevents `o.FROM` or `FROM.Sales` from being joined into a single token
 /// that would hide the keyword from clause/context detection.
+/// Whether `text` stops a dotted name from being merged into one word.
+///
+/// The ClickHouse clause words (`SETTINGS`, `FORMAT`, `FINAL`, `SAMPLE`,
+/// `PREWHERE`, `QUALIFY`) and `LIMIT`/`OFFSET` are keywords on their own, but
+/// they are also ordinary table and column names (`Shared.Settings`,
+/// `app.Format`), so they never break a dotted name.
+pub(crate) fn blocks_dotted_name(text: &str) -> bool {
+    const NAME_SAFE: [&str; 8] = [
+        "PREWHERE", "FINAL", "SAMPLE", "SETTINGS", "FORMAT", "QUALIFY", "LIMIT", "OFFSET",
+    ];
+    looks_like_keyword(text) && !NAME_SAFE.iter().any(|w| text.eq_ignore_ascii_case(w))
+}
+
 pub(crate) fn looks_like_keyword(text: &str) -> bool {
     text.eq_ignore_ascii_case("SELECT")
         || text.eq_ignore_ascii_case("FROM")
@@ -1076,6 +1264,14 @@ pub(crate) fn looks_like_keyword(text: &str) -> bool {
         || text.eq_ignore_ascii_case("THEN")
         || text.eq_ignore_ascii_case("ELSE")
         || text.eq_ignore_ascii_case("END")
+        || text.eq_ignore_ascii_case("PREWHERE")
+        || text.eq_ignore_ascii_case("FINAL")
+        || text.eq_ignore_ascii_case("SAMPLE")
+        || text.eq_ignore_ascii_case("SETTINGS")
+        || text.eq_ignore_ascii_case("FORMAT")
+        || text.eq_ignore_ascii_case("QUALIFY")
+        || text.eq_ignore_ascii_case("LIMIT")
+        || text.eq_ignore_ascii_case("OFFSET")
 }
 
 /// Returns merged word strings at the cursor's paren depth, optionally
@@ -1084,7 +1280,16 @@ pub(crate) fn looks_like_keyword(text: &str) -> bool {
 /// schema-qualified names are treated as a single unit — matching the
 /// behavior of the old `split_whitespace()` approach.
 pub(crate) fn depth_words(sql: &str, cursor: usize, before_only: bool) -> Vec<String> {
-    let (tokens, depth) = statement_tokens(sql, cursor);
+    depth_words_for(sql, cursor, before_only, DatabaseType::SqlServer)
+}
+
+pub(crate) fn depth_words_for(
+    sql: &str,
+    cursor: usize,
+    before_only: bool,
+    server: DatabaseType,
+) -> Vec<String> {
+    let (tokens, depth) = statement_tokens_for(sql, cursor, server);
 
     let filtered: Vec<&scan::ScanToken<'_>> = tokens
         .iter()
@@ -1107,8 +1312,8 @@ pub(crate) fn depth_words(sql: &str, cursor: usize, before_only: bool) -> Vec<St
             while i + 2 < filtered.len()
                 && filtered[i + 1].kind == scan::ScanTokenKind::Dot
                 && filtered[i + 2].kind == scan::ScanTokenKind::Word
-                && !looks_like_keyword(filtered[i].text.as_str())
-                && !looks_like_keyword(filtered[i + 2].text.as_str())
+                && !blocks_dotted_name(filtered[i].text.as_str())
+                && !blocks_dotted_name(filtered[i + 2].text.as_str())
             {
                 text.push('.');
                 text.push_str(filtered[i + 2].text.as_str());
@@ -1221,8 +1426,8 @@ fn depth_merged_tokens_at(tokens: &[scan::ScanToken<'_>], depth: usize) -> Vec<M
                 while i + 2 < filtered.len()
                     && is_dot(&filtered[i + 1])
                     && let (Some(head), Some(next)) = (word(&filtered[i]), word(&filtered[i + 2]))
-                    && !looks_like_keyword(head)
-                    && !looks_like_keyword(next)
+                    && !blocks_dotted_name(head)
+                    && !blocks_dotted_name(next)
                 {
                     text.push('.');
                     text.push_str(next);
@@ -1334,14 +1539,32 @@ fn cte_column_list_close(
             scan::ScanTokenKind::Word | scan::ScanTokenKind::Comma | scan::ScanTokenKind::Other
         )
     });
-    let after = tokens[close + 1..]
+    let mut after_iter = tokens[close + 1..]
         .iter()
-        .find(|t| t.paren_depth == depth && t.kind != scan::ScanTokenKind::Other)?;
-    (inner_ok
-        && close > open + 1
-        && after.kind == scan::ScanTokenKind::Word
-        && after.text.as_str().eq_ignore_ascii_case("AS"))
-    .then_some(close)
+        .filter(|t| t.paren_depth == depth && t.kind != scan::ScanTokenKind::Other);
+    let after = after_iter.next()?;
+    if !inner_ok
+        || close <= open + 1
+        || after.kind != scan::ScanTokenKind::Word
+        || !after.text.as_str().eq_ignore_ascii_case("AS")
+    {
+        return None;
+    }
+    let mut next_tok = after_iter.next();
+    if next_tok.is_some_and(|t| {
+        t.kind == scan::ScanTokenKind::Word && t.text.as_str().eq_ignore_ascii_case("NOT")
+    }) {
+        next_tok = after_iter.next();
+    }
+    if next_tok.is_some_and(|t| {
+        t.kind == scan::ScanTokenKind::Word && t.text.as_str().eq_ignore_ascii_case("MATERIALIZED")
+    }) {
+        next_tok = after_iter.next();
+    }
+    // After `AS` (and optional `[NOT] MATERIALIZED`), a table CTE opens `(` (or is at EOF).
+    next_tok
+        .is_none_or(|t| t.kind == scan::ScanTokenKind::LeftParen)
+        .then_some(close)
 }
 
 /// The output column names of the query in `inner` (a derived table's body,

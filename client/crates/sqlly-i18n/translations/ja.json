@@ -11507,6 +11507,14 @@
         "sql_to_kql": {
           "value": "SQL から KQL への翻訳ツール",
           "location": "Command Palette → Commands list → Tools category: command name that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally; same name as the Tools menu item and the tab title."
+        },
+        "clickhouse_health_doctor": {
+          "value": "ClickHouse ヘルスドクター…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Health Doctor to run read-only diagnostics over parts, merges, mutations, replication, disk space and heavy queries."
+        },
+        "clickhouse_storage_studio": {
+          "value": "ClickHouse ストレージスタジオ…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
         }
       },
       "transaction": {
@@ -14202,6 +14210,46 @@
       "kusto_timeout_hint": {
         "value": "クラスターへの接続にのみ適用されます。クエリはクラスター自体の時間制限で実行されます。",
         "location": "Connection editor dialog → Connection options (Azure Data Explorer): muted note under the Connect timeout field saying it only covers reaching the cluster, not query run time."
+      },
+      "clickhouse_preset_cloud": {
+        "value": "ClickHouse Cloud (8443 · TLS)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTPS port 8443 and full TLS certificate verification for ClickHouse Cloud."
+      },
+      "clickhouse_preset_self_hosted": {
+        "value": "セルフホスト (8123 · HTTP)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTP port 8123 for a local or self-hosted ClickHouse server."
+      },
+      "server_info_capability_deployment_mode": {
+        "value": "デプロイモード",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether the ClickHouse endpoint is ClickHouse Cloud or self-hosted."
+      },
+      "capability_deployment_mode_about": {
+        "value": "system.settings (cloud_mode) と SharedMergeTree エンジンを確認し、Cloud とセルフホストに応じた診断を行います。",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining how SQLly detects ClickHouse Cloud vs self-hosted servers from cloud_mode and SharedMergeTree tables."
+      },
+      "server_info_capability_query_log": {
+        "value": "クエリログへのアクセス",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.query_log or system.user_query_log can be read for query profiling and Health Doctor workload checks."
+      },
+      "capability_query_log_about": {
+        "value": "実行後の統計情報とワークロード分析のために system.query_log（制限付きロールでは system.user_query_log）を読み取ります。",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining query_log and user_query_log access for ClickHouse runtime stats and workload diagnostics."
+      },
+      "server_info_capability_parts_catalog": {
+        "value": "パーツカタログ",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.parts can be read for ClickHouse Health Doctor and Storage Studio."
+      },
+      "capability_parts_catalog_about": {
+        "value": "system.parts と system.mutations を読み取り、MergeTree のパーティション、アクティブなパーツ、バックグラウンドミューテーションを検査します。",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining system.parts read access for MergeTree part and partition diagnostics."
+      },
+      "server_info_capability_lightweight_mutations": {
+        "value": "軽量ミューテーション",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether lightweight DELETE and UPDATE mutations are supported and permitted on this ClickHouse connection."
+      },
+      "capability_lightweight_mutations_about": {
+        "value": "軽量 DELETE および ALTER TABLE ミューテーションに対するサーバーバージョンと読み取り専用設定を確認します。",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining server version and readonly checks for ClickHouse lightweight DELETE and UPDATE."
       }
     },
     "entities": {
@@ -19790,7 +19838,7 @@
         "location": "Explorer → Redis Memory Analyzer capability tooltip: supported connection family."
       },
       "reason_row_editing_clickhouse": {
-        "value": "ClickHouse には行単位の UPDATE / DELETE がありません。クエリ タブで ALTER TABLE … UPDATE / DELETE を使って行を変更してください",
+        "value": "ClickHouse の更新と削除は MergeTree ミューテーションとして非同期に実行されます。確認済みの ALTER TABLE … UPDATE または DELETE をクエリタブで実行し、ClickHouse ストレージスタジオで進行状況を監視してください",
         "location": "Explorer → Row editing capability tooltip: reason and alternative for ClickHouse."
       },
       "reason_row_editing_kusto": {
@@ -19964,6 +20012,22 @@
       "tool_test_data_generator": {
         "value": "テストデータジェネレーター",
         "location": "Explorer → Tools and command palette: capability-gated command that opens Test Data Generator."
+      },
+      "tool_clickhouse_health_doctor": {
+        "value": "ClickHouse ヘルスドクター",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Health Doctor."
+      },
+      "tool_clickhouse_storage_studio": {
+        "value": "ClickHouse ストレージスタジオ",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Storage Studio."
+      },
+      "reason_clickhouse_health_doctor_unsupported": {
+        "value": "ClickHouse ヘルスドクターは ClickHouse 接続でのみ利用できます",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Health Doctor on a non-ClickHouse connection."
+      },
+      "reason_clickhouse_storage_studio_unsupported": {
+        "value": "ClickHouse ストレージスタジオは ClickHouse 接続でのみ利用できます",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection."
       }
     },
     "connection_health": {
@@ -22468,6 +22532,14 @@
       "table_new_diagram": {
         "value": "新しいDiagram Studio…",
         "location": "Object Explorer → Table context menu: menu item to open a new Diagram Studio tab containing the selected table and its related tables."
+      },
+      "clickhouse_health_doctor": {
+        "value": "ClickHouse ヘルスドクター…",
+        "location": "Object Explorer → Server / Database context menu → Tools submenu: item that opens ClickHouse Health Doctor for the selected ClickHouse server or database."
+      },
+      "clickhouse_storage_studio": {
+        "value": "ClickHouse ストレージスタジオ…",
+        "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
       }
     },
     "native_restore": {
@@ -31841,6 +31913,10 @@
         "value": "比較",
         "location": "Results → Execution Plan pane → header: button shown once two or more plans were captured; switches the pane to a side-by-side comparison of two captures."
       },
+      "compare_different_query_button": {
+        "value": "それでも比較",
+        "location": "Results → Execution Plan pane → plan comparison: button under the warning that the two captured plans come from different queries (for example a rewritten query); compares them anyway."
+      },
       "comparison_button": {
         "value": "比較：{capture}",
         "location": "Results → Execution Plan pane → Comparison view: button showing which capture is compared against the baseline; clicking cycles to the next capture. {capture} is a label like “Capture 3 · Actual plan”."
@@ -32218,6 +32294,46 @@
       "version_unknown": {
         "value": "バージョン不明",
         "location": "Query toolbar → Explain options popover: dim line at the top of the popover when the server version could not be determined; flags assume a default version."
+      },
+      "clickhouse_mode_label": {
+        "value": "ClickHouse EXPLAIN モード",
+        "location": "Query toolbar → Explain options popover (ClickHouse): section heading above the ClickHouse EXPLAIN mode buttons."
+      },
+      "mode_plan": {
+        "value": "プラン（演算子とプルーニング）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PLAN with MergeTree index pruning."
+      },
+      "mode_estimate": {
+        "value": "見積もり（パーツ・行数・マーク）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN ESTIMATE returning estimated parts, rows and marks without executing the query."
+      },
+      "mode_pipeline": {
+        "value": "パイプライン（プロセッサ）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PIPELINE showing parallel execution processors."
+      },
+      "mode_syntax": {
+        "value": "構文（書き換え後の SQL）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN SYNTAX showing the server-rewritten query."
+      },
+      "mode_ast": {
+        "value": "AST（構文木）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN AST showing the abstract syntax tree."
+      },
+      "mode_query_tree": {
+        "value": "クエリツリー（アナライザー）",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN QUERY TREE showing analyzer passes."
+      },
+      "flag_indexes": {
+        "value": "インデックス（グラニュール・パーツのプルーニング）",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for indexes = 1 on EXPLAIN PLAN."
+      },
+      "flag_actions": {
+        "value": "アクション（PREWHERE と式）",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for actions = 1 on EXPLAIN PLAN."
+      },
+      "flag_projections": {
+        "value": "プロジェクション",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for projections = 1 on EXPLAIN PLAN."
       }
     },
     "history": {
@@ -39752,6 +39868,78 @@
           "value": "エクスポートにクエリ テキストを含める",
           "location": "Results pane → Kusto Stats tab → Toolbar: checkbox next to Export profile that adds the query text to the exported file (off by default)."
         }
+      }
+    },
+    "plan_estimates": {
+      "heading": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: heading above the per-table scan estimate grid.",
+        "value": "ClickHouse スキャン見積もり（静的メタデータ）"
+      },
+      "subtitle": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: note clarifying that counts come from MergeTree part metadata without running the query.",
+        "value": "パーティションおよび主キープルーニング後の見積もりパーツ数・行数・マーク数（クエリは未実行）。"
+      },
+      "col_database": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for database name.",
+        "value": "データベース"
+      },
+      "col_table": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for table name.",
+        "value": "テーブル"
+      },
+      "col_parts": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated parts to read.",
+        "value": "パーツ"
+      },
+      "col_rows": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated rows to read.",
+        "value": "行数"
+      },
+      "col_marks": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated marks (granules) to read.",
+        "value": "マーク"
+      },
+      "summary_totals": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: summary line with the summed totals (labelled counts, so a count of 1 reads correctly).",
+        "value": "{tables} テーブル · {parts} パーツ · {rows} 行 · {marks} マーク"
+      }
+    },
+    "clickhouse_telemetry": {
+      "live_scanning": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running without a known total row target.",
+        "value": "{rows} 行をスキャン中 ({bytes}) · {elapsed}"
+      },
+      "live_scanning_pct": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running with an approximate total row target.",
+        "value": "{rows} / {total_rows} 行をスキャン中 ({percent}%) · {bytes} · {elapsed}"
+      },
+      "finished_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side read rows, read bytes, and peak memory for the completed query.",
+        "value": "読み取り {rows} 行 ({bytes}) · メモリ {memory}"
+      },
+      "written_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side written rows and bytes when a statement wrote data.",
+        "value": "書き込み {rows} 行 ({bytes})"
+      },
+      "copy_query_id": {
+        "location": "Results pane → ClickHouse telemetry bar: button label displaying the abbreviated ClickHouse query_id that copies the full query_id when clicked.",
+        "value": "ID: {short_id}"
+      },
+      "copy_query_id_tooltip": {
+        "location": "Results pane → ClickHouse telemetry bar: tooltip on the query_id button.",
+        "value": "ClickHouse の query_id をコピー ({query_id})"
+      },
+      "query_id_copied": {
+        "location": "Results pane → ClickHouse telemetry bar: notification status after copying the ClickHouse query_id to the clipboard.",
+        "value": "ClickHouse の query_id をクリップボードにコピーしました"
+      },
+      "load_query_log_stats": {
+        "location": "Results pane → ClickHouse telemetry bar: button that fetches finalized execution metrics from system.query_log or system.user_query_log.",
+        "value": "query_log から更新"
+      },
+      "query_log_unavailable": {
+        "location": "Results pane → ClickHouse telemetry bar: status shown when query_log has not flushed the query yet or the current role cannot read query_log.",
+        "value": "{query_id} の query_log エントリがまだ見つかりません"
       }
     }
   },
@@ -63236,6 +63424,10 @@
       "version_unknown": {
         "value": "バージョン不明",
         "location": "Toolbar → Explain options popover: fallback header line shown when connected to an engine without plan support and no more specific reason is available; means the server version is unknown."
+      },
+      "explain_single_statement_only": {
+        "value": "EXPLAIN を実行する前に単一の SQL ステートメントを選択してください",
+        "location": "Workbench → Status bar: error shown when the user requests an estimated EXPLAIN on a multi-statement script without selecting a single statement."
       }
     },
     "procedure": {
@@ -65592,6 +65784,14 @@
       "capture_with_options_tooltip": {
         "value": "実際の実行プランを取得（⌘L）— {summary}",
         "location": "Workbench → Query toolbar: tooltip on the execution-plan button when extra plan options are enabled; {summary} lists the active options (e.g. ANALYZE, BUFFERS)."
+      },
+      "options_tooltip": {
+        "value": "Explain のオプション",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon (a plan icon left of ⋮) that opens the popover of plan options for the connection's engine (PostgreSQL/MySQL flags, ClickHouse EXPLAIN modes). Keep \"Explain\" as the technical term."
+      },
+      "options_with_summary_tooltip": {
+        "value": "Explain のオプション: {summary}",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon when plan options other than the defaults are set; {summary} lists them (e.g. ANALYZE, BUFFERS or the ClickHouse mode)."
       }
     },
     "results": {
@@ -77365,6 +77565,278 @@
           "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that exports the validated, reviewed SQL DDL to a .sql file."
         }
       }
+    }
+  },
+  "clickhouse_health": {
+    "title": {
+      "location": "ClickHouse Health Doctor dialog → Header: main dialog title for ClickHouse Health Doctor.",
+      "value": "ClickHouse ヘルスドクター"
+    },
+    "subtitle": {
+      "location": "ClickHouse Health Doctor dialog → Header: subtitle explaining read-only scan behavior.",
+      "value": "読み取り専用のクラスターおよび MergeTree ヘルス診断 — SQLly が OPTIMIZE、KILL、DDL を自動実行することはありません。"
+    },
+    "scope_database_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional database filter.",
+      "value": "すべてのデータベース（任意フィルター）"
+    },
+    "scope_cluster_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional clusterAllReplicas cluster name.",
+      "value": "ローカルノード（任意クラスター）"
+    },
+    "run_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: primary button to start a read-only diagnostic scan.",
+      "value": "ヘルススキャンを実行"
+    },
+    "scanning_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button label while a diagnostic scan is running.",
+      "value": "スキャン中…"
+    },
+    "cancel_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to cancel an in-flight diagnostic scan.",
+      "value": "キャンセル"
+    },
+    "redact_toggle": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: checkbox that redacts SQL literals and identifiers in exported reports.",
+      "value": "エクスポート時に SQL と名前をマスク"
+    },
+    "export_markdown_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a Markdown diagnostic report.",
+      "value": "Markdown をエクスポート"
+    },
+    "export_json_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a JSON diagnostic report.",
+      "value": "JSON をエクスポート"
+    },
+    "export_html_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open an HTML diagnostic report.",
+      "value": "HTML をエクスポート"
+    },
+    "script_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that opens the selected finding's SQL in a new query tab for review.",
+      "value": "エディターで SQL を開く"
+    },
+    "copy_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that copies the selected finding's diagnostic or remediation SQL.",
+      "value": "SQL をコピー"
+    },
+    "summary_overall": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for overall health status.",
+      "value": "全体ステータス"
+    },
+    "summary_findings": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of active findings.",
+      "value": "検出項目"
+    },
+    "summary_checks_ok": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of checks that ran cleanly.",
+      "value": "完了したチェック"
+    },
+    "summary_checks_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for checks skipped due to permissions or unsupported tables.",
+      "value": "スキップ / 権限なし"
+    },
+    "summary_diff_line": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: banner comparing the latest scan against the previous scan in this session.",
+      "value": "前回のスキャンとの比較: 解決 {resolved} 件 · 新規 {new_count} 件 · 悪化 {worsened} 件 · 改善 {improved} 件"
+    },
+    "tab_findings": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing ranked diagnostic findings.",
+      "value": "検出項目 ({count})"
+    },
+    "tab_checks": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing every collector check status and any permission notes.",
+      "value": "チェック ({count})"
+    },
+    "col_severity": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for severity.",
+      "value": "重大度"
+    },
+    "col_rule": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule identifier.",
+      "value": "ルール"
+    },
+    "col_target": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for affected table, disk, replica, or query.",
+      "value": "対象"
+    },
+    "col_measured": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for measured metric value.",
+      "value": "実測値"
+    },
+    "col_threshold": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule threshold.",
+      "value": "しきい値"
+    },
+    "col_confidence": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for finding confidence.",
+      "value": "確信度"
+    },
+    "col_risk": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for remediation risk level.",
+      "value": "操作リスク"
+    },
+    "col_check_name": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check name.",
+      "value": "チェック"
+    },
+    "col_check_status": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check execution status.",
+      "value": "ステータス"
+    },
+    "col_check_note": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for unsupported or permission-denied explanation.",
+      "value": "詳細"
+    },
+    "severity_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Healthy status.",
+      "value": "正常"
+    },
+    "severity_warning": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Warning status.",
+      "value": "警告"
+    },
+    "severity_critical": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Critical status.",
+      "value": "重大"
+    },
+    "severity_unknown": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label when no checks could complete.",
+      "value": "不明"
+    },
+    "detail_remediation_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for recommended operator action.",
+      "value": "推奨される対処方法"
+    },
+    "detail_evidence_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for sample evidence rows.",
+      "value": "根拠データ"
+    },
+    "detail_sql_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for diagnostic or remediation SQL.",
+      "value": "確認用 SQL"
+    },
+    "empty_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when a scan completes with zero warnings or critical findings.",
+      "value": "検査した ClickHouse システムテーブルでアクティブな問題は検出されませんでした。"
+    },
+    "empty_all_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when all collectors were denied or unsupported.",
+      "value": "現在のユーザー権限では ClickHouse システムテーブルを読み取れるチェックがありませんでした。テーブルごとの詳細は「チェック」タブに切り替えて確認してください。"
+    },
+    "report_copied_status": {
+      "location": "ClickHouse Health Doctor dialog → Status bar: status message when a formatted health report is opened.",
+      "value": "{format} 形式のヘルスドクターレポートを作成しました"
+    }
+  },
+  "clickhouse_storage": {
+    "title": {
+      "location": "ClickHouse Storage Studio dialog → Header: main dialog title for ClickHouse Storage & Benchmark Studio.",
+      "value": "ClickHouse ストレージ＆ベンチマークスタジオ"
+    },
+    "subtitle": {
+      "location": "ClickHouse Storage Studio dialog → Header: subtitle describing MergeTree storage inspection and A/B benchmarks.",
+      "value": "MergeTree パーティション、アクティブなパーツ、マージ、ミューテーション、カラム圧縮コーデック、A/B クエリベンチマークを検査します。"
+    },
+    "filter_database_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for database filter.",
+      "value": "データベースフィルター（例: default）"
+    },
+    "filter_table_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for optional table filter.",
+      "value": "テーブルフィルター（任意）"
+    },
+    "refresh_button": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: button to reload storage views from ClickHouse system tables.",
+      "value": "更新"
+    },
+    "loading_label": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: status indicator while loading ClickHouse system tables.",
+      "value": "読み込み中…"
+    },
+    "tab_partitions": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing aggregated active parts per MergeTree partition.",
+      "value": "パーティション ({count})"
+    },
+    "tab_parts": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing individual active MergeTree data parts.",
+      "value": "アクティブパーツ ({count})"
+    },
+    "tab_merges": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing currently running background merges from system.merges.",
+      "value": "実行中のマージ ({count})"
+    },
+    "tab_mutations": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing pending, failed, and recent mutations from system.mutations.",
+      "value": "ミューテーション ({count})"
+    },
+    "tab_compression": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing per-column storage footprint and codec recommendations from system.parts_columns.",
+      "value": "圧縮アドバイザー ({count})"
+    },
+    "tab_benchmark": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab for interleaved A/B read-only query benchmarking.",
+      "value": "ベンチマークラボ"
+    },
+    "mutations_async_banner": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: banner explaining ClickHouse asynchronous mutations.",
+      "value": "ALTER TABLE … UPDATE および DELETE ステートメントは ClickHouse が受理した時点で即座に返ります。バックグラウンドでのパーツ書き換えは、ここ system.mutations で非同期に完了します。"
+    },
+    "script_optimize_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an OPTIMIZE TABLE … PARTITION ID statement in a query tab.",
+      "value": "OPTIMIZE パーティション SQL を生成"
+    },
+    "script_detach_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DETACH PARTITION ID statement in a query tab.",
+      "value": "DETACH パーティション SQL を生成"
+    },
+    "script_drop_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DROP PARTITION ID statement in a query tab.",
+      "value": "DROP パーティション SQL を生成"
+    },
+    "script_kill_mutation": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: action button that opens a KILL MUTATION statement in a query tab for operator review.",
+      "value": "KILL MUTATION SQL を生成"
+    },
+    "script_apply_codec": {
+      "location": "ClickHouse Storage Studio dialog → Compression Advisor tab: action button that opens an ALTER TABLE … MODIFY COLUMN … CODEC(…) statement in a query tab.",
+      "value": "推奨 CODEC の SQL を生成"
+    },
+    "select_row_hint": {
+      "location": "ClickHouse Storage Studio dialog → Footer: hint shown when no grid row is selected for scripting an action.",
+      "value": "クエリタブに確認用 SQL を生成するには、まず行を選択してください。"
+    },
+    "benchmark_query_a_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for baseline SQL query A.",
+      "value": "ベースライン SELECT クエリ A…"
+    },
+    "benchmark_query_b_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for candidate SQL query B.",
+      "value": "比較対象 SELECT クエリ B…"
+    },
+    "benchmark_run_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: primary button to run warmups and interleaved A/B measurements.",
+      "value": "A/B ベンチマークを実行"
+    },
+    "benchmark_running_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button label while benchmark iterations are running.",
+      "value": "ベンチマーク実行中…"
+    },
+    "benchmark_cancel_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button to cancel an in-flight benchmark.",
+      "value": "キャンセル"
+    },
+    "benchmark_readonly_note": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: safety note explaining read-only interleaved runs.",
+      "value": "読み取り専用 SELECT クエリのみ · ウォームアップ＋交互実行と結果ハッシュによる等価性検証を行います。"
+    },
+    "benchmark_equivalent_yes": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: result badge when Query A and Query B returned identical row counts and checksums.",
+      "value": "結果セットが一致 ({rows} 行)"
+    },
+    "benchmark_equivalent_no": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
+      "value": "結果の不一致 (A: {rows_a} 行 vs B: {rows_b} 行)"
     }
   }
 }

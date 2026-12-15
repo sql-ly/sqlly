@@ -1050,3 +1050,79 @@ fn sqlite_aggregate_order_by_parses_without_recovery() {
         assert!(tree.recovery.is_empty(), "{sql}: {:?}", tree.recovery);
     }
 }
+
+#[test]
+fn clickhouse_clauses_never_swallow_keywords_as_table_aliases() {
+    let cases = [
+        ("SELECT * FROM events FINAL", None),
+        ("SELECT * FROM events FINAL WHERE id = 1", None),
+        ("SELECT * FROM events AS e FINAL WHERE e.id = 1", Some("e")),
+        ("SELECT * FROM events FINAL AS e WHERE e.id = 1", Some("e")),
+        (
+            "SELECT * FROM events PREWHERE active = 1 WHERE id > 5",
+            None,
+        ),
+        ("SELECT * FROM events SAMPLE 0.1 WHERE id > 5", None),
+        ("SELECT * FROM events SETTINGS max_threads = 4", None),
+        ("SELECT * FROM events FORMAT JSONEachRow", None),
+        ("SELECT * FROM events ARRAY JOIN tags AS tag", None),
+        ("SELECT * FROM events LEFT ARRAY JOIN tags AS tag", None),
+    ];
+    for (sql, expected_alias) in cases {
+        let tree = parse(sql, Dialect::MySql);
+        match &tree.statements[0] {
+            StatementNode::Select(q) => {
+                assert_eq!(q.tables.len(), 1, "{sql}: {q:?}");
+                assert_eq!(q.tables[0].reference.display(), "events", "{sql}");
+                assert_eq!(q.tables[0].alias.as_deref(), expected_alias, "{sql}");
+            }
+            other => panic!("{sql}: expected Select, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn clickhouse_prewhere_array_join_scalar_with_and_lambdas_parse_cleanly() {
+    let sql = "WITH '2026-01-01' AS start_date, toStartOfDay(now()) AS today, recent AS (SELECT id, items FROM raw_events PREWHERE active = 1) SELECT e.id, tag, arrayMap(x -> x.price * 1.1, e.items), arrayFilter((x, idx) -> x.ok = 1 AND idx > 0, e.items, e.idxs) FROM events e LEFT ARRAY JOIN e.tags AS tag PREWHERE e.dt >= start_date AND bare_prewhere_col = 1 WHERE e.dt <= today AND tag != '' SETTINGS max_threads = 4 FORMAT JSONEachRow";
+    let tree = parse(sql, Dialect::MySql);
+    match &tree.statements[0] {
+        StatementNode::Select(q) => {
+            assert_eq!(q.tables.len(), 1, "{q:?}");
+            assert_eq!(q.tables[0].reference.display(), "events");
+            assert_eq!(q.tables[0].alias.as_deref(), Some("e"));
+            assert!(q.derived_aliases.contains(&"tag".to_string()), "{q:?}");
+        }
+        other => panic!("expected Select AST, got {other:?}"),
+    }
+    let cte_names: Vec<&str> = tree
+        .cte_definitions
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(cte_names, vec!["start_date", "today", "recent"]);
+
+    let bare_cols: Vec<&str> = tree
+        .references
+        .iter()
+        .filter(|r| r.use_kind == UseKind::ColumnBare)
+        .map(|r| r.reference.name.spelling())
+        .collect();
+    // PREWHERE records real bare columns, while scalar CTEs (`start_date`, `today`),
+    // SETTINGS (`max_threads`), and FORMAT (`JSONEachRow`) are excluded.
+    assert!(bare_cols.contains(&"bare_prewhere_col"), "{bare_cols:?}");
+    assert!(!bare_cols.contains(&"start_date"), "{bare_cols:?}");
+    assert!(!bare_cols.contains(&"today"), "{bare_cols:?}");
+    assert!(!bare_cols.contains(&"max_threads"), "{bare_cols:?}");
+    assert!(!bare_cols.contains(&"JSONEachRow"), "{bare_cols:?}");
+
+    // Lambda parameter `x` in `x -> x.price` and `(x, idx) -> x.ok` is never
+    // recorded as an undefined table qualifier.
+    let qualifiers: Vec<&str> = tree
+        .references
+        .iter()
+        .filter(|r| r.use_kind == UseKind::Column)
+        .filter_map(|r| r.via_alias.as_deref())
+        .collect();
+    assert!(!qualifiers.contains(&"x"), "{qualifiers:?}");
+    assert!(qualifiers.contains(&"e"), "{qualifiers:?}");
+}

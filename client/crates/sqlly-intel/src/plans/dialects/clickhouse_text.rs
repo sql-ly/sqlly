@@ -29,19 +29,22 @@
 //!
 //! Both are accepted bare, with a TSV `explain` header, inside the box
 //! `clickhouse-client` draws in its Pretty formats, and in `FORMAT Vertical`.
-//! `EXPLAIN ESTIMATE`, `SYNTAX`, `AST`, `QUERY TREE` and
+//! `EXPLAIN ESTIMATE` is its own format: a small table of parts, rows and
+//! marks per MergeTree table, with no plan steps, read by
+//! [`parse_clickhouse_explain_estimate`]. `SYNTAX`, `AST`, `QUERY TREE` and
 //! `EXPLAIN PIPELINE graph = 1` are recognised and refused with a message
 //! saying what to run instead.
 
 use super::clickhouse::{
     IndexInfo, MAX_DEPTH, Step, finish_clickhouse_plan, parse_readable_quantity, split_top_level,
-    step_node,
+    step_node, unescape_tsv,
 };
 use crate::plans::dialects::PlanDialect;
 use crate::plans::error::{PlanError, PlanResult};
-use crate::plans::model::{ExecutionPlan, PlanEdge, PlanNode, PlanProperty};
+use crate::plans::model::{ExecutionPlan, PlanEdge, PlanNode, PlanProperty, PlanTableEstimate};
 
-/// Parse the text of a ClickHouse `EXPLAIN` (query plan) in either layout.
+/// Parse the text of a ClickHouse `EXPLAIN` (`PLAN`, `PIPELINE`, `AST`,
+/// `QUERY TREE`, or `SYNTAX`) in any supported client layout.
 pub fn parse_clickhouse_explain_text(doc: &str) -> PlanResult<ExecutionPlan> {
     if let Some(reason) = refused_shape(doc) {
         return Err(PlanError::InvalidStructure(reason.into()));
@@ -49,6 +52,15 @@ pub fn parse_clickhouse_explain_text(doc: &str) -> PlanResult<ExecutionPlan> {
     let lines = clean(doc);
     if pipeline_start(&lines).is_some() {
         return pipeline_from_lines(&lines);
+    }
+    if looks_like_query_tree_lines(&lines) {
+        return query_tree_from_lines(&lines);
+    }
+    if looks_like_ast_lines(&lines) {
+        return ast_from_lines(&lines);
+    }
+    if looks_like_syntax_lines(&lines) {
+        return syntax_from_lines(&lines);
     }
     let (output, steps) = read_steps(&lines)?;
     if steps.is_empty() {
@@ -92,15 +104,20 @@ pub fn parse_clickhouse_explain_text(doc: &str) -> PlanResult<ExecutionPlan> {
     Ok(plan)
 }
 
-/// True for the text of a ClickHouse `EXPLAIN` plan: the first line (after
-/// the optional `Output:` line) is a query-plan step such as
-/// `Expression ((Project names + Projection))`, and nothing in the document
-/// is PostgreSQL's `->` child marker.
+/// True for the text of a ClickHouse `EXPLAIN` (`PLAN`, `AST`, `QUERY TREE`,
+/// or framed/escaped `EXPLAIN SYNTAX`). Bare unframed SQL returns `false` on
+/// auto-detection so pasted raw queries still ask the user to run `EXPLAIN`.
 pub fn looks_like_clickhouse_explain_text(doc: &str) -> bool {
     if refused_shape(doc).is_some() {
         return false;
     }
     let lines = clean(doc);
+    if looks_like_query_tree_lines(&lines) || looks_like_ast_lines(&lines) {
+        return true;
+    }
+    if has_explain_framing(doc) && looks_like_syntax_lines(&lines) {
+        return true;
+    }
     let mut content = lines.iter().filter(|line| !line.trim().is_empty());
     let Some(mut first) = content.next() else {
         return false;
@@ -127,7 +144,7 @@ pub fn looks_like_clickhouse_explain_text(doc: &str) -> bool {
 /// Parse the text of a ClickHouse `EXPLAIN PIPELINE`. Each processor is a
 /// node; the plan step it belongs to is its `Step` property.
 pub fn parse_clickhouse_explain_pipeline(doc: &str) -> PlanResult<ExecutionPlan> {
-    if let Some(reason) = refused_shape(doc) {
+    if let Some(reason) = pipeline_refused_shape(doc) {
         return Err(PlanError::InvalidStructure(reason.into()));
     }
     pipeline_from_lines(&clean(doc))
@@ -136,7 +153,488 @@ pub fn parse_clickhouse_explain_pipeline(doc: &str) -> PlanResult<ExecutionPlan>
 /// True for `EXPLAIN PIPELINE` text: it opens with a `(Step)` line followed
 /// by a processor line at the same indent.
 pub fn looks_like_clickhouse_explain_pipeline(doc: &str) -> bool {
-    refused_shape(doc).is_none() && pipeline_start(&clean(doc)).is_some()
+    pipeline_refused_shape(doc).is_none() && pipeline_start(&clean(doc)).is_some()
+}
+
+/// Parse the table ClickHouse's `EXPLAIN ESTIMATE` prints: one row per
+/// MergeTree table the query would read, with the parts, rows and marks to
+/// read from it. The document holds no plan steps, so the plan carries no
+/// operators — the estimates are the whole payload, and `estimated_rows`
+/// is the sum of the per-table rows.
+pub fn parse_clickhouse_explain_estimate(doc: &str) -> PlanResult<ExecutionPlan> {
+    let Some(estimates) = estimate_table(doc) else {
+        let reason = refused_shape(doc).unwrap_or(
+            "ClickHouse EXPLAIN ESTIMATE: expected the database, table, parts, rows, marks table",
+        );
+        return Err(PlanError::InvalidStructure(reason.into()));
+    };
+    let mut plan = ExecutionPlan {
+        statement_type: "EXPLAIN ESTIMATE".to_string(),
+        source_format: Some("clickhouse-estimate".to_string()),
+        estimates,
+        ..Default::default()
+    };
+    finish_clickhouse_plan(&mut plan);
+    // Every read the query would make, across its tables.
+    plan.estimated_rows = plan.estimates.iter().filter_map(|e| e.rows).sum();
+    Ok(plan)
+}
+
+/// True for the table ClickHouse's `EXPLAIN ESTIMATE` prints.
+pub fn looks_like_clickhouse_explain_estimate(doc: &str) -> bool {
+    estimate_table(doc).is_some()
+}
+
+/// The rows of an `EXPLAIN ESTIMATE` table, or `None` when `doc` is not
+/// one. Accepted shapes: `FORMAT TSVWithNames`, ASCII / light / heavy / double
+/// Pretty grids (including `(1.00 million)` human-readable sub-rows),
+/// `FORMAT Vertical`, and JSON (`FORMAT JSON`, `JSONEachRow`). An explicit
+/// header naming `database`, `table`, and at least one of `parts`, `rows`,
+/// `marks` is required so arbitrary 5-column query results are never mistaken
+/// for an estimate capture.
+fn estimate_table(doc: &str) -> Option<Vec<PlanTableEstimate>> {
+    let trimmed = doc.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(estimates) = estimate_json(trimmed) {
+        return Some(estimates);
+    }
+    if let Some(estimates) = estimate_vertical(trimmed) {
+        return Some(estimates);
+    }
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut header: Option<Vec<String>> = None;
+    for line in doc.lines().take(2_000) {
+        let line = line.trim_end();
+        if line.trim().is_empty() || line.contains(" in set. Elapsed:") {
+            continue;
+        }
+        if let Some(names) = border_names(line) {
+            header = Some(
+                names
+                    .into_iter()
+                    .map(|c| c.trim().to_ascii_lowercase())
+                    .collect(),
+            );
+            continue;
+        }
+        if is_estimate_border(line) {
+            continue;
+        }
+        if let Some(cells) = table_cells(line) {
+            rows.push(cells);
+        } else if line.contains('\t') {
+            rows.push(line.split('\t').map(str::to_string).collect());
+        } else {
+            return None;
+        }
+    }
+    if header.is_none()
+        && rows.first().is_some_and(|cells| {
+            !cells.is_empty()
+                && cells.iter().all(|c| {
+                    let c = c.trim();
+                    !c.is_empty() && !c.chars().all(|ch| ch.is_ascii_digit())
+                })
+                && is_estimate_header_names(cells)
+        })
+    {
+        header = Some(
+            rows.remove(0)
+                .into_iter()
+                .map(|c| c.trim().to_ascii_lowercase())
+                .collect(),
+        );
+    }
+
+    // Require an explicit estimate header (`database`, `table`, and at least
+    // one of `parts`, `rows`, `marks`).
+    let header_names = header.as_ref()?;
+    if !is_estimate_header_names(header_names) {
+        return None;
+    }
+
+    let position = |name: &str| header_names.iter().position(|n| n == name);
+    let database_at = position("database")?;
+    let table_at = position("table")?;
+    let (parts_at, rows_at, marks_at) = (position("parts"), position("rows"), position("marks"));
+    let width = header_names.len();
+    let mut estimates = Vec::with_capacity(rows.len());
+    for mut cells in rows {
+        if cells.len() > width
+            && cells.first().is_some_and(|c| {
+                let c = c.trim();
+                !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+            })
+        {
+            cells.remove(0);
+        }
+        // Skip ClickHouse Pretty scale sub-rows (`│   │   │ (1.00 million) │`).
+        let db_blank = cells.get(database_at).is_none_or(|c| c.trim().is_empty());
+        let tbl_blank = cells.get(table_at).is_none_or(|c| c.trim().is_empty());
+        if db_blank
+            && tbl_blank
+            && cells.iter().any(|c| !c.trim().is_empty())
+            && cells.iter().all(|c| {
+                let t = c.trim();
+                t.is_empty() || (t.starts_with('(') && t.ends_with(')'))
+            })
+        {
+            continue;
+        }
+        let cell = |at: usize| {
+            cells
+                .get(at)
+                .map(|c| unescape_tsv(c.trim()))
+                .filter(|c| !c.is_empty())
+        };
+        let count = |at: Option<usize>| -> Option<Option<f64>> {
+            let Some(at) = at else {
+                return Some(None);
+            };
+            let raw = cells
+                .get(at)
+                .map(|c| unescape_tsv(c.trim()))
+                .filter(|c| !c.is_empty());
+            match raw {
+                None => Some(None),
+                Some(raw) => parse_nonneg_int(&raw).map(Some),
+            }
+        };
+        let parts = count(parts_at)?;
+        let rows = count(rows_at)?;
+        let marks = count(marks_at)?;
+        estimates.push(PlanTableEstimate {
+            database: cell(database_at)?,
+            table: cell(table_at)?,
+            parts,
+            rows,
+            marks,
+        });
+    }
+    Some(estimates)
+}
+
+fn is_estimate_header_names<S: AsRef<str>>(names: &[S]) -> bool {
+    let has = |want: &str| {
+        names
+            .iter()
+            .any(|n| n.as_ref().trim().eq_ignore_ascii_case(want))
+    };
+    has("database") && has("table") && (has("parts") || has("rows") || has("marks"))
+}
+
+fn parse_nonneg_int(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|&c| c != ',' && c != '_')
+        .collect();
+    if cleaned.is_empty() || !cleaned.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+fn estimate_vertical(doc: &str) -> Option<Vec<PlanTableEstimate>> {
+    if !doc.lines().any(|l| l.trim_start().starts_with("Row ")) {
+        return None;
+    }
+    let mut estimates = Vec::new();
+    let mut cur_db: Option<String> = None;
+    let mut cur_table: Option<String> = None;
+    let mut cur_parts: Option<f64> = None;
+    let mut cur_rows: Option<f64> = None;
+    let mut cur_marks: Option<f64> = None;
+    let mut saw_metric_key = false;
+    let mut in_row = false;
+
+    let flush = |db: &mut Option<String>,
+                 tbl: &mut Option<String>,
+                 parts: &mut Option<f64>,
+                 rows: &mut Option<f64>,
+                 marks: &mut Option<f64>,
+                 out: &mut Vec<PlanTableEstimate>|
+     -> bool {
+        let (Some(database), Some(table)) = (db.take(), tbl.take()) else {
+            return false;
+        };
+        if database.is_empty() || table.is_empty() {
+            return false;
+        }
+        out.push(PlanTableEstimate {
+            database,
+            table,
+            parts: parts.take(),
+            rows: rows.take(),
+            marks: marks.take(),
+        });
+        true
+    };
+
+    for line in doc.lines().take(2_000) {
+        let t = line.trim();
+        if t.is_empty() || t.contains(" in set. Elapsed:") {
+            continue;
+        }
+        if t.chars().all(|c| matches!(c, '─' | '━' | '-' | '═' | '*')) {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("Row ")
+            && rest.ends_with(':')
+            && rest[..rest.len() - 1].chars().all(|c| c.is_ascii_digit())
+        {
+            if in_row
+                && !flush(
+                    &mut cur_db,
+                    &mut cur_table,
+                    &mut cur_parts,
+                    &mut cur_rows,
+                    &mut cur_marks,
+                    &mut estimates,
+                )
+            {
+                return None;
+            }
+            in_row = true;
+            continue;
+        }
+        if !in_row {
+            return None;
+        }
+        let (k, v) = t.split_once(':')?;
+        let k = k.trim().to_ascii_lowercase();
+        let v = v.trim();
+        match k.as_str() {
+            "database" => cur_db = Some(v.to_string()),
+            "table" => cur_table = Some(v.to_string()),
+            "parts" => {
+                saw_metric_key = true;
+                cur_parts = Some(parse_nonneg_int(v)?);
+            }
+            "rows" => {
+                saw_metric_key = true;
+                cur_rows = Some(parse_nonneg_int(v)?);
+            }
+            "marks" => {
+                saw_metric_key = true;
+                cur_marks = Some(parse_nonneg_int(v)?);
+            }
+            _ => {}
+        }
+    }
+    if in_row
+        && !flush(
+            &mut cur_db,
+            &mut cur_table,
+            &mut cur_parts,
+            &mut cur_rows,
+            &mut cur_marks,
+            &mut estimates,
+        )
+    {
+        return None;
+    }
+    (saw_metric_key && !estimates.is_empty()).then_some(estimates)
+}
+
+fn estimate_json(trimmed: &str) -> Option<Vec<PlanTableEstimate>> {
+    if !trimmed.starts_with(['[', '{']) {
+        return None;
+    }
+    let parse_obj =
+        |obj: &serde_json::Map<String, serde_json::Value>| -> Option<PlanTableEstimate> {
+            let has_metric =
+                obj.contains_key("parts") || obj.contains_key("rows") || obj.contains_key("marks");
+            if !has_metric {
+                return None;
+            }
+            let str_field = |k: &str| {
+                obj.get(k)?
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            };
+            let num_field = |k: &str| -> Option<Option<f64>> {
+                let Some(val) = obj.get(k) else {
+                    return Some(None);
+                };
+                match val {
+                    serde_json::Value::Null => Some(None),
+                    serde_json::Value::Number(n) => {
+                        let f = n.as_f64()?;
+                        (f.is_finite() && f >= 0.0 && f.fract() == 0.0).then_some(Some(f))
+                    }
+                    serde_json::Value::String(s) => parse_nonneg_int(s).map(Some),
+                    _ => None,
+                }
+            };
+            Some(PlanTableEstimate {
+                database: str_field("database")?,
+                table: str_field("table")?,
+                parts: num_field("parts")?,
+                rows: num_field("rows")?,
+                marks: num_field("marks")?,
+            })
+        };
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        match &val {
+            serde_json::Value::Array(items) => {
+                if items.is_empty() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(parse_obj(item.as_object()?)?);
+                }
+                return Some(out);
+            }
+            serde_json::Value::Object(map) => {
+                if let Some(data) = map.get("data").and_then(serde_json::Value::as_array) {
+                    if let Some(meta) = map.get("meta").and_then(serde_json::Value::as_array) {
+                        let meta_names: Vec<String> = meta
+                            .iter()
+                            .filter_map(|m| {
+                                m.get("name")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(String::from)
+                            })
+                            .collect();
+                        if !is_estimate_header_names(&meta_names) {
+                            return None;
+                        }
+                    } else if data.is_empty() {
+                        return None;
+                    }
+                    let mut out = Vec::with_capacity(data.len());
+                    for item in data {
+                        out.push(parse_obj(item.as_object()?)?);
+                    }
+                    return Some(out);
+                }
+                if let Some(single) = parse_obj(map) {
+                    return Some(vec![single]);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+
+    // JSONEachRow (newline-delimited JSON objects).
+    if trimmed.starts_with('{') {
+        let mut out = Vec::new();
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let val: serde_json::Value = serde_json::from_str(line).ok()?;
+            out.push(parse_obj(val.as_object()?)?);
+        }
+        if !out.is_empty() {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// The cells of one grid row (`│ default │ ttt │ 1 │ 128 │ 8 │`, heavy `┃`,
+/// double `║`, or ASCII `|`), or `None` when the line is not a row. A row
+/// number a client prints before the first bar is ignored.
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    let bar = if trimmed.contains('\u{2502}') {
+        '\u{2502}'
+    } else if trimmed.contains('\u{2503}') {
+        '\u{2503}'
+    } else if trimmed.contains('\u{2551}') {
+        '\u{2551}'
+    } else if trimmed.starts_with('|') {
+        '|'
+    } else {
+        return None;
+    };
+    let inner = trimmed.split_once(bar)?.1.strip_suffix(bar)?;
+    if inner
+        .chars()
+        .all(|c| matches!(c, '-' | '+' | ' ' | '─' | '━' | '═'))
+    {
+        return None;
+    }
+    Some(inner.split(bar).map(str::trim).map(String::from).collect())
+}
+
+/// True for a Pretty border line (light, heavy, double, or ASCII).
+fn is_estimate_border(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with(['┌', '├', '└', '┏', '┡', '┠', '┣', '┗', '╔', '╠', '╚', '+'])
+        && line.chars().all(|c| {
+            matches!(
+                c,
+                '┌' | '├'
+                    | '└'
+                    | '─'
+                    | '┬'
+                    | '┼'
+                    | '┴'
+                    | '┐'
+                    | '┤'
+                    | '┘'
+                    | '┏'
+                    | '┓'
+                    | '┗'
+                    | '┛'
+                    | '━'
+                    | '┳'
+                    | '┻'
+                    | '┡'
+                    | '╇'
+                    | '┩'
+                    | '┠'
+                    | '┨'
+                    | '┣'
+                    | '╋'
+                    | '┫'
+                    | '╔'
+                    | '╗'
+                    | '╚'
+                    | '╝'
+                    | '═'
+                    | '╦'
+                    | '╩'
+                    | '╠'
+                    | '╬'
+                    | '╣'
+                    | '-'
+                    | '+'
+                    | ' '
+            )
+        })
+}
+
+/// PrettyCompact prints the column names inside its top border
+/// (`┌─database─┬─table─┬─parts─┬─rows─┬─marks─┐` or heavy `┏━database━┳…`).
+fn border_names(line: &str) -> Option<Vec<String>> {
+    if !line.trim_start().starts_with(['┌', '┏', '╔']) {
+        return None;
+    }
+    let names: Vec<String> = line
+        .split([
+            '\u{2500}', '━', '═', '┌', '┏', '╔', '┐', '┓', '╗', '┬', '┳', '╦',
+        ])
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.chars().all(|ch| ch.is_ascii_digit()))
+        .map(String::from)
+        .collect();
+    (!names.is_empty() && is_estimate_header_names(&names)).then_some(names)
 }
 
 /// Query-plan step names that can stand at the root of a plan.
@@ -173,8 +671,7 @@ fn is_known_step(name: &str) -> bool {
     name.starts_with("ReadFrom") || KNOWN_STEPS.contains(&name)
 }
 
-/// The other things ClickHouse's `EXPLAIN` family prints, which are not
-/// plans. Returns the message to show.
+/// Shapes even `parse_clickhouse_explain_text` cannot render as a plan.
 fn refused_shape(doc: &str) -> Option<&'static str> {
     if doc.contains("digraph") && doc.contains("subgraph cluster_") {
         return Some(
@@ -182,77 +679,330 @@ fn refused_shape(doc: &str) -> Option<&'static str> {
              EXPLAIN PIPELINE without graph = 1, or EXPLAIN indexes = 1, and paste that.",
         );
     }
-    if doc.contains("\u{2500}parts\u{2500}") && doc.contains("\u{2500}marks\u{2500}") {
+    if looks_like_clickhouse_explain_estimate(doc) {
         return Some(ESTIMATE_MESSAGE);
-    }
-    let lines: Vec<&str> = doc
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .take(64)
-        .collect();
-    let first = lines.first()?.trim_start();
-    if first.starts_with("QUERY id:") {
-        return Some(
-            "This is ClickHouse's EXPLAIN QUERY TREE output, which shows the analysed query \
-             rather than how it runs. Run EXPLAIN indexes = 1 (optionally json = 1) and paste \
-             that.",
-        );
-    }
-    if first.contains("(children ") || first.starts_with("SelectWithUnionQuery") {
-        return Some(
-            "This is ClickHouse's EXPLAIN AST output, the parsed syntax tree rather than a query \
-             plan. Run EXPLAIN indexes = 1 (optionally json = 1) and paste that.",
-        );
-    }
-    let is_estimate_row = |line: &&str| {
-        let fields: Vec<&str> = line.split('\t').collect();
-        fields.len() == 5
-            && fields
-                .iter()
-                .skip(2)
-                .all(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()))
-    };
-    let header = first == "database\ttable\tparts\trows\tmarks";
-    if lines.iter().skip(usize::from(header)).all(is_estimate_row)
-        && (header || !lines.is_empty())
-        && lines.len() > usize::from(header)
-    {
-        return Some(ESTIMATE_MESSAGE);
-    }
-    let keyword = first
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or("");
-    if matches!(
-        keyword,
-        "SELECT" | "WITH" | "INSERT" | "CREATE" | "ALTER" | "DELETE" | "UPDATE"
-    ) {
-        return Some(
-            "This is SQL text (the output of ClickHouse's EXPLAIN SYNTAX), not a query plan. \
-             Run EXPLAIN indexes = 1 (optionally json = 1) and paste that.",
-        );
     }
     None
 }
 
-const ESTIMATE_MESSAGE: &str = "This is ClickHouse's EXPLAIN ESTIMATE output: one row per table \
-    with the parts, rows and marks to read, but no plan steps. Run EXPLAIN indexes = 1 \
-    (optionally json = 1) and paste that.";
+/// Shapes `parse_clickhouse_explain_pipeline` refuses (Graphviz, `ESTIMATE`,
+/// `AST`, `QUERY TREE`, `SYNTAX`).
+fn pipeline_refused_shape(doc: &str) -> Option<&'static str> {
+    if let Some(reason) = refused_shape(doc) {
+        return Some(reason);
+    }
+    let lines = clean(doc);
+    if looks_like_query_tree_lines(&lines) {
+        return Some("This is ClickHouse's EXPLAIN QUERY TREE output, not EXPLAIN PIPELINE.");
+    }
+    if looks_like_ast_lines(&lines) {
+        return Some("This is ClickHouse's EXPLAIN AST output, not EXPLAIN PIPELINE.");
+    }
+    if looks_like_syntax_lines(&lines) {
+        return Some("This is ClickHouse's EXPLAIN SYNTAX output, not EXPLAIN PIPELINE.");
+    }
+    None
+}
+
+const ESTIMATE_MESSAGE: &str = "This is ClickHouse's EXPLAIN ESTIMATE output: one row per MergeTree \
+    table with the parts, rows and marks the query would read, and no plan steps. It is a plan \
+    document of its own: paste or open it by itself and it imports as an EXPLAIN ESTIMATE \
+    capture. For how the query runs, also run EXPLAIN indexes = 1 (optionally json = 1).";
 
 const FRAME: char = '\u{2502}';
 
+fn has_explain_framing(doc: &str) -> bool {
+    doc.contains("\\n")
+        || doc.lines().any(|line| {
+            let t = line.trim();
+            t == "explain"
+                || t.starts_with("explain:")
+                || ((t.starts_with('┌') || t.starts_with('┏') || t.starts_with('+'))
+                    && t.to_ascii_lowercase().contains("explain"))
+        })
+}
+
+fn looks_like_query_tree_lines(lines: &[String]) -> bool {
+    let Some(first) = lines.iter().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    let t = first.trim_start();
+    t.starts_with("QUERY id:") || t.starts_with("UNION id:")
+}
+
+fn looks_like_ast_lines(lines: &[String]) -> bool {
+    let mut non_empty = lines.iter().filter(|l| !l.trim().is_empty());
+    let Some(first) = non_empty.next() else {
+        return false;
+    };
+    let t = first.trim_start();
+    if t.starts_with("SelectWithUnionQuery")
+        || t.starts_with("SelectQuery")
+        || t.starts_with("InsertQuery")
+        || t.starts_with("CreateQuery")
+        || t.starts_with("AlterQuery")
+        || t.starts_with("DeleteQuery")
+        || t.starts_with("ExplainQuery")
+    {
+        return true;
+    }
+    t.starts_with(|c: char| c.is_ascii_uppercase()) && t.contains(" (children ") && t.ends_with(')')
+}
+
+fn looks_like_syntax_lines(lines: &[String]) -> bool {
+    let Some(first) = lines.iter().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    let t = first.trim_start();
+    let kw = t
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    matches!(
+        kw.to_ascii_uppercase().as_str(),
+        "SELECT" | "WITH" | "INSERT" | "CREATE" | "ALTER" | "DELETE" | "UPDATE"
+    )
+}
+
+fn ast_from_lines(lines: &[String]) -> PlanResult<ExecutionPlan> {
+    let mut nodes: Vec<PlanNode> = Vec::new();
+    let mut edges: Vec<PlanEdge> = Vec::new();
+    let mut stack: Vec<(usize, i32)> = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = line.chars().take_while(|&c| c == ' ').count();
+        let text = line[indent..].trim();
+        let clean_text = match text.rfind(" (children ") {
+            Some(pos) if text.ends_with(')') => text[..pos].trim(),
+            _ => text,
+        };
+        let (kind, detail) = match clean_text.split_once(' ') {
+            Some((k, rest)) => (k.trim(), Some(rest.trim())),
+            None => (clean_text, None),
+        };
+        while stack
+            .last()
+            .is_some_and(|&(prev_indent, _)| prev_indent >= indent)
+        {
+            stack.pop();
+        }
+        if stack.len() >= MAX_DEPTH {
+            return Err(PlanError::InvalidStructure(
+                "ClickHouse EXPLAIN AST: tree nests too deeply".into(),
+            ));
+        }
+        let id = nodes.len() as i32 + 1;
+        if let Some(&(_, parent_id)) = stack.last() {
+            edges.push(PlanEdge {
+                from_node: parent_id,
+                to_node: id,
+            });
+        }
+        let (schema, relation) = if kind == "TableIdentifier" {
+            match detail.unwrap_or_default().split_once('.') {
+                Some((s, t)) => (Some(s.to_string()), Some(t.to_string())),
+                None => (None, detail.filter(|d| !d.is_empty()).map(str::to_string)),
+            }
+        } else {
+            (None, None)
+        };
+        let mut properties = Vec::new();
+        if let Some(d) = detail.filter(|d| !d.is_empty()) {
+            properties.push(PlanProperty {
+                name: "AST value".to_string(),
+                value: d.to_string(),
+            });
+        }
+        nodes.push(PlanNode {
+            id,
+            logical_op: kind.to_string(),
+            physical_op: clean_text.to_string(),
+            schema,
+            relation,
+            properties,
+            ..Default::default()
+        });
+        stack.push((indent, id));
+    }
+    if nodes.is_empty() {
+        return Err(PlanError::InvalidStructure(
+            "ClickHouse EXPLAIN AST: empty syntax tree".into(),
+        ));
+    }
+    let mut plan = ExecutionPlan {
+        statement_type: "EXPLAIN AST".to_string(),
+        nodes,
+        edges,
+        source_format: Some("clickhouse-text".to_string()),
+        ..Default::default()
+    };
+    finish_clickhouse_plan(&mut plan);
+    Ok(plan)
+}
+
+fn query_tree_from_lines(lines: &[String]) -> PlanResult<ExecutionPlan> {
+    let mut nodes: Vec<PlanNode> = Vec::new();
+    let mut edges: Vec<PlanEdge> = Vec::new();
+    let mut stack: Vec<(usize, i32)> = Vec::new();
+    let mut projection_cols_indent: Option<usize> = None;
+    let mut root_cols: Vec<String> = Vec::new();
+
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = line.chars().take_while(|&c| c == ' ').count();
+        let text = line[indent..].trim();
+        if let Some(p_indent) = projection_cols_indent {
+            if indent > p_indent {
+                root_cols.push(header_column(text));
+                continue;
+            }
+            projection_cols_indent = None;
+        }
+        if text == "PROJECTION COLUMNS" {
+            projection_cols_indent = Some(indent);
+            continue;
+        }
+
+        while stack
+            .last()
+            .is_some_and(|&(prev_indent, _)| prev_indent >= indent)
+        {
+            stack.pop();
+        }
+        if stack.len() >= MAX_DEPTH {
+            return Err(PlanError::InvalidStructure(
+                "ClickHouse EXPLAIN QUERY TREE: tree nests too deeply".into(),
+            ));
+        }
+
+        // E.g. `TABLE id: 3, alias: __table1, table_name: default.orders` or `JOIN TREE`
+        let (head, kv_part) = match text.find(" id:") {
+            Some(pos) => (text[..pos].trim(), Some(text[pos + 1..].trim())),
+            None => (text, None),
+        };
+        let mut properties = Vec::new();
+        let mut schema = None;
+        let mut relation = None;
+        let mut display_detail = None;
+        if let Some(kvs) = kv_part {
+            for item in split_top_level(kvs) {
+                if let Some((k, v)) = item.split_once(':') {
+                    let k = k.trim();
+                    let v = v.trim();
+                    if k == "table_name" {
+                        display_detail = Some(v.to_string());
+                        match v.split_once('.') {
+                            Some((s, t)) => {
+                                schema = Some(s.to_string());
+                                relation = Some(t.to_string());
+                            }
+                            None => relation = Some(v.to_string()),
+                        }
+                    } else if matches!(k, "function_name" | "column_name" | "constant_value")
+                        && display_detail.is_none()
+                    {
+                        display_detail = Some(v.to_string());
+                    }
+                    properties.push(PlanProperty {
+                        name: k.to_string(),
+                        value: v.to_string(),
+                    });
+                }
+            }
+        }
+        let physical_op = match &display_detail {
+            Some(d) => format!("{head} {d}"),
+            None => head.to_string(),
+        };
+        let id = nodes.len() as i32 + 1;
+        if let Some(&(_, parent_id)) = stack.last() {
+            edges.push(PlanEdge {
+                from_node: parent_id,
+                to_node: id,
+            });
+        }
+        nodes.push(PlanNode {
+            id,
+            logical_op: head.to_string(),
+            physical_op,
+            schema,
+            relation,
+            properties,
+            ..Default::default()
+        });
+        stack.push((indent, id));
+    }
+    if let Some(root) = nodes.first_mut()
+        && !root_cols.is_empty()
+    {
+        root.output_columns = root_cols;
+    }
+    if nodes.is_empty() {
+        return Err(PlanError::InvalidStructure(
+            "ClickHouse EXPLAIN QUERY TREE: empty query tree".into(),
+        ));
+    }
+    let mut plan = ExecutionPlan {
+        statement_type: "EXPLAIN QUERY TREE".to_string(),
+        nodes,
+        edges,
+        source_format: Some("clickhouse-text".to_string()),
+        ..Default::default()
+    };
+    finish_clickhouse_plan(&mut plan);
+    Ok(plan)
+}
+
+fn syntax_from_lines(lines: &[String]) -> PlanResult<ExecutionPlan> {
+    let sql_lines: Vec<String> = lines.iter().map(|l| l.trim_end().to_string()).collect();
+    let rewritten = sql_lines.join("\n").trim().to_string();
+    if rewritten.is_empty() {
+        return Err(PlanError::InvalidStructure(
+            "ClickHouse EXPLAIN SYNTAX: empty SQL".into(),
+        ));
+    }
+    let node = PlanNode {
+        id: 1,
+        logical_op: "Syntax".to_string(),
+        physical_op: "Rewritten SQL".to_string(),
+        output_list: sql_lines
+            .into_iter()
+            .filter(|l| !l.trim().is_empty())
+            .collect(),
+        properties: vec![PlanProperty {
+            name: "Rewritten SQL".to_string(),
+            value: rewritten.clone(),
+        }],
+        ..Default::default()
+    };
+    let mut plan = ExecutionPlan {
+        statement_text: rewritten,
+        statement_type: "EXPLAIN SYNTAX".to_string(),
+        nodes: vec![node],
+        source_format: Some("clickhouse-text".to_string()),
+        ..Default::default()
+    };
+    finish_clickhouse_plan(&mut plan);
+    Ok(plan)
+}
+
 /// Undo client decoration: the Pretty formats' box and row numbers,
-/// `FORMAT Vertical`, a TSV header line and TSV quote escaping. Returns the
-/// plan's own lines, right-trimmed.
+/// `FORMAT Vertical`, a TSV header line and TSV quote/newline escaping.
+/// Returns the plan's own lines, right-trimmed.
 fn clean(doc: &str) -> Vec<String> {
-    let framed = doc
-        .lines()
-        .any(|line| line.trim_start().starts_with("\u{250c}\u{2500}"));
+    let framed = doc.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("\u{250c}\u{2500}") || t.starts_with("┏━") || t.starts_with("╔═")
+    });
     let vertical = !framed
         && doc.lines().any(|line| line.starts_with("Row 1:"))
         && doc.lines().any(|line| line.starts_with("explain:"));
-    let escaped = doc.contains("\\'");
+    let escaped_quote = doc.contains("\\'");
+    let escaped_nl = doc.contains("\\n") && doc.lines().count() <= 2;
     let mut lines = Vec::new();
     for line in doc.lines().take(200_000) {
         let line = line.trim_end();
@@ -276,25 +1026,47 @@ fn clean(doc: &str) -> Vec<String> {
         if text.contains(" in set. Elapsed:") {
             continue;
         }
-        lines.push(if escaped {
-            text.replace("\\'", "'").replace("\\\\", "\\")
+        if escaped_nl {
+            for sub in unescape_tsv(text).lines() {
+                lines.push(sub.trim_end().to_string());
+            }
+        } else if escaped_quote {
+            lines.push(text.replace("\\'", "'").replace("\\\\", "\\"));
         } else {
-            text.to_string()
-        });
+            lines.push(text.to_string());
+        }
     }
     lines
 }
 
 /// ` 3. │ Aggregating        │` gives `Aggregating`. Borders give `None`.
 fn unframe(line: &str) -> Option<&str> {
-    let (before, rest) = line.split_once(FRAME)?;
+    let bar = if line.contains(FRAME) {
+        FRAME
+    } else if line.contains('┃') {
+        '┃'
+    } else if line.contains('║') {
+        '║'
+    } else {
+        return None;
+    };
+    let (before, rest) = line.split_once(bar)?;
     if !before
         .chars()
         .all(|c| c.is_whitespace() || c.is_ascii_digit() || c == '.')
     {
         return None;
     }
-    let inner = rest.strip_suffix(FRAME)?;
+    let inner = rest.strip_suffix(bar)?;
+    if inner
+        .chars()
+        .all(|c| matches!(c, '─' | '━' | '═' | '-' | '+' | ' '))
+    {
+        return None;
+    }
+    if inner.trim() == "explain" {
+        return None;
+    }
     Some(inner.strip_prefix(' ').unwrap_or(inner).trim_end())
 }
 
@@ -410,7 +1182,7 @@ fn read_steps(lines: &[String]) -> PlanResult<(Option<String>, Vec<RawStep>)> {
             block = None;
             continue;
         }
-        if !compact && text == "Indexes:" {
+        if !compact && (text == "Indexes:" || text == "Projections:") {
             block = Some(column);
         }
         if let Some(step) = stack.last().and_then(|(_, at)| steps.get_mut(*at)) {
@@ -536,6 +1308,19 @@ fn apply(step: &mut Step, key: &str, value: String, nested: &[Detail]) -> bool {
         "indexes" => {
             let (indexes, rest) = read_index_block(nested);
             step.indexes = Some(indexes);
+            for (name, value) in rest {
+                step.property(&name, value);
+            }
+            true
+        }
+        "projections" => {
+            let (mut projs, rest) = read_index_block(nested);
+            for proj in &mut projs {
+                if proj.name.is_none() && proj.kind != "Projection" {
+                    proj.name = Some(std::mem::replace(&mut proj.kind, "Projection".to_string()));
+                }
+            }
+            step.projections = Some(projs);
             for (name, value) in rest {
                 step.property(&name, value);
             }
@@ -882,6 +1667,8 @@ mod tests {
     const RANGE_VERTICAL_248: &str = fixture!("clickhouse248-range-plan-vertical.txt");
     const JOIN_PIPELINE_248: &str = fixture!("clickhouse248-join-pipeline.txt");
     const RANGE_PIPELINE_HEADER_248: &str = fixture!("clickhouse248-range-pipeline-header.txt");
+    const ESTIMATE_SINGLE: &str = fixture!("clickhouse269-estimate-single.txt");
+    const ESTIMATE_JOIN: &str = fixture!("clickhouse269-estimate-join.txt");
 
     fn ops(plan: &ExecutionPlan) -> Vec<&str> {
         plan.nodes.iter().map(|n| n.logical_op.as_str()).collect()
@@ -1299,9 +2086,9 @@ mod tests {
             "== Physical Plan ==\n*(1) Project [id#0]\n+- *(1) Scan parquet\n",
             "Fragment 0 [SINGLE]\n    Output layout: [count]\n",
             "default\torders\t10\t10240\t10\n",
+            ESTIMATE_SINGLE,
+            ESTIMATE_JOIN,
             "SELECT\n    status,\n    count()\nFROM orders\n",
-            "SelectWithUnionQuery (children 1)\n ExpressionList (children 1)\n",
-            "QUERY id: 0\n  PROJECTION COLUMNS\n    status LowCardinality(String)\n",
             include_str!("../../../tests/golden/plans/duckdb/duckdb142-join-explain.txt"),
             include_str!("../../../tests/golden/plans/sqlite/sqlite351-q2-tree.txt"),
             include_str!("../../../tests/golden/plans/sqlite/sqlite351-q2-rows-box.txt"),
@@ -1313,13 +2100,21 @@ mod tests {
     }
 
     #[test]
-    fn other_explain_kinds_are_refused_by_name() {
-        let cases = [
-            ("default\torders\t10\t10240\t10\n", "EXPLAIN ESTIMATE"),
-            (
-                "default\torders\t5\t199286\t194\ndefault\tcustomers\t1\t50000\t6\n",
-                "EXPLAIN ESTIMATE",
-            ),
+    fn other_explain_kinds_are_refused_by_pipeline_and_graphviz_is_refused_everywhere() {
+        let estimate_tsv = "database\ttable\tparts\trows\tmarks\ndefault\torders\t10\t10240\t10\n";
+        let graphviz = "digraph\n{\n  rankdir=\"LR\";\n  { node [shape = rect]\n    subgraph cluster_0 \
+                 {\n      label =\"ReadFromMergeTree\";\n";
+        for (doc, expected) in [(estimate_tsv, "EXPLAIN ESTIMATE"), (graphviz, "graph = 1")] {
+            for parse in [
+                parse_clickhouse_explain_text,
+                parse_clickhouse_explain_pipeline,
+            ] {
+                let error = parse(doc).unwrap_err().to_string();
+                assert!(error.contains(expected), "{expected}: {error}");
+            }
+        }
+        // Pipeline parser still rejects AST, QUERY TREE, and SYNTAX.
+        for (doc, expected) in [
             (
                 "SELECT\\n    status,\\n    count()\\nFROM orders\\nGROUP BY status",
                 "EXPLAIN SYNTAX",
@@ -1333,24 +2128,210 @@ mod tests {
                 "QUERY id: 0\n  PROJECTION COLUMNS\n    status LowCardinality(String)\n",
                 "EXPLAIN QUERY TREE",
             ),
-            (
-                "digraph\n{\n  rankdir=\"LR\";\n  { node [shape = rect]\n    subgraph cluster_0 \
-                 {\n      label =\"ReadFromMergeTree\";\n",
-                "graph = 1",
-            ),
-        ];
-        for (doc, expected) in cases {
-            for parse in [
-                parse_clickhouse_explain_text,
-                parse_clickhouse_explain_pipeline,
-            ] {
-                let error = parse(doc).unwrap_err().to_string();
-                assert!(error.contains(expected), "{expected}: {error}");
-            }
+        ] {
+            let error = parse_clickhouse_explain_pipeline(doc)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
         }
         assert!(parse_clickhouse_explain_text("").is_err());
         assert!(parse_clickhouse_explain_text("nothing like a plan").is_err());
         assert!(parse_clickhouse_explain_pipeline(JOIN_248).is_err());
+    }
+
+    #[test]
+    fn ast_query_tree_and_syntax_modes_parse_into_plan_nodes() {
+        let ast_doc = "SelectWithUnionQuery (children 1)\n ExpressionList (children 1)\n  SelectQuery (children 2)\n   ExpressionList (children 1)\n    Function count\n   TablesInSelectQuery (children 1)\n    TablesInSelectQueryElement (children 1)\n     TableExpression (children 1)\n      TableIdentifier default.orders\n";
+        assert!(looks_like_clickhouse_explain_text(ast_doc));
+        let ast_plan = parse_clickhouse_explain_text(ast_doc).unwrap();
+        assert_eq!(ast_plan.statement_type, "EXPLAIN AST");
+        assert!(ast_plan.nodes.len() >= 8);
+        let tbl = ast_plan
+            .nodes
+            .iter()
+            .find(|n| n.logical_op == "TableIdentifier")
+            .unwrap();
+        assert_eq!(tbl.schema.as_deref(), Some("default"));
+        assert_eq!(tbl.relation.as_deref(), Some("orders"));
+
+        let qt_doc = "QUERY id: 0\n  PROJECTION COLUMNS\n    status LowCardinality(String)\n    count() UInt64\n  PROJECTION\n    LIST id: 1, nodes: 2\n      COLUMN id: 2, column_name: status\n      FUNCTION id: 3, function_name: count\n  JOIN TREE\n    TABLE id: 4, alias: __table1, table_name: default.orders\n";
+        assert!(looks_like_clickhouse_explain_text(qt_doc));
+        let qt_plan = parse_clickhouse_explain_text(qt_doc).unwrap();
+        assert_eq!(qt_plan.statement_type, "EXPLAIN QUERY TREE");
+        assert_eq!(qt_plan.nodes[0].output_columns, ["status", "count()"]);
+        let qt_tbl = qt_plan
+            .nodes
+            .iter()
+            .find(|n| n.logical_op == "TABLE")
+            .unwrap();
+        assert_eq!(qt_tbl.schema.as_deref(), Some("default"));
+        assert_eq!(qt_tbl.relation.as_deref(), Some("orders"));
+
+        let syntax_escaped =
+            "explain\nSELECT\\n    status,\\n    count()\\nFROM default.orders\\nGROUP BY status";
+        assert!(looks_like_clickhouse_explain_text(syntax_escaped));
+        let syn_plan = parse_clickhouse_explain_text(syntax_escaped).unwrap();
+        assert_eq!(syn_plan.statement_type, "EXPLAIN SYNTAX");
+        assert_eq!(syn_plan.nodes.len(), 1);
+        assert!(syn_plan.statement_text.contains("FROM default.orders"));
+    }
+
+    #[test]
+    fn estimate_fixtures_parse_to_typed_per_table_estimates() {
+        for doc in [ESTIMATE_SINGLE, ESTIMATE_JOIN] {
+            assert!(looks_like_clickhouse_explain_estimate(doc), "{doc}");
+            assert!(parse_clickhouse_explain_text(doc).is_err());
+            assert!(parse_clickhouse_explain_pipeline(doc).is_err());
+        }
+        let plan = parse_clickhouse_explain_estimate(ESTIMATE_SINGLE).unwrap();
+        assert_eq!(plan.statement_type, "EXPLAIN ESTIMATE");
+        assert_eq!(plan.source_format.as_deref(), Some("clickhouse-estimate"));
+        assert_eq!(plan.dialect, Some(PlanDialect::ClickHouse));
+        assert!(plan.nodes.is_empty());
+        assert_eq!(plan.estimates.len(), 1);
+        let table = &plan.estimates[0];
+        assert_eq!(
+            (table.database.as_str(), table.table.as_str()),
+            ("default", "orders")
+        );
+        assert_eq!(table.parts, Some(12.0));
+        assert_eq!(table.rows, Some(199286.0));
+        assert_eq!(table.marks, Some(194.0));
+        assert_eq!(plan.estimated_rows, 199286.0);
+
+        let plan = parse_clickhouse_explain_estimate(ESTIMATE_JOIN).unwrap();
+        let tables: Vec<&str> = plan.estimates.iter().map(|t| t.table.as_str()).collect();
+        assert_eq!(tables, ["orders", "customers"]);
+        assert_eq!(plan.estimates[1].marks, Some(6.0));
+        assert_eq!(plan.estimated_rows, 199286.0 + 50000.0);
+        assert!(plan.nodes.is_empty());
+    }
+
+    #[test]
+    fn estimate_shapes_the_client_prints() {
+        // Headerless 5-column TSV is rejected so arbitrary query results never misdetect.
+        assert!(!looks_like_clickhouse_explain_estimate(
+            "default\torders\t10\t10240\t10\n"
+        ));
+        assert!(parse_clickhouse_explain_estimate("default\torders\t10\t10240\t10\n").is_err());
+
+        // `FORMAT TSVWithNames` and the header names the columns.
+        let plan = parse_clickhouse_explain_estimate(
+            "database\ttable\tparts\trows\tmarks\ndefault\tt\t2\t10\t4\n",
+        )
+        .unwrap();
+        assert_eq!(plan.estimates[0].marks, Some(4.0));
+        // Extra columns are ignored.
+        let plan = parse_clickhouse_explain_estimate(
+            "database\ttable\tparts\trows\tmarks\tbytes\ndefault\tt\t2\t10\t4\t8192\n",
+        )
+        .unwrap();
+        assert_eq!(
+            plan.estimates[0].rows,
+            Some(10.0),
+            "the column names decide the mapping"
+        );
+        // The ASCII grid `FORMAT Pretty` draws.
+        let plan = parse_clickhouse_explain_estimate(
+            "+----------+-------+-------+------+-------+\n\
+             | database | table | parts | rows | marks |\n\
+             +----------+-------+-------+------+-------+\n\
+             | default  | t     |     1 |  128 |     8 |\n\
+             +----------+-------+-------+------+-------+\n",
+        )
+        .unwrap();
+        assert_eq!(plan.estimates[0].rows, Some(128.0));
+        // UTF-8 heavy Pretty borders + `(1.00 million)` readable sub-row.
+        let heavy_pretty = "┏━━━━━━━━━━┳━━━━━━━━┳━━━━━━━┳━━━━━━━━━┳━━━━━━━┓\n\
+             ┃ database ┃ table  ┃ parts ┃    rows ┃ marks ┃\n\
+             ┡━━━━━━━━━━╇━━━━━━━━╇━━━━━━━╇━━━━━━━━━╇━━━━━━━┩\n\
+             │ default  │ events │    12 │ 1000000 │   123 │\n\
+             │          │        │       │ (1.00 million) │ │\n\
+             └──────────┴────────┴───────┴─────────┴───────┘\n";
+        let plan = parse_clickhouse_explain_estimate(heavy_pretty).unwrap();
+        assert_eq!(plan.estimates.len(), 1);
+        assert_eq!(plan.estimates[0].table, "events");
+        assert_eq!(plan.estimates[0].rows, Some(1_000_000.0));
+        assert_eq!(plan.estimates[0].marks, Some(123.0));
+
+        // `FORMAT Vertical`.
+        let vertical = "Row 1:\n──────\ndatabase: default\ntable:    orders\nparts:    4\nrows:     32768\nmarks:    4\n";
+        let plan = parse_clickhouse_explain_estimate(vertical).unwrap();
+        assert_eq!(plan.estimates.len(), 1);
+        assert_eq!(plan.estimates[0].rows, Some(32768.0));
+
+        // JSON array (`FORMAT JSON` / `JSONEachRow`, including stringified UInt64).
+        let json_arr =
+            r#"[{"database":"default","table":"orders","parts":"3","rows":65536,"marks":8}]"#;
+        let plan = parse_clickhouse_explain_estimate(json_arr).unwrap();
+        assert_eq!(plan.estimates.len(), 1);
+        assert_eq!(plan.estimates[0].parts, Some(3.0));
+        assert_eq!(plan.estimates[0].rows, Some(65536.0));
+
+        let ndjson = "{\"database\":\"default\",\"table\":\"a\",\"parts\":1,\"rows\":10,\"marks\":1}\n{\"database\":\"default\",\"table\":\"b\",\"parts\":2,\"rows\":20,\"marks\":2}\n";
+        let plan = parse_clickhouse_explain_estimate(ndjson).unwrap();
+        assert_eq!(plan.estimates.len(), 2);
+        assert_eq!(plan.estimated_rows, 30.0);
+
+        // PrettyCompact top border.
+        let plan = parse_clickhouse_explain_estimate(
+            "┌─database─┬─table─┬─parts─┬─rows─┬─marks─┐\n\
+             │ default  │ ttt   │     1 │  128 │     8 │\n\
+             └──────────┴───────┴───────┴──────┴───────┘\n",
+        )
+        .unwrap();
+        assert_eq!(plan.estimates[0].table, "ttt");
+        // A header may omit a count column; the missing count reads as
+        // unknown rather than failing the row.
+        let plan =
+            parse_clickhouse_explain_estimate("database\ttable\tparts\ndefault\tt\t3\n").unwrap();
+        assert_eq!(
+            (
+                plan.estimates[0].parts,
+                plan.estimates[0].rows,
+                plan.estimates[0].marks
+            ),
+            (Some(3.0), None, None)
+        );
+        // No MergeTree table to read: the header alone is the whole answer.
+        let plan =
+            parse_clickhouse_explain_estimate("database\ttable\tparts\trows\tmarks\n").unwrap();
+        assert!(plan.estimates.is_empty());
+        assert_eq!(plan.estimated_rows, 0.0);
+        assert!(plan.nodes.is_empty());
+    }
+
+    #[test]
+    fn malformed_estimate_output_is_refused_by_name() {
+        let refused = [
+            "",
+            "hello",
+            // Counts that are not whole numbers.
+            "default\torders\t10\t10240\tlots\n",
+            "database\ttable\tparts\trows\tmarks\ndefault\torders\t-1\t0\t0\n",
+            "database\ttable\tparts\trows\tmarks\ndefault\torders\tNaN\t0\t0\n",
+            // Names are required.
+            "database\ttable\tparts\trows\tmarks\n\torders\t10\t10240\t10\n",
+            // A plan is not an estimate table.
+            JOIN_INDEXES_269,
+        ];
+        for doc in refused {
+            let error = parse_clickhouse_explain_estimate(doc)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("EXPLAIN ESTIMATE") || error.contains("ClickHouse"),
+                "unexpected refusal for {doc:?}: {error}"
+            );
+        }
+        // An EXPLAIN plan pasted into the estimate parser is not an
+        // estimate: the refusal is the generic expected-table message, and
+        // nothing tries to read the plan as one.
+        let error = parse_clickhouse_explain_estimate(JOIN_269)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("expected the database"), "{error}");
+        assert!(!looks_like_clickhouse_explain_estimate(JOIN_269));
     }
 
     #[test]
@@ -1361,6 +2342,8 @@ mod tests {
             RANGE_VERTICAL_248,
             RANGE_INDEXES_248,
             JOIN_HEADER_248,
+            ESTIMATE_SINGLE,
+            ESTIMATE_JOIN,
         ] {
             super::super::common::assert_survives_mangling(sample, |doc| {
                 let _ = parse_clickhouse_explain_text(doc);

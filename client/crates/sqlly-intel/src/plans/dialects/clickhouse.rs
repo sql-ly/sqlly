@@ -112,24 +112,32 @@ pub(super) fn unescape_tsv(text: &str) -> String {
 /// Plan-level fields every ClickHouse format shares.
 pub(super) fn finish_clickhouse_plan(plan: &mut ExecutionPlan) {
     plan.dialect = Some(PlanDialect::ClickHouse);
-    // The topmost step that has an estimate speaks for the plan.
-    plan.estimated_rows = plan
-        .nodes
-        .iter()
-        .map(|n| n.estimated_rows)
-        .find(|rows| *rows > 0.0)
-        .unwrap_or(0.0);
+    // Walk down unary pass-through steps from the root to find the plan's row
+    // estimate; never cross a multi-child Join/Union without its own estimate
+    // (which would falsely copy the Join's left-child rows onto the plan).
+    let mut current = plan.nodes.first().map(|n| n.id);
+    while let Some(id) = current {
+        let Some(node) = plan.nodes.iter().find(|n| n.id == id) else {
+            break;
+        };
+        if node.estimated_rows > 0.0 {
+            plan.estimated_rows = node.estimated_rows;
+            break;
+        }
+        let kids = super::common::child_ids(&plan.edges, id);
+        current = (kids.len() == 1).then(|| kids[0]);
+    }
     super::common::finish_plan(plan);
 }
 
-/// One entry of a read step's index analysis.
+/// One entry of a read step's index or projection analysis.
 #[derive(Debug, Default, Clone)]
 pub(super) struct IndexInfo {
-    /// `MinMax` (`Min-Max` from 25.x), `Partition`, `PrimaryKey`, `Skip`.
+    /// `MinMax` (`Min-Max` from 25.x), `Partition`, `PrimaryKey`, `Skip`, or `Projection`.
     pub kind: String,
-    /// A skip index's name.
+    /// A skip index's or projection's name.
     pub name: Option<String>,
-    /// A skip index's definition, such as `minmax GRANULARITY 4`.
+    /// A skip index's or projection's definition, such as `minmax GRANULARITY 4`.
     pub description: Option<String>,
     pub keys: Vec<String>,
     pub condition: Option<String>,
@@ -147,6 +155,8 @@ pub(super) struct Step {
     pub description: Option<String>,
     /// `None` when the document carries no index analysis for this step.
     pub indexes: Option<Vec<IndexInfo>>,
+    /// `None` when the document carries no projection analysis for this step.
+    pub projections: Option<Vec<IndexInfo>>,
     /// Granules the step reads, when stated outside the index analysis.
     pub granules: Option<f64>,
     /// An explicit row estimate (`Output rows: estimated 36.79 thousand`).
@@ -185,29 +195,75 @@ impl Step {
     }
 }
 
-/// Whether any index condition actually prunes, and the granule counts
-/// before and after.
+/// Whether any index or projection actually prunes (`selected < initial`),
+/// and the overall initial/selected part and granule counts.
 #[derive(Debug, Default, Clone, Copy)]
 struct IndexAnalysis {
+    initial_parts: Option<f64>,
+    selected_parts: Option<f64>,
+    initial_granules: Option<f64>,
     selected_granules: Option<f64>,
     filtered: bool,
 }
 
-fn analyse_indexes(indexes: &[IndexInfo]) -> IndexAnalysis {
+fn analyse_indexes(
+    indexes: Option<&[IndexInfo]>,
+    projections: Option<&[IndexInfo]>,
+) -> Option<IndexAnalysis> {
+    if indexes.is_none() && projections.is_none() {
+        return None;
+    }
     let mut analysis = IndexAnalysis::default();
-    for index in indexes {
+    for index in indexes.into_iter().flatten() {
         let condition = index.condition.as_deref().unwrap_or("");
-        if !matches!(condition, "" | "true" | "unknown") {
-            analysis.filtered = true;
-        }
-        if let Some((selected, initial)) = index.granules {
-            analysis.selected_granules = Some(selected);
-            if selected < initial {
+        let has_counts = index.parts.is_some() || index.granules.is_some();
+        if let Some((selected, initial)) = index.parts {
+            analysis.initial_parts.get_or_insert(initial);
+            analysis.selected_parts = Some(selected);
+            if selected < initial
+                || (initial == 0.0 && !matches!(condition, "" | "true" | "unknown"))
+            {
                 analysis.filtered = true;
             }
         }
+        if let Some((selected, initial)) = index.granules {
+            analysis.initial_granules.get_or_insert(initial);
+            analysis.selected_granules = Some(selected);
+            if selected < initial
+                || (initial == 0.0 && !matches!(condition, "" | "true" | "unknown"))
+            {
+                analysis.filtered = true;
+            }
+        }
+        if !has_counts && !matches!(condition, "" | "true" | "unknown") {
+            analysis.filtered = true;
+        }
     }
-    analysis
+    for proj in projections.into_iter().flatten() {
+        analysis.filtered = true;
+        if let Some((selected, initial)) = proj.parts {
+            analysis.initial_parts.get_or_insert(initial);
+            analysis.selected_parts = Some(selected);
+        }
+        if let Some((selected, initial)) = proj.granules {
+            analysis.initial_granules.get_or_insert(initial);
+            analysis.selected_granules = Some(selected);
+        }
+    }
+    Some(analysis)
+}
+
+fn pruning_summary(selected: f64, initial: f64) -> Option<String> {
+    if !(initial > 0.0 && selected < initial) {
+        return None;
+    }
+    let pruned_pct = ((initial - selected) / initial * 100.0).round();
+    Some(format!(
+        "{} of {} kept ({:.0}% pruned)",
+        count(selected),
+        count(initial),
+        pruned_pct
+    ))
 }
 
 /// A count as ClickHouse prints it: no fraction when it is whole.
@@ -223,6 +279,7 @@ pub(super) fn step_node(id: i32, step: Step, scan_without_analysis: bool) -> Pla
         name,
         description,
         indexes,
+        projections,
         granules,
         estimated_rows,
         filter,
@@ -239,7 +296,7 @@ pub(super) fn step_node(id: i32, step: Step, scan_without_analysis: bool) -> Pla
         Some(description) => format!("{name} {description}"),
         None => name.clone(),
     };
-    let analysis = indexes.as_deref().map(analyse_indexes);
+    let analysis = analyse_indexes(indexes.as_deref(), projections.as_deref());
     let estimated_rows = estimated_rows
         .or_else(|| {
             analysis
@@ -277,8 +334,10 @@ pub(super) fn step_node(id: i32, step: Step, scan_without_analysis: bool) -> Pla
     }
 
     let mut output_list = Vec::new();
-    let mut index_name = None;
+    let mut skip_names: Vec<String> = Vec::new();
+    let mut projection_names: Vec<String> = Vec::new();
     let mut index_cond = None;
+    let mut fallback_cond = None;
     for index in indexes.iter().flatten() {
         let mut line = format!("{}:", index.kind);
         let condition = index.condition.as_deref().unwrap_or("");
@@ -320,14 +379,100 @@ pub(super) fn step_node(id: i32, step: Step, scan_without_analysis: bool) -> Pla
         }
         push("search", index.search_algorithm.clone().unwrap_or_default());
 
-        let prunes = !matches!(condition, "" | "true" | "unknown");
-        if index.kind == "PrimaryKey" && prunes {
+        let has_condition = !matches!(condition, "" | "true" | "unknown");
+        if index.kind == "PrimaryKey" && has_condition {
             index_cond = Some(condition.to_string());
+        } else if has_condition && fallback_cond.is_none() {
+            fallback_cond = Some(condition.to_string());
         }
-        if index.kind == "Skip" && index_name.is_none() {
-            index_name = index.name.clone();
+        if index.kind == "Skip"
+            && let Some(skip_name) = &index.name
+            && !skip_names.contains(skip_name)
+        {
+            skip_names.push(skip_name.clone());
         }
     }
+
+    for proj in projections.iter().flatten() {
+        let proj_name = proj.name.as_deref().unwrap_or("projection");
+        if let Some(n) = &proj.name
+            && !projection_names.contains(n)
+        {
+            projection_names.push(n.clone());
+        }
+        let mut line = format!("Projection {proj_name}:");
+        let condition = proj.condition.as_deref().unwrap_or("");
+        if !condition.is_empty() {
+            line.push(' ');
+            line.push_str(condition);
+        }
+        if let Some((selected, initial)) = proj.parts {
+            line.push_str(&format!(" parts {}/{}", count(selected), count(initial)));
+        }
+        if let Some((selected, initial)) = proj.granules {
+            line.push_str(&format!(" granules {}/{}", count(selected), count(initial)));
+        }
+        output_list.push(line);
+
+        let label = format!("Projection {proj_name}");
+        let mut push = |what: &str, value: String| {
+            if !value.is_empty() {
+                properties.push(PlanProperty {
+                    name: format!("{label} {what}"),
+                    value,
+                });
+            }
+        };
+        push("condition", condition.to_string());
+        push("definition", proj.description.clone().unwrap_or_default());
+        if let Some((selected, initial)) = proj.parts {
+            push("parts", format!("{}/{}", count(selected), count(initial)));
+        }
+        if let Some((selected, initial)) = proj.granules {
+            push(
+                "granules",
+                format!("{}/{}", count(selected), count(initial)),
+            );
+        }
+        push("search", proj.search_algorithm.clone().unwrap_or_default());
+        if fallback_cond.is_none() && !matches!(condition, "" | "true" | "unknown") {
+            fallback_cond = Some(condition.to_string());
+        }
+    }
+
+    if let Some(a) = analysis {
+        if let (Some(sel), Some(init)) = (a.selected_parts, a.initial_parts)
+            && let Some(summary) = pruning_summary(sel, init)
+        {
+            properties.push(PlanProperty {
+                name: "Parts pruned".to_string(),
+                value: summary,
+            });
+        }
+        if let (Some(sel), Some(init)) = (a.selected_granules, a.initial_granules)
+            && let Some(summary) = pruning_summary(sel, init)
+        {
+            properties.push(PlanProperty {
+                name: "Granules pruned".to_string(),
+                value: summary,
+            });
+        }
+    }
+    if !projection_names.is_empty() {
+        properties.push(PlanProperty {
+            name: "Projection".to_string(),
+            value: projection_names.join(", "),
+        });
+    }
+
+    let index_name = if !skip_names.is_empty() {
+        Some(skip_names.join(", "))
+    } else if !projection_names.is_empty() {
+        Some(format!("projection {}", projection_names.join(", ")))
+    } else {
+        None
+    };
+    let index_cond = index_cond.or(fallback_cond);
 
     PlanNode {
         id,
@@ -405,11 +550,12 @@ struct Builder {
 }
 
 /// Keys of a step object that are read into typed fields or are structure.
-const HANDLED_KEYS: [&str; 18] = [
+const HANDLED_KEYS: [&str; 19] = [
     "Node Type",
     "Description",
     "Plans",
     "Indexes",
+    "Projections",
     "Keys",
     "Aggregates",
     "Sort Description",
@@ -511,6 +657,7 @@ impl Builder {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             indexes: object.get("Indexes").and_then(read_indexes),
+            projections: object.get("Projections").and_then(read_indexes),
             granules: object.get("Granules").and_then(number),
             ..Default::default()
         };
@@ -845,5 +992,41 @@ mod tests {
                 let _ = parse_clickhouse_explain_json(doc);
             });
         }
+    }
+
+    #[test]
+    fn index_pruning_requires_fewer_granules_collects_all_skip_indexes_projections_and_guards_join_estimates()
+     {
+        // A non-trivial condition that prunes 0 of 10 granules (10/10) is still a full scan.
+        let unpruned_cond = r#"[{"Plan":{"Node Type":"ReadFromMergeTree","Description":"default.events","Indexes":[{"Type":"PrimaryKey","Keys":["id"],"Condition":"(id in [1, +Inf))","Initial Parts":2,"Selected Parts":2,"Initial Granules":10,"Selected Granules":10}]}}]"#;
+        let plan = parse_clickhouse_explain_json(unpruned_cond).unwrap();
+        assert_eq!(
+            plan.nodes[0].warnings.len(),
+            1,
+            "10/10 granules must warn as TableScan"
+        );
+
+        // Multiple Skip indexes + Projections + human-readable pruning properties.
+        let multi_skip_proj = r#"[{"Plan":{"Node Type":"ReadFromMergeTree","Description":"default.events","Indexes":[{"Type":"PrimaryKey","Condition":"(id in [10, 20])","Initial Parts":4,"Selected Parts":2,"Initial Granules":40,"Selected Granules":20},{"Type":"Skip","Name":"idx_tenant","Description":"set(100) GRANULARITY 2","Initial Parts":2,"Selected Parts":2,"Initial Granules":20,"Selected Granules":10},{"Type":"Skip","Name":"idx_kind","Description":"bloom_filter GRANULARITY 1","Initial Parts":2,"Selected Parts":2,"Initial Granules":10,"Selected Granules":5}],"Projections":[{"Name":"proj_hourly","Description":"SELECT toStartOfHour(ts), count() GROUP BY 1","Condition":"true","Initial Parts":2,"Selected Parts":1,"Initial Granules":5,"Selected Granules":2}]}}]"#;
+        let plan = parse_clickhouse_explain_json(multi_skip_proj).unwrap();
+        let read = &plan.nodes[0];
+        assert!(read.warnings.is_empty());
+        assert_eq!(read.index_name.as_deref(), Some("idx_tenant, idx_kind"));
+        assert_eq!(prop(read, "Projection"), Some("proj_hourly"));
+        assert_eq!(prop(read, "Parts pruned"), Some("1 of 4 kept (75% pruned)"));
+        assert_eq!(
+            prop(read, "Granules pruned"),
+            Some("2 of 40 kept (95% pruned)")
+        );
+
+        // Join without its own Output rows must NOT copy its left child's estimated_rows onto Join or plan.
+        let join_248 = parse_clickhouse_explain_json(JOIN_ACTIONS_248).unwrap();
+        let join_node = join_248
+            .nodes
+            .iter()
+            .find(|n| n.logical_op == "Join")
+            .unwrap();
+        assert_eq!(join_node.estimated_rows, 0.0);
+        assert_eq!(join_248.estimated_rows, 0.0);
     }
 }

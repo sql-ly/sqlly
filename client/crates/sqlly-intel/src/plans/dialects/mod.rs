@@ -56,7 +56,8 @@ mod trino;
 
 pub use clickhouse::parse_clickhouse_explain_json;
 pub use clickhouse_text::{
-    looks_like_clickhouse_explain_pipeline, looks_like_clickhouse_explain_text,
+    looks_like_clickhouse_explain_estimate, looks_like_clickhouse_explain_pipeline,
+    looks_like_clickhouse_explain_text, parse_clickhouse_explain_estimate,
     parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text,
 };
 pub use cockroach::{looks_like_cockroach_explain_text, parse_cockroach_explain_text};
@@ -185,7 +186,20 @@ fn parse_captured_document(dialect: PlanDialect, doc: &str) -> PlanResult<Vec<Ex
         PlanDialect::MariaDb => parse_mysql_explain_json(doc).map(|p| vec![p]),
         PlanDialect::Sqlite => parse_sqlite_query_plan_text(doc).map(|p| vec![p]),
         PlanDialect::DuckDb => parse_duckdb_explain_json(doc).map(|p| vec![p]),
-        PlanDialect::ClickHouse => parse_clickhouse_explain_json(doc).map(|p| vec![p]),
+        PlanDialect::ClickHouse => {
+            // ClickHouse captures may be `EXPLAIN json = 1`, `EXPLAIN ESTIMATE`,
+            // `EXPLAIN PIPELINE`, `EXPLAIN AST`, `EXPLAIN QUERY TREE`, or
+            // `EXPLAIN SYNTAX`; route by shape so every ClickHouseExplainMode reads.
+            if looks_like_clickhouse_explain_estimate(doc) {
+                parse_clickhouse_explain_estimate(doc).map(|p| vec![p])
+            } else if let Ok(plan) = parse_clickhouse_explain_json(doc) {
+                Ok(vec![plan])
+            } else if looks_like_clickhouse_explain_pipeline(doc) {
+                parse_clickhouse_explain_pipeline(doc).map(|p| vec![p])
+            } else {
+                parse_clickhouse_explain_text(doc).map(|p| vec![p])
+            }
+        }
         PlanDialect::Oracle => parse_oracle_plan_lines(doc).map(|p| vec![p]),
     }
 }
@@ -211,6 +225,29 @@ mod tests {
         let sql = estimated_capture_sql(PlanDialect::Postgres, "SELECT 1");
         assert_eq!(sql, "EXPLAIN (FORMAT JSON) SELECT 1");
         assert!(!sql.contains("ANALYZE"));
+    }
+
+    #[test]
+    fn clickhouse_estimate_capture_reads_back_through_parse_captured_plan() {
+        // The estimate capture prints a table, not a JSON document.
+        let plans = parse_captured_plan(
+            PlanDialect::ClickHouse,
+            "database\ttable\tparts\trows\tmarks\ndefault\torders\t10\t10240\t10\n",
+        )
+        .unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(
+            plans[0].source_format.as_deref(),
+            Some("clickhouse-estimate")
+        );
+        assert_eq!(plans[0].estimates[0].rows, Some(10240.0));
+        // The JSON plan capture still reads as before.
+        let plans = parse_captured_plan(
+            PlanDialect::ClickHouse,
+            r#"[{"Plan": {"Node Type": "Expression", "Plans": [{"Node Type": "ReadFromMergeTree", "Description": "default.orders"}]}}]"#,
+        )
+        .unwrap();
+        assert!(!plans[0].nodes.is_empty());
     }
 
     #[test]

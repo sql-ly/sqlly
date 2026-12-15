@@ -8476,6 +8476,7 @@ fn auto_detect_formatting_follows_the_tabs_connection(cx: &mut gpui::TestAppCont
         (DatabaseType::MySql, SqlDialect::Mysql),
         (DatabaseType::Sqlite, SqlDialect::Sqlite),
         (DatabaseType::Oracle, SqlDialect::Oracle),
+        (DatabaseType::ClickHouse, SqlDialect::ClickHouse),
         (DatabaseType::DuckDb, SqlDialect::AutoDetect),
     ] {
         view.update(cx, |e, cx| e.set_database_type(database, cx));

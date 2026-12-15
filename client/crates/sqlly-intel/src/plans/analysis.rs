@@ -716,7 +716,8 @@ impl<'a> Builder<'a> {
                     || node.actual_time_ms.is_some()
                     || node.never_executed
             });
-        let has_estimates = nodes.iter().any(|node| node.estimated_rows > 0.0);
+        let has_estimates =
+            nodes.iter().any(|node| node.estimated_rows > 0.0) || !plan.estimates.is_empty();
         let mut rows_out: Vec<Option<f64>> =
             nodes.iter().map(|node| rows_out(dialect, node)).collect();
         // MySQL and MariaDB JSON fold a table's attached condition into the
@@ -986,13 +987,20 @@ impl<'a> Builder<'a> {
         }
 
         // ---- Assemble node metrics ----------------------------------------
-        let max_rows = (0..n)
-            .map(|node| {
-                rows_out[node]
-                    .or_else(|| estimate_total(dialect, &nodes[node]))
-                    .unwrap_or(0.0)
-            })
-            .fold(0.0f64, f64::max);
+        let max_rows = if n == 0 && !plan.estimates.is_empty() {
+            plan.estimates
+                .iter()
+                .filter_map(|e| e.rows)
+                .fold(0.0f64, f64::max)
+        } else {
+            (0..n)
+                .map(|node| {
+                    rows_out[node]
+                        .or_else(|| estimate_total(dialect, &nodes[node]))
+                        .unwrap_or(0.0)
+                })
+                .fold(0.0f64, f64::max)
+        };
         let mut analysed: Vec<NodeAnalysis> = Vec::with_capacity(n);
         for node in 0..n {
             let raw = &nodes[node];
@@ -1456,6 +1464,10 @@ impl<'a> Builder<'a> {
             .or_else(|| {
                 (has_estimates && !has_actuals)
                     .then(|| {
+                        if n == 0 && !plan.estimates.is_empty() {
+                            let sum: f64 = plan.estimates.iter().filter_map(|e| e.rows).sum();
+                            return Some(sum).filter(|rows| *rows > 0.0);
+                        }
                         let root = *self.roots.first()?;
                         let estimate = |node: usize| {
                             Some(nodes[node].estimated_rows).filter(|rows| *rows > 0.0)

@@ -17,12 +17,13 @@ mod clean;
 mod detect;
 
 use crate::plans::dialects::{
-    PlanDialect, extract_sqlserver_message_stats, parse_clickhouse_explain_json,
-    parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text, parse_cockroach_explain_text,
-    parse_duckdb_explain_json, parse_duckdb_explain_text, parse_mysql_explain_analyze_tree,
-    parse_mysql_explain_json, parse_mysql_explain_json_v2, parse_mysql_explain_table,
-    parse_oracle_plan_lines, parse_oracle_xplan_plans, parse_pg_explain_json_multi,
-    parse_pg_explain_text, parse_pg_explain_xml, parse_pg_explain_yaml, parse_spark_explain_text,
+    PlanDialect, extract_sqlserver_message_stats, parse_clickhouse_explain_estimate,
+    parse_clickhouse_explain_json, parse_clickhouse_explain_pipeline,
+    parse_clickhouse_explain_text, parse_cockroach_explain_text, parse_duckdb_explain_json,
+    parse_duckdb_explain_text, parse_mysql_explain_analyze_tree, parse_mysql_explain_json,
+    parse_mysql_explain_json_v2, parse_mysql_explain_table, parse_oracle_plan_lines,
+    parse_oracle_xplan_plans, parse_pg_explain_json_multi, parse_pg_explain_text,
+    parse_pg_explain_xml, parse_pg_explain_yaml, parse_spark_explain_text,
     parse_sqlite_query_plan_any, parse_sqlserver_showplan_text, parse_trino_explain_text,
 };
 use crate::plans::error::{PlanError, PlanImportError, PlanResult};
@@ -161,7 +162,7 @@ impl PlanEngine {
                 "Run EXPLAIN ANALYZE in front of the query (or EXPLAIN for the estimated plan) and paste the whole box drawing. EXPLAIN (FORMAT JSON) works too."
             }
             PlanEngine::ClickHouse => {
-                "Run EXPLAIN indexes = 1, actions = 1 in front of the query and paste the output. EXPLAIN json = 1, indexes = 1 and EXPLAIN PIPELINE work too."
+                "Run EXPLAIN indexes = 1, actions = 1 in front of the query and paste the output. EXPLAIN json = 1, indexes = 1, EXPLAIN PIPELINE and EXPLAIN ESTIMATE work too."
             }
             PlanEngine::Oracle => {
                 "Run EXPLAIN PLAN FOR in front of the query, then SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY) and paste the table. For run-time numbers, run the query with the gather_plan_statistics hint and paste SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(FORMAT => 'ALLSTATS LAST'))."
@@ -202,13 +203,14 @@ pub enum PlanFormat {
     ClickHouseText,
     ClickHousePipeline,
     ClickHouseJson,
+    ClickHouseEstimate,
     CockroachText,
     TrinoText,
     SparkText,
 }
 
 impl PlanFormat {
-    pub const ALL: [PlanFormat; 23] = [
+    pub const ALL: [PlanFormat; 24] = [
         PlanFormat::SqlServerXml,
         PlanFormat::SqlServerText,
         PlanFormat::PostgresText,
@@ -229,6 +231,7 @@ impl PlanFormat {
         PlanFormat::ClickHouseText,
         PlanFormat::ClickHousePipeline,
         PlanFormat::ClickHouseJson,
+        PlanFormat::ClickHouseEstimate,
         PlanFormat::CockroachText,
         PlanFormat::TrinoText,
         PlanFormat::SparkText,
@@ -258,6 +261,7 @@ impl PlanFormat {
             PlanFormat::ClickHouseText => "clickhouse-text",
             PlanFormat::ClickHousePipeline => "clickhouse-pipeline",
             PlanFormat::ClickHouseJson => "clickhouse-json",
+            PlanFormat::ClickHouseEstimate => "clickhouse-estimate",
             PlanFormat::CockroachText => "cockroachdb-text",
             PlanFormat::TrinoText => "trino-text",
             PlanFormat::SparkText => "spark-text",
@@ -293,6 +297,7 @@ impl PlanFormat {
             PlanFormat::ClickHouseText => "ClickHouse EXPLAIN text",
             PlanFormat::ClickHousePipeline => "ClickHouse EXPLAIN PIPELINE",
             PlanFormat::ClickHouseJson => "ClickHouse EXPLAIN json = 1",
+            PlanFormat::ClickHouseEstimate => "ClickHouse EXPLAIN ESTIMATE",
             PlanFormat::CockroachText => "CockroachDB EXPLAIN text",
             PlanFormat::TrinoText => "Trino EXPLAIN text",
             PlanFormat::SparkText => "Spark SQL EXPLAIN text",
@@ -316,7 +321,8 @@ impl PlanFormat {
             PlanFormat::DuckDbText | PlanFormat::DuckDbJson => PlanEngine::DuckDb,
             PlanFormat::ClickHouseText
             | PlanFormat::ClickHousePipeline
-            | PlanFormat::ClickHouseJson => PlanEngine::ClickHouse,
+            | PlanFormat::ClickHouseJson
+            | PlanFormat::ClickHouseEstimate => PlanEngine::ClickHouse,
             PlanFormat::CockroachText => PlanEngine::CockroachDb,
             PlanFormat::TrinoText => PlanEngine::Trino,
             PlanFormat::SparkText => PlanEngine::Spark,
@@ -376,7 +382,13 @@ pub fn import_plan_document_as(engine: PlanEngine, text: &str) -> PlanResult<Imp
         .filter(|format| same_family(format.engine(), engine))
     {
         match parse_format(format, &cleaned) {
-            Ok(plans) if plans.iter().any(|plan| !plan.nodes.is_empty()) => {
+            Ok(plans)
+                if plans.iter().any(|plan| {
+                    !plan.nodes.is_empty()
+                        || !plan.estimates.is_empty()
+                        || plan.statement_type == "EXPLAIN ESTIMATE"
+                }) =>
+            {
                 return Ok(imported(format, PlanConfidence::Guess, plans));
             }
             Ok(_) => {}
@@ -514,12 +526,18 @@ fn parse_format(format: PlanFormat, text: &str) -> PlanResult<Vec<ExecutionPlan>
         PlanFormat::ClickHouseText => one(parse_clickhouse_explain_text(text)),
         PlanFormat::ClickHousePipeline => one(parse_clickhouse_explain_pipeline(text)),
         PlanFormat::ClickHouseJson => one(parse_clickhouse_explain_json(detect::json_slice(text))),
+        PlanFormat::ClickHouseEstimate => one(parse_clickhouse_explain_estimate(text)),
         PlanFormat::CockroachText => one(parse_cockroach_explain_text(text)),
         PlanFormat::TrinoText => one(parse_trino_explain_text(text)),
         PlanFormat::SparkText => one(parse_spark_explain_text(text)),
     };
+    // An EXPLAIN ESTIMATE capture prints a table of numbers and no
+    // operators: the numbers are the payload.
+    let needs_operators = format != PlanFormat::ClickHouseEstimate;
     match result {
-        Ok(plans) if plans.iter().any(|plan| !plan.nodes.is_empty()) => Ok(plans),
+        Ok(plans) if !needs_operators || plans.iter().any(|plan| !plan.nodes.is_empty()) => {
+            Ok(plans)
+        }
         Ok(_) => Err(import_error(
             format,
             text,

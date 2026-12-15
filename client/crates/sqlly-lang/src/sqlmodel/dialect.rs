@@ -52,6 +52,19 @@ impl Dialect {
     pub fn has_namespaces(self) -> bool {
         !matches!(self, Dialect::Sqlite)
     }
+
+    /// Canonical first-party [`super::DatabaseType`] for this parser family,
+    /// used by legacy `Dialect`-taking entry points when a concrete server type
+    /// was not supplied.
+    pub fn default_database_type(self) -> super::DatabaseType {
+        match self {
+            Dialect::SqlServer => super::DatabaseType::SqlServer,
+            Dialect::Postgres => super::DatabaseType::Postgres,
+            Dialect::MySql => super::DatabaseType::MySql,
+            Dialect::Oracle => super::DatabaseType::Oracle,
+            Dialect::Sqlite => super::DatabaseType::Sqlite,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

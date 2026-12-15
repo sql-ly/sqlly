@@ -243,7 +243,14 @@ pub fn import(text: &str, format: Option<Format>) -> Result<ImportedPlan, Box<Re
         Some(format) => import_plan_document_as(format.plan_engine(), text),
         None => import_plan_document(text),
     };
-    let imported = result.map_err(|e| ReadError::from_plan_error(&e))?;
+    let mut imported = result.map_err(|e| ReadError::from_plan_error(&e))?;
+    for plan in &mut imported.plans {
+        if plan.nodes.is_empty()
+            && (!plan.estimates.is_empty() || plan.statement_type == "EXPLAIN ESTIMATE")
+        {
+            materialize_estimate_nodes(plan);
+        }
+    }
     if imported.plans.iter().all(|p| p.nodes.is_empty()) {
         return Err(Box::new(ReadError {
             label: Some(imported.format.label().to_string()),
@@ -255,6 +262,81 @@ pub fn import(text: &str, format: Option<Format>) -> Result<ImportedPlan, Box<Re
         }));
     }
     Ok(imported)
+}
+
+fn materialize_estimate_nodes(plan: &mut ExecutionPlan) {
+    use sqlly_intel::plans::model::{PlanEdge, PlanNode, PlanProperty};
+    if plan.estimates.is_empty() {
+        plan.nodes.push(PlanNode {
+            id: 1,
+            logical_op: "ReadNothing".to_string(),
+            physical_op: "ReadNothing (no MergeTree tables)".to_string(),
+            ..Default::default()
+        });
+        return;
+    }
+    let build_table_node = |id: i32, est: &sqlly_intel::plans::model::PlanTableEstimate| {
+        let qualified = if est.database.is_empty() {
+            est.table.clone()
+        } else {
+            format!("{}.{}", est.database, est.table)
+        };
+        let mut properties = Vec::new();
+        let mut output_list = Vec::new();
+        if let Some(parts) = est.parts {
+            properties.push(PlanProperty {
+                name: "Parts".to_string(),
+                value: format!("{parts}"),
+            });
+            output_list.push(format!("parts {parts}"));
+        }
+        if let Some(rows) = est.rows {
+            properties.push(PlanProperty {
+                name: "Rows".to_string(),
+                value: format!("{rows}"),
+            });
+            output_list.push(format!("rows {rows}"));
+        }
+        if let Some(marks) = est.marks {
+            properties.push(PlanProperty {
+                name: "Marks".to_string(),
+                value: format!("{marks}"),
+            });
+            output_list.push(format!("marks {marks}"));
+        }
+        PlanNode {
+            id,
+            logical_op: "ReadFromMergeTree".to_string(),
+            physical_op: format!("ReadFromMergeTree {qualified}"),
+            estimated_rows: est.rows.unwrap_or(0.0),
+            schema: (!est.database.is_empty()).then(|| est.database.clone()),
+            relation: Some(est.table.clone()),
+            output_list,
+            properties,
+            ..Default::default()
+        }
+    };
+
+    if plan.estimates.len() == 1 {
+        plan.nodes.push(build_table_node(1, &plan.estimates[0]));
+        return;
+    }
+
+    plan.nodes.push(PlanNode {
+        id: 1,
+        logical_op: "Expression".to_string(),
+        physical_op: "EXPLAIN ESTIMATE".to_string(),
+        estimated_rows: plan.estimated_rows,
+        ..Default::default()
+    });
+    for (idx, est) in plan.estimates.iter().enumerate() {
+        let child_id = idx as i32 + 2;
+        plan.nodes.push(build_table_node(child_id, est));
+        plan.edges.push(PlanEdge {
+            from_node: 1,
+            to_node: child_id,
+        });
+    }
 }
 
 /// Parse `text` as `format` into one plan per statement.

@@ -106,6 +106,7 @@ pub fn resolve<'a>(
 /// lowercased, stripped of parenthesized size/precision, and truncated at
 /// the first space. E.g. `"NVARCHAR(255)"` → `"nvarchar"`, `"int identity"` →
 /// `"int"`.
+#[cfg(test)]
 pub fn base_column_type_name(raw: &str) -> String {
     let trimmed = raw.trim().to_lowercase();
     let unwrapped = strip_type_wrappers(&trimmed);
@@ -187,11 +188,14 @@ pub fn type_family_of_key(db: Option<DatabaseType>, key: &str) -> Option<TypeFam
             "rowversion" => TypeFamily::Binary,
             "timestamp" if sql_server => TypeFamily::Binary,
             "date"
+            | "date32"
             | "datetime"
             | "datetime2"
+            | "datetime64"
             | "smalldatetime"
             | "datetimeoffset"
             | "time"
+            | "time64"
             | "timestamp"
             | "timestamptz"
             | "timestamp with time zone"
@@ -370,15 +374,52 @@ pub fn temporal_kind(column: Option<&ResultColumn>) -> ResultTemporalKind {
     let Some(col) = column else {
         return ResultTemporalKind::Unknown;
     };
-    match base_column_type_name(&col.data_type).as_str() {
-        "date" | "daten" => ResultTemporalKind::Date,
-        "time" | "timen" => ResultTemporalKind::Time,
-        "datetime" | "datetime2" | "smalldatetime" | "datetimeoffset" | "timestamp"
-        | "timestamptz" | "datetime4" | "datetimen" | "datetimeoffsetn" => {
-            ResultTemporalKind::DateTime
-        }
+    match type_name_key(&col.data_type).as_str() {
+        "date" | "date32" | "daten" => ResultTemporalKind::Date,
+        "time" | "time64" | "timen" => ResultTemporalKind::Time,
+        "datetime"
+        | "datetime2"
+        | "datetime64"
+        | "smalldatetime"
+        | "datetimeoffset"
+        | "timestamp"
+        | "timestamptz"
+        | "timestamp with time zone"
+        | "timestamp without time zone"
+        | "datetime4"
+        | "datetimen"
+        | "datetimeoffsetn" => ResultTemporalKind::DateTime,
         _ => ResultTemporalKind::Unknown,
     }
+}
+
+/// Extracts an explicit IANA time zone declared inside a ClickHouse temporal
+/// column type such as `DateTime('Europe/Berlin')` or
+/// `Nullable(DateTime64(3, 'America/New_York'))`. ClickHouse formats those
+/// values as wall-clock strings in the declared zone without an offset suffix,
+/// so naive string parsing must interpret them in that zone rather than UTC.
+pub fn declared_datetime_zone(data_type: &str) -> Option<chrono_tz::Tz> {
+    let mut current = data_type.trim();
+    loop {
+        let lower = current.to_ascii_lowercase();
+        let inner = ["nullable(", "lowcardinality("].iter().find_map(|prefix| {
+            lower
+                .starts_with(prefix)
+                .then(|| &current[prefix.len()..])
+                .and_then(|rest| rest.strip_suffix(')'))
+        });
+        match inner {
+            Some(inner) => current = inner.trim(),
+            None => break,
+        }
+    }
+    let lower = current.to_ascii_lowercase();
+    if !(lower.starts_with("datetime(") || lower.starts_with("datetime64(")) {
+        return None;
+    }
+    let quote_start = current.find('\'')? + 1;
+    let quote_end = current[quote_start..].find('\'')? + quote_start;
+    current[quote_start..quote_end].trim().parse().ok()
 }
 
 #[allow(dead_code)]
@@ -771,14 +812,26 @@ pub fn epoch_to_datetime(value: &CellValue, fmt: &EpochFormat) -> Option<String>
 /// strings ending in `Z`/`±hh:mm`) convert exactly; naive values are treated
 /// as UTC — matching the long-standing `AlwaysUtc` semantics — and only
 /// convert when the mode asks for another zone.
+#[cfg(test)]
 pub fn format_datetime_text(raw: &str, fmt: &DateFormat) -> Option<String> {
+    format_datetime_text_in_zone(raw, fmt, None)
+}
+
+/// Like [`format_datetime_text`], interpreting naive wall-clock strings in
+/// `source_tz` when the column type declares an explicit zone (e.g. ClickHouse
+/// `DateTime('Europe/Berlin')`).
+pub fn format_datetime_text_in_zone(
+    raw: &str,
+    fmt: &DateFormat,
+    source_tz: Option<chrono_tz::Tz>,
+) -> Option<String> {
     let zone = resolve_zone(fmt.time_zone_mode.clone(), &fmt.time_zone_identifier)
         .unwrap_or(ResolvedZone::Utc);
     if zone == ResolvedZone::AsStored {
         return None;
     }
     let trimmed = raw.trim();
-    let utc_dt = parse_datetime_utc(trimmed)?;
+    let utc_dt = parse_datetime_instant(trimmed, source_tz)?;
     let mut pattern = swift_date_format_to_strftime(&fmt.format);
     // Preserve sub-second fidelity the engine sent: `%.f` prints the
     // fraction with a leading dot and nothing at all when it is zero.
@@ -803,10 +856,11 @@ pub fn format_datetime_text(raw: &str, fmt: &DateFormat) -> Option<String> {
 /// Returns `None` — keep the engine text — for anything unparseable and for
 /// a pattern chrono cannot render, so a typo in a directive can never panic
 /// the grid.
-pub fn format_date_text_with_pattern(
+pub fn format_date_text_with_pattern_in_zone(
     raw: &str,
     pattern: &str,
     zone_fmt: &DateFormat,
+    source_tz: Option<chrono_tz::Tz>,
 ) -> Option<String> {
     let trimmed = raw.trim();
     let zone = resolve_zone(
@@ -825,8 +879,21 @@ pub fn format_date_text_with_pattern(
     }
     for naive_format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, naive_format) {
-            // Naive values are read as UTC, matching the preference path.
-            let utc = naive.and_utc();
+            if zone == ResolvedZone::AsStored {
+                if let Some(src_tz) = source_tz
+                    && let Some(zoned) =
+                        chrono::TimeZone::from_local_datetime(&src_tz, &naive).earliest()
+                {
+                    return try_render(&zoned, pattern);
+                }
+                return try_render(&naive.and_utc(), pattern);
+            }
+            let utc = match source_tz {
+                Some(src_tz) => chrono::TimeZone::from_local_datetime(&src_tz, &naive)
+                    .earliest()?
+                    .with_timezone(&chrono::Utc),
+                None => naive.and_utc(),
+            };
             return match zone {
                 ResolvedZone::AsStored | ResolvedZone::Utc => try_render(&utc, pattern),
                 ResolvedZone::Named(tz) => try_render(&utc.with_timezone(&tz), pattern),
@@ -888,13 +955,21 @@ pub fn swift_date_format_to_strftime(swift: &str) -> String {
 /// `YYYY-MM-DD HH:MM:SS[.frac]` / `YYYY-MM-DDTHH:MM:SS[.frac]` shapes naive
 /// timestamps stringify to; naive values are interpreted as UTC. Date-only
 /// and time-only strings return `None`.
-fn parse_datetime_utc(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+fn parse_datetime_instant(
+    text: &str,
+    source_tz: Option<chrono_tz::Tz>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Some(dt) = parse_datetime_with_offset(text) {
         return Some(dt.with_timezone(&chrono::Utc));
     }
     for naive_format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
         if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(text, naive_format) {
-            return Some(naive.and_utc());
+            return match source_tz {
+                Some(src_tz) => chrono::TimeZone::from_local_datetime(&src_tz, &naive)
+                    .earliest()
+                    .map(|zoned| zoned.with_timezone(&chrono::Utc)),
+                None => Some(naive.and_utc()),
+            };
         }
     }
     None
@@ -2197,5 +2272,43 @@ mod tests {
             ],
         );
         assert_eq!(prefs.column_overrides["Id"].kind, ResultKind::Mask);
+    }
+
+    #[test]
+    fn clickhouse_temporal_types_and_declared_zones_convert_accurately() {
+        for (ty, expected_temporal) in [
+            ("Date32", ResultTemporalKind::Date),
+            ("Nullable(Date32)", ResultTemporalKind::Date),
+            ("Time64(3)", ResultTemporalKind::Time),
+            ("DateTime64(3)", ResultTemporalKind::DateTime),
+            (
+                "LowCardinality(Nullable(DateTime64(6, 'Europe/Berlin')))",
+                ResultTemporalKind::DateTime,
+            ),
+        ] {
+            let column = col("ts", ty);
+            assert_eq!(
+                infer_result_kind_for(Some(DatabaseType::ClickHouse), Some(&column)),
+                ResultKind::Date,
+                "type {ty}"
+            );
+            assert_eq!(temporal_kind(Some(&column)), expected_temporal, "type {ty}");
+        }
+
+        let berlin = declared_datetime_zone("Nullable(DateTime64(3, 'Europe/Berlin'))");
+        assert_eq!(berlin, Some(chrono_tz::Europe::Berlin));
+        assert_eq!(declared_datetime_zone("DateTime64(3)"), None);
+
+        let utc_fmt = DateFormat {
+            format: "yyyy-MM-dd HH:mm:ss".into(),
+            time_zone_mode: DateTimeZoneMode::AlwaysUtc,
+            time_zone_identifier: "UTC".into(),
+            ..Default::default()
+        };
+        // 12:00 in Europe/Berlin (UTC+1 in Jan) must render as 11:00 UTC, NOT 12:00 UTC!
+        assert_eq!(
+            format_datetime_text_in_zone("2026-01-15 12:00:00.250", &utc_fmt, berlin).as_deref(),
+            Some("2026-01-15 11:00:00.250")
+        );
     }
 }

@@ -15,11 +15,16 @@ pub(super) enum BarAction {
     Format,
     RefreshSchema,
     KqlDebugger,
+    /// The Explain options popover. It has no ⋮ fallback (a popover cannot
+    /// open from a menu), so it is the first to go; the plan options stay
+    /// reachable again once the column widens.
+    ExplainOptions,
 }
 
 /// The first entry leaves the bar first: everything here also has a
 /// shortcut or palette command, Run has neither alternative on screen.
-pub(super) const DROP_ORDER: [BarAction; 4] = [
+pub(super) const DROP_ORDER: [BarAction; 5] = [
+    BarAction::ExplainOptions,
     BarAction::RefreshSchema,
     BarAction::Format,
     BarAction::KqlDebugger,
@@ -191,6 +196,7 @@ impl super::AppView {
                 BarAction::Format => "shell.query_tools.overflow_format",
                 BarAction::RefreshSchema => "shell.query_tools.overflow_refresh_schema",
                 BarAction::KqlDebugger => "shell.query_tools.overflow_kql_debugger",
+                BarAction::ExplainOptions => continue,
             };
             let this = this.clone();
             menu = menu.item(PopupMenuItem::new(crate::localization::text(key)).on_click(
@@ -212,6 +218,7 @@ impl super::AppView {
                                 this.toggle_kql_debugger(active, window, cx);
                             }
                         }
+                        BarAction::ExplainOptions => {}
                     });
                 },
             ));
@@ -248,10 +255,29 @@ mod tests {
             "two of four icons fit"
         );
         let hidden = hidden_actions(440.0, 430.0, 28.0, &ALL);
-        assert_eq!(hidden, DROP_ORDER.to_vec(), "no room: every icon moves");
+        let every: Vec<BarAction> = DROP_ORDER.into_iter().filter(|a| ALL.contains(a)).collect();
+        assert_eq!(hidden, every, "no room: every icon moves");
         // Narrower than the fixed parts: still only the movable icons go;
         // Run is never in the list.
         assert_eq!(hidden_actions(200.0, 430.0, 28.0, &ALL).len(), 4);
+    }
+
+    /// The Explain options popover has no ⋮ fallback, so it leaves the bar
+    /// before the icons that do.
+    #[test]
+    fn explain_options_leave_the_bar_first() {
+        let present = [
+            BarAction::Save,
+            BarAction::Format,
+            BarAction::RefreshSchema,
+            BarAction::ExplainOptions,
+        ];
+        assert_eq!(
+            hidden_actions(530.0, 430.0, 28.0, &present),
+            vec![BarAction::ExplainOptions],
+            "three of four icons fit"
+        );
+        assert!(hidden_actions(1400.0, 430.0, 28.0, &present).is_empty());
     }
 
     #[test]

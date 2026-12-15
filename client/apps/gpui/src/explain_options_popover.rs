@@ -11,7 +11,9 @@ use gpui_component::Disableable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
-use sqlly_services::plans::{ExplainOptions, ExplainPreset, PlanDialect, ServerVersion};
+use sqlly_services::plans::{
+    ClickHouseExplainMode, ExplainOptions, ExplainPreset, PlanDialect, ServerVersion,
+};
 
 use crate::app::AppView;
 use crate::theme::Theme;
@@ -51,10 +53,29 @@ pub fn flag_rows(dialect: PlanDialect, version: Option<ServerVersion>) -> Vec<Fl
             enabled: true,
             reason: None,
         }],
+        PlanDialect::ClickHouse => vec![
+            FlagRow {
+                key: "ch_indexes",
+                label: crate::localization::text("query.explain_options.flag_indexes"),
+                enabled: true,
+                reason: None,
+            },
+            FlagRow {
+                key: "ch_actions",
+                label: crate::localization::text("query.explain_options.flag_actions"),
+                enabled: true,
+                reason: None,
+            },
+            FlagRow {
+                key: "ch_projections",
+                label: crate::localization::text("query.explain_options.flag_projections"),
+                enabled: true,
+                reason: None,
+            },
+        ],
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::ClickHouse
         | PlanDialect::Oracle => Vec::new(),
     }
 }
@@ -110,10 +131,29 @@ pub fn options_summary(opts: &ExplainOptions, dialect: PlanDialect) -> String {
                 String::new()
             }
         }
+        PlanDialect::ClickHouse => match opts.clickhouse.effective_mode() {
+            ClickHouseExplainMode::Plan => {
+                let mut flags = Vec::new();
+                if opts.clickhouse.indexes {
+                    flags.push("INDEXES");
+                }
+                if opts.clickhouse.actions {
+                    flags.push("ACTIONS");
+                }
+                if opts.clickhouse.projections {
+                    flags.push("PROJECTIONS");
+                }
+                flags.join(", ")
+            }
+            ClickHouseExplainMode::Estimate => "ESTIMATE".to_string(),
+            ClickHouseExplainMode::Pipeline => "PIPELINE".to_string(),
+            ClickHouseExplainMode::Syntax => "SYNTAX".to_string(),
+            ClickHouseExplainMode::Ast => "AST".to_string(),
+            ClickHouseExplainMode::QueryTree => "QUERY TREE".to_string(),
+        },
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::ClickHouse
         | PlanDialect::Oracle => String::new(),
     }
 }
@@ -163,10 +203,15 @@ fn flag_checked(opts: &ExplainOptions, dialect: PlanDialect, key: &str) -> bool 
             _ => false,
         },
         PlanDialect::MySql | PlanDialect::MariaDb => key == "analyze" && opts.mysql.analyze,
+        PlanDialect::ClickHouse => match key {
+            "ch_indexes" => opts.clickhouse.indexes,
+            "ch_actions" => opts.clickhouse.actions,
+            "ch_projections" => opts.clickhouse.projections,
+            _ => false,
+        },
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::ClickHouse
         | PlanDialect::Oracle => false,
     }
 }
@@ -234,10 +279,84 @@ pub fn render_explain_options(
                 .child(snapshot.version_text.clone()),
         );
 
+    if dialect == PlanDialect::ClickHouse {
+        let active_mode = opts.clickhouse.effective_mode();
+        let modes = [
+            (
+                "explain-ch-mode-plan",
+                "query.explain_options.mode_plan",
+                ClickHouseExplainMode::Plan,
+            ),
+            (
+                "explain-ch-mode-estimate",
+                "query.explain_options.mode_estimate",
+                ClickHouseExplainMode::Estimate,
+            ),
+            (
+                "explain-ch-mode-pipeline",
+                "query.explain_options.mode_pipeline",
+                ClickHouseExplainMode::Pipeline,
+            ),
+            (
+                "explain-ch-mode-syntax",
+                "query.explain_options.mode_syntax",
+                ClickHouseExplainMode::Syntax,
+            ),
+            (
+                "explain-ch-mode-ast",
+                "query.explain_options.mode_ast",
+                ClickHouseExplainMode::Ast,
+            ),
+            (
+                "explain-ch-mode-query-tree",
+                "query.explain_options.mode_query_tree",
+                ClickHouseExplainMode::QueryTree,
+            ),
+        ];
+        // A fixed width so the six modes wrap inside the popover instead of
+        // running past its edge; outlined and the same size as the preset
+        // buttons below, so the unselected modes read as buttons too.
+        let mut mode_buttons = div()
+            .w(px(s(440.0)))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(s(4.0)));
+        for (id, label_key, mode) in modes {
+            let host = host.clone();
+            let mut btn = Button::new(id)
+                .small()
+                .label(crate::localization::text(label_key));
+            btn = if active_mode == mode {
+                btn.primary()
+            } else {
+                btn.outline()
+            };
+            btn = btn.on_click(move |_, _, cx| {
+                host.update(cx, |this, cx| {
+                    this.set_clickhouse_explain_mode(mode, cx);
+                });
+            });
+            mode_buttons = mode_buttons.child(btn);
+        }
+        column = column
+            .child(
+                div()
+                    .text_size(px(Theme::font_size() - 1.0))
+                    .text_color(Theme::text_dim())
+                    .child(crate::localization::text(
+                        "query.explain_options.clickhouse_mode_label",
+                    )),
+            )
+            .child(mode_buttons);
+    }
+
     for (i, row) in rows.iter().enumerate() {
         let checked = flag_checked(&opts, dialect, row.key);
         let key = row.key;
-        let enabled = row.enabled;
+        let enabled = row.enabled
+            && (dialect != PlanDialect::ClickHouse
+                || opts.clickhouse.effective_mode() == ClickHouseExplainMode::Plan);
         let mut box_row = Checkbox::new(("explain-flag", i))
             .label(row.label.clone())
             .checked(checked)
@@ -299,19 +418,23 @@ pub fn render_explain_options(
     column = column.child(preset_row);
 
     let host_reset = host.clone();
+    // Left-aligned and outlined like the presets: a stretched ghost button
+    // read as a centred caption.
     column
         .child(
-            Button::new("explain-reset-defaults")
-                .ghost()
-                .small()
-                .label(crate::localization::text(
-                    "query.explain_options.reset_defaults_button",
-                ))
-                .on_click(move |_, _, cx| {
-                    host_reset.update(cx, |this, cx| {
-                        this.reset_explain_options(cx);
-                    });
-                }),
+            div().flex().flex_row().child(
+                Button::new("explain-reset-defaults")
+                    .outline()
+                    .small()
+                    .label(crate::localization::text(
+                        "query.explain_options.reset_defaults_button",
+                    ))
+                    .on_click(move |_, _, cx| {
+                        host_reset.update(cx, |this, cx| {
+                            this.reset_explain_options(cx);
+                        });
+                    }),
+            ),
         )
         .into_any_element()
 }
@@ -366,5 +489,22 @@ mod tests {
             options_summary(&opts, PlanDialect::Postgres),
             "ANALYZE, VERBOSE, BUFFERS"
         );
+    }
+
+    #[test]
+    fn clickhouse_flags_and_modes_summarize_cleanly() {
+        let rows = flag_rows(PlanDialect::ClickHouse, None);
+        assert_eq!(rows.len(), 3);
+        let mut opts = ExplainOptions::estimated_defaults();
+        assert_eq!(
+            options_summary(&opts, PlanDialect::ClickHouse),
+            "INDEXES, ACTIONS, PROJECTIONS"
+        );
+        opts.clickhouse.mode = ClickHouseExplainMode::Estimate;
+        assert_eq!(options_summary(&opts, PlanDialect::ClickHouse), "ESTIMATE");
+        opts.clickhouse.mode = ClickHouseExplainMode::Pipeline;
+        assert_eq!(options_summary(&opts, PlanDialect::ClickHouse), "PIPELINE");
+        opts.clickhouse.mode = ClickHouseExplainMode::Syntax;
+        assert_eq!(options_summary(&opts, PlanDialect::ClickHouse), "SYNTAX");
     }
 }

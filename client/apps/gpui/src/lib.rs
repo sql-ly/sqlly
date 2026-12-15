@@ -250,6 +250,8 @@ mod ssh_challenge_dialog;
 mod view_designer_model;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
+mod clickhouse_health_doctor;
+mod clickhouse_storage_studio;
 pub mod fabric_studio;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod launch_tabs;

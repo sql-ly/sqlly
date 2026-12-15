@@ -5424,6 +5424,8 @@ Copy Name :: CopyName :: true
 Copy Name :: CopyName :: true
 ### ClickHouse / server / online
 Add Server… :: AddServer :: true
+ClickHouse Health Doctor… :: ClickHouseHealthDoctor :: true
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: true
 Connect :: Connect :: false
 Connect to Current Query :: ConnectToCurrentQuery :: true
 Connection Health… :: Tool(ConnectionHealth) :: true
@@ -5444,6 +5446,8 @@ Security… :: Tool(Security) :: true
 Server Dashboard… :: Tool(ServerDashboard) :: true
 ### ClickHouse / server / offline
 Add Server… :: AddServer :: true
+ClickHouse Health Doctor… :: ClickHouseHealthDoctor :: false
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: false
 Connect :: Connect :: true
 Connect to Current Query :: ConnectToCurrentQuery :: false
 Connection Health… :: Tool(ConnectionHealth) :: false
@@ -5467,6 +5471,8 @@ Activity Monitor… :: Tool(ActivityMonitor) :: true
 Backup / Restore… :: Tool(BackupRestore) :: true
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
+ClickHouse Health Doctor… :: ClickHouseHealthDoctor :: true
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: true
 Copy Name :: CopyName :: true
 Data Compare… :: Tool(DataCompare) :: true
 Data Transfer… :: Tool(DataTransfer) :: true
@@ -5518,6 +5524,8 @@ Activity Monitor… :: Tool(ActivityMonitor) :: false
 Backup / Restore… :: Tool(BackupRestore) :: false
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
+ClickHouse Health Doctor… :: ClickHouseHealthDoctor :: false
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: false
 Copy Name :: CopyName :: true
 Data Compare… :: Tool(DataCompare) :: false
 Data Transfer… :: Tool(DataTransfer) :: false
@@ -5608,6 +5616,7 @@ Audit :: RunTemplate { name: "Audit" } :: true
 C# record :: GenerateModel { language: CSharp, destination: Clipboard } :: true
 C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: true
 CSV :: SaveDataAs { format: Csv } :: true
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: true
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
@@ -5673,6 +5682,7 @@ Ask AI about this table :: AskSchema :: true
 C# record :: GenerateModel { language: CSharp, destination: Clipboard } :: false
 C# record :: GenerateModel { language: CSharp, destination: NewQuery } :: false
 CSV :: SaveDataAs { format: Csv } :: false
+ClickHouse Storage Studio… :: ClickHouseStorageStudio :: false
 Clipboard :: CreateTo { destination: Clipboard } :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true

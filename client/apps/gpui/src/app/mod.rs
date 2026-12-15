@@ -3592,6 +3592,56 @@ impl AppView {
             crate::results::ResultsViewEvent::SaveChartToLibraryRequested { spec, sql } => {
                 self.open_save_chart_prompt(spec.clone(), sql.clone(), cx);
             }
+            crate::results::ResultsViewEvent::ClickHouseQueryIdCopied { query_id } => {
+                self.set_status(
+                    StatusLevel::Info,
+                    format!(
+                        "{} ({query_id})",
+                        crate::localization::text("results.clickhouse_telemetry.query_id_copied")
+                    ),
+                );
+                cx.notify();
+            }
+            crate::results::ResultsViewEvent::ClickHouseQueryStatsRequested { query_id } => {
+                let Some(profile) = self.active_profile.clone() else {
+                    return;
+                };
+                let services = self.services_for_profile(&profile);
+                let qid = query_id.clone();
+                let note_query_id = query_id.clone();
+                let results_entity = results.clone();
+                crate::tool_dialog::run_async_service(
+                    cx,
+                    async move {
+                        sqlly_services::admin::clickhouse_health::query_runtime_stats_with_executor(
+                            services.queries.as_ref(),
+                            &profile,
+                            &qid,
+                        )
+                        .await
+                    },
+                    move |app, outcome, cx| {
+                        use sqlly_services::admin::clickhouse_health::stats::QueryStatsOutcome;
+                        match outcome {
+                            QueryStatsOutcome::Found(stats) => {
+                                let server_stats = stats.to_server_statistics();
+                                results_entity.update(cx, |view, cx| {
+                                    view.apply_clickhouse_runtime_statistics(server_stats, cx);
+                                });
+                            }
+                            other => {
+                                let note = crate::localization::format(
+                                    "results.clickhouse_telemetry.query_log_unavailable",
+                                    &[("query_id", note_query_id.as_str())],
+                                );
+                                let _ = other;
+                                app.set_status(StatusLevel::Info, note);
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+            }
         }
     }
 
@@ -6343,9 +6393,13 @@ impl AppView {
             command_bar_fit::fixed_width(&measured),
         );
         let kql_time_chip = self.render_kql_time_chip(this.clone(), compact_time_chip, cx);
+        let explain_options = self.render_explain_options_trigger(cx);
         let mut present = vec![BarAction::Save, BarAction::Format, BarAction::RefreshSchema];
         if kql_debugger_icon.is_some() {
             present.push(BarAction::KqlDebugger);
+        }
+        if explain_options.is_some() {
+            present.push(BarAction::ExplainOptions);
         }
         let hidden = command_bar_fit::hidden_actions(
             measured.bar,
@@ -6425,6 +6479,7 @@ impl AppView {
                 ))
             })
             .children(kql_debugger_icon)
+            .children(explain_options.filter(|_| shows(BarAction::ExplainOptions)))
             .children(kql_time_chip)
             .child({
                 let toggles: Vec<(QueryToggle, bool, String)> = QueryToggle::all()
@@ -8576,6 +8631,8 @@ impl Render for AppView {
         let redis_key_view = self.overlays.redis_key_view.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let redis_cluster_topology = self.overlays.redis_cluster_topology.clone();
+        let clickhouse_health_doctor = self.overlays.clickhouse_health_doctor.clone();
+        let clickhouse_storage_studio = self.overlays.clickhouse_storage_studio.clone();
         let object_browser_pane = self.overlays.object_browser_pane.clone();
         let index_analyzer_pane = self.overlays.index_analyzer_pane.clone();
         let test_data_generator_pane = self.overlays.test_data_generator_pane.clone();
@@ -9521,6 +9578,12 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rct) = redis_cluster_topology {
             stack = stack.child(rct);
+        }
+        if let Some(chd) = clickhouse_health_doctor {
+            stack = stack.child(chd);
+        }
+        if let Some(chs) = clickhouse_storage_studio {
+            stack = stack.child(chs);
         }
         if let Some(obp) = object_browser_pane {
             stack = stack.child(obp);

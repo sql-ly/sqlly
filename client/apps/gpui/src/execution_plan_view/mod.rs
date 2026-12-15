@@ -187,6 +187,7 @@ pub struct ExecutionPlanView {
     /// retained.
     shown_capture: Option<u64>,
     comparison_mode: bool,
+    allow_different_query: bool,
     baseline_capture: usize,
     comparison_capture: usize,
     comparison_result: Option<Result<PlanChangeReport, CompareIssue>>,
@@ -230,6 +231,7 @@ impl ExecutionPlanView {
             install_generation: 0,
             shown_capture: None,
             comparison_mode: false,
+            allow_different_query: false,
             baseline_capture: 0,
             comparison_capture: 0,
             comparison_result: None,
@@ -553,7 +555,8 @@ impl ExecutionPlanView {
         if self.baseline_capture == self.comparison_capture {
             return Err(CompareIssue::DistinctRequired);
         }
-        if !baseline.query_context.is_empty()
+        if !self.allow_different_query
+            && !baseline.query_context.is_empty()
             && !comparison.query_context.is_empty()
             && baseline.query_context != comparison.query_context
         {
@@ -927,6 +930,139 @@ impl ExecutionPlanView {
             .into_any_element()
     }
 
+    pub(super) fn allow_comparing_different_queries(&mut self, cx: &mut Context<Self>) {
+        self.allow_different_query = true;
+        self.refresh_comparison();
+        cx.notify();
+    }
+
+    fn render_estimates_table(&self) -> AnyElement {
+        let s = Theme::scaled;
+        let Some(active) = self.active() else {
+            return div().into_any_element();
+        };
+        let estimates = &active.plan.estimates;
+        let total_parts: f64 = estimates.iter().filter_map(|e| e.parts).sum();
+        let total_rows: f64 = estimates.iter().filter_map(|e| e.rows).sum();
+        let total_marks: f64 = estimates.iter().filter_map(|e| e.marks).sum();
+        let fmt_opt = |v: Option<f64>| match v {
+            Some(n) => sqlly_services::plans::human_count(n),
+            None => "—".to_string(),
+        };
+        let cell = |text: String, right: bool, bold: bool| {
+            let mut d = div()
+                .flex_1()
+                .min_w(px(s(80.0)))
+                .px(px(s(8.0)))
+                .py(px(s(5.0)))
+                .text_size(px(Theme::font_size_ratio(0.92)))
+                .text_color(Theme::text());
+            if right {
+                d = d.text_right();
+            }
+            if bold {
+                d = d.font_weight(gpui::FontWeight::SEMIBOLD);
+            }
+            d.child(text)
+        };
+        let header = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .bg(Theme::panel_bg())
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(cell(
+                crate::localization::text("results.plan_estimates.col_database"),
+                false,
+                true,
+            ))
+            .child(cell(
+                crate::localization::text("results.plan_estimates.col_table"),
+                false,
+                true,
+            ))
+            .child(cell(
+                crate::localization::text("results.plan_estimates.col_parts"),
+                true,
+                true,
+            ))
+            .child(cell(
+                crate::localization::text("results.plan_estimates.col_rows"),
+                true,
+                true,
+            ))
+            .child(cell(
+                crate::localization::text("results.plan_estimates.col_marks"),
+                true,
+                true,
+            ));
+
+        let rows = estimates.iter().enumerate().map(|(idx, est)| {
+            div()
+                .id(("estimate-row", idx))
+                .flex()
+                .flex_row()
+                .w_full()
+                .border_b_1()
+                .border_color(Theme::border())
+                .child(cell(est.database.clone(), false, false))
+                .child(cell(est.table.clone(), false, false))
+                .child(cell(fmt_opt(est.parts), true, false))
+                .child(cell(fmt_opt(est.rows), true, false))
+                .child(cell(fmt_opt(est.marks), true, false))
+        });
+
+        div()
+            .id("plan-estimates-view")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p(px(s(14.0)))
+            .gap(px(s(10.0)))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(1.08)))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Theme::text())
+                    .child(crate::localization::text("results.plan_estimates.heading")),
+            )
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.92)))
+                    .text_color(Theme::text_dim())
+                    .child(crate::localization::text("results.plan_estimates.subtitle")),
+            )
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.94)))
+                    .text_color(Theme::accent())
+                    .child(crate::localization::format(
+                        "results.plan_estimates.summary_totals",
+                        &[
+                            ("tables", &estimates.len().to_string()),
+                            ("parts", &sqlly_services::plans::human_count(total_parts)),
+                            ("rows", &sqlly_services::plans::human_count(total_rows)),
+                            ("marks", &sqlly_services::plans::human_count(total_marks)),
+                        ],
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .border_1()
+                    .border_color(Theme::border())
+                    .rounded(px(s(6.0)))
+                    .overflow_hidden()
+                    .child(header)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
     fn render_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.comparison_mode {
             return self.render_comparison(cx);
@@ -940,6 +1076,12 @@ impl ExecutionPlanView {
                     "query.execution_plan.findings_empty_plan",
                 ))
                 .into_any_element();
+        }
+        if self
+            .active()
+            .is_some_and(|s| s.plan.nodes.is_empty() && !s.plan.estimates.is_empty())
+        {
+            return self.render_estimates_table();
         }
         match self.view_mode {
             PlanViewMode::Summary => self.render_summary(cx),

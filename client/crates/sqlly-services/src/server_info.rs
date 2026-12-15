@@ -281,6 +281,20 @@ pub async fn collect_server_info(
         return Ok(info);
     }
 
+    if db.connection_kind() == ConnectionKind::ClickHouseHttp {
+        let mut info = parse_probe_row(db, &execute_probe_row(queries, profile, sql).await?);
+        info.tls_in_use = Some(
+            profile.effective_tls_mode() != sqlly_core::TlsMode::Disable
+                || profile
+                    .server
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("https://"),
+        );
+        info.capabilities = collect_clickhouse_capabilities(queries, profile, &info.version).await;
+        return Ok(info);
+    }
+
     match execute_probe_row(queries, profile, sql).await {
         Ok(row) => Ok(parse_probe_row(db, &row)),
         Err(first) => {
@@ -326,6 +340,264 @@ pub fn parse_capability_rows(rows: &[Vec<CellValue>]) -> Vec<CapabilityCheck> {
             })
         })
         .collect()
+}
+
+/// Parse leading `(major, minor)` from a ClickHouse version string
+/// (e.g. `"26.9.3.38"`, `"23.3.1.2823-alpine"`).
+pub fn parse_clickhouse_major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty());
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+fn classify_clickhouse_probe_error(err: &StudioError) -> (CapabilityCheckState, String) {
+    use crate::admin::clickhouse_health::{HealthQueryError, classify_health_error};
+    let raw = match err {
+        StudioError::QueryExecution(msg) | StudioError::Authentication(msg) => msg.clone(),
+        other => other.to_string(),
+    };
+    match classify_health_error(&raw) {
+        HealthQueryError::PermissionDenied { .. } => {
+            (CapabilityCheckState::Denied, "Access denied".to_string())
+        }
+        HealthQueryError::Unsupported { .. } => (
+            CapabilityCheckState::Unsupported,
+            "Not available on this server".to_string(),
+        ),
+        HealthQueryError::Failed { .. } => {
+            (CapabilityCheckState::Unknown, "Probe failed".to_string())
+        }
+    }
+}
+
+async fn collect_clickhouse_capabilities(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    version: &str,
+) -> Vec<CapabilityCheck> {
+    let mut checks = Vec::with_capacity(6);
+
+    // 1. Query execution (already proven by the main server_info row).
+    checks.push(CapabilityCheck {
+        capability: "query".to_string(),
+        state: CapabilityCheckState::Ok,
+        detail: None,
+    });
+
+    // Read `cloud_mode` and `readonly` settings in one bounded probe.
+    let mut cloud_mode_setting = false;
+    let mut readonly_setting: Option<u64> = None;
+    if let Ok(rows) = execute_probe_rows(
+        queries,
+        profile,
+        "/* sqlly:health */ SELECT name, value FROM system.settings WHERE name IN ('cloud_mode', 'readonly') LIMIT 4",
+        false,
+    )
+    .await
+    {
+        for row in &rows {
+            let name = row.first().and_then(cell_as_string).unwrap_or_default();
+            let val = row.get(1).and_then(cell_as_string).unwrap_or_default();
+            match name.as_str() {
+                "cloud_mode" => {
+                    cloud_mode_setting = matches!(val.trim(), "1" | "2" | "true" | "TRUE");
+                }
+                "readonly" => {
+                    readonly_setting = val.trim().parse::<u64>().ok();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let host_lower = profile.server.trim().to_ascii_lowercase();
+    let mut is_cloud = cloud_mode_setting || host_lower.contains(".clickhouse.cloud");
+
+    // 2 + 3. Schema discovery (`system.tables`), plus `Shared%MergeTree` cloud signal.
+    let schema_check = match execute_probe_rows(
+        queries,
+        profile,
+        "/* sqlly:health */ SELECT 1 FROM system.tables LIMIT 1",
+        true,
+    )
+    .await
+    {
+        Ok(_) => {
+            if !is_cloud
+                && let Ok(shared_rows) = execute_probe_rows(
+                    queries,
+                    profile,
+                    "/* sqlly:health */ SELECT 1 FROM system.tables WHERE engine LIKE 'Shared%MergeTree' LIMIT 1",
+                    true,
+                )
+                .await
+                && !shared_rows.is_empty()
+            {
+                is_cloud = true;
+            }
+            CapabilityCheck {
+                capability: "schema_discovery".to_string(),
+                state: CapabilityCheckState::Ok,
+                detail: None,
+            }
+        }
+        Err(err) => {
+            let (state, detail) = classify_clickhouse_probe_error(&err);
+            CapabilityCheck {
+                capability: "schema_discovery".to_string(),
+                state,
+                detail: Some(format!("{detail} (system.tables)")),
+            }
+        }
+    };
+
+    // 2. Deployment mode (`ClickHouse Cloud` vs `Self-hosted`).
+    checks.push(CapabilityCheck {
+        capability: "deployment_mode".to_string(),
+        state: CapabilityCheckState::Ok,
+        detail: Some(
+            if is_cloud {
+                "ClickHouse Cloud"
+            } else {
+                "Self-hosted"
+            }
+            .to_string(),
+        ),
+    });
+
+    // 3. Schema discovery.
+    checks.push(schema_check);
+
+    // 4. Query log (`system.query_log`, falling back to `system.user_query_log`).
+    let query_log_check = match execute_probe_rows(
+        queries,
+        profile,
+        "/* sqlly:health */ SELECT 1 FROM system.query_log LIMIT 1",
+        true,
+    )
+    .await
+    {
+        Ok(_) => CapabilityCheck {
+            capability: "query_log".to_string(),
+            state: CapabilityCheckState::Ok,
+            detail: Some("system.query_log".to_string()),
+        },
+        Err(primary_err) => {
+            let (primary_state, _) = classify_clickhouse_probe_error(&primary_err);
+            match execute_probe_rows(
+                queries,
+                profile,
+                "/* sqlly:health */ SELECT 1 FROM system.user_query_log LIMIT 1",
+                true,
+            )
+            .await
+            {
+                Ok(_) => CapabilityCheck {
+                    capability: "query_log".to_string(),
+                    state: CapabilityCheckState::Ok,
+                    detail: Some("system.user_query_log".to_string()),
+                },
+                Err(fallback_err) => {
+                    let (fallback_state, _) = classify_clickhouse_probe_error(&fallback_err);
+                    let state = if primary_state == CapabilityCheckState::Denied
+                        || fallback_state == CapabilityCheckState::Denied
+                    {
+                        CapabilityCheckState::Denied
+                    } else if primary_state == CapabilityCheckState::Unsupported
+                        && fallback_state == CapabilityCheckState::Unsupported
+                    {
+                        CapabilityCheckState::Unsupported
+                    } else {
+                        primary_state
+                    };
+                    let detail = match state {
+                        CapabilityCheckState::Denied => "SELECT on system.query_log denied",
+                        CapabilityCheckState::Unsupported => {
+                            "Query log disabled or not yet flushed"
+                        }
+                        _ => "Unable to verify system.query_log",
+                    };
+                    CapabilityCheck {
+                        capability: "query_log".to_string(),
+                        state,
+                        detail: Some(detail.to_string()),
+                    }
+                }
+            }
+        }
+    };
+    checks.push(query_log_check);
+
+    // 5. Parts catalog (`system.parts`).
+    let parts_check = match execute_probe_rows(
+        queries,
+        profile,
+        "/* sqlly:health */ SELECT 1 FROM system.parts LIMIT 1",
+        true,
+    )
+    .await
+    {
+        Ok(_) => CapabilityCheck {
+            capability: "parts_catalog".to_string(),
+            state: CapabilityCheckState::Ok,
+            detail: None,
+        },
+        Err(err) => {
+            let (state, detail) = classify_clickhouse_probe_error(&err);
+            CapabilityCheck {
+                capability: "parts_catalog".to_string(),
+                state,
+                detail: Some(format!("{detail} (system.parts)")),
+            }
+        }
+    };
+    checks.push(parts_check);
+
+    // 6. Lightweight mutations (`DELETE FROM` requires ClickHouse >= 23.3 and `readonly = 0`).
+    let lw_check = match parse_clickhouse_major_minor(version) {
+        Some((major, minor)) if (major, minor) < (23, 3) => CapabilityCheck {
+            capability: "lightweight_mutations".to_string(),
+            state: CapabilityCheckState::Unsupported,
+            detail: Some(format!(
+                "Requires ClickHouse 23.3+ (server is {major}.{minor})"
+            )),
+        },
+        Some(_) => {
+            if profile.block_all_but_select || profile.enforce_read_only {
+                CapabilityCheck {
+                    capability: "lightweight_mutations".to_string(),
+                    state: CapabilityCheckState::Denied,
+                    detail: Some("Connection is in read-only mode".to_string()),
+                }
+            } else if let Some(ro) = readonly_setting
+                && ro != 0
+            {
+                CapabilityCheck {
+                    capability: "lightweight_mutations".to_string(),
+                    state: CapabilityCheckState::Denied,
+                    detail: Some(format!("Server profile has readonly = {ro}")),
+                }
+            } else {
+                CapabilityCheck {
+                    capability: "lightweight_mutations".to_string(),
+                    state: CapabilityCheckState::Ok,
+                    detail: None,
+                }
+            }
+        }
+        None => CapabilityCheck {
+            capability: "lightweight_mutations".to_string(),
+            state: CapabilityCheckState::Unknown,
+            detail: Some("Could not parse ClickHouse version".to_string()),
+        },
+    };
+    checks.push(lw_check);
+
+    checks
 }
 
 #[cfg(test)]
@@ -541,6 +813,81 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StudioError::CapabilityNotSupported(_)));
+    }
+
+    #[tokio::test]
+    async fn clickhouse_server_info_populates_tls_and_six_capability_checks() {
+        let mut p = profile(DatabaseType::ClickHouse);
+        p.encrypt = true;
+        p.tls_mode = sqlly_core::TlsMode::VerifyFull;
+        p.server = "abc.us-east-1.aws.clickhouse.cloud".into();
+
+        let main_row = vec![
+            CellValue::String("ClickHouse".into()),
+            CellValue::String("24.8.1.1".into()),
+            CellValue::String("UTF-8".into()),
+            CellValue::Null,
+            CellValue::I64(1),
+            CellValue::String("default".into()),
+            CellValue::String("analytics".into()),
+            CellValue::Null,
+        ];
+        let queries = FakeQueries::new(vec![
+            Ok(main_row), // main probe
+            Ok(vec![
+                CellValue::String("readonly".into()),
+                CellValue::String("1".into()),
+            ]), // settings
+            Ok(vec![CellValue::I64(1)]), // system.tables
+            Err("Code: 497. DB::Exception: Not enough privileges (ACCESS_DENIED)".into()), // query_log
+            Ok(vec![CellValue::I64(1)]), // user_query_log fallback!
+            Err("Code: 497. DB::Exception: Not enough privileges (ACCESS_DENIED)".into()), // system.parts
+        ]);
+
+        let info = collect_server_info(&queries, &p).await.unwrap();
+        assert_eq!(info.tls_in_use, Some(true));
+        let caps: Vec<(&str, CapabilityCheckState, Option<&str>)> = info
+            .capabilities
+            .iter()
+            .map(|c| (c.capability.as_str(), c.state, c.detail.as_deref()))
+            .collect();
+        assert_eq!(
+            caps,
+            vec![
+                ("query", CapabilityCheckState::Ok, None),
+                (
+                    "deployment_mode",
+                    CapabilityCheckState::Ok,
+                    Some("ClickHouse Cloud")
+                ),
+                ("schema_discovery", CapabilityCheckState::Ok, None),
+                (
+                    "query_log",
+                    CapabilityCheckState::Ok,
+                    Some("system.user_query_log")
+                ),
+                (
+                    "parts_catalog",
+                    CapabilityCheckState::Denied,
+                    Some("Access denied (system.parts)")
+                ),
+                (
+                    "lightweight_mutations",
+                    CapabilityCheckState::Denied,
+                    Some("Server profile has readonly = 1")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_clickhouse_versions() {
+        assert_eq!(parse_clickhouse_major_minor("26.9.3.38"), Some((26, 9)));
+        assert_eq!(
+            parse_clickhouse_major_minor("22.8.21.1-alpine"),
+            Some((22, 8))
+        );
+        assert_eq!(parse_clickhouse_major_minor(""), None);
     }
 }
 

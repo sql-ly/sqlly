@@ -779,6 +779,60 @@ impl AppView {
             )
     }
 
+    /// The command bar's Explain options icon: a popover with the plan
+    /// options of the connection's engine (PostgreSQL/MySQL flags, ClickHouse
+    /// EXPLAIN modes). `None` when the engine has no plan dialect. The plan
+    /// itself is captured from ⋮, ⌘L or the palette; this is the only place
+    /// the options can be set.
+    pub(super) fn render_explain_options_trigger(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let profile = self.active_profile.as_ref()?;
+        let dialect = sqlly_services::plan_dialect(profile.database_type)?;
+        let summary = crate::explain_options_popover::options_summary(
+            &self.effective_explain_options(profile, crate::execution_plan_view::PlanKind::Actual),
+            dialect,
+        );
+        let tip: SharedString = if summary.is_empty() {
+            crate::localization::text("toolbar.plan.options_tooltip").into()
+        } else {
+            crate::localization::format(
+                "toolbar.plan.options_with_summary_tooltip",
+                &[("summary", &summary)],
+            )
+            .into()
+        };
+        let host = cx.entity();
+        let trigger = Button::new("qbar-plan-options-trigger")
+            .icon(Icon::empty().path(AppIcon::ShowActualPlan.path()))
+            .ghost()
+            .compact()
+            .tab_stop(false)
+            .with_size(px(Theme::toolbar_icon_size() / 0.75))
+            .app_tooltip_text(tip);
+        let popover = Popover::new("qbar-plan-options")
+            .anchor(gpui::Anchor::TopLeft)
+            .trigger(trigger)
+            .on_open_change({
+                let host = host.clone();
+                move |open, _window, cx| {
+                    if *open {
+                        host.update(cx, |this, cx| {
+                            if let Some(profile) = this.active_profile.clone() {
+                                this.ensure_server_version(&profile, cx);
+                            }
+                        });
+                    }
+                }
+            })
+            .content(move |_state, _window, cx| {
+                let snapshot = host.read(cx).explain_popover_snapshot();
+                crate::explain_options_popover::render_explain_options(snapshot, host.clone())
+            });
+        Some(popover.into_any_element())
+    }
+
     /// A single square toggle button matching the Swift `applyToggleAppearance`:
     /// accent text + accent@15% background + rounded corners when on; dim text
     /// when off. For the resume toggle, the button is disabled when scope=None

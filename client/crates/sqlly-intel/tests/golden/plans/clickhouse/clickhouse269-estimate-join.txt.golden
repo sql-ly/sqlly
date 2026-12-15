@@ -1,0 +1,10 @@
+format: clickhouse-estimate (Certain)
+statements: 1
+
+== statement 1
+dialect: "ClickHouse"
+estimated_rows: 249286
+estimates: [{database="default" marks=194 parts=12 rows=199286 table="orders"}, {database="default" marks=6 parts=1 rows=50000 table="customers"}]
+source_format: "clickhouse-estimate"
+statement_type: "EXPLAIN ESTIMATE"
+operators: 0

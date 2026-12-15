@@ -11507,6 +11507,14 @@
         "sql_to_kql": {
           "value": "SQL-zu-KQL-Übersetzer",
           "location": "Command Palette → Commands list → Tools category: command name that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally; same name as the Tools menu item and the tab title."
+        },
+        "clickhouse_health_doctor": {
+          "value": "ClickHouse-Gesundheitsdiagnose…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Health Doctor to run read-only diagnostics over parts, merges, mutations, replication, disk space and heavy queries."
+        },
+        "clickhouse_storage_studio": {
+          "value": "ClickHouse Storage Studio…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
         }
       },
       "transaction": {
@@ -14202,6 +14210,46 @@
       "kusto_timeout_hint": {
         "value": "Gilt nur für das Erreichen des Clusters. Abfragen laufen unter dem eigenen Zeitlimit des Clusters.",
         "location": "Connection editor dialog → Connection options (Azure Data Explorer): muted note under the Connect timeout field saying it only covers reaching the cluster, not query run time."
+      },
+      "clickhouse_preset_cloud": {
+        "value": "ClickHouse Cloud (8443 · TLS)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTPS port 8443 and full TLS certificate verification for ClickHouse Cloud."
+      },
+      "clickhouse_preset_self_hosted": {
+        "value": "Selbst gehostet (8123 · HTTP)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTP port 8123 for a local or self-hosted ClickHouse server."
+      },
+      "server_info_capability_deployment_mode": {
+        "value": "Bereitstellungsmodus",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether the ClickHouse endpoint is ClickHouse Cloud or self-hosted."
+      },
+      "capability_deployment_mode_about": {
+        "value": "Prüft system.settings (cloud_mode) und SharedMergeTree-Engines, um Diagnosen auf Cloud- oder selbst gehostete Server abzustimmen.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining how SQLly detects ClickHouse Cloud vs self-hosted servers from cloud_mode and SharedMergeTree tables."
+      },
+      "server_info_capability_query_log": {
+        "value": "Abfrageprotokoll-Zugriff",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.query_log or system.user_query_log can be read for query profiling and Health Doctor workload checks."
+      },
+      "capability_query_log_about": {
+        "value": "Liest system.query_log (oder system.user_query_log bei eingeschränkten Rollen) für Laufzeitstatistiken und Workload-Analysen.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining query_log and user_query_log access for ClickHouse runtime stats and workload diagnostics."
+      },
+      "server_info_capability_parts_catalog": {
+        "value": "Parts-Katalog",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.parts can be read for ClickHouse Health Doctor and Storage Studio."
+      },
+      "capability_parts_catalog_about": {
+        "value": "Liest system.parts und system.mutations zur Prüfung von MergeTree-Partitionen, aktiven Parts und Hintergrundmutationen.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining system.parts read access for MergeTree part and partition diagnostics."
+      },
+      "server_info_capability_lightweight_mutations": {
+        "value": "Leichtgewichtige Mutationen",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether lightweight DELETE and UPDATE mutations are supported and permitted on this ClickHouse connection."
+      },
+      "capability_lightweight_mutations_about": {
+        "value": "Prüft Serverversion und Schreibschutz-Einstellungen für leichtgewichtiges DELETE und ALTER TABLE-Mutationen.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining server version and readonly checks for ClickHouse lightweight DELETE and UPDATE."
       }
     },
     "entities": {
@@ -19790,7 +19838,7 @@
         "location": "Explorer → Redis Memory Analyzer capability tooltip: supported connection family."
       },
       "reason_row_editing_clickhouse": {
-        "value": "ClickHouse hat kein UPDATE oder DELETE auf Zeilenebene; ändere Zeilen mit ALTER TABLE … UPDATE / DELETE in einem Abfrage-Tab",
+        "value": "Aktualisierungen und Löschungen in ClickHouse laufen asynchron als MergeTree-Mutationen; führe geprüfte ALTER TABLE … UPDATE- oder DELETE-Anweisungen in einem Abfrage-Tab aus und überwache den Fortschritt im ClickHouse Storage Studio",
         "location": "Explorer → Row editing capability tooltip: reason and alternative for ClickHouse."
       },
       "reason_row_editing_kusto": {
@@ -19964,6 +20012,22 @@
       "tool_test_data_generator": {
         "value": "Testdatengenerator",
         "location": "Explorer → Tools and command palette: capability-gated command that opens Test Data Generator."
+      },
+      "tool_clickhouse_health_doctor": {
+        "value": "ClickHouse-Gesundheitsdiagnose",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Health Doctor."
+      },
+      "tool_clickhouse_storage_studio": {
+        "value": "ClickHouse Storage Studio",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Storage Studio."
+      },
+      "reason_clickhouse_health_doctor_unsupported": {
+        "value": "Die ClickHouse-Gesundheitsdiagnose ist nur für ClickHouse-Verbindungen verfügbar",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Health Doctor on a non-ClickHouse connection."
+      },
+      "reason_clickhouse_storage_studio_unsupported": {
+        "value": "Das ClickHouse Storage Studio ist nur für ClickHouse-Verbindungen verfügbar",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection."
       }
     },
     "connection_health": {
@@ -22468,6 +22532,14 @@
       "table_new_diagram": {
         "value": "Neues Diagram Studio…",
         "location": "Object Explorer → Table context menu: menu item to open a new Diagram Studio tab containing the selected table and its related tables."
+      },
+      "clickhouse_health_doctor": {
+        "value": "ClickHouse-Gesundheitsdiagnose…",
+        "location": "Object Explorer → Server / Database context menu → Tools submenu: item that opens ClickHouse Health Doctor for the selected ClickHouse server or database."
+      },
+      "clickhouse_storage_studio": {
+        "value": "ClickHouse Storage Studio…",
+        "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
       }
     },
     "native_restore": {
@@ -31841,6 +31913,10 @@
         "value": "Vergleichen",
         "location": "Results → Execution Plan pane → header: button shown once two or more plans were captured; switches the pane to a side-by-side comparison of two captures."
       },
+      "compare_different_query_button": {
+        "value": "Trotzdem vergleichen",
+        "location": "Results → Execution Plan pane → plan comparison: button under the warning that the two captured plans come from different queries (for example a rewritten query); compares them anyway."
+      },
       "comparison_button": {
         "value": "Vergleich: {capture}",
         "location": "Results → Execution Plan pane → Comparison view: button showing which capture is compared against the baseline; clicking cycles to the next capture. {capture} is a label like “Capture 3 · Actual plan”."
@@ -32218,6 +32294,46 @@
       "version_unknown": {
         "value": "Version unbekannt",
         "location": "Query toolbar → Explain options popover: dim line at the top of the popover when the server version could not be determined; flags assume a default version."
+      },
+      "clickhouse_mode_label": {
+        "value": "ClickHouse-EXPLAIN-Modus",
+        "location": "Query toolbar → Explain options popover (ClickHouse): section heading above the ClickHouse EXPLAIN mode buttons."
+      },
+      "mode_plan": {
+        "value": "Plan (Operatoren & Pruning)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PLAN with MergeTree index pruning."
+      },
+      "mode_estimate": {
+        "value": "Schätzung (Parts, Zeilen & Marks)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN ESTIMATE returning estimated parts, rows and marks without executing the query."
+      },
+      "mode_pipeline": {
+        "value": "Pipeline (Prozessoren)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PIPELINE showing parallel execution processors."
+      },
+      "mode_syntax": {
+        "value": "Syntax (umgeschriebenes SQL)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN SYNTAX showing the server-rewritten query."
+      },
+      "mode_ast": {
+        "value": "AST (Syntaxbaum)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN AST showing the abstract syntax tree."
+      },
+      "mode_query_tree": {
+        "value": "Abfragebaum (Analyzer)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN QUERY TREE showing analyzer passes."
+      },
+      "flag_indexes": {
+        "value": "Indizes (Granul- & Part-Pruning)",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for indexes = 1 on EXPLAIN PLAN."
+      },
+      "flag_actions": {
+        "value": "Aktionen (PREWHERE & Ausdrücke)",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for actions = 1 on EXPLAIN PLAN."
+      },
+      "flag_projections": {
+        "value": "Projektionen",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for projections = 1 on EXPLAIN PLAN."
       }
     },
     "history": {
@@ -39752,6 +39868,78 @@
           "value": "Abfragetext in Export einschließen",
           "location": "Results pane → Kusto Stats tab → Toolbar: checkbox next to Export profile that adds the query text to the exported file (off by default)."
         }
+      }
+    },
+    "plan_estimates": {
+      "heading": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: heading above the per-table scan estimate grid.",
+        "value": "ClickHouse-Scan-Schätzung (statische Metadaten)"
+      },
+      "subtitle": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: note clarifying that counts come from MergeTree part metadata without running the query.",
+        "value": "Geschätzte Parts, Zeilen und Marks nach Partitions- und Primärschlüssel-Pruning (Abfrage wurde nicht ausgeführt)."
+      },
+      "col_database": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for database name.",
+        "value": "Datenbank"
+      },
+      "col_table": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for table name.",
+        "value": "Tabelle"
+      },
+      "col_parts": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated parts to read.",
+        "value": "Parts"
+      },
+      "col_rows": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated rows to read.",
+        "value": "Zeilen"
+      },
+      "col_marks": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated marks (granules) to read.",
+        "value": "Marks"
+      },
+      "summary_totals": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: summary line with the summed totals (labelled counts, so a count of 1 reads correctly).",
+        "value": "Tabellen: {tables} · Parts: {parts} · Zeilen: {rows} · Marks: {marks}"
+      }
+    },
+    "clickhouse_telemetry": {
+      "live_scanning": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running without a known total row target.",
+        "value": "Scanne {rows} Zeilen ({bytes}) · {elapsed}"
+      },
+      "live_scanning_pct": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running with an approximate total row target.",
+        "value": "Scanne {rows} / {total_rows} Zeilen ({percent}%) · {bytes} · {elapsed}"
+      },
+      "finished_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side read rows, read bytes, and peak memory for the completed query.",
+        "value": "{rows} Zeilen gelesen ({bytes}) · Speicher {memory}"
+      },
+      "written_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side written rows and bytes when a statement wrote data.",
+        "value": "{rows} Zeilen geschrieben ({bytes})"
+      },
+      "copy_query_id": {
+        "location": "Results pane → ClickHouse telemetry bar: button label displaying the abbreviated ClickHouse query_id that copies the full query_id when clicked.",
+        "value": "ID: {short_id}"
+      },
+      "copy_query_id_tooltip": {
+        "location": "Results pane → ClickHouse telemetry bar: tooltip on the query_id button.",
+        "value": "ClickHouse-query_id kopieren ({query_id})"
+      },
+      "query_id_copied": {
+        "location": "Results pane → ClickHouse telemetry bar: notification status after copying the ClickHouse query_id to the clipboard.",
+        "value": "ClickHouse-query_id in die Zwischenablage kopiert"
+      },
+      "load_query_log_stats": {
+        "location": "Results pane → ClickHouse telemetry bar: button that fetches finalized execution metrics from system.query_log or system.user_query_log.",
+        "value": "Aus query_log aktualisieren"
+      },
+      "query_log_unavailable": {
+        "location": "Results pane → ClickHouse telemetry bar: status shown when query_log has not flushed the query yet or the current role cannot read query_log.",
+        "value": "Noch kein query_log-Eintrag für {query_id} gefunden"
       }
     }
   },
@@ -63236,6 +63424,10 @@
       "version_unknown": {
         "value": "Version unbekannt",
         "location": "Toolbar → Explain options popover: fallback header line shown when connected to an engine without plan support and no more specific reason is available; means the server version is unknown."
+      },
+      "explain_single_statement_only": {
+        "value": "Wähle vor dem Ausführen von EXPLAIN eine einzelne SQL-Anweisung aus",
+        "location": "Workbench → Status bar: error shown when the user requests an estimated EXPLAIN on a multi-statement script without selecting a single statement."
       }
     },
     "procedure": {
@@ -65592,6 +65784,14 @@
       "capture_with_options_tooltip": {
         "value": "Tatsächlichen Ausführungsplan erfassen (⌘L) — {summary}",
         "location": "Workbench → Query toolbar: tooltip on the execution-plan button when extra plan options are enabled; {summary} lists the active options (e.g. ANALYZE, BUFFERS)."
+      },
+      "options_tooltip": {
+        "value": "Explain-Optionen",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon (a plan icon left of ⋮) that opens the popover of plan options for the connection's engine (PostgreSQL/MySQL flags, ClickHouse EXPLAIN modes). Keep \"Explain\" as the technical term."
+      },
+      "options_with_summary_tooltip": {
+        "value": "Explain-Optionen: {summary}",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon when plan options other than the defaults are set; {summary} lists them (e.g. ANALYZE, BUFFERS or the ClickHouse mode)."
       }
     },
     "results": {
@@ -77365,6 +77565,278 @@
           "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that exports the validated, reviewed SQL DDL to a .sql file."
         }
       }
+    }
+  },
+  "clickhouse_health": {
+    "title": {
+      "location": "ClickHouse Health Doctor dialog → Header: main dialog title for ClickHouse Health Doctor.",
+      "value": "ClickHouse-Gesundheitsdiagnose"
+    },
+    "subtitle": {
+      "location": "ClickHouse Health Doctor dialog → Header: subtitle explaining read-only scan behavior.",
+      "value": "Schreibgeschützte Cluster- und MergeTree-Gesundheitsdiagnose — SQLly führt niemals automatisch OPTIMIZE, KILL oder DDL aus."
+    },
+    "scope_database_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional database filter.",
+      "value": "Alle Datenbanken (optionaler Filter)"
+    },
+    "scope_cluster_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional clusterAllReplicas cluster name.",
+      "value": "Lokaler Knoten (optionaler Cluster)"
+    },
+    "run_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: primary button to start a read-only diagnostic scan.",
+      "value": "Gesundheitsscan starten"
+    },
+    "scanning_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button label while a diagnostic scan is running.",
+      "value": "Scanne…"
+    },
+    "cancel_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to cancel an in-flight diagnostic scan.",
+      "value": "Abbrechen"
+    },
+    "redact_toggle": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: checkbox that redacts SQL literals and identifiers in exported reports.",
+      "value": "SQL & Namen beim Export schwärzen"
+    },
+    "export_markdown_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a Markdown diagnostic report.",
+      "value": "Markdown exportieren"
+    },
+    "export_json_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a JSON diagnostic report.",
+      "value": "JSON exportieren"
+    },
+    "export_html_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open an HTML diagnostic report.",
+      "value": "HTML exportieren"
+    },
+    "script_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that opens the selected finding's SQL in a new query tab for review.",
+      "value": "SQL im Editor öffnen"
+    },
+    "copy_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that copies the selected finding's diagnostic or remediation SQL.",
+      "value": "SQL kopieren"
+    },
+    "summary_overall": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for overall health status.",
+      "value": "Gesamtstatus"
+    },
+    "summary_findings": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of active findings.",
+      "value": "Befunde"
+    },
+    "summary_checks_ok": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of checks that ran cleanly.",
+      "value": "Prüfungen erfolgreich"
+    },
+    "summary_checks_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for checks skipped due to permissions or unsupported tables.",
+      "value": "Übersprungen / verweigert"
+    },
+    "summary_diff_line": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: banner comparing the latest scan against the previous scan in this session.",
+      "value": "Vergleich zum vorherigen Scan: {resolved} behoben · {new_count} neu · {worsened} verschlechtert · {improved} verbessert"
+    },
+    "tab_findings": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing ranked diagnostic findings.",
+      "value": "Befunde ({count})"
+    },
+    "tab_checks": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing every collector check status and any permission notes.",
+      "value": "Prüfungen ({count})"
+    },
+    "col_severity": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for severity.",
+      "value": "Schweregrad"
+    },
+    "col_rule": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule identifier.",
+      "value": "Regel"
+    },
+    "col_target": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for affected table, disk, replica, or query.",
+      "value": "Ziel"
+    },
+    "col_measured": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for measured metric value.",
+      "value": "Messwert"
+    },
+    "col_threshold": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule threshold.",
+      "value": "Schwellenwert"
+    },
+    "col_confidence": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for finding confidence.",
+      "value": "Konfidenz"
+    },
+    "col_risk": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for remediation risk level.",
+      "value": "Maßnahmenrisiko"
+    },
+    "col_check_name": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check name.",
+      "value": "Prüfung"
+    },
+    "col_check_status": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check execution status.",
+      "value": "Status"
+    },
+    "col_check_note": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for unsupported or permission-denied explanation.",
+      "value": "Details"
+    },
+    "severity_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Healthy status.",
+      "value": "Gesund"
+    },
+    "severity_warning": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Warning status.",
+      "value": "Warnung"
+    },
+    "severity_critical": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Critical status.",
+      "value": "Kritisch"
+    },
+    "severity_unknown": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label when no checks could complete.",
+      "value": "Unbekannt"
+    },
+    "detail_remediation_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for recommended operator action.",
+      "value": "Empfohlene Behebung"
+    },
+    "detail_evidence_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for sample evidence rows.",
+      "value": "Nachweise"
+    },
+    "detail_sql_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for diagnostic or remediation SQL.",
+      "value": "Geprüftes SQL"
+    },
+    "empty_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when a scan completes with zero warnings or critical findings.",
+      "value": "Keine aktiven Probleme in den geprüften ClickHouse-Systemtabellen erkannt."
+    },
+    "empty_all_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when all collectors were denied or unsupported.",
+      "value": "Keine Prüfung konnte mit den Berechtigungen des aktuellen Benutzers auf ClickHouse-Systemtabellen zugreifen. Wechsle zum Tab „Prüfungen“ für Details pro Tabelle."
+    },
+    "report_copied_status": {
+      "location": "ClickHouse Health Doctor dialog → Status bar: status message when a formatted health report is opened.",
+      "value": "Gesundheitsdiagnose-Bericht als {format} erstellt"
+    }
+  },
+  "clickhouse_storage": {
+    "title": {
+      "location": "ClickHouse Storage Studio dialog → Header: main dialog title for ClickHouse Storage & Benchmark Studio.",
+      "value": "ClickHouse Storage- & Benchmark-Studio"
+    },
+    "subtitle": {
+      "location": "ClickHouse Storage Studio dialog → Header: subtitle describing MergeTree storage inspection and A/B benchmarks.",
+      "value": "Untersuche MergeTree-Partitionen, aktive Parts, Merges, Mutationen, Spalten-Kompressionscodecs und A/B-Abfrage-Benchmarks."
+    },
+    "filter_database_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for database filter.",
+      "value": "Datenbankfilter (z. B. default)"
+    },
+    "filter_table_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for optional table filter.",
+      "value": "Tabellenfilter (optional)"
+    },
+    "refresh_button": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: button to reload storage views from ClickHouse system tables.",
+      "value": "Aktualisieren"
+    },
+    "loading_label": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: status indicator while loading ClickHouse system tables.",
+      "value": "Lade…"
+    },
+    "tab_partitions": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing aggregated active parts per MergeTree partition.",
+      "value": "Partitionen ({count})"
+    },
+    "tab_parts": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing individual active MergeTree data parts.",
+      "value": "Aktive Parts ({count})"
+    },
+    "tab_merges": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing currently running background merges from system.merges.",
+      "value": "Aktive Merges ({count})"
+    },
+    "tab_mutations": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing pending, failed, and recent mutations from system.mutations.",
+      "value": "Mutationen ({count})"
+    },
+    "tab_compression": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing per-column storage footprint and codec recommendations from system.parts_columns.",
+      "value": "Kompressionsberater ({count})"
+    },
+    "tab_benchmark": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab for interleaved A/B read-only query benchmarking.",
+      "value": "Benchmark-Labor"
+    },
+    "mutations_async_banner": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: banner explaining ClickHouse asynchronous mutations.",
+      "value": "ALTER TABLE … UPDATE- und DELETE-Anweisungen kehren sofort zurück, sobald ClickHouse sie annimmt; das Umschreiben der Parts im Hintergrund wird hier in system.mutations asynchron abgeschlossen."
+    },
+    "script_optimize_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an OPTIMIZE TABLE … PARTITION ID statement in a query tab.",
+      "value": "OPTIMIZE-Skript für Partition"
+    },
+    "script_detach_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DETACH PARTITION ID statement in a query tab.",
+      "value": "DETACH-Skript für Partition"
+    },
+    "script_drop_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DROP PARTITION ID statement in a query tab.",
+      "value": "DROP-Skript für Partition"
+    },
+    "script_kill_mutation": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: action button that opens a KILL MUTATION statement in a query tab for operator review.",
+      "value": "KILL MUTATION-Skript erzeugen"
+    },
+    "script_apply_codec": {
+      "location": "ClickHouse Storage Studio dialog → Compression Advisor tab: action button that opens an ALTER TABLE … MODIFY COLUMN … CODEC(…) statement in a query tab.",
+      "value": "Skript für empfohlenen CODEC"
+    },
+    "select_row_hint": {
+      "location": "ClickHouse Storage Studio dialog → Footer: hint shown when no grid row is selected for scripting an action.",
+      "value": "Wähle zuerst eine Zeile aus, um geprüftes SQL in einem Abfrage-Tab zu erzeugen."
+    },
+    "benchmark_query_a_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for baseline SQL query A.",
+      "value": "Basis-SELECT-Abfrage A…"
+    },
+    "benchmark_query_b_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for candidate SQL query B.",
+      "value": "Kandidaten-SELECT-Abfrage B…"
+    },
+    "benchmark_run_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: primary button to run warmups and interleaved A/B measurements.",
+      "value": "A/B-Benchmark starten"
+    },
+    "benchmark_running_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button label while benchmark iterations are running.",
+      "value": "Benchmark läuft…"
+    },
+    "benchmark_cancel_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button to cancel an in-flight benchmark.",
+      "value": "Abbrechen"
+    },
+    "benchmark_readonly_note": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: safety note explaining read-only interleaved runs.",
+      "value": "Nur schreibgeschützte SELECT-Abfragen · Warmup + verschachtelte Läufe mit Ergebnis-Hash-Äquivalenzprüfung."
+    },
+    "benchmark_equivalent_yes": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: result badge when Query A and Query B returned identical row counts and checksums.",
+      "value": "Ergebnismengen stimmen überein (Zeilen: {rows})"
+    },
+    "benchmark_equivalent_no": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
+      "value": "Ergebnisse weichen ab (A: {rows_a} Zeilen vs. B: {rows_b} Zeilen)"
     }
   }
 }

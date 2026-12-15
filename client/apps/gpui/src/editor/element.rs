@@ -643,8 +643,10 @@ impl Element for EditorElement {
         let semantic_names = self.editor.read(cx).semantic_names();
         let markdown = self.editor.read(cx).is_markdown();
         let redis_vocabulary = self.editor.read(cx).redis_vocabulary_for_render();
-        let kql = self.editor.read(cx).database_type().is_kql();
+        let database_type = self.editor.read(cx).database_type();
+        let kql = database_type.is_kql();
         let probe = ShapeProbe::current(&font, font_size, tab_width, dialect)
+            .with_database_type(database_type)
             .with_bold(syntax_bold, &semantic_names)
             .with_markdown(markdown)
             .with_kql(kql);
@@ -751,10 +753,10 @@ impl Element for EditorElement {
                 let mut runs = if markdown {
                     super::markdown_syntax::runs(line_text, &font, comment_entry.is_inside())
                 } else {
-                    SqlEditor::syntax_runs(
+                    SqlEditor::syntax_runs_for(
                         line_text,
                         &font,
-                        dialect,
+                        database_type,
                         comment_entry,
                         &syntax_bold,
                         &semantic_names,

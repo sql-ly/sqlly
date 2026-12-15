@@ -127,11 +127,13 @@ impl DiskUsage {
                  FROM sys.database_files ORDER BY type, name",
             ),
             // ClickHouse's storage volumes stand in for files: one row per
-            // configured disk with its used and total space.
+            // configured disk with its used and total space. Object-storage,
+            // virtual, and cache disks report UInt64::MAX (~18.4 EB) or zero
+            // capacity; guard those to NULL instead of 17,592,186,044,415 MB.
             DiskDialect::ClickHouse => Some(
                 "SELECT name AS logical_name, type AS type_desc, path AS physical_name, \
-                 round((total_space - free_space) / 1048576, 1) AS size_mb, \
-                 round(total_space / 1048576, 1) AS max_size_mb, \
+                 if(lower(type) IN ('s3', 's3_plain', 's3_plain_rewritable', 'objectstorage', 'object_storage', 'azure_blob_storage', 'gcs', 'web', 'cache', 'encrypted') OR total_space = 0 OR total_space >= toUInt64('18000000000000000000') OR free_space >= toUInt64('18000000000000000000') OR free_space > total_space, NULL, round((total_space - free_space) / 1048576, 1)) AS size_mb, \
+                 if(lower(type) IN ('s3', 's3_plain', 's3_plain_rewritable', 'objectstorage', 'object_storage', 'azure_blob_storage', 'gcs', 'web', 'cache', 'encrypted') OR total_space = 0 OR total_space >= toUInt64('18000000000000000000'), NULL, round(total_space / 1048576, 1)) AS max_size_mb, \
                  NULL AS growth \
                  FROM system.disks ORDER BY name",
             ),
@@ -209,6 +211,7 @@ mod tests {
             DiskDialect::MySql,
             DiskDialect::Sqlite,
             DiskDialect::DuckDb,
+            DiskDialect::ClickHouse,
             DiskDialect::Oracle,
         ] {
             let mut sql = DiskUsage::databases_query_for(dialect).to_ascii_uppercase();
@@ -220,5 +223,13 @@ mod tests {
                 assert!(!sql.contains(verb), "{dialect:?} query contains {verb}");
             }
         }
+    }
+
+    #[test]
+    fn clickhouse_files_query_guards_s3_and_uint64_max_sentinels() {
+        let sql = DiskUsage::files_query_for(DiskDialect::ClickHouse).unwrap();
+        assert!(sql.contains("lower(type) IN ('s3'"), "{sql}");
+        assert!(sql.contains("18000000000000000000"), "{sql}");
+        assert!(sql.contains("free_space > total_space"), "{sql}");
     }
 }

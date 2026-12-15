@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use super::{PlanEngine, PlanFormat};
 use crate::plans::dialects::{
-    looks_like_clickhouse_explain_pipeline, looks_like_clickhouse_explain_text,
-    looks_like_cockroach_explain_text, looks_like_duckdb_explain_text,
-    looks_like_mysql_explain_table, looks_like_pg_explain_text,
+    looks_like_clickhouse_explain_estimate, looks_like_clickhouse_explain_pipeline,
+    looks_like_clickhouse_explain_text, looks_like_cockroach_explain_text,
+    looks_like_duckdb_explain_text, looks_like_mysql_explain_table, looks_like_pg_explain_text,
     looks_like_pg_explain_text_without_costs, looks_like_pg_explain_xml,
     looks_like_pg_explain_yaml, looks_like_spark_explain_text, looks_like_sqlite_bytecode,
     looks_like_sqlite_query_plan, looks_like_sqlserver_showplan_text,
@@ -83,6 +83,13 @@ pub fn detect_plan_format(text: &str) -> Option<PlanDetection> {
     }
 
     // JSON.
+    if looks_like_clickhouse_explain_estimate(t) && t.starts_with(['[', '{']) {
+        return Some(found(
+            PlanFormat::ClickHouseEstimate,
+            Certain,
+            "JSON database, table, parts, rows, marks estimate rows",
+        ));
+    }
     if let Some(json) = json_start(t) {
         return match serde_json::Deserializer::from_str(json)
             .into_iter::<Value>()
@@ -96,7 +103,7 @@ pub fn detect_plan_format(text: &str) -> Option<PlanDetection> {
     // Text. Every test that passes is collected; more than one is a
     // conflict, settled by this order (most distinctive marker first).
     type TextTest = (fn(&str) -> bool, PlanFormat, &'static str);
-    let tests: [TextTest; 12] = [
+    let tests: [TextTest; 13] = [
         (
             looks_like_spark_explain_text,
             PlanFormat::SparkText,
@@ -151,6 +158,11 @@ pub fn detect_plan_format(text: &str) -> Option<PlanDetection> {
             looks_like_sqlite_query_plan,
             PlanFormat::SqliteQueryPlan,
             "SCAN and SEARCH steps",
+        ),
+        (
+            looks_like_clickhouse_explain_estimate,
+            PlanFormat::ClickHouseEstimate,
+            "database, table, parts, rows, marks table",
         ),
         (
             looks_like_clickhouse_explain_pipeline,
@@ -603,22 +615,6 @@ pub(super) fn unreadable_shape(text: &str) -> Option<PlanImportError> {
             "a CockroachDB EXPLAIN (DISTSQL) diagram link",
             "the plan is encoded in the URL for the browser diagram",
             Some(PlanEngine::CockroachDb),
-            None,
-        );
-    }
-    if first.starts_with("SelectWithUnionQuery") || first.starts_with("SelectQuery (children") {
-        return not_a_plan(
-            "ClickHouse EXPLAIN AST output",
-            "that is the parsed syntax tree, not the query plan",
-            Some(PlanEngine::ClickHouse),
-            None,
-        );
-    }
-    if first.starts_with("QUERY id:") {
-        return not_a_plan(
-            "ClickHouse EXPLAIN QUERY TREE output",
-            "that is the analyzed query tree, not the query plan",
-            Some(PlanEngine::ClickHouse),
             None,
         );
     }

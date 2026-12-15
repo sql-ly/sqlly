@@ -3,7 +3,7 @@
 //! tolerant routine-body harvest. Iterative throughout — hostile input can
 //! never grow the stack.
 
-use crate::sqllex::TokenKind;
+use crate::sqllex::{NumberShape, TokenKind};
 use crate::sqlmodel::{Dialect, ObjectRef, Span, SqlName};
 
 use super::StatementParser;
@@ -50,11 +50,26 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // aliases on MySQL).
         let mut in_predicate = false;
         let mut bare_ok = false;
+        let mut paren_depth: u32 = 0;
         // The previous meaningful token's text, for the `::` cast
         // and COLLATE exclusions.
         let mut prev_text: Option<&'a str> = None;
         while let Some(t) = self.cur.peek().copied() {
-            if t.keyword_eq("from") || t.keyword_eq("join") {
+            if paren_depth == 0
+                && t.keyword_eq("join")
+                && prev_text.is_some_and(|p| p.eq_ignore_ascii_case("array"))
+            {
+                // ClickHouse `[LEFT] ARRAY JOIN expr [AS alias], …`: targets
+                // are array expressions/columns, not catalog tables.
+                in_predicate = false;
+                bare_ok = false;
+                prev_text = Some(t.text);
+                self.cur.advance();
+                self.parse_array_join_targets(node);
+                end = self.cur.peek().map(|t| t.span.start).unwrap_or(end);
+                continue;
+            }
+            if paren_depth == 0 && (t.keyword_eq("from") || t.keyword_eq("join")) {
                 in_predicate = false;
                 bare_ok = false;
                 prev_text = Some(t.text);
@@ -74,7 +89,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 end = self.cur.peek().map(|t| t.span.start).unwrap_or(end);
                 continue;
             }
-            if t.is_word()
+            if paren_depth == 0
+                && t.is_word()
                 && !t.ident_quoted()
                 && t.text.eq_ignore_ascii_case("apply")
                 && prev_text.is_some_and(|p| {
@@ -92,7 +108,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 end = self.cur.peek().map(|t| t.span.start).unwrap_or(end);
                 continue;
             }
-            if t.keyword_eq("on")
+            if paren_depth == 0
+                && t.keyword_eq("on")
                 && self
                     .cur
                     .peek_n(1)
@@ -107,7 +124,13 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 // not table sources or checkable predicate columns.
                 return self.consume_rest();
             }
-            if t.keyword_eq("where") || t.keyword_eq("on") {
+            if paren_depth == 0
+                && (t.keyword_eq("where")
+                    || t.keyword_eq("on")
+                    || (t.is_word()
+                        && !t.ident_quoted()
+                        && t.text.eq_ignore_ascii_case("prewhere")))
+            {
                 in_predicate = true;
                 bare_ok = true;
                 prev_text = Some(t.text);
@@ -115,7 +138,10 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 self.cur.advance();
                 continue;
             }
-            if t.keyword_eq("having") {
+            if paren_depth == 0
+                && (t.keyword_eq("having")
+                    || (t.is_word() && !t.ident_quoted() && t.text.eq_ignore_ascii_case("qualify")))
+            {
                 in_predicate = true;
                 bare_ok = false;
                 prev_text = Some(t.text);
@@ -123,11 +149,27 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 self.cur.advance();
                 continue;
             }
-            if t.keyword_eq("select")
-                || t.keyword_eq("group")
-                || t.keyword_eq("order")
-                || t.keyword_eq("union")
-                || t.keyword_eq("set")
+            if paren_depth == 0
+                && t.is_word()
+                && !t.ident_quoted()
+                && (t.text.eq_ignore_ascii_case("settings")
+                    || t.text.eq_ignore_ascii_case("format"))
+            {
+                // ClickHouse trailing `SETTINGS k = v, …` and `FORMAT Name`:
+                // consume to the end without treating setting/format names as
+                // columns.
+                self.lambda_params.clear();
+                return self.consume_rest();
+            }
+            if paren_depth == 0
+                && (t.keyword_eq("select")
+                    || t.keyword_eq("group")
+                    || t.keyword_eq("order")
+                    || t.keyword_eq("union")
+                    || t.keyword_eq("set")
+                    || t.keyword_eq("limit")
+                    || t.keyword_eq("offset")
+                    || (t.is_word() && !t.ident_quoted() && t.text.eq_ignore_ascii_case("sample")))
             {
                 in_predicate = false;
                 bare_ok = false;
@@ -135,6 +177,57 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 end = t.span.end;
                 self.cur.advance();
                 continue;
+            }
+            if self.try_bind_lambda(paren_depth, prev_text) {
+                prev_text = Some("->");
+                end = self.cur.prev_end();
+                continue;
+            }
+            if t.kind == TokenKind::LParen {
+                if in_predicate
+                    && self
+                        .cur
+                        .peek_n(1)
+                        .map(|n| n.keyword_eq("select") || n.keyword_eq("with"))
+                        .unwrap_or(false)
+                {
+                    // Predicate subquery: its columns belong to an inner scope.
+                    self.skip_balanced_parens();
+                    prev_text = None;
+                    end = self.cur.prev_end();
+                    continue;
+                }
+                if paren_depth == 0
+                    && self
+                        .cur
+                        .peek_n(1)
+                        .map(|n| n.keyword_eq("select") || n.keyword_eq("with"))
+                        .unwrap_or(false)
+                {
+                    // Scalar subquery in SELECT/ORDER BY: harvest inner scope
+                    // without leaking inner FROM/WHERE into the outer query.
+                    self.scan_parenthesized_body();
+                    prev_text = None;
+                    end = self.cur.prev_end();
+                    continue;
+                }
+                paren_depth += 1;
+                prev_text = Some(t.text);
+                end = t.span.end;
+                self.cur.advance();
+                continue;
+            }
+            if t.kind == TokenKind::RParen {
+                let closing = paren_depth;
+                paren_depth = paren_depth.saturating_sub(1);
+                self.lambda_params.retain(|(d, _)| *d < closing);
+                prev_text = Some(t.text);
+                end = t.span.end;
+                self.cur.advance();
+                continue;
+            }
+            if t.kind == TokenKind::Comma && !self.lambda_params.is_empty() {
+                self.lambda_params.retain(|(d, _)| *d < paren_depth);
             }
             if t.is_word()
                 && is_keyword_arg_function(t.text)
@@ -148,20 +241,6 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 // their argument list; scanning into it would misread the
                 // argument as a table source.
                 self.cur.advance();
-                self.skip_balanced_parens();
-                prev_text = None;
-                end = self.cur.prev_end();
-                continue;
-            }
-            if in_predicate
-                && t.kind == TokenKind::LParen
-                && self
-                    .cur
-                    .peek_n(1)
-                    .map(|n| n.keyword_eq("select"))
-                    .unwrap_or(false)
-            {
-                // Predicate subquery: its columns belong to an inner scope.
                 self.skip_balanced_parens();
                 prev_text = None;
                 end = self.cur.prev_end();
@@ -181,6 +260,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             end = t.span.end;
             self.cur.advance();
         }
+        self.lambda_params.clear();
         end
     }
 
@@ -204,6 +284,30 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         match self.cur.peek_n(1).map(|n| n.kind) {
             // Leading part of a dotted path — the qualifier pass owns it.
             Some(TokenKind::Dot) => return false,
+            // Tuple element access (`t.1`, `t.1.2`): `.1` lexes as a touching
+            // Decimal number. Skip the chain so `t` is not misflagged when `t`
+            // is a table alias or lambda parameter.
+            Some(TokenKind::Number(NumberShape::Decimal))
+                if self
+                    .cur
+                    .peek_n(1)
+                    .is_some_and(|n| n.text.starts_with('.') && n.span.start == t.span.end) =>
+            {
+                let mut prev_end = t.span.end;
+                self.cur.advance();
+                while let Some(n) = self.cur.peek().copied() {
+                    if matches!(n.kind, TokenKind::Number(NumberShape::Decimal))
+                        && n.text.starts_with('.')
+                        && n.span.start == prev_end
+                    {
+                        prev_end = n.span.end;
+                        self.cur.advance();
+                    } else {
+                        break;
+                    }
+                }
+                return true;
+            }
             // Function call: consume the name and its argument list whole.
             // Argument identifiers are excluded on purpose — dateparts,
             // interval units, and other function-keyword arguments lex as
@@ -215,8 +319,13 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             }
             _ => {}
         }
-        // Special registers that lex as identifiers on some dialects.
+        // Special registers that lex as identifiers on some dialects, plus
+        // ClickHouse scalar CTE aliases and lambda parameters.
         let ident = t.ident_text();
+        if self.is_bound_local(&ident) {
+            self.cur.advance();
+            return true;
+        }
         let mut buf = [0u8; 24];
         if let Some(lower) = ascii_lower_bytes(&ident, &mut buf)
             && matches!(
@@ -251,7 +360,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         true
     }
 
-    /// Parse `WITH [RECURSIVE] name [(cols)] AS (body) [, …] <statement>`.
+    /// Parse `WITH [RECURSIVE] name [(cols)] AS (body) [, …] <statement>`,
+    /// plus ClickHouse scalar CTEs `WITH <expr> AS <alias> [, …] <statement>`.
     /// CTE bodies are harvested (table sources + qualified columns) without
     /// being structured; the trailing statement parses normally. A second
     /// leading WITH (never valid SQL) is consumed opaquely instead of
@@ -261,63 +371,17 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         self.cur.advance(); // with
         self.cur.eat_keyword("recursive");
         loop {
-            let name_tok = match self.cur.peek().copied() {
-                Some(t) if matches!(t.kind, TokenKind::Ident(_)) => t,
-                _ => break,
-            };
-            self.cur.advance();
-            let name = name_tok.ident_text().to_string();
-            let mut columns = Vec::new();
-            if self
-                .cur
-                .peek()
-                .map(|t| t.kind == TokenKind::LParen)
-                .unwrap_or(false)
-            {
-                self.cur.advance();
-                while let Some(t) = self.cur.peek().copied() {
-                    match t.kind {
-                        TokenKind::RParen => {
-                            self.cur.advance();
-                            break;
-                        }
-                        TokenKind::Comma => {
-                            self.cur.advance();
-                        }
-                        _ if t.is_word() => {
-                            columns.push(t.ident_text().to_string());
-                            self.cur.advance();
-                        }
-                        _ => {
-                            self.cur.advance();
-                        }
-                    }
+            if self.try_parse_table_cte() || self.try_parse_scalar_cte() {
+                if self
+                    .cur
+                    .peek()
+                    .map(|t| t.kind == TokenKind::Comma)
+                    .unwrap_or(false)
+                {
+                    self.cur.advance();
+                } else {
+                    break;
                 }
-            }
-            if !self.cur.eat_keyword("as") {
-                break;
-            }
-            if self
-                .cur
-                .peek()
-                .map(|t| t.kind == TokenKind::LParen)
-                .unwrap_or(false)
-            {
-                self.scan_parenthesized_body();
-            }
-            self.ctes.push(CteDef {
-                name,
-                columns,
-                span: self.span(name_tok.span),
-                statement_index: 0,
-            });
-            if self
-                .cur
-                .peek()
-                .map(|t| t.kind == TokenKind::Comma)
-                .unwrap_or(false)
-            {
-                self.cur.advance();
             } else {
                 break;
             }
@@ -343,6 +407,372 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         }
     }
 
+    /// Try to parse a standard table CTE `name [(cols)] AS [[NOT] MATERIALIZED] (body)`.
+    fn try_parse_table_cte(&mut self) -> bool {
+        let Some(name_tok) = self.cur.peek().copied() else {
+            return false;
+        };
+        if !matches!(name_tok.kind, TokenKind::Ident(_)) {
+            return false;
+        }
+        // Look ahead without advancing to confirm `AS [(NOT)? MATERIALIZED] (`.
+        let mut k = 1usize;
+        if self.cur.peek_n(k).map(|t| t.kind) == Some(TokenKind::LParen) {
+            let mut depth = 1usize;
+            k += 1;
+            while depth > 0 {
+                let Some(tok) = self.cur.peek_n(k) else {
+                    return false;
+                };
+                match tok.kind {
+                    TokenKind::LParen => depth += 1,
+                    TokenKind::RParen => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+            }
+        }
+        if !self.cur.peek_n(k).is_some_and(|t| t.keyword_eq("as")) {
+            return false;
+        }
+        k += 1;
+        if self
+            .cur
+            .peek_n(k)
+            .is_some_and(|t| t.text.eq_ignore_ascii_case("not"))
+        {
+            k += 1;
+        }
+        if self
+            .cur
+            .peek_n(k)
+            .is_some_and(|t| t.text.eq_ignore_ascii_case("materialized"))
+        {
+            k += 1;
+        }
+        // Standard CTE requires a `(` body (or incomplete EOF while typing `WITH c AS`).
+        let is_table_cte = match self.cur.peek_n(k) {
+            Some(t) => t.kind == TokenKind::LParen,
+            None => true,
+        };
+        if !is_table_cte {
+            return false;
+        }
+
+        self.cur.advance(); // name
+        let name = name_tok.ident_text().to_string();
+        let mut columns = Vec::new();
+        if self
+            .cur
+            .peek()
+            .map(|t| t.kind == TokenKind::LParen)
+            .unwrap_or(false)
+        {
+            self.cur.advance();
+            while let Some(t) = self.cur.peek().copied() {
+                match t.kind {
+                    TokenKind::RParen => {
+                        self.cur.advance();
+                        break;
+                    }
+                    TokenKind::Comma => {
+                        self.cur.advance();
+                    }
+                    _ if t.is_word() => {
+                        columns.push(t.ident_text().to_string());
+                        self.cur.advance();
+                    }
+                    _ => {
+                        self.cur.advance();
+                    }
+                }
+            }
+        }
+        self.cur.eat_keyword("as");
+        if self
+            .cur
+            .peek()
+            .is_some_and(|t| t.text.eq_ignore_ascii_case("not"))
+        {
+            self.cur.advance();
+        }
+        if self
+            .cur
+            .peek()
+            .is_some_and(|t| t.text.eq_ignore_ascii_case("materialized"))
+        {
+            self.cur.advance();
+        }
+        if self
+            .cur
+            .peek()
+            .map(|t| t.kind == TokenKind::LParen)
+            .unwrap_or(false)
+        {
+            self.scan_parenthesized_body();
+        }
+        self.ctes.push(CteDef {
+            name,
+            columns,
+            span: self.span(name_tok.span),
+            statement_index: 0,
+        });
+        true
+    }
+
+    /// Try to parse a ClickHouse scalar CTE `<expr> AS <alias>`, followed by
+    /// `,` or the main statement head (`SELECT`, `INSERT`, …).
+    fn try_parse_scalar_cte(&mut self) -> bool {
+        let mut k = 0usize;
+        let mut depth = 0usize;
+        let mut as_at: Option<usize> = None;
+        while let Some(t) = self.cur.peek_n(k) {
+            match t.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Comma if depth == 0 => return false,
+                _ if depth == 0 && k > 0 && t.keyword_eq("as") => {
+                    let alias_ok = self.cur.peek_n(k + 1).is_some_and(|a| a.is_word());
+                    let after_ok = self.cur.peek_n(k + 2).is_none_or(|after| {
+                        after.kind == TokenKind::Comma
+                            || [
+                                "select", "insert", "update", "delete", "merge", "replace", "with",
+                            ]
+                            .iter()
+                            .any(|kw| after.text.eq_ignore_ascii_case(kw))
+                    });
+                    if alias_ok && after_ok {
+                        as_at = Some(k);
+                        break;
+                    }
+                }
+                _ if depth == 0
+                    && ["select", "insert", "update", "delete", "merge", "replace"]
+                        .iter()
+                        .any(|kw| t.text.eq_ignore_ascii_case(kw)) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        let Some(as_offset) = as_at else {
+            return false;
+        };
+        let as_start = self
+            .cur
+            .peek_n(as_offset)
+            .map(|t| t.span.start)
+            .unwrap_or(usize::MAX);
+        // Harvest any subquery / qualifier inside `<expr>` up to `AS`.
+        while let Some(t) = self.cur.peek().copied() {
+            if t.span.start >= as_start {
+                break;
+            }
+            if t.kind == TokenKind::LParen
+                && self
+                    .cur
+                    .peek_n(1)
+                    .is_some_and(|n| n.keyword_eq("select") || n.keyword_eq("with"))
+            {
+                self.scan_parenthesized_body();
+                continue;
+            }
+            if !self.try_record_column_qualifier(false) {
+                self.cur.advance();
+            }
+        }
+        if !self.cur.eat_keyword("as") {
+            return false;
+        }
+        let Some(alias_tok) = self.cur.advance() else {
+            return false;
+        };
+        let name = alias_tok.ident_text().to_string();
+        self.scalar_ctes.push(name.clone());
+        self.derived.push(DerivedSource {
+            alias: name.clone(),
+            columns: Vec::new(),
+            statement_index: 0,
+        });
+        self.ctes.push(CteDef {
+            name,
+            columns: Vec::new(),
+            span: self.span(alias_tok.span),
+            statement_index: 0,
+        });
+        true
+    }
+
+    fn is_bound_local(&self, name: &str) -> bool {
+        self.scalar_ctes
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name))
+            || self
+                .lambda_params
+                .iter()
+                .any(|(_, p)| p.eq_ignore_ascii_case(name))
+    }
+
+    /// Detect ClickHouse lambda parameters `x ->` or `(x, y) ->` and bind them
+    /// in `self.lambda_params` for `paren_depth`.
+    fn try_bind_lambda(&mut self, paren_depth: u32, prev_text: Option<&str>) -> bool {
+        let Some(first) = self.cur.peek().copied() else {
+            return false;
+        };
+        // `(x, y) -> expr` or `() -> expr`
+        if first.kind == TokenKind::LParen {
+            let mut k = 1usize;
+            let mut params: Vec<String> = Vec::new();
+            let mut expect_ident = true;
+            loop {
+                let Some(tok) = self.cur.peek_n(k) else {
+                    return false;
+                };
+                if tok.kind == TokenKind::RParen && (!expect_ident || k == 1) {
+                    k += 1;
+                    break;
+                }
+                if expect_ident && matches!(tok.kind, TokenKind::Ident(_)) {
+                    params.push(tok.ident_text().to_string());
+                    expect_ident = false;
+                    k += 1;
+                } else if !expect_ident && tok.kind == TokenKind::Comma {
+                    expect_ident = true;
+                    k += 1;
+                } else {
+                    return false;
+                }
+            }
+            if self
+                .cur
+                .peek_n(k)
+                .is_some_and(|op| op.kind == TokenKind::Operator && op.text == "->")
+            {
+                for param in params {
+                    self.lambda_params.push((paren_depth, param));
+                }
+                for _ in 0..=k {
+                    self.cur.advance();
+                }
+                return true;
+            }
+            return false;
+        }
+        // `x -> expr` inside an argument list or `AS x -> expr`
+        if matches!(first.kind, TokenKind::Ident(_))
+            && self
+                .cur
+                .peek_n(1)
+                .is_some_and(|op| op.kind == TokenKind::Operator && op.text == "->")
+            && prev_text.is_some_and(|p| p == "(" || p == "," || p.eq_ignore_ascii_case("as"))
+            && !self.cur.peek_n(2).is_some_and(|rhs| {
+                matches!(
+                    rhs.kind,
+                    TokenKind::StringLit(_) | TokenKind::ParamMarker(_)
+                )
+            })
+        {
+            self.lambda_params
+                .push((paren_depth, first.ident_text().to_string()));
+            self.cur.advance();
+            self.cur.advance();
+            return true;
+        }
+        false
+    }
+
+    /// Consume comma-separated `[LEFT] ARRAY JOIN expr [AS alias]` items,
+    /// recording aliases as derived sources instead of catalog table sources.
+    fn parse_array_join_targets(&mut self, node: &mut QueryNode) {
+        loop {
+            let mut depth = 0usize;
+            let mut bracket_depth = 0usize;
+            let mut item_tokens = 0usize;
+            let mut sole_ident: Option<String> = None;
+            let mut alias: Option<String> = None;
+            while let Some(t) = self.cur.peek().copied() {
+                if depth == 0 && bracket_depth == 0 {
+                    if t.kind == TokenKind::Comma {
+                        break;
+                    }
+                    if t.keyword_eq("as") {
+                        self.cur.advance();
+                        if let Some(a) = self.cur.peek().copied()
+                            && a.is_word()
+                        {
+                            alias = Some(a.ident_text().to_string());
+                            self.cur.advance();
+                        }
+                        break;
+                    }
+                    if t.is_word()
+                        && !t.ident_quoted()
+                        && (is_clause_keyword(t.text)
+                            || (t.text.eq_ignore_ascii_case("array")
+                                && self.cur.peek_n(1).is_some_and(|n| n.keyword_eq("join"))))
+                    {
+                        break;
+                    }
+                }
+                match t.kind {
+                    TokenKind::LParen => {
+                        depth += 1;
+                        sole_ident = None;
+                        self.cur.advance();
+                    }
+                    TokenKind::RParen => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                        self.cur.advance();
+                    }
+                    TokenKind::Operator if t.text == "[" => {
+                        bracket_depth += 1;
+                        sole_ident = None;
+                        self.cur.advance();
+                    }
+                    TokenKind::Operator if t.text == "]" => {
+                        bracket_depth = bracket_depth.saturating_sub(1);
+                        self.cur.advance();
+                    }
+                    _ => {
+                        if depth == 0 && bracket_depth == 0 {
+                            if self.try_record_column_qualifier(false) {
+                                sole_ident = None;
+                                item_tokens += 1;
+                                continue;
+                            }
+                            if item_tokens == 0 && matches!(t.kind, TokenKind::Ident(_)) {
+                                sole_ident = Some(t.ident_text().to_string());
+                            } else {
+                                sole_ident = None;
+                            }
+                            item_tokens += 1;
+                        }
+                        self.cur.advance();
+                    }
+                }
+            }
+            if item_tokens == 0 && alias.is_none() {
+                break;
+            }
+            self.record_derived_source(node, alias.or(sole_ident), Vec::new());
+            if self.cur.peek().is_some_and(|t| t.kind == TokenKind::Comma) {
+                self.cur.advance();
+            } else {
+                break;
+            }
+        }
+    }
+
     /// Consume a parenthesized query body (CTE or derived table), harvesting
     /// FROM/JOIN table sources and `alias.column` qualifiers at every depth
     /// with an integer depth counter — never recursion. Paren-headed sources
@@ -356,26 +786,44 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         {
             return;
         }
+        let outer_lambdas = self.lambda_params.len();
         self.cur.advance();
         let mut depth: u32 = 1;
         // Depths of open paren-headed sources (`FROM (SELECT …) d`), so the
         // alias after each one's closing paren is recorded.
         let mut source_parens: Vec<u32> = Vec::new();
         let mut source_paren_next = false;
+        let mut prev_text: Option<&'a str> = Some("(");
         while let Some(t) = self.cur.peek().copied() {
+            if self.try_bind_lambda(depth, prev_text) {
+                prev_text = Some("->");
+                continue;
+            }
             match t.kind {
                 TokenKind::LParen => {
                     depth += 1;
                     if std::mem::take(&mut source_paren_next) {
                         source_parens.push(depth);
                     }
+                    prev_text = Some("(");
                     self.cur.advance();
                 }
                 TokenKind::RParen => {
                     let closes_source = source_parens.last() == Some(&depth);
+                    let closing = depth;
                     depth -= 1;
+                    let mut idx = outer_lambdas;
+                    while idx < self.lambda_params.len() {
+                        if self.lambda_params[idx].0 >= closing {
+                            self.lambda_params.remove(idx);
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                    prev_text = Some(")");
                     self.cur.advance();
                     if depth == 0 {
+                        self.lambda_params.truncate(outer_lambdas);
                         return;
                     }
                     if closes_source {
@@ -384,6 +832,21 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         let mut scratch = QueryNode::default();
                         self.record_derived_source(&mut scratch, alias, Vec::new());
                     }
+                }
+                TokenKind::Comma => {
+                    if self.lambda_params.len() > outer_lambdas {
+                        let keep_below = depth;
+                        let mut idx = outer_lambdas;
+                        while idx < self.lambda_params.len() {
+                            if self.lambda_params[idx].0 >= keep_below {
+                                self.lambda_params.remove(idx);
+                            } else {
+                                idx += 1;
+                            }
+                        }
+                    }
+                    prev_text = Some(",");
+                    self.cur.advance();
                 }
                 _ if t.is_word()
                     && is_keyword_arg_function(t.text)
@@ -398,9 +861,19 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     // consumed here, so the depth counter is unaffected.
                     self.cur.advance();
                     self.skip_balanced_parens();
+                    prev_text = None;
+                }
+                _ if t.keyword_eq("join")
+                    && prev_text.is_some_and(|p| p.eq_ignore_ascii_case("array")) =>
+                {
+                    self.cur.advance();
+                    let mut scratch = QueryNode::default();
+                    self.parse_array_join_targets(&mut scratch);
+                    prev_text = Some("join");
                 }
                 _ if t.keyword_eq("from") || t.keyword_eq("join") => {
                     self.cur.advance();
+                    prev_text = Some(t.text);
                     if self
                         .cur
                         .peek()
@@ -417,11 +890,15 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 }
                 _ => {
                     if !self.try_record_column_qualifier(false) {
+                        prev_text = Some(t.text);
                         self.cur.advance();
+                    } else {
+                        prev_text = None;
                     }
                 }
             }
         }
+        self.lambda_params.truncate(outer_lambdas);
     }
 
     /// Detect a qualified column reference `alias.column` (e.g. in SELECT/ON/
@@ -453,6 +930,14 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // A third dot means `schema.table.column`: a full path, not an alias.
         if self.cur.peek_n(3).map(|t| t.kind) == Some(TokenKind::Dot) {
             return false;
+        }
+        // Lambda parameter or scalar CTE (`x -> x.price`): consume without
+        // recording as a table/alias column reference.
+        if self.is_bound_local(&qualifier.ident_text()) {
+            self.cur.advance();
+            self.cur.advance();
+            self.cur.advance();
+            return true;
         }
         let reference = ObjectRef::new(
             None,
@@ -539,13 +1024,24 @@ impl<'c, 'a> StatementParser<'c, 'a> {
     }
 
     /// The alias after a source: `AS name`, or a bare identifier that is not
-    /// a clause keyword.
+    /// a clause keyword (or ClickHouse `ARRAY JOIN` / `FINAL`).
     fn take_source_alias(&mut self) -> Option<String> {
+        // ClickHouse `FROM events FINAL AS e`: allow `FINAL` before `AS`.
+        let ate_leading_final = self.cur.peek().is_some_and(|t| {
+            t.is_word() && !t.ident_quoted() && t.text.eq_ignore_ascii_case("final")
+        }) && {
+            self.cur.advance();
+            true
+        };
         if self.cur.eat_keyword("as") {
             if let Some(t) = self.cur.peek().copied()
                 && t.is_word()
             {
                 self.cur.advance();
+                // `FROM events AS e FINAL`
+                if !ate_leading_final {
+                    self.cur.eat_word("final");
+                }
                 return Some(t.ident_text().to_string());
             }
             return None;
@@ -553,8 +1049,22 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         if let Some(t) = self.cur.peek().copied()
             && matches!(t.kind, TokenKind::Ident(_))
             && !is_clause_keyword(t.text)
+            && !(t.text.eq_ignore_ascii_case("array")
+                && self.cur.peek_n(1).is_some_and(|n| n.keyword_eq("join")))
+            && !(matches!(
+                t.text.to_ascii_lowercase().as_str(),
+                "any" | "anti" | "semi"
+            ) && self.cur.peek_n(1).is_some_and(|n| {
+                n.keyword_eq("join")
+                    || n.keyword_eq("left")
+                    || n.keyword_eq("right")
+                    || n.keyword_eq("inner")
+            }))
         {
             self.cur.advance();
+            if !ate_leading_final {
+                self.cur.eat_word("final");
+            }
             return Some(t.ident_text().to_string());
         }
         None
@@ -820,7 +1330,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                         )
                     )
                 }),
-                Some(b"join" | b"into") => true,
+                Some(b"join") => !prev.is_some_and(|p| p.eq_ignore_ascii_case("array")),
+                Some(b"into") => true,
                 Some(b"update") => !prev.is_some_and(|p| {
                     p.eq_ignore_ascii_case("on")
                         || p.eq_ignore_ascii_case("for")
@@ -938,6 +1449,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 } else if let Some(t) = self.cur.peek().copied()
                     && matches!(t.kind, TokenKind::Ident(_))
                     && !is_clause_keyword(t.text)
+                    && !(t.text.eq_ignore_ascii_case("array")
+                        && self.cur.peek_n(1).is_some_and(|n| n.keyword_eq("join")))
                 {
                     alias = Some(t.ident_text().to_string());
                     self.cur.advance();

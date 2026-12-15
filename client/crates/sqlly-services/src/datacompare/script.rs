@@ -69,15 +69,23 @@ pub fn generate_sync_script(req: &SyncScriptRequest<'_>) -> SyncScript {
         }
     }
 
-    for row in delete_rows {
-        match delete_statement(req, row) {
-            StatementOutcome::Sql(sql) => {
-                deletes += 1;
-                statements.push(sql);
-            }
-            StatementOutcome::Skipped(comment) => {
-                skipped += 1;
-                statements.push(comment);
+    if is_clickhouse(req.db) && req.key_indexes.len() == 1 {
+        let (batch_statements, batch_deletes, batch_skipped) =
+            clickhouse_batched_delete_statements(req, delete_rows);
+        deletes += batch_deletes;
+        skipped += batch_skipped;
+        statements.extend(batch_statements);
+    } else {
+        for row in delete_rows {
+            match delete_statement(req, row) {
+                StatementOutcome::Sql(sql) => {
+                    deletes += 1;
+                    statements.push(sql);
+                }
+                StatementOutcome::Skipped(comment) => {
+                    skipped += 1;
+                    statements.push(comment);
+                }
             }
         }
     }
@@ -146,7 +154,8 @@ fn transaction_wrappers(db: DatabaseType) -> (&'static str, &'static str) {
         SqlServer | AzureSqlDatabase => ("BEGIN TRANSACTION;", "COMMIT;"),
         MySql | MariaDb => ("START TRANSACTION;", "COMMIT;"),
         ClickHouse => (
-            "-- ClickHouse has no transactions: each statement below is applied on its own.",
+            "-- ClickHouse has no transactions: each statement below is applied on its own.\n\
+             -- NOTE: ALTER TABLE ... UPDATE executes asynchronously as a part-rewriting mutation (monitor system.mutations; set SETTINGS mutations_sync = 1 to wait).",
             "-- Deletes and updates are asynchronous mutations; check system.mutations for progress.",
         ),
         // Oracle has no BEGIN: the session's transaction is already open,
@@ -234,6 +243,85 @@ fn insert_statement(req: &SyncScriptRequest<'_>, row: &[CellValue]) -> Statement
         req.destination_table,
         values.join(", ")
     ))
+}
+
+const CLICKHOUSE_DELETE_BATCH_SIZE: usize = 500;
+
+fn clickhouse_batched_delete_statements(
+    req: &SyncScriptRequest<'_>,
+    rows: &[Vec<CellValue>],
+) -> (Vec<String>, usize, usize) {
+    let key_index = req.key_indexes[0];
+    let column = &req.columns[key_index];
+    let quoted_col = quote(req.db, &column.name);
+
+    let mut statements = Vec::new();
+    let mut values = Vec::new();
+    let mut null_deletes = 0usize;
+    let mut deletes = 0usize;
+    let mut skipped = 0usize;
+
+    let flush_chunk = |chunk: &[String], out: &mut Vec<String>| {
+        if chunk.len() == 1 {
+            out.push(format!(
+                "DELETE FROM {} WHERE {quoted_col} = {};",
+                req.destination_table, chunk[0]
+            ));
+        } else if !chunk.is_empty() {
+            out.push(format!(
+                "DELETE FROM {} WHERE {quoted_col} IN ({});",
+                req.destination_table,
+                chunk.join(", ")
+            ));
+        }
+    };
+
+    for row in rows {
+        let Some(cell) = row.get(key_index) else {
+            skipped += 1;
+            statements.push(format!(
+                "-- skipped (missing key in column {}): key = {}",
+                column.name,
+                key_text(req, row)
+            ));
+            continue;
+        };
+        if matches!(cell, CellValue::Null) {
+            null_deletes += 1;
+            deletes += 1;
+            continue;
+        }
+        match render_cell(req.db, cell) {
+            Ok(rendered) => {
+                deletes += 1;
+                values.push(rendered);
+                if values.len() >= CLICKHOUSE_DELETE_BATCH_SIZE {
+                    flush_chunk(&values, &mut statements);
+                    values.clear();
+                }
+            }
+            Err(_) => {
+                skipped += 1;
+                statements.push(format!(
+                    "-- skipped (binary value in column {}): key = {}",
+                    column.name,
+                    key_text(req, row)
+                ));
+            }
+        }
+    }
+
+    if !values.is_empty() {
+        flush_chunk(&values, &mut statements);
+    }
+    if null_deletes > 0 {
+        statements.push(format!(
+            "DELETE FROM {} WHERE {quoted_col} IS NULL;",
+            req.destination_table
+        ));
+    }
+
+    (statements, deletes, skipped)
 }
 
 fn delete_statement(req: &SyncScriptRequest<'_>, row: &[CellValue]) -> StatementOutcome {
@@ -634,5 +722,51 @@ COMMIT;
         ));
         assert!(script.sql.contains("-- Nothing to sync."));
         assert!(!script.sql.contains("BEGIN TRANSACTION;"));
+    }
+
+    #[test]
+    fn clickhouse_batches_single_key_deletes_in_chunks_of_500() {
+        let columns = fixture_columns();
+        let only_right: Vec<Vec<CellValue>> = (1..=502)
+            .map(|id| {
+                vec![
+                    CellValue::I64(id),
+                    CellValue::String("row".into()),
+                    CellValue::Bool(true),
+                ]
+            })
+            .collect();
+        let diff = DataDiff {
+            only_right,
+            ..DataDiff::default()
+        };
+        let req = request(
+            DatabaseType::ClickHouse,
+            "`shop`.`t`",
+            &columns,
+            &diff,
+            SyncDirection::LeftToRight,
+        );
+        let script = generate_sync_script(&req);
+        assert_eq!(script.deletes, 502);
+        assert!(
+            script
+                .sql
+                .contains("ALTER TABLE ... UPDATE executes asynchronously"),
+            "{}",
+            script.sql
+        );
+        let delete_lines: Vec<&str> = script
+            .sql
+            .lines()
+            .filter(|line| line.starts_with("DELETE FROM `shop`.`t`"))
+            .collect();
+        assert_eq!(delete_lines.len(), 2, "{delete_lines:?}");
+        assert!(delete_lines[0].contains("WHERE `id` IN (1, 2, 3,"));
+        assert!(delete_lines[0].ends_with(", 500);"));
+        assert_eq!(
+            delete_lines[1],
+            "DELETE FROM `shop`.`t` WHERE `id` IN (501, 502);"
+        );
     }
 }

@@ -20,7 +20,7 @@ use std::ops::Range;
 use sqlly_lang::sqllex::split_statements;
 use sqlly_lang::sqlmodel::Dialect;
 
-use super::complete::scan::{ScanTokenKind, scan_tokens};
+use super::complete::scan::{ScanTokenKind, scan_tokens_for};
 
 /// The byte range of the statement that contains `cursor`: from the start of
 /// the last statement beginning at or before the cursor (or the start of the
@@ -38,7 +38,7 @@ pub fn statement_range(sql: &str, cursor: usize, dialect: Dialect) -> Range<usiz
     let (mut start, mut end) = (region.start, region.end);
     // Terminators the splitter left inside the region (routine bodies).
     let base = start;
-    for token in scan_tokens(&sql[base..end]) {
+    for token in scan_tokens_for(&sql[base..end], dialect.default_database_type()) {
         if token.kind != ScanTokenKind::Semicolon {
             continue;
         }

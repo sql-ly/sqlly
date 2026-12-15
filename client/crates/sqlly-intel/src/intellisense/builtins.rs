@@ -36,11 +36,12 @@
 //! }
 //! ```
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
 /// One parameter of a built-in function signature.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -188,6 +189,14 @@ struct BuiltinFile {
     constants: Vec<WordDoc>,
     #[serde(default)]
     types: Vec<WordDoc>,
+    /// Table engines (`MergeTree`, `ReplacingMergeTree`, …) offered after
+    /// `ENGINE =` on ClickHouse rather than in column data-type slots.
+    #[serde(default)]
+    engines: Vec<WordDoc>,
+    /// Column compression codecs (`ZSTD`, `LZ4`, `Delta`, …) offered inside
+    /// `CODEC(…)` on ClickHouse rather than in column data-type slots.
+    #[serde(default)]
+    codecs: Vec<WordDoc>,
     /// Server system variables read as `@@name` (MySQL/MariaDB). SQL
     /// Server's `@@` names are documented as functions instead.
     #[serde(default)]
@@ -200,6 +209,9 @@ const POSTGRES_JSON: &str = include_str!("../../data/builtins/postgres.json");
 const MYSQL_JSON: &str = include_str!("../../data/builtins/mysql.json");
 const SQLITE_JSON: &str = include_str!("../../data/builtins/sqlite.json");
 const ORACLE_JSON: &str = include_str!("../../data/builtins/oracle.json");
+/// ClickHouse parses with the MySQL family, so no [`Dialect`] names it: the
+/// catalog is selected by the server type in [`builtins_for`].
+const CLICKHOUSE_JSON: &str = include_str!("../../data/builtins/clickhouse.json");
 
 fn dialect_json(dialect: Dialect) -> &'static str {
     match dialect {
@@ -211,21 +223,48 @@ fn dialect_json(dialect: Dialect) -> &'static str {
     }
 }
 
-/// The merged vocabulary of one dialect. Lookups are case-insensitive.
+/// ClickHouse aggregate combinator suffixes, ordered longest-first (`MergeState`
+/// ahead of `State`) so right-to-left peeling strips composite suffixes cleanly.
+const CLICKHOUSE_COMBINATORS: &[&str] = &[
+    "MergeState",
+    "OrDefault",
+    "Resample",
+    "Distinct",
+    "ForEach",
+    "OrNull",
+    "ArgMin",
+    "ArgMax",
+    "Array",
+    "State",
+    "Merge",
+    "If",
+];
+
+const MAX_COMBINATOR_CACHE: usize = 512;
+
+/// The merged vocabulary of one dialect. Lookups are case-insensitive, except
+/// ClickHouse aggregate combinator suffixes which follow ClickHouse's
+/// case-sensitive `AggregateFunctionFactory` rules.
 #[derive(Debug)]
 pub struct BuiltinCatalog {
     pub dialect: Dialect,
+    pub is_clickhouse: bool,
     functions: Vec<BuiltinFunction>,
     function_index: HashMap<String, usize>,
     keywords: HashMap<String, WordDoc>,
     constants: HashMap<String, WordDoc>,
     types: HashMap<String, WordDoc>,
+    engines: HashMap<String, WordDoc>,
+    codecs: HashMap<String, WordDoc>,
     variables: Vec<WordDoc>,
     keyword_words: HashSet<String>,
     function_words: HashSet<String>,
     constant_words: HashSet<String>,
     type_words: HashSet<String>,
+    engine_words: HashSet<String>,
+    codec_words: HashSet<String>,
     longest_keyword_phrase: usize,
+    combinator_cache: Mutex<HashMap<String, &'static BuiltinFunction>>,
 }
 
 fn fold(word: &str) -> String {
@@ -246,22 +285,36 @@ fn parse_file(name: &str, json: &str) -> BuiltinFile {
 
 impl BuiltinCatalog {
     fn build(dialect: Dialect) -> Self {
+        Self::build_files(dialect, false, "dialect", dialect_json(dialect))
+    }
+
+    /// `common.json` first, then one dialect file whose entries replace the
+    /// shared ones by repeating their names. The `dialect` field stays the
+    /// parser family: ClickHouse's catalog records [`Dialect::MySql`], which
+    /// is what its statements parse with.
+    fn build_files(dialect: Dialect, is_clickhouse: bool, name: &str, json: &'static str) -> Self {
         let mut catalog = BuiltinCatalog {
             dialect,
+            is_clickhouse,
             functions: Vec::new(),
             function_index: HashMap::new(),
             keywords: HashMap::new(),
             constants: HashMap::new(),
             types: HashMap::new(),
+            engines: HashMap::new(),
+            codecs: HashMap::new(),
             variables: Vec::new(),
             keyword_words: HashSet::new(),
             function_words: HashSet::new(),
             constant_words: HashSet::new(),
             type_words: HashSet::new(),
+            engine_words: HashSet::new(),
+            codec_words: HashSet::new(),
             longest_keyword_phrase: 1,
+            combinator_cache: Mutex::new(HashMap::new()),
         };
         catalog.merge(parse_file("common.json", COMMON_JSON));
-        catalog.merge(parse_file("dialect", dialect_json(dialect)));
+        catalog.merge(parse_file(name, json));
         catalog.index_words();
         catalog
     }
@@ -285,6 +338,12 @@ impl BuiltinCatalog {
         }
         for ty in file.types {
             self.types.insert(fold(&ty.name), ty);
+        }
+        for engine in file.engines {
+            self.engines.insert(fold(&engine.name), engine);
+        }
+        for codec in file.codecs {
+            self.codecs.insert(fold(&codec.name), codec);
         }
         for variable in file.variables {
             match self
@@ -317,6 +376,12 @@ impl BuiltinCatalog {
             .map(|k| k.to_ascii_lowercase())
             .collect();
         self.type_words = self.types.keys().map(|k| k.to_ascii_lowercase()).collect();
+        self.engine_words = self
+            .engines
+            .keys()
+            .map(|k| k.to_ascii_lowercase())
+            .collect();
+        self.codec_words = self.codecs.keys().map(|k| k.to_ascii_lowercase()).collect();
     }
 
     /// Every built-in function, in file order (common first).
@@ -325,9 +390,231 @@ impl BuiltinCatalog {
     }
 
     pub fn function(&self, name: &str) -> Option<&BuiltinFunction> {
-        self.function_index
-            .get(&fold(name))
-            .map(|&i| &self.functions[i])
+        if let Some(&i) = self.function_index.get(&fold(name)) {
+            return Some(&self.functions[i]);
+        }
+        if !self.is_clickhouse {
+            return None;
+        }
+        {
+            let guard = self.combinator_cache.lock().unwrap();
+            if let Some(&cached) = guard.get(name) {
+                return Some(cached);
+            }
+        }
+        let synthesized = self.synthesize_clickhouse_combinator(name)?;
+        let mut guard = self.combinator_cache.lock().unwrap();
+        if let Some(&cached) = guard.get(name) {
+            return Some(cached);
+        }
+        if guard.len() >= MAX_COMBINATOR_CACHE {
+            return None;
+        }
+        let leaked: &'static BuiltinFunction = Box::leak(Box::new(synthesized));
+        guard.insert(name.to_string(), leaked);
+        Some(leaked)
+    }
+
+    /// Look up a built-in function, synthesizing stacked ClickHouse aggregate
+    /// combinators (`sumIfState`, `uniqExactArrayIf`, `quantilesIf`, …) on
+    /// demand without requiring cache allocation.
+    pub fn resolve_function(&self, name: &str) -> Option<Cow<'_, BuiltinFunction>> {
+        if let Some(&i) = self.function_index.get(&fold(name)) {
+            return Some(Cow::Borrowed(&self.functions[i]));
+        }
+        if self.is_clickhouse {
+            return self.synthesize_clickhouse_combinator(name).map(Cow::Owned);
+        }
+        None
+    }
+
+    fn synthesize_clickhouse_combinator(&self, name: &str) -> Option<BuiltinFunction> {
+        let mut rest = name;
+        let mut suffixes: Vec<&'static str> = Vec::new();
+        for _ in 0..8 {
+            let Some(&suffix) = CLICKHOUSE_COMBINATORS
+                .iter()
+                .find(|&&comb| rest.len() > comb.len() && rest.ends_with(comb))
+            else {
+                break;
+            };
+            rest = &rest[..rest.len() - suffix.len()];
+            suffixes.push(suffix);
+            // Stop as soon as `rest` matches a real aggregate or window function
+            // with exact ClickHouse casing (so `argMaxIf` stops at `argMax`).
+            if let Some(&i) = self.function_index.get(&fold(rest)) {
+                let base = &self.functions[i];
+                if base.name == rest && matches!(base.category.as_str(), "Aggregate" | "Window") {
+                    break;
+                }
+            }
+        }
+        if suffixes.is_empty() {
+            return None;
+        }
+        let &base_idx = self.function_index.get(&fold(rest))?;
+        let base = &self.functions[base_idx];
+        if base.name != rest || !matches!(base.category.as_str(), "Aggregate" | "Window") {
+            return None;
+        }
+        suffixes.reverse();
+
+        let mut signatures = base.signatures.clone();
+        for &comb in &suffixes {
+            match comb {
+                "If" => {
+                    for sig in &mut signatures {
+                        sig.params.push(FunctionParam {
+                            name: "cond".to_string(),
+                            ty: "UInt8".to_string(),
+                            doc: "Condition; only rows where this is non-zero are aggregated."
+                                .to_string(),
+                            optional: false,
+                            values: Vec::new(),
+                        });
+                    }
+                }
+                "Array" => {
+                    for sig in &mut signatures {
+                        if sig.params.is_empty() {
+                            sig.params.push(FunctionParam {
+                                name: "arr".to_string(),
+                                ty: "Array(T)".to_string(),
+                                doc: "Array whose elements are folded into the aggregate."
+                                    .to_string(),
+                                optional: false,
+                                values: Vec::new(),
+                            });
+                        } else {
+                            for p in &mut sig.params {
+                                p.ty = if p.ty.is_empty() {
+                                    "Array(T)".to_string()
+                                } else {
+                                    format!("Array({})", p.ty)
+                                };
+                            }
+                        }
+                    }
+                }
+                "ForEach" => {
+                    for sig in &mut signatures {
+                        for p in &mut sig.params {
+                            p.ty = if p.ty.is_empty() {
+                                "Array(T)".to_string()
+                            } else {
+                                format!("Array({})", p.ty)
+                            };
+                        }
+                        sig.returns = format!("Array({})", sig.returns);
+                    }
+                }
+                "State" => {
+                    for sig in &mut signatures {
+                        sig.returns = format!("AggregateFunction({}, …)", base.name);
+                    }
+                }
+                "Merge" => {
+                    for sig in &mut signatures {
+                        sig.variadic = false;
+                        sig.params = vec![FunctionParam {
+                            name: "state".to_string(),
+                            ty: "AggregateFunction".to_string(),
+                            doc: "Intermediate aggregation state produced by a -State combinator."
+                                .to_string(),
+                            optional: false,
+                            values: Vec::new(),
+                        }];
+                    }
+                }
+                "MergeState" => {
+                    for sig in &mut signatures {
+                        sig.variadic = false;
+                        sig.params = vec![FunctionParam {
+                            name: "state".to_string(),
+                            ty: "AggregateFunction".to_string(),
+                            doc: "Intermediate aggregation state merged into a new partial state."
+                                .to_string(),
+                            optional: false,
+                            values: Vec::new(),
+                        }];
+                        sig.returns = format!("AggregateFunction({}, …)", base.name);
+                    }
+                }
+                "OrNull" => {
+                    for sig in &mut signatures {
+                        if !sig.returns.starts_with("Nullable(") {
+                            sig.returns = format!("Nullable({})", sig.returns);
+                        }
+                    }
+                }
+                "OrDefault" => {}
+                "ArgMin" | "ArgMax" => {
+                    let which = if comb == "ArgMin" {
+                        "minimized"
+                    } else {
+                        "maximized"
+                    };
+                    for sig in &mut signatures {
+                        sig.params.push(FunctionParam {
+                            name: "val".to_string(),
+                            ty: "comparable".to_string(),
+                            doc: format!("Expression {which} to select the rows to aggregate."),
+                            optional: false,
+                            values: Vec::new(),
+                        });
+                    }
+                }
+                "Resample" => {
+                    for sig in &mut signatures {
+                        sig.params.push(FunctionParam {
+                            name: "resample_key".to_string(),
+                            ty: "comparable".to_string(),
+                            doc: "Key expression bucketed across the resample intervals."
+                                .to_string(),
+                            optional: false,
+                            values: Vec::new(),
+                        });
+                        sig.returns = format!("Array({})", sig.returns);
+                    }
+                }
+                "Distinct" => {
+                    for sig in &mut signatures {
+                        if sig.params.is_empty() {
+                            sig.params.push(FunctionParam {
+                                name: "x".to_string(),
+                                ty: "any".to_string(),
+                                doc: "Distinct values to aggregate.".to_string(),
+                                optional: false,
+                                values: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let chain = suffixes
+            .iter()
+            .map(|s| format!("-{s}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let base_first = base.summary.split(". ").next().unwrap_or(&base.summary);
+        let summary = format!(
+            "{} (combinator {}: {}).",
+            base.name,
+            chain,
+            base_first.trim_end_matches('.')
+        );
+
+        Some(BuiltinFunction {
+            name: name.to_string(),
+            category: base.category.clone(),
+            summary,
+            signatures,
+            example: None,
+            niladic: false,
+        })
     }
 
     /// A keyword or keyword phrase (`GROUP BY`), words separated by single
@@ -343,6 +630,14 @@ impl BuiltinCatalog {
 
     pub fn data_type(&self, name: &str) -> Option<&WordDoc> {
         self.types.get(&fold(name))
+    }
+
+    pub fn engine(&self, name: &str) -> Option<&WordDoc> {
+        self.engines.get(&fold(name))
+    }
+
+    pub fn codec(&self, name: &str) -> Option<&WordDoc> {
+        self.codecs.get(&fold(name))
     }
 
     /// A server system variable (`@@sql_mode`), matched case-insensitively.
@@ -387,6 +682,14 @@ impl BuiltinCatalog {
         self.types.values()
     }
 
+    pub fn engine_docs(&self) -> impl Iterator<Item = &WordDoc> {
+        self.engines.values()
+    }
+
+    pub fn codec_docs(&self) -> impl Iterator<Item = &WordDoc> {
+        self.codecs.values()
+    }
+
     /// Word-level membership for the highlighter. `lower` must already be
     /// ASCII-lowercased.
     pub fn is_keyword_word(&self, lower: &str) -> bool {
@@ -400,6 +703,14 @@ impl BuiltinCatalog {
     }
     pub fn is_type_word(&self, lower: &str) -> bool {
         self.type_words.contains(lower)
+            || self.engine_words.contains(lower)
+            || self.codec_words.contains(lower)
+    }
+    pub fn is_engine_word(&self, lower: &str) -> bool {
+        self.engine_words.contains(lower)
+    }
+    pub fn is_codec_word(&self, lower: &str) -> bool {
+        self.codec_words.contains(lower)
     }
 
     /// The fixed words argument `arg` of `function` accepts, across every
@@ -454,17 +765,33 @@ pub fn builtins(dialect: Dialect) -> &'static BuiltinCatalog {
     CATALOGS[slot].get_or_init(|| BuiltinCatalog::build(dialect))
 }
 
+/// The vocabulary for the concrete server a connection talks to. ClickHouse
+/// shares MySQL's parser family — [`DatabaseType::family`] maps it to
+/// [`Dialect::MySql`] — so a [`Dialect`] alone cannot select its catalog:
+/// the server type does. Every other server resolves to its family's
+/// catalog, exactly what [`builtins`] returns for the same [`Dialect`].
+pub fn builtins_for(server: DatabaseType) -> &'static BuiltinCatalog {
+    if server == DatabaseType::ClickHouse {
+        static CLICKHOUSE: OnceLock<BuiltinCatalog> = OnceLock::new();
+        return CLICKHOUSE.get_or_init(|| {
+            BuiltinCatalog::build_files(Dialect::MySql, true, "clickhouse.json", CLICKHOUSE_JSON)
+        });
+    }
+    builtins(server.family())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const FILES: [(&str, &str); 6] = [
+    const FILES: [(&str, &str); 7] = [
         ("common.json", COMMON_JSON),
         ("sqlserver.json", SQLSERVER_JSON),
         ("postgres.json", POSTGRES_JSON),
         ("mysql.json", MYSQL_JSON),
         ("sqlite.json", SQLITE_JSON),
         ("oracle.json", ORACLE_JSON),
+        ("clickhouse.json", CLICKHOUSE_JSON),
     ];
 
     fn strict(name: &str, json: &str) -> BuiltinFile {
@@ -517,6 +844,23 @@ mod tests {
                     .collect(),
             );
         }
+        let ch_catalog = builtins_for(DatabaseType::ClickHouse);
+        table(
+            "CLICKHOUSE_FUNCTIONS".to_string(),
+            ch_catalog
+                .functions()
+                .iter()
+                .filter(|f| !f.name.starts_with("@@"))
+                .map(|f| f.name.to_ascii_uppercase())
+                .collect(),
+        );
+        table(
+            "CLICKHOUSE_TYPES".to_string(),
+            ch_catalog
+                .type_docs()
+                .map(|t| t.name.to_ascii_uppercase())
+                .collect(),
+        );
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../sqlly-lang/src/sqlmodel/builtin_names/data.rs"
@@ -600,6 +944,8 @@ mod tests {
                 ("keyword", &file.keywords),
                 ("constant", &file.constants),
                 ("type", &file.types),
+                ("engine", &file.engines),
+                ("codec", &file.codecs),
                 ("variable", &file.variables),
             ] {
                 for d in docs.iter() {
@@ -654,17 +1000,23 @@ mod tests {
         };
         let mut c = BuiltinCatalog {
             dialect: Dialect::SqlServer,
+            is_clickhouse: false,
             functions: vec![],
             function_index: HashMap::new(),
             keywords: HashMap::new(),
             constants: HashMap::new(),
             types: HashMap::new(),
+            engines: HashMap::new(),
+            codecs: HashMap::new(),
             variables: Vec::new(),
             keyword_words: HashSet::new(),
             function_words: HashSet::new(),
             constant_words: HashSet::new(),
             type_words: HashSet::new(),
+            engine_words: HashSet::new(),
+            codec_words: HashSet::new(),
             longest_keyword_phrase: 1,
+            combinator_cache: Mutex::new(HashMap::new()),
         };
         c.merge(file);
         let make = |summary: &str| BuiltinFunction {
@@ -1052,5 +1404,199 @@ mod coverage {
         }
         let m = builtins(Dialect::MySql).slot_values("TIMESTAMPDIFF", 0);
         assert!(m.iter().any(|v| v.eq_ignore_ascii_case("DAY")));
+    }
+
+    /// The ClickHouse catalog, selected by server type because ClickHouse
+    /// parses as MySQL, must keep its own vocabulary — and never MySQL's.
+    #[test]
+    fn clickhouse_catalog_keeps_its_core_functions() {
+        let c = builtins_for(DatabaseType::ClickHouse);
+        assert_eq!(c.dialect, Dialect::MySql, "ClickHouse parses as MySQL");
+        for f in [
+            "countIf",
+            "arrayJoin",
+            "hasToken",
+            "JSONExtractString",
+            "quantileExact",
+            "splitByString",
+            "toStartOfHour",
+            "uniqCombined",
+            "groupArray",
+            "argMax",
+            "dictGet",
+            "numbers",
+            "replaceRegexpAll",
+            "parseDateTimeBestEffort",
+            "neighbor",
+            "version",
+        ] {
+            let function = c
+                .function(f)
+                .unwrap_or_else(|| panic!("ClickHouse is missing {f}"));
+            assert!(!function.summary.is_empty(), "{f} has no hover summary");
+            assert!(
+                function.signatures.iter().any(|s| !s.returns.is_empty()),
+                "{f} has no return type"
+            );
+        }
+        // MySQL-only names never leak into the ClickHouse list.
+        for f in [
+            "GROUP_CONCAT",
+            "JSON_EXTRACT",
+            "SUBSTRING_INDEX",
+            "STR_TO_DATE",
+        ] {
+            assert!(c.function(f).is_none(), "{f} is MySQL's, not ClickHouse's");
+        }
+        // Types carry ClickHouse's data types; engines and codecs live in their own tables.
+        for t in [
+            "UInt64",
+            "DateTime64",
+            "FixedString",
+            "LowCardinality",
+            "Nullable",
+            "AggregateFunction",
+        ] {
+            assert!(c.data_type(t).is_some(), "ClickHouse is missing type {t}");
+        }
+        for e in ["MergeTree", "ReplacingMergeTree", "Memory", "Distributed"] {
+            assert!(c.engine(e).is_some(), "ClickHouse is missing engine {e}");
+            assert!(
+                c.data_type(e).is_none(),
+                "engine {e} must not leak into column data types"
+            );
+            assert!(
+                c.is_type_word(&e.to_ascii_lowercase()),
+                "engine {e} still highlights"
+            );
+        }
+        for cd in ["ZSTD", "Delta", "Gorilla", "LZ4", "NONE"] {
+            assert!(c.codec(cd).is_some(), "ClickHouse is missing codec {cd}");
+            assert!(
+                c.data_type(cd).is_none(),
+                "codec {cd} must not leak into column data types"
+            );
+            assert!(
+                c.is_type_word(&cd.to_ascii_lowercase()),
+                "codec {cd} still highlights"
+            );
+        }
+        for k in c.constants.keys() {
+            assert!(
+                !c.is_keyword_word(&k.to_ascii_lowercase()),
+                "constant {k} is also a keyword word"
+            );
+        }
+    }
+
+    #[test]
+    fn clickhouse_resolves_stacked_case_sensitive_combinators_and_new_aggregates() {
+        let c = builtins_for(DatabaseType::ClickHouse);
+        for agg in [
+            "quantiles",
+            "quantileTiming",
+            "histogram",
+            "retention",
+            "windowFunnel",
+            "sequenceMatch",
+            "sequenceCount",
+        ] {
+            assert!(c.function(agg).is_some(), "missing aggregate {agg}");
+        }
+
+        let uniq_if = c.function("uniqExactIf").expect("uniqExactIf");
+        assert_eq!(uniq_if.signatures[0].params.last().unwrap().name, "cond");
+
+        let stacked = c.function("sumArrayIfState").expect("sumArrayIfState");
+        assert_eq!(stacked.signatures[0].params.len(), 2);
+        assert_eq!(stacked.signatures[0].params[0].ty, "Array(number)");
+        assert_eq!(stacked.signatures[0].params[1].name, "cond");
+        assert!(
+            stacked.signatures[0]
+                .returns
+                .starts_with("AggregateFunction(sum")
+        );
+
+        for valid in [
+            "avgForEach",
+            "sumMerge",
+            "sumMergeState",
+            "maxOrDefault",
+            "minOrNull",
+            "sumArgMax",
+            "sumArgMin",
+            "avgResample",
+            "uniqDistinct",
+            "quantilesIf",
+            "argMaxState",
+        ] {
+            assert!(c.function(valid).is_some(), "{valid} should resolve");
+        }
+
+        // Case-sensitive combinator suffixes and non-aggregate bases must not match.
+        for invalid in [
+            "uniqExactif",
+            "sumstate",
+            "SUMState",
+            "toStartOfHourIf",
+            "concatState",
+        ] {
+            assert!(
+                c.function(invalid).is_none(),
+                "{invalid} must not resolve as an aggregate combinator"
+            );
+        }
+
+        let diff_units = c.slot_values("dateDiff", 0);
+        for u in [
+            "second", "minute", "hour", "day", "week", "month", "quarter", "year",
+        ] {
+            assert!(diff_units.contains(&u), "dateDiff missing unit {u}");
+        }
+    }
+
+    /// Wiring `builtins_for` must not have moved the dialect-keyed catalogs:
+    /// MySQL and PostgreSQL keep their own lists, unchanged.
+    #[test]
+    fn dialect_catalogs_resolve_the_same_through_builtins_for() {
+        let mysql = builtins(Dialect::MySql);
+        for f in [
+            "NOW",
+            "GROUP_CONCAT",
+            "JSON_EXTRACT",
+            "DATE_FORMAT",
+            "STR_TO_DATE",
+        ] {
+            assert!(mysql.function(f).is_some(), "MySQL lost {f}");
+        }
+        assert!(mysql.function("countIf").is_none());
+        let pg = builtins(Dialect::Postgres);
+        for f in [
+            "now",
+            "date_trunc",
+            "string_agg",
+            "generate_series",
+            "array_agg",
+        ] {
+            assert!(pg.function(f).is_some(), "Postgres lost {f}");
+        }
+        assert!(pg.function("countIf").is_none());
+        for (server, dialect) in [
+            (DatabaseType::MySql, Dialect::MySql),
+            (DatabaseType::MariaDb, Dialect::MySql),
+            (DatabaseType::Postgres, Dialect::Postgres),
+            (DatabaseType::SqlServer, Dialect::SqlServer),
+            (DatabaseType::Sqlite, Dialect::Sqlite),
+            (DatabaseType::Oracle, Dialect::Oracle),
+        ] {
+            let via_server = builtins_for(server);
+            let via_dialect = builtins(dialect);
+            assert_eq!(via_server.dialect, via_dialect.dialect);
+            assert_eq!(via_server.functions().len(), via_dialect.functions().len());
+            assert_eq!(
+                via_server.function("COUNT").map(|f| f.summary.as_str()),
+                via_dialect.function("COUNT").map(|f| f.summary.as_str())
+            );
+        }
     }
 }

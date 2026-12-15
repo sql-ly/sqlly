@@ -28,7 +28,7 @@ use crate::sqlformat::prefs::{
     SelectListStyle, SemicolonStyle, SubqueryStyle, ValuesStyle,
 };
 use crate::sqllex::{CommentShape, IdentQuote, TokenKind};
-use crate::sqlmodel::is_reserved_in_dialect;
+use crate::sqlmodel::{DatabaseType, is_reserved_in_dialect, is_reserved_word};
 
 /// Where a word sits, for casing decisions. System vs user distinction is
 /// resolved once in [`Formatter::infer_role`] so built-in catalog lookups
@@ -349,7 +349,7 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         multi_statement: bool,
         semicolon: bool,
     ) {
-        let nodes = build_tree(items);
+        let nodes = build_tree(items, self.o.is_clickhouse);
         // Whole-statement one-liner shortcuts. A script of several statements
         // lays each query out in full, except a `SELECT` with no clause after
         // its list (`SELECT 1;`, `SELECT @n = COUNT(*)`): that is a constant
@@ -983,30 +983,63 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         let Some(lower) = fold_ascii_lower(w, &mut buf) else {
             return false;
         };
+        let mut pbuf = [0u8; 16];
+        let prev = nodes[..i]
+            .iter()
+            .rev()
+            .find(|n| !n.is_comment())
+            .and_then(|n| match n {
+                Node::Tok(it) => word_text(&it.tok).and_then(|w| fold_ascii_lower(w, &mut pbuf)),
+                _ => None,
+            });
         match lower {
-            "join" => {
-                let mut pbuf = [0u8; 16];
-                let prev =
-                    nodes[..i]
-                        .iter()
-                        .rev()
-                        .find(|n| !n.is_comment())
-                        .and_then(|n| match n {
-                            Node::Tok(it) => {
-                                word_text(&it.tok).and_then(|w| fold_ascii_lower(w, &mut pbuf))
-                            }
-                            _ => None,
-                        });
-                !matches!(
-                    prev,
-                    Some("inner" | "left" | "right" | "full" | "outer" | "cross" | "natural")
+            "join" => !matches!(
+                prev,
+                Some(
+                    "inner"
+                        | "left"
+                        | "right"
+                        | "full"
+                        | "outer"
+                        | "cross"
+                        | "natural"
+                        | "array"
+                        | "global"
+                        | "any"
+                        | "all"
+                        | "asof"
+                        | "semi"
+                        | "anti"
                 )
+            ),
+            "array" => {
+                prev != Some("left")
+                    && nodes[i + 1..]
+                        .iter()
+                        .find(|n| !n.is_comment())
+                        .is_some_and(|n| n.is_word("join"))
             }
-            "inner" | "left" | "right" | "full" | "cross" | "natural" => nodes[i + 1..]
+            "global" | "asof" => nodes[i + 1..]
                 .iter()
                 .filter(|n| !n.is_comment())
-                .take(2)
-                .any(|n| n.is_word("join") || n.is_word("outer")),
+                .take(3)
+                .any(|n| n.is_word("join")),
+            "any" | "all" | "semi" | "anti" => {
+                !matches!(prev, Some("global" | "left" | "right" | "inner" | "full"))
+                    && nodes[i + 1..]
+                        .iter()
+                        .filter(|n| !n.is_comment())
+                        .take(2)
+                        .any(|n| n.is_word("join"))
+            }
+            "inner" | "left" | "right" | "full" | "cross" | "natural" => {
+                !matches!(prev, Some("global" | "any" | "all" | "asof"))
+                    && nodes[i + 1..]
+                        .iter()
+                        .filter(|n| !n.is_comment())
+                        .take(2)
+                        .any(|n| n.is_word("join") || n.is_word("outer"))
+            }
             "apply" => false,
             _ => false,
         }
@@ -2230,13 +2263,23 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
                 WordRole::UserFunction
             };
         }
+        if item.is_verbatim_word {
+            return WordRole::UserType;
+        }
         if item.is_context_keyword {
             return WordRole::Keyword;
         }
         match item.tok.kind {
             // `o.type`, `t.key`: a keyword spelled behind a qualifier is a
-            // column (or table) name.
-            TokenKind::Keyword if self.after_dot || item.is_keyword_name => WordRole::Identifier,
+            // column (or table) name. On ClickHouse, `default.orders` has a
+            // case-sensitive database qualifier spelled `default`.
+            TokenKind::Keyword
+                if self.after_dot
+                    || item.is_keyword_name
+                    || (self.o.is_clickhouse && item.is_qualifier) =>
+            {
+                WordRole::Identifier
+            }
             TokenKind::Keyword => {
                 if word_in_sorted(TYPE_WORDS, item.tok.text) {
                     WordRole::SystemType
@@ -2246,7 +2289,8 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             }
             TokenKind::Ident(IdentQuote::None)
                 if (self.ddl_body_depth > 0 || self.after_cast_op)
-                    && word_in_sorted(TYPE_WORDS, item.tok.text) =>
+                    && (word_in_sorted(TYPE_WORDS, item.tok.text)
+                        || (self.o.is_clickhouse && self.o.is_system_type(item.tok.text))) =>
             {
                 WordRole::SystemType
             }
@@ -2255,7 +2299,11 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
             TokenKind::Ident(IdentQuote::None)
                 if !self.after_dot
                     && !item.is_keyword_name
-                    && is_reserved_in_dialect(self.o.dialect, item.tok.text) =>
+                    && if self.o.is_clickhouse {
+                        is_reserved_word(DatabaseType::ClickHouse, item.tok.text)
+                    } else {
+                        is_reserved_in_dialect(self.o.dialect, item.tok.text)
+                    } =>
             {
                 WordRole::Keyword
             }
@@ -2271,8 +2319,16 @@ impl<'a, 'o, 'p> Formatter<'a, 'o, 'p> {
         let surrounding = self.o.surrounding_upper;
         match role {
             // A user-defined function (`dbo.fnTotals(`, `calc_tax(`) or user
-            // type (`OrderIdList`, `dbo.Money2`) keeps its spelling.
+            // type (`OrderIdList`, `dbo.Money2`) keeps its spelling, and so do
+            // ClickHouse functions and data types (`toStartOfHour`, `UInt64`,
+            // `LowCardinality`), which are case-sensitive on the server.
             WordRole::UserFunction | WordRole::UserType => {
+                self.w.push(t.text);
+            }
+            WordRole::SystemFunction if self.o.is_clickhouse => {
+                self.w.push(t.text);
+            }
+            WordRole::SystemType if self.o.is_clickhouse => {
                 self.w.push(t.text);
             }
             WordRole::SystemFunction => {
@@ -2451,13 +2507,18 @@ const COLUMN_MODIFIERS: &[&str] = &[
 const CLAUSELESS_STOP_WORDS: &[&str] = &[
     "except",
     "for",
+    "format",
     "from",
     "group",
     "having",
     "intersect",
     "into",
+    "limit",
+    "offset",
     "option",
     "order",
+    "prewhere",
+    "settings",
     "union",
     "where",
 ];

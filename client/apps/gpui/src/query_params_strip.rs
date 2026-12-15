@@ -14,7 +14,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::param_history::MAX_VALUES_PER_NAME;
-use crate::query_params::{ParamSpec, ParamType, validate_value};
+use crate::query_params::{ParamSpec, ParamType};
 use crate::theme::Theme;
 
 /// Whether existing strip rows already match the buffer's declared parameters
@@ -369,7 +369,7 @@ impl crate::app::AppView {
                     crate::localization::text("query.params_strip.required_status"),
                     true,
                 )),
-                Some(value) => match validate_value(row.spec.ty, value) {
+                Some(value) => match crate::query_params::validate_spec_value(&row.spec, value) {
                     Err(err) => Some((err, true)),
                     Ok(()) if row.value.trim().is_empty() => Some((
                         crate::localization::format(

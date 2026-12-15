@@ -3,9 +3,12 @@
 //! the tables referenced in the query's FROM/JOIN clauses, and alias-slot
 //! detection (`FROM Schema.Table a`).
 
+use sqlly_lang::sqlmodel::DatabaseType;
+
 use super::context::{
-    TableRef, depth_words, is_reserved_alias, query_cte_names, query_table_refs,
-    query_table_refs_at_depth, script_drops, script_tables, statement_tokens,
+    TableRef, depth_words_for, is_reserved_alias, query_cte_names_for, query_scalar_cte_names_for,
+    query_table_refs, query_table_refs_at_depth, script_drops, script_tables, statement_tokens,
+    statement_tokens_for,
 };
 use super::filesystem::find_filesystem_table_columns;
 use crate::intellisense::score::qualified_object_score;
@@ -105,7 +108,7 @@ pub(crate) fn add_columns_from_query_tables(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn add_query_local_items(
+pub(crate) fn add_query_local_items_for(
     items: &mut Vec<CompletionItem>,
     full_sql: &str,
     full_cursor: usize,
@@ -115,8 +118,22 @@ pub(crate) fn add_query_local_items(
     prefix: &str,
     allow_params: bool,
     allow_columns: bool,
+    server: DatabaseType,
 ) {
     let mut label_buf = String::new();
+    if (allow_columns || allow_params) && !prefix.contains('.') && !prefix.starts_with('@') {
+        for scalar_cte in query_scalar_cte_names_for(stmt_sql, rel_cursor, server) {
+            push_match(
+                items,
+                &scalar_cte,
+                &scalar_cte,
+                CompletionKind::Column,
+                CompletionSource::Inferred,
+                84,
+                prefix,
+            );
+        }
+    }
     if allow_params {
         for parameter in query_parameters(full_sql, full_cursor) {
             if prefix == "@" {
@@ -144,7 +161,7 @@ pub(crate) fn add_query_local_items(
         }
     }
     if allow_columns && let Some((alias, column_prefix)) = alias_prefix(prefix) {
-        for table_ref in visible_aliases_in_statement(stmt_sql, rel_cursor, full_sql) {
+        for table_ref in visible_aliases_in_statement_for(stmt_sql, rel_cursor, full_sql, server) {
             let Some(found_alias) = table_ref.alias.as_deref() else {
                 continue;
             };
@@ -344,13 +361,14 @@ fn comparison_left_operand(sql: &str, cursor: usize, prefix: &str) -> Option<(St
 /// The caret statement's CTEs as FROM / JOIN sources, ranked above the
 /// catalog's tables: a CTE exists to be read by the query that declares it
 /// (feedback ifb_b360).
-pub(crate) fn add_cte_source_items(
+pub(crate) fn add_cte_source_items_for(
     items: &mut Vec<CompletionItem>,
     sql: &str,
     cursor: usize,
     prefix: &str,
+    server: DatabaseType,
 ) {
-    for name in query_cte_names(sql, cursor) {
+    for name in query_cte_names_for(sql, cursor, server) {
         if let Some(fuzzy) = qualified_object_score(prefix, &name) {
             items.push(CompletionItem {
                 insert_text: name.clone(),
@@ -510,15 +528,16 @@ pub fn query_aliases(sql: &str, cursor: usize) -> Vec<(String, String)> {
 /// Every returned ref has an alias; a derived table's carries its columns.
 #[cfg(test)]
 pub(crate) fn visible_aliases(sql: &str, cursor: usize) -> Vec<TableRef> {
-    visible_aliases_in_statement(sql, cursor, sql)
+    visible_aliases_in_statement_for(sql, cursor, sql, DatabaseType::SqlServer)
 }
 
-pub(crate) fn visible_aliases_in_statement(
+pub(crate) fn visible_aliases_in_statement_for(
     stmt_sql: &str,
     rel_cursor: usize,
     full_sql: &str,
+    server: DatabaseType,
 ) -> Vec<TableRef> {
-    let (tokens, depth) = statement_tokens(stmt_sql, rel_cursor);
+    let (tokens, depth) = statement_tokens_for(stmt_sql, rel_cursor, server);
     let mut out: Vec<TableRef> = Vec::new();
     for level in (0..=depth).rev() {
         for table_ref in query_table_refs_at_depth(&tokens, level) {
@@ -555,7 +574,13 @@ pub(crate) enum AliasContext {
 /// Classifies the cursor position against a `FROM`/`JOIN <object> [AS] <alias>`
 /// clause. Detection is a single backward-bounded scan over the text before the
 /// cursor so it stays well within the intellisense latency budget.
+#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn alias_context(sql: &str, cursor: usize) -> AliasContext {
+    alias_context_for(sql, cursor, DatabaseType::SqlServer)
+}
+
+pub(crate) fn alias_context_for(sql: &str, cursor: usize, server: DatabaseType) -> AliasContext {
     let cursor = cursor.min(sql.len());
     let before = &sql[..cursor];
 
@@ -564,25 +589,31 @@ pub(crate) fn alias_context(sql: &str, cursor: usize) -> AliasContext {
         .last()
         .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
 
-    let words = depth_words(sql, cursor, true);
+    let words = depth_words_for(sql, cursor, true, server);
 
     if words.is_empty() {
         return AliasContext::None;
     }
 
-    let Some(from_idx) = words
-        .iter()
-        .rposition(|word| word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN"))
-    else {
+    let Some(from_idx) = (0..words.len()).rev().find(|&idx| {
+        let w = &words[idx];
+        w.eq_ignore_ascii_case("FROM")
+            || (w.eq_ignore_ascii_case("JOIN")
+                && !(idx > 0 && words[idx - 1].eq_ignore_ascii_case("ARRAY")))
+    }) else {
         return AliasContext::None;
     };
-    let rest = &words[from_idx + 1..];
+    let rest: Vec<&str> = words[from_idx + 1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !w.eq_ignore_ascii_case("FINAL"))
+        .collect();
     if rest.is_empty() {
         return AliasContext::None;
     }
 
     if mid_word {
-        let in_progress = rest.last().unwrap();
+        let in_progress = *rest.last().unwrap();
         if in_progress.eq_ignore_ascii_case("AS") || is_reserved_alias(in_progress) {
             return AliasContext::None;
         }
@@ -598,7 +629,7 @@ pub(crate) fn alias_context(sql: &str, cursor: usize) -> AliasContext {
         return AliasContext::None;
     }
 
-    let after = match rest {
+    let after = match rest.as_slice() {
         [object, alias] => {
             !is_reserved_alias(object)
                 && !alias.eq_ignore_ascii_case("AS")

@@ -25,6 +25,9 @@ pub(super) struct Item<'a> {
     /// Set on the target type of `CAST(x AS type)` (and `TRY_CAST`,
     /// `SAFE_CAST`), so data-type casing reaches it.
     pub(super) is_cast_type: bool,
+    /// Set on syntax names whose exact unquoted spelling the server requires
+    /// (`FORMAT JSONEachRow`, `SETTINGS max_threads = 4`).
+    pub(super) is_verbatim_word: bool,
     /// Print directly against the previous token, with no separator: the
     /// two were written touching, and a space would change how the server
     /// reads them (Snowflake `src:path`, MySQL `user@host`, Oracle
@@ -71,6 +74,7 @@ pub(super) fn collect_items<'a>(
             p.tok.span.end == t.span.start && !matches!(p.tok.kind, TokenKind::Comment(_))
         });
         let prev_is_operand = touches && prev.is_some_and(|p| is_operand(&p.tok));
+        let prev_is_keyword = prev.is_some_and(|p| p.tok.kind == TokenKind::Keyword);
         let prev_is_string =
             touches && prev.is_some_and(|p| matches!(p.tok.kind, TokenKind::StringLit(_)));
         let prev_is_bare_at = touches
@@ -140,6 +144,14 @@ pub(super) fn collect_items<'a>(
                 // MySQL `'user'@host` / `user@host`, Oracle `t@dblink`.
                 TokenKind::ParamMarker(ParamStyle::AtName) => {
                     matches!(dialect, Dialect::MySql | Dialect::Oracle)
+                }
+                // Tuple element access (`t.1`, `a[1].2`, `(x, y).1`, `t.1.2`):
+                // `.1` lexes as a Decimal number; keep it attached after any
+                // non-keyword operand (so `SELECT.1` still formats as `SELECT .1`).
+                TokenKind::Number(crate::sqllex::NumberShape::Decimal)
+                    if t.text.starts_with('.') =>
+                {
+                    !prev_is_keyword
                 }
                 _ => false,
             }
@@ -229,12 +241,14 @@ const STATEMENT_KEYWORDS: &[&str] = &[
 ];
 
 const OPENS_OPERAND_WORDS: &[&str] = &[
-    "and", "by", "distinct", "else", "having", "on", "or", "select", "set", "then", "when", "where",
+    "and", "by", "distinct", "else", "having", "on", "or", "prewhere", "select", "set", "then",
+    "when", "where",
 ];
 
 const CLOSES_OPERAND_WORDS: &[&str] = &[
-    "and", "as", "asc", "between", "desc", "else", "end", "from", "group", "having", "in", "is",
-    "like", "not", "or", "order", "then", "union", "when", "where",
+    "and", "as", "asc", "between", "desc", "else", "end", "format", "from", "group", "having",
+    "in", "is", "like", "limit", "not", "offset", "or", "order", "prewhere", "settings", "then",
+    "union", "when", "where",
 ];
 
 /// Mark keywords the dialect does not reserve that sit in an operand slot,
@@ -285,10 +299,12 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
     let kind = |t: Option<Token<'a>>, k: TokenKind| t.is_some_and(|t| t.kind == k);
     // Where the statement holding `p` starts, for the DDL words below.
     let mut start = 0usize;
+    let mut seen_from_or_join = false;
     // O(1) tracking of whether `p` sits inside a `WITH ( … )` list in the
     // current statement.
     let mut with_parens: Vec<bool> = Vec::new();
     let mut with_depth = 0usize;
+    let mut paren_depth = 0usize;
     let mut buf = [0u8; 24];
 
     for p in 0..code.len() {
@@ -297,11 +313,14 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
         match tok_kind {
             TokenKind::Semicolon => {
                 start = p + 1;
+                seen_from_or_join = false;
                 with_parens.clear();
                 with_depth = 0;
+                paren_depth = 0;
                 continue;
             }
             TokenKind::LParen => {
+                paren_depth += 1;
                 let is_with = p > 0 && is_word(&items[code[p - 1]].tok, "with");
                 with_parens.push(is_with);
                 if is_with {
@@ -310,8 +329,17 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
                 continue;
             }
             TokenKind::RParen => {
+                paren_depth = paren_depth.saturating_sub(1);
                 if with_parens.pop() == Some(true) {
                     with_depth -= 1;
+                }
+                continue;
+            }
+            TokenKind::Keyword => {
+                if paren_depth == 0
+                    && (is_word(&items[k].tok, "from") || is_word(&items[k].tok, "join"))
+                {
+                    seen_from_or_join = true;
                 }
                 continue;
             }
@@ -437,13 +465,71 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
             "interval" => next
                 .is_some_and(|t| matches!(t.kind, TokenKind::StringLit(_) | TokenKind::Number(_))),
             "array" => {
-                next.is_some_and(|t| {
-                    matches!(t.kind, TokenKind::StringLit(_)) && t.text.starts_with('[')
-                }) && items[code[p + 1]].attach
+                word(next, "join")
+                    || (next.is_some_and(|t| {
+                        matches!(t.kind, TokenKind::StringLit(_)) && t.text.starts_with('[')
+                    }) && items[code[p + 1]].attach)
             }
-            // A clause, not a column: something before it to qualify and a
-            // condition after it.
-            "qualify" => {
+            "global" | "asof" => {
+                !after_dot
+                    && (word(next, "join")
+                        || word(next, "left")
+                        || word(next, "right")
+                        || word(next, "inner")
+                        || word(next, "full")
+                        || word(next, "cross")
+                        || word(next, "any")
+                        || word(next, "all"))
+            }
+            "final" => {
+                !after_dot
+                    && seen_from_or_join
+                    && prev
+                        .is_some_and(|t| matches!(t.kind, TokenKind::Ident(_) | TokenKind::RParen))
+                    && next.is_none_or(|t| {
+                        matches!(
+                            t.kind,
+                            TokenKind::Semicolon | TokenKind::RParen | TokenKind::Comma
+                        ) || [
+                            "where",
+                            "prewhere",
+                            "sample",
+                            "array",
+                            "join",
+                            "left",
+                            "right",
+                            "inner",
+                            "full",
+                            "cross",
+                            "global",
+                            "any",
+                            "all",
+                            "asof",
+                            "on",
+                            "using",
+                            "group",
+                            "order",
+                            "having",
+                            "limit",
+                            "offset",
+                            "settings",
+                            "format",
+                            "union",
+                            "except",
+                            "intersect",
+                            "as",
+                        ]
+                        .iter()
+                        .any(|w| is_word(&t, w))
+                    })
+            }
+            "sample" => {
+                !after_dot
+                    && ((creates("table") && word(next, "by"))
+                        || (seen_from_or_join
+                            && next.is_some_and(|t| matches!(t.kind, TokenKind::Number(_)))))
+            }
+            "prewhere" | "qualify" => {
                 prev.is_some_and(|t| {
                     !matches!(
                         t.kind,
@@ -462,6 +548,95 @@ fn mark_context_keywords<'a>(items: &mut [Item<'a>], code: &[usize]) {
                         && !is_word(&t, "as")
                 })
             }
+            "settings" => {
+                let is_settings = !after_dot
+                    && prev.is_some_and(|t| {
+                        !matches!(
+                            t.kind,
+                            TokenKind::Comma | TokenKind::Dot | TokenKind::LParen
+                        ) && !["select", "from", "join", "into", "update", "table", "view"]
+                            .iter()
+                            .any(|w| is_word(&t, w))
+                    })
+                    && next.is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)))
+                    && next2.is_some_and(|t| is_operator(&t, "="));
+                if is_settings {
+                    let mut sp = p + 1;
+                    while sp + 1 < code.len() {
+                        let key_tok = items[code[sp]].tok;
+                        let eq_tok = items[code[sp + 1]].tok;
+                        if matches!(key_tok.kind, TokenKind::Ident(IdentQuote::None))
+                            && is_operator(&eq_tok, "=")
+                        {
+                            items[code[sp]].is_verbatim_word = true;
+                            sp += 2;
+                            let mut sdepth = 0usize;
+                            while sp < code.len() {
+                                let vt = items[code[sp]].tok;
+                                match vt.kind {
+                                    TokenKind::LParen => sdepth += 1,
+                                    TokenKind::RParen if sdepth > 0 => sdepth -= 1,
+                                    TokenKind::Comma if sdepth == 0 => {
+                                        sp += 1;
+                                        break;
+                                    }
+                                    _ if sdepth == 0
+                                        && (vt.kind == TokenKind::Semicolon
+                                            || is_word(&vt, "format")) =>
+                                    {
+                                        sp = code.len();
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                                sp += 1;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                is_settings
+            }
+            "format" => {
+                let is_format_clause = !after_dot
+                    && p > start
+                    && paren_depth == 0
+                    && prev.is_some_and(|t| {
+                        !matches!(
+                            t.kind,
+                            TokenKind::Comma
+                                | TokenKind::Dot
+                                | TokenKind::LParen
+                                | TokenKind::Operator
+                        ) && ![
+                            "select", "distinct", "where", "prewhere", "and", "or", "on", "having",
+                            "by", "set", "as", "from", "join", "with", "table",
+                        ]
+                        .iter()
+                        .any(|w| is_word(&t, w))
+                    })
+                    && next.is_some_and(|t| t.is_word())
+                    && next2.is_none_or(|t| t.kind == TokenKind::Semicolon);
+                if is_format_clause {
+                    items[code[p + 1]].is_keyword_name = true;
+                    items[code[p + 1]].is_verbatim_word = true;
+                }
+                is_format_clause
+            }
+            "codec" => {
+                !after_dot && (creates("table") || head("alter")) && kind(next, TokenKind::LParen)
+            }
+            "ttl" => {
+                !after_dot
+                    && (creates("table") || head("alter"))
+                    && prev.is_some_and(|t| {
+                        !matches!(
+                            t.kind,
+                            TokenKind::Comma | TokenKind::Dot | TokenKind::LParen
+                        )
+                    })
+            }
             _ => false,
         };
         if hit {
@@ -478,6 +653,7 @@ fn item(tok: Token<'_>, newlines_before: u32, attach: bool) -> Item<'_> {
         is_context_keyword: false,
         is_keyword_name: false,
         is_cast_type: false,
+        is_verbatim_word: false,
         attach,
         is_qualifier: false,
         verbatim: false,
@@ -750,16 +926,21 @@ pub(super) fn word_text<'a>(t: &Token<'a>) -> Option<&'a str> {
 ///
 /// A `)` with no `(` to close (unbalanced or half-typed input) becomes a
 /// plain token where it stands, so no token is ever left out of the tree.
-pub(super) fn build_tree<'a>(items: &[Item<'a>]) -> Vec<Node<'a>> {
+pub(super) fn build_tree<'a>(items: &[Item<'a>], is_clickhouse: bool) -> Vec<Node<'a>> {
     let mut history: Vec<Token<'a>> = Vec::with_capacity(items.len());
     let mut pos = 0usize;
-    let mut out = build_tree_inner(items, &mut pos, &mut history);
+    let mut out = build_tree_inner(items, &mut pos, &mut history, is_clickhouse);
     while pos < items.len() {
         // `build_tree_inner` only stops early at an unmatched `)`.
         history.push(items[pos].tok);
         out.push(Node::Tok(items[pos]));
         pos += 1;
-        out.extend(build_tree_inner(items, &mut pos, &mut history));
+        out.extend(build_tree_inner(
+            items,
+            &mut pos,
+            &mut history,
+            is_clickhouse,
+        ));
     }
     out
 }
@@ -768,6 +949,7 @@ fn build_tree_inner<'a>(
     items: &[Item<'a>],
     pos: &mut usize,
     history: &mut Vec<Token<'a>>,
+    is_clickhouse: bool,
 ) -> Vec<Node<'a>> {
     let mut out: Vec<Node<'a>> = Vec::new();
     while *pos < items.len() {
@@ -776,9 +958,9 @@ fn build_tree_inner<'a>(
             TokenKind::LParen => {
                 let open_newlines = item.newlines_before;
                 *pos += 1;
-                let kind_hint = classify_paren_from_history(history);
+                let kind_hint = classify_paren_from_history(history, is_clickhouse);
                 history.push(item.tok);
-                let children = build_tree_inner(items, pos, history);
+                let children = build_tree_inner(items, pos, history, is_clickhouse);
                 let has_close = if *pos < items.len() && items[*pos].tok.kind == TokenKind::RParen {
                     history.push(items[*pos].tok);
                     *pos += 1;
@@ -831,7 +1013,7 @@ fn mark_function_name(out: &mut [Node]) {
 }
 
 /// Classify an `(` from the significant-token history preceding it.
-fn classify_paren_from_history(history: &[Token]) -> ParenKind {
+fn classify_paren_from_history(history: &[Token], is_clickhouse: bool) -> ParenKind {
     let Some((&prev, _)) = history.split_last() else {
         return ParenKind::Plain;
     };
@@ -840,7 +1022,14 @@ fn classify_paren_from_history(history: &[Token]) -> ParenKind {
         return ParenKind::InList;
     }
     if is_word(&prev, "values") {
-        return ParenKind::ValuesTuple;
+        let before = i.checked_sub(1).map(|b| history[b]);
+        let is_call = before
+            .is_some_and(|b| is_word(&b, "from") || is_word(&b, "join") || is_operator(&b, "="));
+        return if is_call {
+            ParenKind::FunctionArgs
+        } else {
+            ParenKind::ValuesTuple
+        };
     }
     // Walk back over a dotted name chain to find the word before it. This
     // runs before the index-list check so a table named `key` or `index`
@@ -903,6 +1092,18 @@ fn classify_paren_from_history(history: &[Token]) -> ParenKind {
     if is_name {
         if is_function_word(&prev) {
             return ParenKind::FunctionArgs;
+        }
+        if is_clickhouse {
+            let before = i.checked_sub(1).map(|b| history[b]);
+            let ch_table_fn = is_word(&prev, "merge")
+                && before.is_some_and(|b| is_word(&b, "from") || is_word(&b, "join"));
+            let ch_any_agg = is_word(&prev, "any")
+                && !before.is_some_and(|b| {
+                    b.kind == TokenKind::Operator || is_word(&b, "like") || is_word(&b, "ilike")
+                });
+            if ch_table_fn || ch_any_agg {
+                return ParenKind::FunctionArgs;
+            }
         }
         return ParenKind::Plain;
     }
@@ -1056,6 +1257,7 @@ const NOT_FUNCTIONS: &[&str] = &[
     "output",
     "over",
     "partition",
+    "prewhere",
     "primary",
     "recursive",
     "references",

@@ -301,9 +301,35 @@ pub fn classify_line(
         .unwrap_or_else(|| classify_line_sql(dialect, text, entry))
 }
 
+/// [`classify_line`] keyed by concrete [`sqlly_lang::sqlmodel::DatabaseType`] so engines that
+/// share a parser family (such as ClickHouse under `Dialect::MySql`) highlight against their own
+/// builtin lexicon (`MergeTree`, `PREWHERE`, `UInt64`, `toStartOfHour`, etc.).
+pub fn classify_line_for(
+    db_type: sqlly_lang::sqlmodel::DatabaseType,
+    text: &str,
+    entry: CommentState,
+) -> (Vec<SyntaxToken>, CommentState) {
+    let dialect = db_type.family();
+    if db_type == sqlly_lang::sqlmodel::DatabaseType::ClickHouse {
+        let lexicon = sqlly_intel::intellisense::builtins_for(db_type);
+        return classify_line_sql_with_lexicon(dialect, lexicon, text, entry);
+    }
+    classify_line(dialect, text, entry)
+}
+
 /// [`classify_line`] without the embedded-language overlays: plain SQL.
 pub fn classify_line_sql(
     dialect: Dialect,
+    text: &str,
+    entry: CommentState,
+) -> (Vec<SyntaxToken>, CommentState) {
+    let lexicon = sqlly_intel::intellisense::builtins(dialect);
+    classify_line_sql_with_lexicon(dialect, lexicon, text, entry)
+}
+
+fn classify_line_sql_with_lexicon(
+    dialect: Dialect,
+    lexicon: &sqlly_intel::intellisense::BuiltinCatalog,
     text: &str,
     entry: CommentState,
 ) -> (Vec<SyntaxToken>, CommentState) {
@@ -311,8 +337,7 @@ pub fn classify_line_sql(
     let mut tokens: Vec<SyntaxToken> = Vec::new();
 
     // 1. Keywords / types / functions / constants — word-level, from the
-    // dialect's vocabulary.
-    let lexicon = sqlly_intel::intellisense::builtins(dialect);
+    // engine's vocabulary.
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

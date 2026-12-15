@@ -71,7 +71,7 @@ pub fn is_nullable(type_name: &str) -> bool {
 
 /// The base name of a type: `DateTime64(3, 'UTC')` → `DateTime64`,
 /// `Enum8('a' = 1)` → `Enum8`, `Array(UInt8)` → `Array`.
-fn base_name(type_name: &str) -> &str {
+pub(crate) fn base_name(type_name: &str) -> &str {
     let unwrapped = unwrap_type(type_name);
     unwrapped
         .split(['(', ' '])
@@ -169,15 +169,19 @@ pub enum Line {
     Text(String),
 }
 
+const BUFFER_COMPACT_THRESHOLD: usize = 8 * 1024;
+
 /// Incremental parser for a streamed response body. Feed it bytes as they
 /// arrive; it yields one [`Line`] per complete line and keeps a partial
 /// trailing line for the next chunk.
 #[derive(Debug, Default)]
 pub struct ResponseParser {
     buffer: Vec<u8>,
+    cursor: usize,
     names: Option<Vec<String>>,
     columns: Option<Vec<ResultColumn>>,
     kinds: Vec<ColumnKind>,
+    pending_error: Option<String>,
 }
 
 impl ResponseParser {
@@ -196,40 +200,78 @@ impl ResponseParser {
 
     /// Append a chunk and drain every complete line it completes.
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<Line> {
+        if chunk.is_empty() {
+            return Vec::new();
+        }
         self.buffer.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some(newline) = self.buffer.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=newline).collect();
-            let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+        while let Some(rel_newline) = self.buffer[self.cursor..].iter().position(|b| *b == b'\n') {
+            let line_end = self.cursor + rel_newline;
+            let text = String::from_utf8_lossy(&self.buffer[self.cursor..line_end]).into_owned();
+            self.cursor = line_end + 1;
             if let Some(item) = self.push_line(text.trim_end_matches('\r')) {
                 out.push(item);
             }
         }
+        if self.cursor == self.buffer.len() {
+            self.buffer.clear();
+            self.cursor = 0;
+        } else if self.cursor >= BUFFER_COMPACT_THRESHOLD && self.cursor * 2 >= self.buffer.len() {
+            let remaining = self.buffer.len() - self.cursor;
+            self.buffer.copy_within(self.cursor.., 0);
+            self.buffer.truncate(remaining);
+            self.cursor = 0;
+        }
         out
     }
 
-    /// Flush a final line that had no trailing newline (the body ended).
+    /// Flush a final line that had no trailing newline (the body ended),
+    /// and emit any accumulated multi-line server error.
     pub fn finish(&mut self) -> Option<Line> {
-        if self.buffer.is_empty() {
-            return None;
+        let mut final_item = None;
+        if self.cursor < self.buffer.len() {
+            let text = String::from_utf8_lossy(&self.buffer[self.cursor..]).into_owned();
+            self.buffer.clear();
+            self.cursor = 0;
+            final_item = self.push_line(text.trim_end_matches('\r'));
+        } else {
+            self.buffer.clear();
+            self.cursor = 0;
         }
-        let rest = std::mem::take(&mut self.buffer);
-        let text = String::from_utf8_lossy(&rest).to_string();
-        self.push_line(text.trim_end_matches('\r'))
+        if let Some(err) = self.pending_error.take() {
+            return Some(Line::ServerError(err));
+        }
+        final_item
     }
 
     /// Interpret one complete line.
     pub fn push_line(&mut self, line: &str) -> Option<Line> {
-        let trimmed = line.trim();
+        let cleaned = line.trim_end_matches('\r');
+        if let Some(err) = &mut self.pending_error {
+            if !cleaned.trim().is_empty() {
+                err.push('\n');
+                err.push_str(cleaned);
+            }
+            return None;
+        }
+        let trimmed = cleaned.trim();
         if trimmed.is_empty() {
             return None;
         }
         if is_server_error(trimmed) {
-            return Some(Line::ServerError(trimmed.to_string()));
+            self.pending_error = Some(trimmed.to_string());
+            return None;
         }
         let parsed: Result<Value, _> = serde_json::from_str(trimmed);
         let Ok(Value::Array(items)) = parsed else {
-            return Some(Line::Text(line.to_string()));
+            if self.columns.is_some() {
+                // Once the JSONCompactEachRowWithNamesAndTypes header has been
+                // parsed, every valid data line is a JSON array; any non-array
+                // trailing text is an unformatted/proxy error or truncated row.
+                self.pending_error = Some(trimmed.to_string());
+                return None;
+            }
+            return Some(Line::Text(cleaned.to_string()));
         };
         if self.names.is_none() {
             let names = items
@@ -279,7 +321,10 @@ impl ResponseParser {
 /// A line the server wrote as an exception rather than data.
 pub fn is_server_error(line: &str) -> bool {
     let trimmed = line.trim_start();
-    trimmed.starts_with("Code: ") && trimmed.contains("DB::Exception")
+    (trimmed.starts_with("Code: ")
+        && (trimmed.contains("DB::Exception") || trimmed.contains("Exception:")))
+        || trimmed.starts_with("DB::Exception:")
+        || trimmed.starts_with("Poco::Exception")
 }
 
 /// The affected-row count for a statement, from the `X-ClickHouse-Summary`
@@ -567,14 +612,30 @@ mod tests {
     #[test]
     fn parser_surfaces_a_mid_stream_exception_and_plain_text() {
         let mut parser = ResponseParser::new();
-        let lines = parser.push_bytes(
-            b"[\"number\"]\n[\"UInt64\"]\n[\"0\"]\nCode: 395. DB::Exception: boom: while executing (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.9.3.38 (official build))\n",
+        let mut lines = parser.push_bytes(
+            b"[\"number\"]\n[\"UInt64\"]\n[\"0\"]\nCode: 395. DB::Exception: boom\ncontinuation line: while executing (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.9.3.38 (official build))\n",
         );
+        lines.extend(parser.finish());
         assert_eq!(lines.len(), 3);
-        assert!(matches!(&lines[2], Line::ServerError(text) if text.contains("boom")));
+        assert!(
+            matches!(&lines[2], Line::ServerError(text) if text.contains("boom") && text.contains("continuation line")),
+            "{lines:?}"
+        );
+
+        // Unexpected trailing non-JSON text after a valid header is surfaced
+        // as a ServerError instead of silently discarded as Line::Text.
+        let mut truncated = ResponseParser::new();
+        let mut tr_lines = truncated.push_bytes(b"[\"n\"]\n[\"UInt64\"]\n[\"1\"]\n");
+        tr_lines.extend(truncated.push_bytes(b"upstream prematurely closed connection"));
+        tr_lines.extend(truncated.finish());
+        assert!(
+            matches!(tr_lines.last(), Some(Line::ServerError(text)) if text.contains("upstream prematurely closed")),
+            "{tr_lines:?}"
+        );
 
         let mut plain = ResponseParser::new();
-        let lines = plain.push_bytes(b"(Expression)\nExpressionTransform\n");
+        let mut lines = plain.push_bytes(b"(Expression)\nExpressionTransform\n");
+        lines.extend(plain.finish());
         assert_eq!(
             lines,
             vec![
@@ -583,6 +644,31 @@ mod tests {
             ]
         );
         assert!(!plain.has_header());
+    }
+
+    #[test]
+    fn parser_cursor_compacts_cleanly_across_many_chunks() {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"[\"n\"]\n[\"UInt64\"]\n");
+        for i in 0..2000u64 {
+            body.extend_from_slice(format!("[\"{i}\"]\n").as_bytes());
+        }
+        let mut parser = ResponseParser::new();
+        let mut rows = Vec::new();
+        // Feed odd-sized chunks that straddle newlines and trigger cursor compaction.
+        for chunk in body.chunks(137) {
+            for line in parser.push_bytes(chunk) {
+                if let Line::Row(cells) = line {
+                    rows.push(cells);
+                }
+            }
+        }
+        if let Some(Line::Row(cells)) = parser.finish() {
+            rows.push(cells);
+        }
+        assert_eq!(rows.len(), 2000);
+        assert_eq!(rows[0], vec![CellValue::I64(0)]);
+        assert_eq!(rows[1999], vec![CellValue::I64(1999)]);
     }
 
     #[test]

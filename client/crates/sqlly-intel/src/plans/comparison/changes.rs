@@ -181,12 +181,21 @@ pub fn explain_plan_changes(
     let mut statements = Vec::with_capacity(baseline.len());
     let mut before_total = Some(0.0);
     let mut after_total = Some(0.0);
-    for (statement_index, (before, after)) in baseline.iter().zip(comparison).enumerate() {
-        let before = analyze_plan(before);
-        let after = analyze_plan(after);
+    for (statement_index, (before_plan, after_plan)) in baseline.iter().zip(comparison).enumerate()
+    {
+        let before = analyze_plan(before_plan);
+        let after = analyze_plan(after_plan);
         before_total = before_total.zip(elapsed(&before)).map(|(sum, ms)| sum + ms);
         after_total = after_total.zip(elapsed(&after)).map(|(sum, ms)| sum + ms);
-        statements.push(explain_statement_changes(statement_index, &before, &after));
+        let mut stmt_changes = explain_statement_changes(statement_index, &before, &after);
+        append_table_estimate_changes(
+            statement_index,
+            &before_plan.estimates,
+            &after_plan.estimates,
+            before_plan.nodes.is_empty() && after_plan.nodes.is_empty(),
+            &mut stmt_changes,
+        );
+        statements.push(stmt_changes);
     }
     let headline = match statements.as_slice() {
         [only] => only.headline.clone(),
@@ -613,6 +622,117 @@ pub fn explain_statement_changes(
         headline_effect,
         same_shape,
         changes,
+    }
+}
+
+fn append_table_estimate_changes(
+    statement_index: usize,
+    before: &[crate::plans::model::PlanTableEstimate],
+    after: &[crate::plans::model::PlanTableEstimate],
+    estimate_only: bool,
+    out: &mut StatementChanges,
+) {
+    if before.is_empty() && after.is_empty() {
+        return;
+    }
+    let key_of = |e: &crate::plans::model::PlanTableEstimate| {
+        if e.database.is_empty() {
+            e.table.to_ascii_lowercase()
+        } else {
+            format!(
+                "{}.{}",
+                e.database.to_ascii_lowercase(),
+                e.table.to_ascii_lowercase()
+            )
+        }
+    };
+    let label_of = |e: &crate::plans::model::PlanTableEstimate| {
+        if e.database.is_empty() {
+            e.table.clone()
+        } else {
+            format!("{}.{}", e.database, e.table)
+        }
+    };
+
+    let before_map: HashMap<String, &crate::plans::model::PlanTableEstimate> =
+        before.iter().map(|e| (key_of(e), e)).collect();
+    let after_map: HashMap<String, &crate::plans::model::PlanTableEstimate> =
+        after.iter().map(|e| (key_of(e), e)).collect();
+
+    for est in after {
+        let k = key_of(est);
+        let label = label_of(est);
+        let Some(&old) = before_map.get(&k) else {
+            out.same_shape = false;
+            out.changes.push(PlanChange {
+                kind: PlanChangeKind::Table,
+                effect: PlanChangeEffect::Neutral,
+                statement_index,
+                baseline_node_id: None,
+                comparison_node_id: None,
+                message: DisplayMessage::raw(format!("Now reads {label}.")),
+            });
+            continue;
+        };
+        if let (Some(old_rows), Some(new_rows)) = (old.rows, est.rows) {
+            let factor = old_rows.max(new_rows) / old_rows.min(new_rows).max(1.0);
+            if factor >= SAME_FACTOR && (old_rows - new_rows).abs() >= 1.0 {
+                let effect = if new_rows < old_rows {
+                    PlanChangeEffect::Better
+                } else {
+                    PlanChangeEffect::Worse
+                };
+                out.changes.push(PlanChange {
+                    kind: PlanChangeKind::Rows,
+                    effect,
+                    statement_index,
+                    baseline_node_id: None,
+                    comparison_node_id: None,
+                    message: DisplayMessage::raw(format!(
+                        "{label}: estimated rows read changed from {} to {}.",
+                        rows_phrase(old_rows),
+                        rows_phrase(new_rows)
+                    )),
+                });
+            }
+        }
+    }
+    for old in before {
+        let k = key_of(old);
+        if !after_map.contains_key(&k) {
+            out.same_shape = false;
+            out.changes.push(PlanChange {
+                kind: PlanChangeKind::Table,
+                effect: PlanChangeEffect::Better,
+                statement_index,
+                baseline_node_id: None,
+                comparison_node_id: None,
+                message: DisplayMessage::raw(format!("No longer reads {}.", label_of(old))),
+            });
+        }
+    }
+
+    if estimate_only {
+        let old_total: f64 = before.iter().filter_map(|e| e.rows).sum();
+        let new_total: f64 = after.iter().filter_map(|e| e.rows).sum();
+        let factor = old_total.max(new_total) / old_total.min(new_total).max(1.0);
+        if factor >= SAME_FACTOR && (old_total - new_total).abs() >= 1.0 {
+            let fewer = new_total < old_total;
+            out.headline_effect = if fewer {
+                PlanChangeEffect::Better
+            } else {
+                PlanChangeEffect::Worse
+            };
+            out.headline = DisplayMessage::raw(format!(
+                "Reads {} instead of {}.",
+                rows_phrase(new_total),
+                rows_phrase(old_total)
+            ));
+        } else if !out.same_shape {
+            out.headline = DisplayMessage::raw("Reads different MergeTree tables.");
+        } else {
+            out.headline = DisplayMessage::raw("Same MergeTree read estimate.");
+        }
     }
 }
 

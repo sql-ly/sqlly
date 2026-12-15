@@ -124,7 +124,8 @@ const ROUTINE_KINDS: &[ObjectKind] = &[
 /// Clause keywords that, once present after the most recent `select`, mean the
 /// cursor is no longer in the bare "select-list needs a FROM" position.
 const SELECT_TAIL_CLAUSE_KEYWORDS: &[&str] = &[
-    "from", "where", "group", "order", "having", "join", "into", "union", "on", "for", "option",
+    "from", "where", "prewhere", "group", "order", "having", "join", "into", "union", "on", "for",
+    "option", "limit", "settings", "format",
 ];
 
 /// Substring after the last whole-word `select` in `before` (already
@@ -336,6 +337,10 @@ const COLUMN_ONLY_BOUNDARY_WORDS: &[&str] = &[
     "offset",
     "fetch",
     "go",
+    "sample",
+    "settings",
+    "format",
+    "array",
 ];
 
 /// True when the cursor sits inside a clause where a catalog object name
@@ -370,7 +375,9 @@ fn in_column_only_clause(before: &str) -> bool {
         let word = &before[start..i];
         if (word == "by" && matches!(prev_word, Some("order") | Some("group")))
             || word == "where"
+            || word == "prewhere"
             || word == "having"
+            || word == "qualify"
         {
             column_only = true;
         } else if COLUMN_ONLY_BOUNDARY_WORDS.contains(&word) {
@@ -385,9 +392,11 @@ fn in_column_only_clause(before: &str) -> bool {
 /// source (so it is no longer in the "post-FROM table" position).
 const FROM_SOURCE_BOUNDARY_WORDS: &[&str] = &[
     "where",
+    "prewhere",
     "group",
     "order",
     "having",
+    "qualify",
     "join",
     "inner",
     "left",
@@ -395,6 +404,9 @@ const FROM_SOURCE_BOUNDARY_WORDS: &[&str] = &[
     "full",
     "cross",
     "outer",
+    "array",
+    "global",
+    "asof",
     "on",
     "union",
     "except",
@@ -412,6 +424,11 @@ const FROM_SOURCE_BOUNDARY_WORDS: &[&str] = &[
     "with",
     "go",
     "as",
+    "sample",
+    "limit",
+    "offset",
+    "settings",
+    "format",
 ];
 
 /// JOIN clause keywords offered after a FROM table source that has FKs.
@@ -512,11 +529,16 @@ fn detect_post_from(after: &str, before: &str) -> Option<PostFromFacts> {
     if FROM_SOURCE_BOUNDARY_WORDS.contains(&toks[0]) {
         return None;
     }
-    // Remaining tokens: an optional `AS` plus at most one alias, none of which
-    // may be a clause boundary word.
+    // Remaining tokens: an optional `AS` / ClickHouse `FINAL` plus at most one
+    // alias, none of which may be a clause boundary word.
     let mut alias_count = 0;
+    let mut saw_final = false;
     for t in &toks[1..] {
         if *t == "as" {
+            continue;
+        }
+        if *t == "final" {
+            saw_final = true;
             continue;
         }
         if FROM_SOURCE_BOUNDARY_WORDS.contains(t) {
@@ -540,7 +562,7 @@ fn detect_post_from(after: &str, before: &str) -> Option<PostFromFacts> {
     Some(PostFromFacts {
         has_aggregate,
         order_by_allowed,
-        has_alias: alias_count == 1,
+        has_alias: alias_count == 1 || saw_final,
     })
 }
 
@@ -821,12 +843,13 @@ fn detect_clause_keyword(
 /// Which predicate clause the cursor is in, for [`detect_after_predicate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PredicateClause {
+    Prewhere,
     Where,
     Having,
     On,
 }
 
-/// Words that end a WHERE / HAVING / ON predicate.
+/// Words that end a WHERE / PREWHERE / HAVING / ON predicate.
 const PREDICATE_BOUNDARY_WORDS: &[&str] = &[
     "select",
     "from",
@@ -837,6 +860,7 @@ const PREDICATE_BOUNDARY_WORDS: &[&str] = &[
     "full",
     "cross",
     "outer",
+    "array",
     "group",
     "order",
     "into",
@@ -857,6 +881,9 @@ const PREDICATE_BOUNDARY_WORDS: &[&str] = &[
     "window",
     "qualify",
     "limit",
+    "sample",
+    "settings",
+    "format",
 ];
 
 /// The predicate clause `before` (lowercased text ahead of the prefix) ends
@@ -890,6 +917,7 @@ fn predicate_clause(before: &str) -> Option<(PredicateClause, usize)> {
             i += 1;
         }
         match &before[start..i] {
+            "prewhere" => clause = Some((PredicateClause::Prewhere, i)),
             "where" => clause = Some((PredicateClause::Where, i)),
             "having" => clause = Some((PredicateClause::Having, i)),
             "on" => clause = Some((PredicateClause::On, i)),
@@ -1018,6 +1046,7 @@ fn detect_after_predicate(
         Vec::new()
     } else {
         match clause {
+            PredicateClause::Prewhere => vec!["AND", "OR", "WHERE", "GROUP BY", "ORDER BY"],
             PredicateClause::Where => vec!["AND", "OR", "GROUP BY", "ORDER BY"],
             PredicateClause::Having => vec!["AND", "OR", "ORDER BY"],
             PredicateClause::On => {

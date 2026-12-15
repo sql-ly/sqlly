@@ -107,19 +107,6 @@ fn mysql_schema_value(schema: &str) -> String {
     }
 }
 
-/// ClickHouse string-literal body: backslash is an escape character there.
-fn clickhouse_literal(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "''")
-}
-
-fn clickhouse_database_value(schema: &str) -> String {
-    if schema.is_empty() {
-        "currentDatabase()".to_string()
-    } else {
-        format!("'{}'", clickhouse_literal(schema))
-    }
-}
-
 fn metadata_note(db: DatabaseType) -> String {
     crate::localization::text(match db.connection_kind() {
         ConnectionKind::Tds => "explorer.object_dependencies.metadata_sql_server",
@@ -363,45 +350,13 @@ SELECT Direction, Object, Type FROM (
 ) dep ORDER BY "Direction", "Object" LIMIT {TOOL_QUERY_ROW_CAP}"#
             ))
         }
-        ConnectionKind::ClickHouseHttp => {
-            let db = clickhouse_database_value(schema);
-            let name = clickhouse_literal(name);
-            Some(format!(
-                r#"SELECT Direction, Object, Type FROM (
-  SELECT 'Used by' AS Direction, concat('`', d.database, '`.`', d.name, '`') AS Object,
-         multiIf(d.engine = 'MaterializedView', 'MATERIALIZED VIEW', d.engine = 'Dictionary', 'DICTIONARY', d.engine IN ('View', 'LiveView', 'WindowView'), 'VIEW', 'TABLE') AS Type
-  FROM system.tables AS d
-  WHERE (d.database, d.name) IN (
-    SELECT dep_database, dep_table FROM system.tables
-    ARRAY JOIN dependencies_database AS dep_database, dependencies_table AS dep_table
-    WHERE database = {db} AND name = '{name}')
-  UNION ALL
-  SELECT 'Uses', concat('`', src_database, '`.`', src_table, '`'), 'TABLE'
-  FROM system.tables
-  ARRAY JOIN loading_dependencies_database AS src_database, loading_dependencies_table AS src_table
-  WHERE database = {db} AND name = '{name}'
-  UNION ALL
-  SELECT 'Used by', concat('`', v.database, '`.`', v.name, '`'),
-         if(v.engine = 'MaterializedView', 'MATERIALIZED VIEW', 'VIEW') || ' DEFINITION MATCH'
-  FROM system.tables AS v
-  WHERE v.engine IN ('View', 'LiveView', 'WindowView', 'MaterializedView')
-    AND NOT (v.database = {db} AND v.name = '{name}')
-    AND positionCaseInsensitive(v.as_select, '{name}') > 0
-  UNION ALL
-  SELECT 'Uses', concat('`', t.database, '`.`', t.name, '`'), 'TABLE DEFINITION MATCH'
-  FROM system.tables AS t
-  WHERE t.database = {db} AND t.name <> '{name}' AND t.engine NOT IN ('View', 'LiveView', 'WindowView', 'MaterializedView')
-    AND positionCaseInsensitive((SELECT as_select FROM system.tables WHERE database = {db} AND name = '{name}'), t.name) > 0
-  UNION ALL
-  SELECT 'Used by', concat('`', r.database, '`.`', r.view, '`'), 'REFRESHABLE MATERIALIZED VIEW'
-  FROM system.view_refreshes AS r
-  WHERE (r.database, r.view) IN (
-    SELECT dep_database, dep_table FROM system.tables
-    ARRAY JOIN dependencies_database AS dep_database, dependencies_table AS dep_table
-    WHERE database = {db} AND name = '{name}')
-) AS dep ORDER BY Direction, Object LIMIT {TOOL_QUERY_ROW_CAP}"#
-            ))
-        }
+        ConnectionKind::ClickHouseHttp => Some(
+            sqlly_services::admin::clickhouse_dependencies::dependencies_sql(
+                schema,
+                name,
+                TOOL_QUERY_ROW_CAP,
+            ),
+        ),
         ConnectionKind::OracleNet => {
             Some(sqlly_services::admin::oracle_dependencies::dependencies_sql(schema, name))
         }
@@ -528,24 +483,11 @@ pub fn usages_sql(db: DatabaseType, schema: &str, name: &str) -> Option<String> 
 ) usage_rows ORDER BY "Object" LIMIT {TOOL_QUERY_ROW_CAP}"#
             ))
         }
-        // Stored source in ClickHouse is the CREATE statement of every
-        // table, view and dictionary plus user-defined functions.
         ConnectionKind::ClickHouseHttp => {
-            let db = clickhouse_database_value(schema);
-            let name = clickhouse_literal(name);
-            Some(format!(
-                r#"SELECT Object, Type, Preview FROM (
-  SELECT concat('`', database, '`.`', name, '`') AS Object,
-         multiIf(engine = 'MaterializedView', 'MATERIALIZED VIEW', engine = 'Dictionary', 'DICTIONARY', engine IN ('View', 'LiveView', 'WindowView'), 'VIEW', 'TABLE') AS Type,
-         substring(create_table_query, 1, 200) AS Preview
-  FROM system.tables
-  WHERE NOT (database = {db} AND name = '{name}')
-    AND positionCaseInsensitive(create_table_query, '{name}') > 0
-  UNION ALL
-  SELECT name, 'FUNCTION', substring(create_query, 1, 200)
-  FROM system.functions
-  WHERE origin <> 'System' AND positionCaseInsensitive(create_query, '{name}') > 0
-) AS hits ORDER BY Object LIMIT {TOOL_QUERY_ROW_CAP}"#
+            Some(sqlly_services::admin::clickhouse_dependencies::usages_sql(
+                schema,
+                name,
+                TOOL_QUERY_ROW_CAP,
             ))
         }
         ConnectionKind::OracleNet => Some(sqlly_services::admin::oracle_dependencies::usages_sql(
@@ -1199,8 +1141,9 @@ mod tests {
     fn clickhouse_dependencies_read_system_tables_and_escape_names() {
         let sql = dependencies_sql(DatabaseType::ClickHouse, "shop", "O'Brien\\x").unwrap();
         assert!(sql.contains("dependencies_database"), "{sql}");
-        assert!(sql.contains("loading_dependencies_database"), "{sql}");
-        assert!(sql.contains("system.view_refreshes"), "{sql}");
+        assert!(!sql.contains("loading_dependencies"), "{sql}");
+        assert!(!sql.contains("system.view_refreshes"), "{sql}");
+        assert!(sql.contains("create_table_query"), "{sql}");
         assert!(sql.contains("positionCaseInsensitive(v.as_select"), "{sql}");
         assert!(sql.contains("database = 'shop'"), "{sql}");
         assert!(!sql.contains("O'Brien"), "{sql}");
@@ -1214,7 +1157,7 @@ mod tests {
         let usages = usages_sql(DatabaseType::ClickHouse, "shop", "orders").unwrap();
         assert!(usages.contains("create_table_query"), "{usages}");
         assert!(usages.contains("system.functions"), "{usages}");
-        assert!(usages.contains("origin <> 'System'"), "{usages}");
+        assert!(usages.contains("origin = 'SQLUserDefined'"), "{usages}");
         assert!(usages.contains(&format!("LIMIT {TOOL_QUERY_ROW_CAP}")));
         assert!(metadata_note(DatabaseType::ClickHouse).contains("materialized views"));
         assert!(permission_note(DatabaseType::ClickHouse).contains("SHOW"));
@@ -1289,6 +1232,7 @@ mod tests {
         assert!(usages_sql(DatabaseType::MySql, "db", "t").is_some());
         assert!(usages_sql(DatabaseType::Oracle, "s", "t").is_some());
         assert!(usages_sql(DatabaseType::DuckDb, "s", "t").is_some());
+        assert!(usages_sql(DatabaseType::ClickHouse, "s", "t").is_some());
     }
 
     /// Oracle delegates to the service-layer generators (live-tested there)

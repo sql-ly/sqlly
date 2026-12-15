@@ -312,6 +312,11 @@ fn batch_time(analysis: &PlanAnalysis) -> Option<f64> {
 
 /// Tell the story of one statement's plan.
 pub fn plan_story(plan: &ExecutionPlan, analysis: &PlanAnalysis) -> PlanStory {
+    if plan.nodes.is_empty()
+        && (!plan.estimates.is_empty() || plan.statement_type == "EXPLAIN ESTIMATE")
+    {
+        return estimate_only_story(plan);
+    }
     let mut step_of = vec![0usize; analysis.nodes.len()];
     for (number, node_id) in analysis.execution_order.iter().enumerate() {
         if let Some(position) = analysis.position(*node_id) {
@@ -363,6 +368,94 @@ pub fn plan_story(plan: &ExecutionPlan, analysis: &PlanAnalysis) -> PlanStory {
         headline: teller.headline(),
         summary: teller.summary(bottleneck_with_estimate),
         bottleneck,
+        steps,
+    }
+}
+
+fn estimate_only_story(plan: &ExecutionPlan) -> PlanStory {
+    if plan.estimates.is_empty() {
+        return PlanStory {
+            headline: DisplayMessage::raw(
+                "ClickHouse EXPLAIN ESTIMATE: reads no MergeTree tables.",
+            ),
+            summary: vec![DisplayMessage::raw(
+                "ClickHouse EXPLAIN ESTIMATE reports parts, rows, and marks per MergeTree table without running the query.",
+            )],
+            bottleneck: None,
+            steps: Vec::new(),
+        };
+    }
+
+    let total_rows: f64 = plan.estimates.iter().filter_map(|e| e.rows).sum();
+    let total_parts: f64 = plan.estimates.iter().filter_map(|e| e.parts).sum();
+    let total_marks: f64 = plan.estimates.iter().filter_map(|e| e.marks).sum();
+    let tables: Vec<String> = plan
+        .estimates
+        .iter()
+        .map(|e| {
+            if e.database.is_empty() {
+                e.table.clone()
+            } else {
+                format!("{}.{}", e.database, e.table)
+            }
+        })
+        .collect();
+    let headline = DisplayMessage::raw(format!(
+        "Expected to read {} across {} ({} parts, {} marks).",
+        rows_phrase(total_rows),
+        list_phrase(&tables, 4),
+        human_number(total_parts),
+        human_number(total_marks),
+    ));
+    let summary = vec![DisplayMessage::raw(
+        "ClickHouse EXPLAIN ESTIMATE reports the MergeTree parts, rows, and index marks the query would read without executing it.",
+    )];
+
+    let steps: Vec<StoryStep> = plan
+        .estimates
+        .iter()
+        .enumerate()
+        .map(|(idx, est)| {
+            let qualified = if est.database.is_empty() {
+                est.table.clone()
+            } else {
+                format!("{}.{}", est.database, est.table)
+            };
+            let rows = est.rows.unwrap_or(0.0);
+            let mut details = Vec::new();
+            if let Some(parts) = est.parts {
+                details.push(format!("{} parts", human_number(parts)));
+            }
+            if let Some(marks) = est.marks {
+                details.push(format!("{} marks", human_number(marks)));
+            }
+            let tail = if details.is_empty() {
+                String::new()
+            } else {
+                format!(" across {}", details.join(" and "))
+            };
+            let share = (total_rows > 0.0 && est.rows.is_some()).then_some(rows / total_rows);
+            StoryStep {
+                number: idx + 1,
+                node_id: -((idx as i32) + 1),
+                depth: 0,
+                title: DisplayMessage::raw(format!("Read {qualified}")),
+                sentence: DisplayMessage::raw(format!("Would read {}{tail}.", rows_phrase(rows))),
+                notes: Vec::new(),
+                inputs: Vec::new(),
+                share,
+                share_metric: PlanMetric::Rows,
+                is_bottleneck: false,
+                minor: false,
+                never_executed: false,
+            }
+        })
+        .collect();
+
+    PlanStory {
+        headline,
+        summary,
+        bottleneck: None,
         steps,
     }
 }

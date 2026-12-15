@@ -45,15 +45,16 @@ pub use diagram::{
 pub use dialects::{
     PlanDialect, capture_executes_statement, estimated_capture_sql, explain_capture_sql,
     oracle_actual_capture_sql, oracle_capture_sql, oracle_plan_rows_sql, parse_captured_plan,
-    parse_clickhouse_explain_json, parse_duckdb_explain_json, parse_mysql_explain_analyze_tree,
-    parse_mysql_explain_json, parse_oracle_plan_lines, parse_oracle_xplan_text,
-    parse_pg_explain_json, parse_sqlite_query_plan_any, parse_sqlite_query_plan_rows,
-    parse_sqlite_query_plan_text,
+    parse_clickhouse_explain_estimate, parse_clickhouse_explain_json,
+    parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text, parse_duckdb_explain_json,
+    parse_mysql_explain_analyze_tree, parse_mysql_explain_json, parse_oracle_plan_lines,
+    parse_oracle_xplan_text, parse_pg_explain_json, parse_sqlite_query_plan_any,
+    parse_sqlite_query_plan_rows, parse_sqlite_query_plan_text,
 };
 pub use error::{PlanError, PlanImportError, PlanResult};
 pub use explain_options::{
-    ExplainOptions, ExplainPreset, MySqlExplainOptions, PgExplainOptions, ServerVersion,
-    explain_sql_with_options,
+    ClickHouseExplainMode, ClickHouseExplainOptions, ExplainOptions, ExplainPreset,
+    MySqlExplainOptions, PgExplainOptions, ServerVersion, explain_sql_with_options,
 };
 pub use findings::{
     FindingAlternative, FindingCategory, FindingConfidence, FindingImpact, FindingKind,
@@ -80,7 +81,8 @@ pub use learn::{
 pub use model::{
     ClientStatistics, DeadlockGraph, ExecutionPlan, ExecutionPlanVisualLayout, PlanBuffers,
     PlanEdge, PlanMemoryGrant, PlanNode, PlanParameter, PlanProperty, PlanSearchMatch, PlanSpill,
-    PlanStatisticsUsage, PlanTableIo, PlanTrigger, PlanVisualEdge, PlanVisualNode,
+    PlanStatisticsUsage, PlanTableEstimate, PlanTableIo, PlanTrigger, PlanVisualEdge,
+    PlanVisualNode,
 };
 pub use phrases::{
     NumberStyle, PlanPhrase, all_plan_phrases, human_cost, human_duration_ms, human_factor,

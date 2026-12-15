@@ -25,9 +25,9 @@ mod testutil;
 use sqlly_core::ObjectKind;
 use std::fmt::Write;
 
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
-use crate::intellisense::builtins::builtins;
+use crate::intellisense::builtins::{BuiltinCatalog, builtins, builtins_for};
 use crate::intellisense::catalog::SymbolSnapshot;
 use crate::intellisense::score::{
     PreparedQuery, finalize_completion_items, push_match, push_scored, qualified_column_score,
@@ -38,17 +38,20 @@ use crate::intellisense::types::{
 };
 
 pub use context::{at_drop_table_name, join_awaiting_on, join_condition_without_on};
+#[allow(unused_imports)]
 pub(crate) use context::{
-    detect_clause_context, looks_like_keyword, query_table_refs, query_table_refs_in_statement,
+    detect_clause_context, detect_clause_context_for, looks_like_keyword, query_table_refs,
+    query_table_refs_in_statement, query_table_refs_in_statement_for,
 };
-use ddl::ddl_items_in_statement;
-pub use ddl::{DDL_KINDS, ddl_items};
+use ddl::ddl_items_in_statement_for_server;
+pub use ddl::{DDL_KINDS, ddl_items, ddl_items_for_server};
 use dotted::{DottedPrefix, add_dotted_items};
 use filesystem::add_filesystem_items;
 pub use query_local::query_aliases;
 use query_local::{
-    AliasContext, add_columns_from_query_tables, add_cte_source_items, add_join_key_items,
-    add_query_local_items, add_script_table_drop_items, alias_context, has_matching_query_refs,
+    AliasContext, add_columns_from_query_tables, add_cte_source_items_for, add_join_key_items,
+    add_query_local_items_for, add_script_table_drop_items, alias_context_for,
+    has_matching_query_refs,
 };
 pub use return_statement::return_items;
 use return_statement::return_items_in_statement;
@@ -99,15 +102,19 @@ pub struct PreparedCompletion {
 }
 
 pub fn complete(sql: &str, cursor: usize, catalog: &CompletionCatalog) -> Vec<CompletionItem> {
-    complete_prepared(
-        sql,
-        cursor,
-        catalog,
-        Dialect::SqlServer,
-        AllowedKindsMask::ALL,
-        None,
-    )
-    .items
+    complete_for_server(sql, cursor, catalog, DatabaseType::SqlServer)
+}
+
+/// [`complete`] for the concrete server a connection talks to (selects
+/// ClickHouse's catalog, DDL types/engines/codecs, table functions, and
+/// scanner rules instead of MySQL's).
+pub fn complete_for_server(
+    sql: &str,
+    cursor: usize,
+    catalog: &CompletionCatalog,
+    server: DatabaseType,
+) -> Vec<CompletionItem> {
+    complete_prepared_for_server(sql, cursor, catalog, server, AllowedKindsMask::ALL, None).items
 }
 
 /// Statement-scoped, dialect-aware, policy-pushdown completion entry point.
@@ -125,6 +132,28 @@ pub fn complete_prepared(
     allowed_kinds: AllowedKindsMask,
     stmt_region: Option<std::ops::Range<usize>>,
 ) -> PreparedCompletion {
+    complete_prepared_for_server(
+        sql,
+        cursor,
+        catalog,
+        dialect.default_database_type(),
+        allowed_kinds,
+        stmt_region,
+    )
+}
+
+/// Server-typed [`complete_prepared`]: distinguishes servers that share a
+/// parser [`Dialect`] family (such as `DatabaseType::ClickHouse` vs
+/// `DatabaseType::MySql`).
+pub fn complete_prepared_for_server(
+    sql: &str,
+    cursor: usize,
+    catalog: &CompletionCatalog,
+    server: DatabaseType,
+    allowed_kinds: AllowedKindsMask,
+    stmt_region: Option<std::ops::Range<usize>>,
+) -> PreparedCompletion {
+    let dialect = server.family();
     reset_push_cap_state();
     let cursor = cursor.min(sql.len());
     let region =
@@ -138,7 +167,7 @@ pub fn complete_prepared(
     // (camelCase chunks) to detect explicit camel intent (`SaOr`, `SSO`).
     // Lowercasing here would erase that signal.
     let prefix = current_prefix(stmt_sql, rel_cursor).to_string();
-    if let Some(items) = at_at_items(dialect, stmt_sql, rel_cursor) {
+    if let Some(items) = at_at_items_for_server(server, stmt_sql, rel_cursor) {
         return PreparedCompletion {
             items,
             outcome: CompletionSlotOutcome::AtAt,
@@ -163,7 +192,7 @@ pub fn complete_prepared(
     // A DDL head (`ALTER TABLE ▏`, a column's type, a key's column list)
     // takes one specific thing per slot — never the query path's functions.
     if let Some(mut items) =
-        ddl_items_in_statement(dialect, sql, cursor, stmt_sql, rel_cursor, catalog)
+        ddl_items_in_statement_for_server(server, sql, cursor, stmt_sql, rel_cursor, catalog)
     {
         if stmt_start > 0 {
             for item in &mut items {
@@ -186,8 +215,8 @@ pub fn complete_prepared(
         };
     }
     let previous = previous_word(stmt_sql, rel_cursor).to_ascii_uppercase();
-    let ctx = clause_context_through_calls(stmt_sql, rel_cursor);
-    let query_refs = query_table_refs_in_statement(stmt_sql, rel_cursor, sql);
+    let ctx = clause_context_through_calls_for(stmt_sql, rel_cursor, server);
+    let query_refs = query_table_refs_in_statement_for(stmt_sql, rel_cursor, sql, server);
     let strict_scope = ctx.is_column_expecting() && has_matching_query_refs(&query_refs, catalog);
     let mut items = Vec::new();
 
@@ -255,7 +284,7 @@ pub fn complete_prepared(
         && clause.offer_columns
     {
         add_post_from_items(
-            &mut items, sql, cursor, stmt_sql, rel_cursor, catalog, &prefix, clause,
+            &mut items, sql, cursor, stmt_sql, rel_cursor, catalog, &prefix, clause, server,
         );
         finalize_completion_items(&mut items);
         return PreparedCompletion {
@@ -270,7 +299,7 @@ pub fn complete_prepared(
     // follow a table reference (the JOIN family, then WHERE / GROUP BY /
     // ORDER BY). Handle that state before any other resolution so the alias
     // token is not mistaken for an object or column prefix.
-    match alias_context(stmt_sql, rel_cursor) {
+    match alias_context_for(stmt_sql, rel_cursor, server) {
         AliasContext::Defining => {
             return PreparedCompletion {
                 items,
@@ -289,6 +318,19 @@ pub fn complete_prepared(
                         *score,
                         &prefix,
                     );
+                }
+                if server == DatabaseType::ClickHouse {
+                    for (keyword, score) in CLICKHOUSE_POST_TABLE_KEYWORDS {
+                        push_match(
+                            &mut items,
+                            keyword,
+                            keyword,
+                            CompletionKind::Keyword,
+                            CompletionSource::Keyword,
+                            *score,
+                            &prefix,
+                        );
+                    }
                 }
                 items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
             }
@@ -317,7 +359,7 @@ pub fn complete_prepared(
     // member access (`@x.`) is not an object path, so it is excluded here.
     if let Some(dotted) = DottedPrefix::parse(&prefix) {
         let index = catalog.index();
-        add_query_local_items(
+        add_query_local_items_for(
             &mut items,
             sql,
             cursor,
@@ -327,6 +369,7 @@ pub fn complete_prepared(
             &prefix,
             allow_param,
             allow_column,
+            server,
         );
         add_dotted_items(&mut items, catalog, &index, &dotted);
         finalize_completion_items(&mut items);
@@ -336,7 +379,7 @@ pub fn complete_prepared(
         };
     }
 
-    add_query_local_items(
+    add_query_local_items_for(
         &mut items,
         sql,
         cursor,
@@ -346,12 +389,13 @@ pub fn complete_prepared(
         &prefix,
         allow_param,
         allow_column,
+        server,
     );
     // A statement's own CTEs are FROM / JOIN sources (feedback ifb_b360),
     // and after `DROP TABLE` the tables the script creates are what gets
     // dropped (feedback ifb_416b).
     if allow_table && ctx.is_table_expecting() {
-        add_cte_source_items(&mut items, stmt_sql, rel_cursor, &prefix);
+        add_cte_source_items_for(&mut items, stmt_sql, rel_cursor, &prefix, server);
     }
     let drop_table = at_drop_table_name(stmt_sql, rel_cursor);
     if allow_table && drop_table {
@@ -493,10 +537,31 @@ pub fn complete_prepared(
                 );
             }
         }
+        if !certain_start && server == DatabaseType::ClickHouse {
+            for keyword in [
+                "PREWHERE",
+                "ARRAY JOIN",
+                "LEFT ARRAY JOIN",
+                "SAMPLE",
+                "SETTINGS",
+                "FORMAT",
+                "FINAL",
+            ] {
+                push_match(
+                    &mut items,
+                    keyword,
+                    keyword,
+                    CompletionKind::Keyword,
+                    CompletionSource::Keyword,
+                    10,
+                    &prefix,
+                );
+            }
+        }
     }
     if allow_function {
-        add_builtin_function_items(&mut items, dialect, &prefix);
-        retain_rowset_functions_in_table_slot(&mut items, stmt_sql, rel_cursor);
+        add_builtin_function_items_for_server(&mut items, server, &prefix);
+        retain_rowset_functions_in_table_slot_for_server(&mut items, server, stmt_sql, rel_cursor);
     }
     if allow_database {
         for database in &catalog.databases {
@@ -794,6 +859,7 @@ fn add_post_from_items(
     catalog: &CompletionCatalog,
     prefix: &str,
     clause: crate::modelengine::intellisense::PostFromClause,
+    server: DatabaseType,
 ) {
     for (keyword, score) in POST_TABLE_KEYWORDS {
         if *keyword == "ORDER BY" && !clause.order_by_allowed {
@@ -814,6 +880,20 @@ fn add_post_from_items(
             prefix,
         );
     }
+    if server == DatabaseType::ClickHouse {
+        for (keyword, score) in CLICKHOUSE_POST_TABLE_KEYWORDS {
+            let boost = if *keyword == "PREWHERE" { 1900 } else { 0 };
+            push_match(
+                items,
+                keyword,
+                keyword,
+                CompletionKind::Keyword,
+                CompletionSource::Keyword,
+                AFTER_SELECT_LIST_KEYWORD_SCORE + score + boost,
+                prefix,
+            );
+        }
+    }
     // The typed word is blanked before reading the query's sources, or it
     // would parse as the table's alias. Blank only the active statement slice.
     let rel_replace_start = rel_cursor.saturating_sub(prefix.len());
@@ -826,7 +906,7 @@ fn add_post_from_items(
     let replace_start = full_cursor.saturating_sub(prefix.len());
     let unit = crate::intellisense::infer_indent_unit(full_sql);
     let mut seen = std::collections::HashSet::new();
-    for table_ref in query_table_refs_in_statement(&blanked, rel_cursor, full_sql) {
+    for table_ref in query_table_refs_in_statement_for(&blanked, rel_cursor, full_sql, server) {
         let Some(object) = query_local::find_object(catalog, &table_ref.name) else {
             continue;
         };
@@ -922,6 +1002,17 @@ const POST_TABLE_KEYWORDS: &[(&str, i32)] = &[
     ("WHERE", 50),
     ("GROUP BY", 49),
     ("ORDER BY", 48),
+];
+
+const CLICKHOUSE_POST_TABLE_KEYWORDS: &[(&str, i32)] = &[
+    ("ARRAY JOIN", 55),
+    ("LEFT ARRAY JOIN", 54),
+    ("FINAL", 53),
+    ("PREWHERE", 51),
+    ("SAMPLE", 47),
+    ("LIMIT", 46),
+    ("SETTINGS", 45),
+    ("FORMAT", 44),
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -1142,11 +1233,39 @@ pub fn retain_rowset_functions_in_table_slot(
     if !clause_context_through_calls(sql, cursor).is_table_expecting() {
         return;
     }
+    let ch_catalog = builtins_for(DatabaseType::ClickHouse);
     items.retain(|item| {
         !(item.kind == CompletionKind::Function && item.source == CompletionSource::Builtin)
             || ROWSET_FUNCTIONS
                 .iter()
                 .any(|name| item.label.eq_ignore_ascii_case(name))
+            || ch_catalog
+                .function(&item.label)
+                .is_some_and(|f| f.category.eq_ignore_ascii_case("Table function"))
+    });
+}
+
+/// [`retain_rowset_functions_in_table_slot`] for the concrete server a
+/// connection talks to, retaining every built-in function categorized as a
+/// `"Table function"` in `server`'s catalog alongside [`ROWSET_FUNCTIONS`].
+pub fn retain_rowset_functions_in_table_slot_for_server(
+    items: &mut Vec<CompletionItem>,
+    server: DatabaseType,
+    sql: &str,
+    cursor: usize,
+) {
+    if !clause_context_through_calls_for(sql, cursor, server).is_table_expecting() {
+        return;
+    }
+    let catalog = builtins_for(server);
+    items.retain(|item| {
+        !(item.kind == CompletionKind::Function && item.source == CompletionSource::Builtin)
+            || ROWSET_FUNCTIONS
+                .iter()
+                .any(|name| item.label.eq_ignore_ascii_case(name))
+            || catalog
+                .function(&item.label)
+                .is_some_and(|f| f.category.eq_ignore_ascii_case("Table function"))
     });
 }
 
@@ -1187,19 +1306,27 @@ const EXPR_KEYWORDS: &[&str] = &[
 /// columns are in scope. Clause detection alone only sees words at the
 /// cursor's own paren depth, and inside a call there are none.
 pub(crate) fn clause_context_through_calls(sql: &str, cursor: usize) -> context::ClauseContext {
+    clause_context_through_calls_for(sql, cursor, DatabaseType::SqlServer)
+}
+
+pub(crate) fn clause_context_through_calls_for(
+    sql: &str,
+    cursor: usize,
+    server: DatabaseType,
+) -> context::ClauseContext {
     let mut at = cursor;
     // Nested calls (`ROUND(SUM(|`) peel one paren per step.
     for _ in 0..16 {
-        let ctx = detect_clause_context(sql, at);
+        let ctx = detect_clause_context_for(sql, at, server);
         if ctx != context::ClauseContext::Unknown {
             return ctx;
         }
-        match crate::intellisense::signature::call_context_at(sql, at) {
+        match crate::intellisense::signature::call_context_at_for(sql, at, server) {
             Some(call) if call.open_paren < at => at = call.open_paren,
             _ => return ctx,
         }
     }
-    detect_clause_context(sql, at)
+    detect_clause_context_for(sql, at, server)
 }
 
 /// Once `@@` is typed, the completions are the dialect's own `@@` names —
@@ -1209,9 +1336,27 @@ pub(crate) fn clause_context_through_calls(sql: &str, cursor: usize) -> context:
 /// (a single `@` is a user variable or parameter, never a system name); an
 /// empty list when the dialect has no `@@` names at all.
 pub fn at_at_items(dialect: Dialect, sql: &str, cursor: usize) -> Option<Vec<CompletionItem>> {
+    at_at_items_in(builtins(dialect), sql, cursor)
+}
+
+/// [`at_at_items`] for the concrete server a connection talks to: ClickHouse
+/// parses with the MySQL family, so only the server type can select its
+/// vocabulary.
+pub fn at_at_items_for_server(
+    server: DatabaseType,
+    sql: &str,
+    cursor: usize,
+) -> Option<Vec<CompletionItem>> {
+    at_at_items_in(builtins_for(server), sql, cursor)
+}
+
+fn at_at_items_in(
+    catalog: &BuiltinCatalog,
+    sql: &str,
+    cursor: usize,
+) -> Option<Vec<CompletionItem>> {
     let prefix = current_prefix(sql, cursor);
     let typed = prefix.strip_prefix("@@")?;
-    let catalog = builtins(dialect);
     let mut items = Vec::new();
     for (name, doc) in catalog.at_at_names() {
         let Some(fs) = qualified_object_score(typed, &name[2..]) else {
@@ -1243,8 +1388,27 @@ pub fn at_at_items(dialect: Dialect, sql: &str, cursor: usize) -> Option<Vec<Com
 /// connection's dialect swap in its own with
 /// [`replace_builtin_function_items`].
 pub fn add_builtin_function_items(items: &mut Vec<CompletionItem>, dialect: Dialect, prefix: &str) {
+    add_builtin_function_items_in(items, builtins(dialect), prefix);
+}
+
+/// [`add_builtin_function_items`] for the concrete server a connection talks
+/// to: ClickHouse parses with the MySQL family, so only the server type can
+/// select its vocabulary.
+pub fn add_builtin_function_items_for_server(
+    items: &mut Vec<CompletionItem>,
+    server: DatabaseType,
+    prefix: &str,
+) {
+    add_builtin_function_items_in(items, builtins_for(server), prefix);
+}
+
+fn add_builtin_function_items_in(
+    items: &mut Vec<CompletionItem>,
+    catalog: &BuiltinCatalog,
+    prefix: &str,
+) {
     // `@@` names are offered only once `@@` is typed (`at_at_items`).
-    for function in builtins(dialect)
+    for function in catalog
         .functions()
         .iter()
         .filter(|f| !f.name.starts_with("@@"))
@@ -1284,6 +1448,24 @@ pub fn replace_builtin_function_items(
     add_builtin_function_items(items, dialect, prefix);
 }
 
+/// [`replace_builtin_function_items`] for the concrete server a connection
+/// talks to. ClickHouse parses with the MySQL family, so only the server
+/// type can select its vocabulary; every other server swaps in its family's
+/// list.
+pub fn replace_builtin_function_items_for_server(
+    items: &mut Vec<CompletionItem>,
+    server: DatabaseType,
+    prefix: &str,
+) {
+    if server.family() == Dialect::SqlServer {
+        return;
+    }
+    items.retain(|item| {
+        !(item.kind == CompletionKind::Function && item.source == CompletionSource::Builtin)
+    });
+    add_builtin_function_items_for_server(items, server, prefix);
+}
+
 /// Score for a word the argument slot under the cursor accepts: above
 /// columns and every other expression suggestion, since the slot takes
 /// nothing else.
@@ -1293,32 +1475,68 @@ pub const SLOT_VALUE_SCORE: i32 = 400;
 /// `year`, `month`, `day`, …), those words as completions, matching the
 /// prefix typed so far. Empty everywhere else.
 pub fn slot_value_items(dialect: Dialect, sql: &str, cursor: usize) -> Vec<CompletionItem> {
-    let Some(ctx) = crate::intellisense::signature::call_context_at(sql, cursor) else {
+    slot_value_items_in(builtins(dialect), sql, cursor)
+}
+
+/// [`slot_value_items`] for the concrete server a connection talks to:
+/// ClickHouse parses with the MySQL family, so only the server type can
+/// select its vocabulary.
+pub fn slot_value_items_for_server(
+    server: DatabaseType,
+    sql: &str,
+    cursor: usize,
+) -> Vec<CompletionItem> {
+    slot_value_items_in(builtins_for(server), sql, cursor)
+}
+
+fn slot_value_items_in(catalog: &BuiltinCatalog, sql: &str, cursor: usize) -> Vec<CompletionItem> {
+    let server = if catalog.is_clickhouse {
+        DatabaseType::ClickHouse
+    } else {
+        catalog.dialect.default_database_type()
+    };
+    let cursor = cursor.min(sql.len());
+    let Some(ctx) = crate::intellisense::signature::call_context_at_for(sql, cursor, server) else {
         return Vec::new();
     };
     if ctx.callee.contains('.') {
         return Vec::new();
     }
-    let catalog = builtins(dialect);
-    let Some(function) = catalog.function(&ctx.callee) else {
+    let Some(function) = catalog.resolve_function(&ctx.callee) else {
         return Vec::new();
     };
     let prefix = current_prefix(sql, cursor);
+    let clean_prefix = prefix.trim_matches('\'');
+    let prefix_start = cursor.saturating_sub(prefix.len());
+    let has_open_quote =
+        prefix_start > ctx.open_paren && sql.as_bytes().get(prefix_start - 1) == Some(&b'\'');
+    let has_close_quote = sql.as_bytes().get(cursor) == Some(&b'\'');
     let mut items = Vec::new();
     for value in catalog.slot_values(&ctx.callee, ctx.active_parameter) {
-        if let Some(fs) = qualified_object_score(prefix, value) {
-            let param = catalog
-                .slot_param(&ctx.callee, ctx.active_parameter, value)
-                .map(|p| p.name.as_str())
-                .unwrap_or("argument");
+        if let Some(fs) = qualified_object_score(clean_prefix, value) {
+            let slot_param = catalog.slot_param(&ctx.callee, ctx.active_parameter, value);
+            let param = slot_param.map(|p| p.name.as_str()).unwrap_or("argument");
+            let quote_as_string = catalog.is_clickhouse
+                && slot_param.is_some_and(|p| p.ty.eq_ignore_ascii_case("string"));
+            let (insert_text, replace_span) = if quote_as_string {
+                let span = has_open_quote.then(|| {
+                    (
+                        prefix_start - 1,
+                        if has_close_quote { cursor + 1 } else { cursor },
+                    )
+                });
+                (format!("'{value}'"), span)
+            } else {
+                (value.to_string(), None)
+            };
             items.push(CompletionItem {
                 label: value.to_string(),
-                insert_text: value.to_string(),
+                insert_text,
                 kind: CompletionKind::Keyword,
                 source: CompletionSource::Builtin,
                 score: SLOT_VALUE_SCORE + fs,
                 detail: format!("{param} for {}", function.name),
-                replace_span: None,
+                replace_span,
             });
         }
     }
@@ -1472,6 +1690,33 @@ mod tests {
             !items.iter().any(|i| i.label == "GETDATE"),
             "GETDATE is SQL Server's"
         );
+    }
+
+    /// ClickHouse parses as MySQL, so only the server type can swap its own
+    /// function list in: countIf yes, GROUP_CONCAT no, MySQL untouched.
+    #[test]
+    fn builtin_function_completions_follow_the_server() {
+        let mut items = complete("SELECT cou", 10, &catalog());
+        replace_builtin_function_items_for_server(&mut items, DatabaseType::ClickHouse, "cou");
+        let item = items
+            .iter()
+            .find(|i| i.label == "countIf")
+            .expect("clickhouse countIf");
+        assert!(item.detail.starts_with("countIf("), "{}", item.detail);
+        assert!(
+            !items.iter().any(|i| i.label == "GROUP_CONCAT"),
+            "GROUP_CONCAT is MySQL's, not ClickHouse's"
+        );
+        // A MySQL connection still swaps in MySQL's own list.
+        let mut items = complete("SELECT grou", 11, &catalog());
+        replace_builtin_function_items(&mut items, Dialect::MySql, "grou");
+        assert!(items.iter().any(|i| i.label == "GROUP_CONCAT"));
+        // ClickHouse has no `@@` system names at all.
+        let items = at_at_items_for_server(DatabaseType::ClickHouse, "SELECT @@", 9).unwrap();
+        assert!(items.is_empty());
+        // …while MySQL's `@@` variables still resolve through the dialect path.
+        let mysql = at_at_items(Dialect::MySql, "SELECT @@sql", 12).unwrap();
+        assert!(mysql.iter().any(|i| i.label == "@@sql_mode"));
     }
 
     #[test]
@@ -1937,5 +2182,118 @@ mod tests {
         let sql = "SELECT a. FROM sales.Orders a";
         let items = complete(sql, 9, &catalog());
         assert!(items.iter().any(|i| i.label == "a.OrderId"));
+    }
+
+    #[test]
+    fn clickhouse_server_completion_covers_ddl_clauses_table_functions_and_slot_values() {
+        let cat = catalog();
+
+        // 1. Column data types preserve ClickHouse casing and exclude engines/codecs.
+        let ddl = "CREATE TABLE events (id ";
+        let items = complete_for_server(ddl, ddl.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            items.iter().any(|i| i.label == "UInt64"),
+            "{:?}",
+            labels(&items)
+        );
+        assert!(
+            items.iter().any(|i| i.label == "LowCardinality"),
+            "{:?}",
+            labels(&items)
+        );
+        assert!(!items.iter().any(|i| i.label == "UINT64"));
+        assert!(!items.iter().any(|i| i.label == "MergeTree"));
+        assert!(!items.iter().any(|i| i.label == "ZSTD"));
+
+        // 2. CODEC(...) offers codecs; ENGINE = offers engines; table tail offers ClickHouse clauses.
+        let codec_sql = "CREATE TABLE events (id UInt64 CODEC(";
+        let codec_items =
+            complete_for_server(codec_sql, codec_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            codec_items.iter().any(|i| i.label == "ZSTD"),
+            "{:?}",
+            labels(&codec_items)
+        );
+        assert!(!codec_items.iter().any(|i| i.label == "UInt64"));
+
+        let engine_sql = "CREATE TABLE events (id UInt64) ENGINE = ";
+        let engine_items =
+            complete_for_server(engine_sql, engine_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            engine_items.iter().any(|i| i.label == "MergeTree"),
+            "{:?}",
+            labels(&engine_items)
+        );
+        assert!(!engine_items.iter().any(|i| i.label == "UInt64"));
+
+        let tail_sql = "CREATE TABLE events (id UInt64, ts DateTime) ";
+        let tail_items =
+            complete_for_server(tail_sql, tail_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            tail_items.iter().any(|i| i.label == "ENGINE ="),
+            "{:?}",
+            labels(&tail_items)
+        );
+        assert!(tail_items.iter().any(|i| i.label == "ORDER BY"));
+        assert!(tail_items.iter().any(|i| i.label == "PARTITION BY"));
+
+        // 3. Table functions are retained in FROM / JOIN slots, scalar functions dropped.
+        let from_sql = "SELECT * FROM num";
+        let from_items =
+            complete_for_server(from_sql, from_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            from_items.iter().any(|i| i.label == "numbers"),
+            "{:?}",
+            labels(&from_items)
+        );
+        let s3_sql = "SELECT * FROM s3";
+        let s3_items = complete_for_server(s3_sql, s3_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(s3_items.iter().any(|i| i.label == "s3"));
+        let scalar_sql = "SELECT * FROM toStartOf";
+        let scalar_items =
+            complete_for_server(scalar_sql, scalar_sql.len(), &cat, DatabaseType::ClickHouse);
+        assert!(!scalar_items.iter().any(|i| i.label == "toStartOfHour"));
+
+        // 4. PREWHERE, FINAL, ARRAY JOIN, LIMIT ... BY, scalar WITH, and ClickHouse scanner tokens.
+        let ch_query = "WITH 'it\\'s' AS tag_filter, recent AS (SELECT OrderId FROM sales.Orders) SELECT o.OrderId # FROM fake\nFROM sales.Orders FINAL AS o LEFT ARRAY JOIN tags AS tag PREWHERE ";
+        let pw_items =
+            complete_for_server(ch_query, ch_query.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            pw_items.iter().any(|i| i.label == "o.OrderId"),
+            "{:?}",
+            labels(&pw_items)
+        );
+        assert!(
+            pw_items.iter().any(|i| i.label == "tag_filter"),
+            "{:?}",
+            labels(&pw_items)
+        );
+
+        let limit_by = "SELECT OrderId, CustomerId FROM sales.Orders LIMIT 5 BY ";
+        let lb_items =
+            complete_for_server(limit_by, limit_by.len(), &cat, DatabaseType::ClickHouse);
+        assert!(
+            lb_items.iter().any(|i| i.label == "CustomerId"),
+            "{:?}",
+            labels(&lb_items)
+        );
+
+        // 5. dateDiff unit slot values (unquoted and inside string quotes).
+        let diff_unquoted =
+            slot_value_items_for_server(DatabaseType::ClickHouse, "SELECT dateDiff(", 16);
+        let day_item = diff_unquoted
+            .iter()
+            .find(|i| i.label == "day")
+            .expect("day");
+        assert_eq!(day_item.insert_text, "'day'");
+
+        let diff_quoted = slot_value_items_for_server(
+            DatabaseType::ClickHouse,
+            "SELECT dateDiff('da', a, b)",
+            19,
+        );
+        let day_q = diff_quoted.iter().find(|i| i.label == "day").expect("day");
+        assert_eq!(day_q.insert_text, "'day'");
+        assert_eq!(day_q.replace_span, Some((16, 20)));
     }
 }

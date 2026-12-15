@@ -223,9 +223,32 @@ impl QueryStore {
     /// normalized text (`normalized_query_hash`), ranked by average duration,
     /// execution count, or average rows read. The log is written by the
     /// server asynchronously (`SYSTEM FLUSH LOGS` forces it), so `hours`
-    /// bounds the window on `event_time`. The Insights query's own reads of
-    /// `system.query_log` are excluded so the tool does not top its own list.
+    /// bounds the window on `event_time` plus `event_date` partition pruning
+    /// (defaulting to `event_date >= today() - 7` when no window is given).
+    /// The Insights query's own reads carry `/* sqlly:insights */` so the tool
+    /// does not top its own list while still capturing user queries against
+    /// `system.query_log`.
     pub fn clickhouse_query_log_top_query(
+        limit: u32,
+        rank: QueryStoreRank,
+        hours: Option<u32>,
+    ) -> String {
+        Self::clickhouse_log_top_query_on("system.query_log", limit, rank, hours)
+    }
+
+    /// Fallback for ClickHouse Cloud or restricted accounts where
+    /// `system.query_log` is denied and only `system.user_query_log` is
+    /// readable.
+    pub fn clickhouse_user_query_log_top_query(
+        limit: u32,
+        rank: QueryStoreRank,
+        hours: Option<u32>,
+    ) -> String {
+        Self::clickhouse_log_top_query_on("system.user_query_log", limit, rank, hours)
+    }
+
+    fn clickhouse_log_top_query_on(
+        table: &str,
         limit: u32,
         rank: QueryStoreRank,
         hours: Option<u32>,
@@ -235,12 +258,14 @@ impl QueryStore {
             QueryStoreRank::ExecutionCount => "count_executions",
             QueryStoreRank::AvgLogicalReads => "avg_read_rows",
         };
-        let window = hours
-            .filter(|h| *h > 0)
-            .map(|h| format!(" AND event_time >= now() - INTERVAL {h} HOUR"))
-            .unwrap_or_default();
+        let window = match hours.filter(|h| *h > 0) {
+            Some(h) => format!(
+                " AND event_date >= toDate(now() - INTERVAL {h} HOUR) AND event_time >= now() - INTERVAL {h} HOUR"
+            ),
+            None => " AND event_date >= today() - 7".to_string(),
+        };
         format!(
-            "SELECT toString(normalized_query_hash) AS query_id, any(normalizeQuery(query)) AS query_sql_text, toInt64(round(avg(query_duration_ms))) AS avg_duration_ms, count() AS count_executions, toInt64(round(avg(read_rows))) AS avg_read_rows, toInt64(round(avg(read_bytes) / 1048576)) AS avg_read_mb, toInt64(round(max(memory_usage) / 1048576)) AS peak_memory_mb, sum(result_rows) AS total_rows, max(event_time) AS last_seen FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query AND query NOT LIKE '%system.query_log%'{window} GROUP BY normalized_query_hash ORDER BY {order} DESC LIMIT {}",
+            "/* sqlly:insights */ SELECT toString(normalized_query_hash) AS query_id, any(normalizeQuery(query)) AS query_sql_text, toInt64(round(avg(query_duration_ms))) AS avg_duration_ms, count() AS count_executions, toInt64(round(avg(read_rows))) AS avg_read_rows, toInt64(round(avg(read_bytes) / 1048576)) AS avg_read_mb, toInt64(round(max(memory_usage) / 1048576)) AS peak_memory_mb, sum(result_rows) AS total_rows, max(event_time) AS last_seen FROM {table} WHERE type = 'QueryFinish' AND is_initial_query AND query NOT LIKE '%/* sqlly:insights */%'{window} GROUP BY normalized_query_hash ORDER BY {order} DESC LIMIT {}",
             limit.max(1)
         )
     }
@@ -263,14 +288,27 @@ impl QueryStore {
     }
 
     /// ClickHouse `system.query_log`: the most recent failed queries with
-    /// the server's exception text, newest first.
+    /// the server's exception text, newest first, with `event_date` partition
+    /// pruning (defaulting to the last 7 days when `hours` is `None`).
     pub fn clickhouse_query_log_failures_query(limit: u32, hours: Option<u32>) -> String {
-        let window = hours
-            .filter(|h| *h > 0)
-            .map(|h| format!(" AND event_time >= now() - INTERVAL {h} HOUR"))
-            .unwrap_or_default();
+        Self::clickhouse_log_failures_query_on("system.query_log", limit, hours)
+    }
+
+    /// Fallback for ClickHouse Cloud / restricted accounts where only
+    /// `system.user_query_log` is granted.
+    pub fn clickhouse_user_query_log_failures_query(limit: u32, hours: Option<u32>) -> String {
+        Self::clickhouse_log_failures_query_on("system.user_query_log", limit, hours)
+    }
+
+    fn clickhouse_log_failures_query_on(table: &str, limit: u32, hours: Option<u32>) -> String {
+        let window = match hours.filter(|h| *h > 0) {
+            Some(h) => format!(
+                " AND event_date >= toDate(now() - INTERVAL {h} HOUR) AND event_time >= now() - INTERVAL {h} HOUR"
+            ),
+            None => " AND event_date >= today() - 7".to_string(),
+        };
         format!(
-            "SELECT event_time AS failed_at, query AS query_sql_text, exception_code, exception, user, query_duration_ms FROM system.query_log WHERE type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') AND is_initial_query AND query NOT LIKE '%system.query_log%'{window} ORDER BY event_time DESC LIMIT {}",
+            "/* sqlly:insights */ SELECT event_time AS failed_at, query AS query_sql_text, exception_code, exception, user, query_duration_ms FROM {table} WHERE type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') AND is_initial_query AND query NOT LIKE '%/* sqlly:insights */%'{window} ORDER BY event_time DESC LIMIT {}",
             limit.max(1)
         )
     }
@@ -506,5 +544,51 @@ mod tests {
             "SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR('g4pkmrqrgxg3b', NULL, 'TYPICAL'))"
         );
         assert!(QueryStore::oracle_plan_query("x'y").contains("'x''y'"));
+    }
+
+    #[test]
+    fn clickhouse_insights_prune_event_date_and_support_user_query_log_fallback() {
+        let top_default =
+            QueryStore::clickhouse_query_log_top_query(25, QueryStoreRank::AvgDuration, None);
+        assert!(top_default.contains("FROM system.query_log"));
+        assert!(
+            top_default.contains("event_date >= today() - 7"),
+            "{top_default}"
+        );
+        assert!(
+            top_default.contains("/* sqlly:insights */"),
+            "{top_default}"
+        );
+        assert!(
+            !top_default.contains("NOT LIKE '%system.query_log%'"),
+            "{top_default}"
+        );
+
+        let top_windowed =
+            QueryStore::clickhouse_query_log_top_query(10, QueryStoreRank::ExecutionCount, Some(6));
+        assert!(
+            top_windowed.contains("event_date >= toDate(now() - INTERVAL 6 HOUR)"),
+            "{top_windowed}"
+        );
+        assert!(top_windowed.contains("INTERVAL 6 HOUR"));
+
+        let fallback = QueryStore::clickhouse_user_query_log_top_query(
+            10,
+            QueryStoreRank::AvgLogicalReads,
+            None,
+        );
+        assert!(
+            fallback.contains("FROM system.user_query_log"),
+            "{fallback}"
+        );
+        assert!(fallback.contains("event_date >= today() - 7"));
+
+        let failures = QueryStore::clickhouse_query_log_failures_query(15, None);
+        assert!(failures.contains("FROM system.query_log"));
+        assert!(failures.contains("event_date >= today() - 7"), "{failures}");
+
+        let failures_fallback = QueryStore::clickhouse_user_query_log_failures_query(15, Some(12));
+        assert!(failures_fallback.contains("FROM system.user_query_log"));
+        assert!(failures_fallback.contains("event_date >= toDate(now() - INTERVAL 12 HOUR)"));
     }
 }

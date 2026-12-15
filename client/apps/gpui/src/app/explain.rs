@@ -1,5 +1,18 @@
 use super::*;
 
+fn split_clickhouse_param_envelope(sql: &str) -> (&str, &str) {
+    const PREFIX: &str = "/* sqlly:ch_params ";
+    if let Some(rest) = sql.strip_prefix(PREFIX)
+        && let Some(end) = rest.find("*/")
+    {
+        let header_end = PREFIX.len() + end + 2;
+        let tail = &sql[header_end..];
+        let ws = tail.len() - tail.trim_start_matches(' ').len();
+        return (&sql[..header_end + ws], &sql[header_end + ws..]);
+    }
+    ("", sql)
+}
+
 /// Drains a query stream and returns every ShowPlan XML document in it —
 /// one per captured result set. `SET SHOWPLAN_XML ON` yields a single doc;
 /// `SET STATISTICS XML ON` (actual plans) interleaves the query's own result
@@ -18,7 +31,22 @@ pub(super) async fn collect_plan_documents(
 ) -> (Vec<String>, Option<String>) {
     use sqlly_core::CellValue;
     use sqlly_services::plans::PlanDialect;
-    fn collect_docs(dialect: PlanDialect, rows: &[Vec<CellValue>], lines: &mut Vec<String>) {
+    fn cell_as_tsv(val: &CellValue) -> String {
+        match val {
+            CellValue::Null => String::new(),
+            CellValue::Bool(b) => b.to_string(),
+            CellValue::I64(n) => n.to_string(),
+            CellValue::F64(f) => f.to_string(),
+            CellValue::String(s) => s.replace(['\t', '\r', '\n'], " "),
+            CellValue::Bytes(b) => String::from_utf8_lossy(b).replace(['\t', '\r', '\n'], " "),
+        }
+    }
+    fn collect_docs(
+        dialect: PlanDialect,
+        col_count: usize,
+        rows: &[Vec<CellValue>],
+        lines: &mut Vec<String>,
+    ) {
         for row in rows {
             match dialect {
                 PlanDialect::SqlServer => {
@@ -35,6 +63,10 @@ pub(super) async fn collect_plan_documents(
                         _ => String::new(),
                     };
                     lines.push(format!("{}|{}|{}", cell(0), cell(1), cell(3)));
+                }
+                PlanDialect::ClickHouse if col_count >= 5 || row.len() >= 5 => {
+                    let tsv: Vec<String> = row.iter().map(cell_as_tsv).collect();
+                    lines.push(tsv.join("\t"));
                 }
                 // Oracle: one tab-separated PLAN_TABLE row per line, in the
                 // capture's single text column.
@@ -59,11 +91,19 @@ pub(super) async fn collect_plan_documents(
     }
     let mut events = handle.events;
     let mut docs: Vec<String> = Vec::new();
+    let mut col_count: usize = 0;
     let mut server_error: Option<String> = None;
     while let Some(event) = events.recv().await {
         match event {
+            sqlly_services::QueryEvent::ResultSet { columns, .. } => {
+                col_count = columns.len();
+                if dialect == PlanDialect::ClickHouse && col_count >= 5 && docs.is_empty() {
+                    let header: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+                    docs.push(header.join("\t"));
+                }
+            }
             sqlly_services::QueryEvent::Rows { rows, .. } => {
-                collect_docs(dialect, &rows, &mut docs);
+                collect_docs(dialect, col_count, &rows, &mut docs);
             }
             sqlly_services::QueryEvent::SpillManifest { manifest } => {
                 // A plan document wider than the executor's byte budget is
@@ -74,7 +114,7 @@ pub(super) async fn collect_plan_documents(
                     let Some(rows) = sqlly_services::take_spilled_rows(set) else {
                         continue;
                     };
-                    collect_docs(dialect, &rows, &mut docs);
+                    collect_docs(dialect, col_count, &rows, &mut docs);
                 }
             }
             sqlly_services::QueryEvent::Error { message } => {
@@ -282,17 +322,34 @@ impl AppView {
             self.report_missing_plan_dialect(profile.database_type, cx);
             return;
         };
-        let Some(sql) = self.buffer_sql_with_params(self.active_tab, profile.database_type, cx)
+        let Some(raw_sql) = self.buffer_sql_with_params(self.active_tab, profile.database_type, cx)
         else {
             return;
         };
+        let (param_envelope, sql_body) = split_clickhouse_param_envelope(&raw_sql);
+        if !matches!(plan_dialect, sqlly_services::plans::PlanDialect::SqlServer)
+            && !sqlly_intel::query::safety::is_single_statement_for(profile.database_type, sql_body)
+        {
+            self.set_status(
+                StatusLevel::Error,
+                crate::localization::text("shell.plans.explain_single_statement_only"),
+            );
+            cx.notify();
+            return;
+        }
+        let sql = sql_body.to_string();
         let opts = self.effective_explain_options(&profile, kind);
-        let plan_sql = sqlly_services::plans::explain_sql_with_options(
+        let explain_body = sqlly_services::plans::explain_sql_with_options(
             plan_dialect,
             &opts,
             kind == PlanKind::Actual,
             &sql,
         );
+        let plan_sql = if param_envelope.is_empty() {
+            explain_body
+        } else {
+            format!("{param_envelope}{explain_body}")
+        };
         self.capture_plan_sql(
             PlanCaptureRequest {
                 profile,
@@ -351,11 +408,13 @@ impl AppView {
                     cx.notify();
                     return;
                 }
-                let Some(sql) =
+                let Some(raw_sql) =
                     self.buffer_sql_with_params(self.active_tab, profile.database_type, cx)
                 else {
                     return;
                 };
+                let (param_envelope, sql_body) = split_clickhouse_param_envelope(&raw_sql);
+                let sql = sql_body.to_string();
                 if let Some(reason) = crate::explain_options_popover::profile_block_reason(&sql) {
                     self.set_status(
                         StatusLevel::Error,
@@ -387,12 +446,17 @@ impl AppView {
                     cx.notify();
                     return;
                 }
-                let plan_sql = sqlly_services::plans::explain_sql_with_options(
+                let explain_body = sqlly_services::plans::explain_sql_with_options(
                     plan_dialect,
                     &opts,
                     true,
                     &sql,
                 );
+                let plan_sql = if param_envelope.is_empty() {
+                    explain_body
+                } else {
+                    format!("{param_envelope}{explain_body}")
+                };
                 self.capture_plan_sql(
                     PlanCaptureRequest {
                         profile,
@@ -653,12 +717,33 @@ impl AppView {
             "wal" => opts.pg.wal = value,
             "generic_plan" => opts.pg.generic_plan = value,
             "memory" => opts.pg.memory = value,
+            "ch_indexes" => opts.clickhouse.indexes = value,
+            "ch_actions" => opts.clickhouse.actions = value,
+            "ch_projections" => opts.clickhouse.projections = value,
             _ => {}
         }
         if let Some(dialect) = dialect {
             let version = self.pending.server_versions.get(&id).copied().flatten();
             opts = opts.clamped(dialect, version);
         }
+        self.pending.explain_prefs.set_options(&id, opts);
+        self.pending.explain_prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_clickhouse_explain_mode(
+        &mut self,
+        mode: sqlly_services::plans::ClickHouseExplainMode,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.active_profile.clone() else {
+            return;
+        };
+        let id = profile.id.0.to_string();
+        let mut opts = self
+            .effective_explain_options(&profile, crate::execution_plan_view::PlanKind::Estimated);
+        opts.clickhouse.mode = mode;
+        opts.clickhouse.estimate = mode == sqlly_services::plans::ClickHouseExplainMode::Estimate;
         self.pending.explain_prefs.set_options(&id, opts);
         self.pending.explain_prefs.save();
         cx.notify();

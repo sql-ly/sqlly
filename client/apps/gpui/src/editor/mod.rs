@@ -1694,10 +1694,10 @@ impl SqlEditor {
                 DatabaseType::Access
                 | DatabaseType::DuckDb
                 | DatabaseType::Spanner
-                | DatabaseType::Databricks
-                | DatabaseType::ClickHouse,
+                | DatabaseType::Databricks,
                 _,
             ) => SqlDialect::AutoDetect,
+            (DatabaseType::ClickHouse, _) => SqlDialect::ClickHouse,
             (DatabaseType::Snowflake, _) => SqlDialect::Snowflake,
             (DatabaseType::Oracle, _) => SqlDialect::Oracle,
             (_, Dialect::SqlServer) => SqlDialect::Tsql,
@@ -2288,11 +2288,7 @@ impl SqlEditor {
             database,
         )
         .or_else(|| {
-            sqlly_intel::intellisense::builtin_hover_at(
-                self.database_type.family(),
-                stmt,
-                rel_offset,
-            )
+            sqlly_intel::intellisense::builtin_hover_for(self.database_type, stmt, rel_offset)
         })
         .map(|(info, (start, end))| (info, (start + base, end + base)))
     }
@@ -2372,8 +2368,8 @@ impl SqlEditor {
         let (base, end) = self.statement_slice_bounds(self.cursor);
         let stmt = &self.content[base..end];
         let rel_cursor = self.cursor.saturating_sub(base).min(stmt.len());
-        let next = sqlly_intel::intellisense::signature_help_for(
-            self.database_type.family(),
+        let next = sqlly_intel::intellisense::signature_help_for_server(
+            self.database_type,
             stmt,
             rel_cursor,
             &self.routine_signatures,
@@ -3983,10 +3979,10 @@ impl SqlEditor {
             }
 
             let map = crate::tab_map::TabMap::new(line_text, tab_width);
-            let runs = map.expand_runs(&Self::syntax_runs(
+            let runs = map.expand_runs(&Self::syntax_runs_for(
                 line_text,
                 &self.font,
-                self.database_type.family(),
+                self.database_type,
                 self.comment_state_at(line_number),
                 &self.editor_prefs.syntax_bold,
                 &self.semantic_names(),
@@ -6131,6 +6127,7 @@ impl SqlEditor {
     /// The styled runs of one line of editor text. A Redis, Valkey, or
     /// KeyDB tab colors its words by what the command's syntax says they
     /// are; a Kusto tab follows KQL; every other tab follows the SQL dialect.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn syntax_runs(
         line: &str,
@@ -6142,7 +6139,22 @@ impl SqlEditor {
         redis: Option<&sqlly_intel::redis_complete::CommandVocabulary>,
         kql: bool,
     ) -> Vec<TextRun> {
-        use crate::sql_syntax::{SemanticKind, SyntaxTokenKind, classify_line, semantic_spans};
+        let db = dialect.default_database_type();
+        Self::syntax_runs_for(line, base_font, db, entry, bold, names, redis, kql)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn syntax_runs_for(
+        line: &str,
+        base_font: &Font,
+        database_type: sqlly_lang::sqlmodel::DatabaseType,
+        entry: crate::sql_syntax::CommentState,
+        bold: &crate::preferences::SyntaxBoldPreferences,
+        names: &crate::sql_syntax::SemanticNames,
+        redis: Option<&sqlly_intel::redis_complete::CommandVocabulary>,
+        kql: bool,
+    ) -> Vec<TextRun> {
+        use crate::sql_syntax::{SemanticKind, SyntaxTokenKind, classify_line_for, semantic_spans};
 
         if line.is_empty() {
             return vec![TextRun {
@@ -6169,7 +6181,7 @@ impl SqlEditor {
         // A FalkorDB `GRAPH.*` line colours its Cypher body.
         let (tokens, _exit) = match crate::graph::falkordb::syntax_tokens(line) {
             Some(tokens) => (tokens, entry),
-            None => classify_line(dialect, line, entry),
+            None => classify_line_for(database_type, line, entry),
         };
         // (start, end, color, bold) for every styled span, lexical and
         // data-model alike; the two never overlap.

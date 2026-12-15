@@ -1337,7 +1337,7 @@ fn clickhouse_sql(query: &MetadataQuery) -> String {
         MetadataQuery::Schemas => "SELECT currentDatabase() AS name".to_string(),
         MetadataQuery::SchemaObjectCounts => "SELECT currentDatabase() AS name, toInt64((SELECT count() FROM system.tables WHERE database = currentDatabase() AND NOT is_temporary AND name NOT LIKE '.inner%')) AS object_count".to_string(),
         MetadataQuery::Tables { schema } => format!(
-            "SELECT database AS schema_name, name, NULL AS create_date, metadata_modification_time AS modify_date FROM system.tables WHERE database = {} AND NOT is_temporary AND name NOT LIKE '.inner%' AND engine NOT IN ('View', 'LiveView', 'WindowView', 'MaterializedView') ORDER BY database, name",
+            "SELECT database AS schema_name, name, NULL AS create_date, metadata_modification_time AS modify_date FROM system.tables WHERE database = {} AND NOT is_temporary AND name NOT LIKE '.inner%' AND engine NOT IN ('View', 'LiveView', 'WindowView', 'MaterializedView', 'Dictionary') ORDER BY database, name",
             ch_scope(schema.as_deref())
         ),
         MetadataQuery::Views { schema } => format!(
@@ -1371,7 +1371,7 @@ fn clickhouse_sql(query: &MetadataQuery) -> String {
             )
         }
         MetadataQuery::Columns { schema, object } => format!(
-            "SELECT name, type AS type_name, ifNull(toInt64(character_octet_length), -1) AS max_length, ifNull(toInt64(numeric_precision), 0) AS num_precision, ifNull(toInt64(numeric_scale), 0) AS num_scale, if(startsWith(type, 'Nullable('), 1, 0) AS is_nullable, 0 AS is_identity, if(default_kind IN ('ALIAS', 'MATERIALIZED'), 1, 0) AS is_computed FROM system.columns WHERE database = '{}' AND table = '{}' ORDER BY position",
+            "SELECT name, type AS type_name, ifNull(toInt64(character_octet_length), -1) AS max_length, ifNull(toInt64(numeric_precision), 0) AS num_precision, ifNull(toInt64(numeric_scale), 0) AS num_scale, if(startsWith(type, 'Nullable('), 1, 0) AS is_nullable, 0 AS is_identity, if(default_kind IN ('ALIAS', 'MATERIALIZED'), 1, 0) AS is_computed, compression_codec, '' AS ttl_expression, comment FROM system.columns WHERE database = '{}' AND table = '{}' ORDER BY position",
             ch_lit(schema),
             ch_lit(object)
         ),
@@ -1980,9 +1980,10 @@ mod tests {
         assert!(tables.contains("system.tables"));
         assert!(tables.contains("database = 'it''s\\\\'"), "{tables}");
         assert!(
-            tables.contains("'MaterializedView'"),
-            "views are not tables"
+            tables.contains("'MaterializedView'") && tables.contains("'Dictionary'"),
+            "views and dictionaries are not tables: {tables}"
         );
+        assert!(tables.contains("NOT LIKE '.inner%'"), "{tables}");
         let all = sql_for_dialect(
             &MetadataQuery::Tables { schema: None },
             MetadataDialect::ClickHouse,
@@ -2036,6 +2037,9 @@ mod tests {
         assert!(columns.contains("system.columns"));
         assert!(columns.contains("startsWith(type, 'Nullable(')"));
         assert!(columns.contains("default_kind IN ('ALIAS', 'MATERIALIZED')"));
+        assert!(columns.contains("compression_codec"));
+        assert!(columns.contains("ttl_expression"));
+        assert!(columns.contains("comment"));
     }
 
     #[test]

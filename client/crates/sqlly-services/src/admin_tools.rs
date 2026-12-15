@@ -127,10 +127,34 @@ pub trait AdminToolsService: Send + Sync {
         rank: crate::admin::advanced_tools::QueryStoreRank,
         hours: Option<u32>,
     ) -> Option<String>;
+    /// Fallback top-queries insight when the primary log view is denied
+    /// (e.g. ClickHouse `system.user_query_log` when `system.query_log` is
+    /// restricted).
+    fn query_insights_top_fallback(
+        &self,
+        db: sqlly_core::DatabaseType,
+        database: &str,
+        limit: u32,
+        rank: crate::admin::advanced_tools::QueryStoreRank,
+        hours: Option<u32>,
+    ) -> Option<String> {
+        let _ = (db, database, limit, rank, hours);
+        None
+    }
     /// Recent failed queries with the engine's exception text, newest first
     /// (ClickHouse `system.query_log`). `None` where the statistics store
     /// keeps no failure history.
     fn query_insights_failures(
+        &self,
+        db: sqlly_core::DatabaseType,
+        limit: u32,
+        hours: Option<u32>,
+    ) -> Option<String> {
+        let _ = (db, limit, hours);
+        None
+    }
+    /// Fallback failed-queries insight (`system.user_query_log` on ClickHouse).
+    fn query_insights_failures_fallback(
         &self,
         db: sqlly_core::DatabaseType,
         limit: u32,
@@ -543,6 +567,23 @@ impl AdminToolsService for DefaultAdminToolsService {
         }
     }
 
+    fn query_insights_top_fallback(
+        &self,
+        db: sqlly_core::DatabaseType,
+        _database: &str,
+        limit: u32,
+        rank: crate::admin::advanced_tools::QueryStoreRank,
+        hours: Option<u32>,
+    ) -> Option<String> {
+        use sqlly_core::ConnectionKind;
+        match db.connection_kind() {
+            ConnectionKind::ClickHouseHttp => Some(
+                QueryStore::clickhouse_user_query_log_top_query(limit, rank, hours),
+            ),
+            _ => None,
+        }
+    }
+
     fn query_insights_failures(
         &self,
         db: sqlly_core::DatabaseType,
@@ -553,6 +594,21 @@ impl AdminToolsService for DefaultAdminToolsService {
         match db.connection_kind() {
             ConnectionKind::ClickHouseHttp => Some(
                 QueryStore::clickhouse_query_log_failures_query(limit, hours),
+            ),
+            _ => None,
+        }
+    }
+
+    fn query_insights_failures_fallback(
+        &self,
+        db: sqlly_core::DatabaseType,
+        limit: u32,
+        hours: Option<u32>,
+    ) -> Option<String> {
+        use sqlly_core::ConnectionKind;
+        match db.connection_kind() {
+            ConnectionKind::ClickHouseHttp => Some(
+                QueryStore::clickhouse_user_query_log_failures_query(limit, hours),
             ),
             _ => None,
         }

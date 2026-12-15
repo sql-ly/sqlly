@@ -498,3 +498,42 @@ fn an_estimate_against_an_executed_plan_says_what_is_compared() {
     assert!(!kinds(&report(&pg_join(), &executed)).contains(&PlanChangeKind::Capture));
     assert!(!kinds(&report(&estimated, &estimated)).contains(&PlanChangeKind::Capture));
 }
+
+#[test]
+fn clickhouse_explain_estimate_plans_narrate_story_and_compare_table_reads() {
+    use crate::plans::parse_clickhouse_explain_estimate;
+    use crate::plans::story::batch_story;
+
+    let before = parse_clickhouse_explain_estimate(
+        "database\ttable\tparts\trows\tmarks\ndefault\torders\t12\t200000\t200\n",
+    )
+    .unwrap();
+    let after = parse_clickhouse_explain_estimate(
+        "database\ttable\tparts\trows\tmarks\ndefault\torders\t2\t16384\t2\n",
+    )
+    .unwrap();
+
+    let batch = batch_story(std::slice::from_ref(&before));
+    assert_eq!(batch.statements.len(), 1);
+    let story_text = batch.statements[0].story.to_text();
+    assert!(story_text.contains("default.orders"), "{story_text}");
+    assert!(
+        story_text.contains("12 parts") && story_text.contains("200 marks"),
+        "{story_text}"
+    );
+
+    let diff = explain_plan_changes(
+        std::slice::from_ref(&before),
+        std::slice::from_ref(&after),
+        100,
+    )
+    .unwrap();
+    assert_eq!(diff.statements[0].headline_effect, PlanChangeEffect::Better);
+    assert!(
+        diff.statements[0]
+            .changes
+            .iter()
+            .any(|c| c.kind == PlanChangeKind::Rows && c.effect == PlanChangeEffect::Better),
+        "{diff:?}"
+    );
+}

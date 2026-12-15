@@ -85,6 +85,9 @@ fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
         ConnectionKind::MySqlWire => Some(
             "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema','mysql','performance_schema','sys') ORDER BY schema_name",
         ),
+        ConnectionKind::ClickHouseHttp => Some(
+            "SELECT name FROM system.databases WHERE name NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER BY name",
+        ),
         ConnectionKind::SqliteFile => None,
         ConnectionKind::DuckDbFile => None,
         _ => None,

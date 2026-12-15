@@ -14,6 +14,9 @@ pub(super) struct ShapeProbe {
     /// MySQL and names a temp table in T-SQL), so a connection switch must
     /// drop every shaped line.
     pub(super) dialect: sqlly_lang::sqlmodel::Dialect,
+    /// Concrete engine so engines sharing a parser family (ClickHouse vs MySQL)
+    /// reshape lines when switching connections.
+    pub(super) database_type: Option<sqlly_lang::sqlmodel::DatabaseType>,
     pub(super) colors: [Hsla; 11],
     /// Which word kinds draw bold.
     pub(super) bold: crate::preferences::SyntaxBoldPreferences,
@@ -39,6 +42,7 @@ impl ShapeProbe {
             font_size,
             tab_width,
             dialect,
+            database_type: None,
             colors: [
                 Theme::text(),
                 Theme::text_dim(),
@@ -66,6 +70,11 @@ impl ShapeProbe {
 
     pub(super) fn with_kql(mut self, kql: bool) -> Self {
         self.kql = kql;
+        self
+    }
+
+    pub(super) fn with_database_type(mut self, db: sqlly_lang::sqlmodel::DatabaseType) -> Self {
+        self.database_type = Some(db);
         self
     }
 

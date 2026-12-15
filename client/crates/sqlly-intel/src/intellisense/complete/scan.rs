@@ -3,6 +3,8 @@
 //! clause-context and table-ref extractors can filter to the cursor's
 //! lexical scope (subquery nesting, CTE definitions).
 
+use sqlly_lang::sqlmodel::DatabaseType;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanTokenKind {
     Word,
@@ -53,8 +55,24 @@ pub struct ScanToken<'a> {
 /// the parenthesis depth at its position so callers can filter to a
 /// specific nesting level.
 pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
+    scan_tokens_for(sql, DatabaseType::SqlServer)
+}
+
+/// Dialect/server-aware [`scan_tokens`]: enables `\'` backslash string escapes,
+/// `#` line comments, `$tag$…$tag$` heredocs, and `m['k']` array/map bracket
+/// operators on ClickHouse and MySQL-family servers.
+pub fn scan_tokens_for(sql: &str, db_type: DatabaseType) -> Vec<ScanToken<'_>> {
     let bytes = sql.as_bytes();
-    let mut tokens = Vec::with_capacity(sql.len() / 4);
+    let backslash_escape = matches!(
+        db_type,
+        DatabaseType::ClickHouse | DatabaseType::MySql | DatabaseType::MariaDb
+    );
+    let hash_comment = matches!(
+        db_type,
+        DatabaseType::ClickHouse | DatabaseType::MySql | DatabaseType::MariaDb
+    );
+    let bracket_ident = matches!(db_type, DatabaseType::SqlServer | DatabaseType::Sqlite);
+    let mut tokens: Vec<ScanToken<'_>> = Vec::with_capacity(sql.len() / 4);
     let mut i = 0;
     let mut depth: usize = 0;
 
@@ -69,6 +87,15 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
         // Line comment: -- … \n
         if ch == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // ClickHouse / MySQL line comment: # … \n
+        if hash_comment && ch == b'#' {
+            i += 1;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -93,10 +120,39 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
             continue;
         }
 
-        // String literal: '…' with '' escaping
+        // ClickHouse heredoc string literal: $$…$$ or $tag$…$tag$
+        if db_type == DatabaseType::ClickHouse
+            && ch == b'$'
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'_' | b'@' | b'#' | b'$')))
+            && let Some(delim_end) = dollar_quote_end(bytes, i)
+        {
+            let delim = &bytes[i..delim_end];
+            i = delim_end;
+            let mut closed = false;
+            while i + delim.len() <= bytes.len() {
+                if &bytes[i..i + delim.len()] == delim {
+                    i += delim.len();
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                i = bytes.len();
+            }
+            continue;
+        }
+
+        // String literal: '…' with '' (and optional \') escaping
         if ch == b'\'' {
             i += 1;
             while i < bytes.len() {
+                if backslash_escape && bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
                 if bytes[i] == b'\'' {
                     if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                         i += 2;
@@ -111,8 +167,18 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
             continue;
         }
 
-        // Bracketed identifier: […]
-        if ch == b'[' {
+        // Bracketed identifier `[…]` on T-SQL / SQLite, unless written as a
+        // subscript (`m['k']`, `arr[1]`) directly against an operand.
+        let touches_operand = tokens.last().is_some_and(|prev| {
+            prev.end_byte == i
+                && (matches!(prev.kind, ScanTokenKind::Word | ScanTokenKind::RightParen)
+                    || prev.text.as_str() == "]")
+        });
+        let looks_like_subscript = touches_operand
+            && bytes
+                .get(i + 1)
+                .is_some_and(|&next| next == b'\'' || next.is_ascii_digit() || next == b']');
+        if bracket_ident && ch == b'[' && !looks_like_subscript {
             let start = i;
             i += 1;
             let mut has_escape = false;
@@ -162,7 +228,13 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
             i += 1;
             let inner_start = i;
             let mut has_escape = false;
+            let mut has_backslash = false;
             while i < bytes.len() {
+                if backslash_escape && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    has_backslash = true;
+                    i += 2;
+                    continue;
+                }
                 if bytes[i] == quote {
                     if i + 1 < bytes.len() && bytes[i + 1] == quote {
                         has_escape = true;
@@ -179,7 +251,23 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
                 i += 1; // consume closing quote
             }
             let inner = &sql[inner_start..inner_end];
-            let text = if has_escape {
+            let text = if has_backslash {
+                let mut unescaped = String::with_capacity(inner.len());
+                let mut chars = inner.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        if let Some(next_c) = chars.next() {
+                            unescaped.push(next_c);
+                        }
+                    } else if c == (quote as char) {
+                        unescaped.push(c);
+                        let _ = chars.next();
+                    } else {
+                        unescaped.push(c);
+                    }
+                }
+                ScanText::Owned(unescaped)
+            } else if has_escape {
                 let doubled = if quote == b'"' { "\"\"" } else { "``" };
                 let single = if quote == b'"' { "\"" } else { "`" };
                 ScanText::Owned(inner.replace(doubled, single))
@@ -323,4 +411,47 @@ pub fn cursor_depth(tokens: &[ScanToken<'_>], cursor: usize) -> usize {
         }
     }
     depth
+}
+
+/// If `bytes[start..]` begins a dollar-quoted delimiter (`$$` or `$tag$`),
+/// returns the byte index just past the opening delimiter.
+fn dollar_quote_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut j = start + 1;
+    if bytes.get(j) == Some(&b'$') {
+        return Some(j + 1);
+    }
+    if !bytes
+        .get(j)
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    (bytes.get(j) == Some(&b'$')).then_some(j + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_scanner_handles_backslash_escapes_heredocs_hash_comments_and_subscripts() {
+        let sql = "SELECT 'it\\'s FROM fake', $tag$SELECT FROM fake$tag$, m['a]b'] # FROM fake\nFROM real_events PREWHERE id = 1";
+        let toks = scan_tokens_for(sql, DatabaseType::ClickHouse);
+        let words: Vec<&str> = toks
+            .iter()
+            .filter(|t| t.kind == ScanTokenKind::Word)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(
+            words,
+            vec!["SELECT", "m", "FROM", "real_events", "PREWHERE", "id", "1"]
+        );
+    }
 }

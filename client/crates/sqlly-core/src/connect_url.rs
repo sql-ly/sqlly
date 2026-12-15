@@ -20,6 +20,7 @@ pub const RAW_CONNECTION_SCHEMES: &[&str] = &[
     "sqlserver",
     "mssql",
     "clickhouse",
+    "clickhouses",
     "libsql",
     "redis",
     "rediss",
@@ -188,7 +189,15 @@ pub fn find_matching_profile<'a>(
 /// The unsaved profile for `parsed`, named by [`connection_url_label`].
 /// Secrets stay `InMemory`; the caller must not persist it.
 pub fn unsaved_profile(parsed: &ParsedConnectionUrl) -> Result<ConnectionProfile, String> {
-    crate::provisioning::profile_from_parsed_url(&connection_url_label(parsed), parsed)
+    let label = connection_url_label(parsed);
+    if parsed.engine == DatabaseType::ClickHouse
+        && parsed.username.as_deref().is_none_or(|u| u.is_empty())
+    {
+        let mut with_default_user = parsed.clone();
+        with_default_user.username = Some("default".to_string());
+        return crate::provisioning::profile_from_parsed_url(&label, &with_default_user);
+    }
+    crate::provisioning::profile_from_parsed_url(&label, parsed)
 }
 
 #[cfg(test)]
@@ -228,6 +237,7 @@ mod tests {
             "sqlserver://h:1433",
             "jdbc:mysql://h/db",
             "clickhouse://h:8123",
+            "clickhouses://xyz.clickhouse.cloud/analytics",
             "redis://h:6379/0",
             "rediss+sentinel://s1/mymaster",
             "valkey://h",
@@ -355,5 +365,16 @@ mod tests {
         }
         // Two unsaved profiles never share an id.
         assert_ne!(profile.id, unsaved_profile(&parsed).unwrap().id);
+
+        // ClickHouse TLS scheme defaults to port 8443, VerifyFull, and the `default` user.
+        let ch =
+            parse_connection_url("clickhouses://:chpw@xyz.clickhouse.cloud/analytics").unwrap();
+        let ch_profile = unsaved_profile(&ch).unwrap();
+        assert_eq!(ch_profile.database_type, DatabaseType::ClickHouse);
+        assert_eq!(ch_profile.port, 8443);
+        assert!(ch_profile.encrypt);
+        assert!(!ch_profile.trust_server_certificate);
+        assert_eq!(ch_profile.tls_mode, crate::connection::TlsMode::VerifyFull);
+        assert_eq!(ch_profile.authentication.username(), Some("default"));
     }
 }

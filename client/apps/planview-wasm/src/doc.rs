@@ -769,6 +769,16 @@ pub(crate) fn statement_json(input: &StatementInput<'_>) -> Value {
         "roots": analysis.roots,
         "bottleneck": analysis.bottleneck,
         "criticalPath": analysis.critical_path,
+        "estimates": plan.estimates.iter().map(|e| json!({
+            "database": e.database,
+            "table": e.table,
+            "parts": opt(e.parts),
+            "partsText": e.parts.map(human_number),
+            "rows": opt(e.rows),
+            "rowsText": e.rows.map(human_number),
+            "marks": opt(e.marks),
+            "marksText": e.marks.map(human_number),
+        })).collect::<Vec<_>>(),
         "nodes": analysis.nodes.iter().map(|a| {
             node_json(plan, analysis, a, steps.get(&a.node_id).copied().unwrap_or(0))
         }).collect::<Vec<_>>(),

@@ -10075,7 +10075,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.56.1"
+version = "1.57.1"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -10142,7 +10142,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.34.0"
+version = "1.35.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -10408,7 +10408,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-engines"
-version = "1.44.0"
+version = "1.45.0"
 dependencies = [
  "async-http-proxy",
  "async-trait",
@@ -10474,7 +10474,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.56.1"
+version = "1.57.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -10570,7 +10570,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.35.0"
+version = "1.37.0"
 dependencies = [
  "criterion",
  "serde",
@@ -10579,7 +10579,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-intel"
-version = "1.42.0"
+version = "1.44.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -10615,7 +10615,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lang"
-version = "1.31.0"
+version = "1.32.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -10626,7 +10626,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lsp"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -10643,7 +10643,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-planview-wasm"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "serde_json",
  "sqlly-intel",
@@ -10678,7 +10678,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.56.0"
+version = "1.57.0"
 dependencies = [
  "async-trait",
  "aws-config",

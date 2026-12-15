@@ -11507,6 +11507,14 @@
         "sql_to_kql": {
           "value": "SQL → KQL 번역기",
           "location": "Command Palette → Commands list → Tools category: command name that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally; same name as the Tools menu item and the tab title."
+        },
+        "clickhouse_health_doctor": {
+          "value": "ClickHouse 상태 진단기…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Health Doctor to run read-only diagnostics over parts, merges, mutations, replication, disk space and heavy queries."
+        },
+        "clickhouse_storage_studio": {
+          "value": "ClickHouse 스토리지 스튜디오…",
+          "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
         }
       },
       "transaction": {
@@ -14202,6 +14210,46 @@
       "kusto_timeout_hint": {
         "value": "클러스터 연결에만 적용됩니다. 쿼리는 클러스터 자체의 시간 제한에 따라 실행됩니다.",
         "location": "Connection editor dialog → Connection options (Azure Data Explorer): muted note under the Connect timeout field saying it only covers reaching the cluster, not query run time."
+      },
+      "clickhouse_preset_cloud": {
+        "value": "ClickHouse Cloud (8443 · TLS)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTPS port 8443 and full TLS certificate verification for ClickHouse Cloud."
+      },
+      "clickhouse_preset_self_hosted": {
+        "value": "자체 호스팅 (8123 · HTTP)",
+        "location": "Connection dialog → ClickHouse endpoint preset pill: configures HTTP port 8123 for a local or self-hosted ClickHouse server."
+      },
+      "server_info_capability_deployment_mode": {
+        "value": "배포 모드",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether the ClickHouse endpoint is ClickHouse Cloud or self-hosted."
+      },
+      "capability_deployment_mode_about": {
+        "value": "system.settings(cloud_mode)와 SharedMergeTree 엔진을 확인하여 클라우드 및 자체 호스팅 환경에 맞게 진단을 조정합니다.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining how SQLly detects ClickHouse Cloud vs self-hosted servers from cloud_mode and SharedMergeTree tables."
+      },
+      "server_info_capability_query_log": {
+        "value": "쿼리 로그 접근",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.query_log or system.user_query_log can be read for query profiling and Health Doctor workload checks."
+      },
+      "capability_query_log_about": {
+        "value": "실행 후 통계 및 워크로드 분석을 위해 system.query_log(제한된 역할에서는 system.user_query_log)를 읽습니다.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining query_log and user_query_log access for ClickHouse runtime stats and workload diagnostics."
+      },
+      "server_info_capability_parts_catalog": {
+        "value": "파트 카탈로그",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether system.parts can be read for ClickHouse Health Doctor and Storage Studio."
+      },
+      "capability_parts_catalog_about": {
+        "value": "system.parts와 system.mutations를 읽어 MergeTree 파티션, 활성 파트 및 백그라운드 뮤테이션을 검사합니다.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining system.parts read access for MergeTree part and partition diagnostics."
+      },
+      "server_info_capability_lightweight_mutations": {
+        "value": "경량 뮤테이션",
+        "location": "Connection dialog → Test Connection → Capabilities list: row label showing whether lightweight DELETE and UPDATE mutations are supported and permitted on this ClickHouse connection."
+      },
+      "capability_lightweight_mutations_about": {
+        "value": "경량 DELETE 및 ALTER TABLE 뮤테이션을 위한 서버 버전과 읽기 전용 설정을 확인합니다.",
+        "location": "Connection dialog → Test Connection → Capabilities list: tooltip explaining server version and readonly checks for ClickHouse lightweight DELETE and UPDATE."
       }
     },
     "entities": {
@@ -19790,7 +19838,7 @@
         "location": "Explorer → Redis Memory Analyzer capability tooltip: supported connection family."
       },
       "reason_row_editing_clickhouse": {
-        "value": "ClickHouse에는 행 단위 UPDATE나 DELETE가 없습니다. 쿼리 탭에서 ALTER TABLE … UPDATE / DELETE로 행을 변경하세요",
+        "value": "ClickHouse의 업데이트와 삭제는 MergeTree 뮤테이션으로 비동기 실행됩니다. 검토된 ALTER TABLE … UPDATE 또는 DELETE를 쿼리 탭에서 실행하고 ClickHouse 스토리지 스튜디오에서 진행 상태를 모니터링하세요",
         "location": "Explorer → Row editing capability tooltip: reason and alternative for ClickHouse."
       },
       "reason_row_editing_kusto": {
@@ -19964,6 +20012,22 @@
       "tool_test_data_generator": {
         "value": "테스트 데이터 생성기",
         "location": "Explorer → Tools and command palette: capability-gated command that opens Test Data Generator."
+      },
+      "tool_clickhouse_health_doctor": {
+        "value": "ClickHouse 상태 진단기",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Health Doctor."
+      },
+      "tool_clickhouse_storage_studio": {
+        "value": "ClickHouse 스토리지 스튜디오",
+        "location": "Explorer → Tools and command palette: admin tool display name for ClickHouse Storage Studio."
+      },
+      "reason_clickhouse_health_doctor_unsupported": {
+        "value": "ClickHouse 상태 진단기는 ClickHouse 연결에서만 사용할 수 있습니다",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Health Doctor on a non-ClickHouse connection."
+      },
+      "reason_clickhouse_storage_studio_unsupported": {
+        "value": "ClickHouse 스토리지 스튜디오는 ClickHouse 연결에서만 사용할 수 있습니다",
+        "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection."
       }
     },
     "connection_health": {
@@ -22468,6 +22532,14 @@
       "table_new_diagram": {
         "value": "새 Diagram Studio…",
         "location": "Object Explorer → Table context menu: menu item to open a new Diagram Studio tab containing the selected table and its related tables."
+      },
+      "clickhouse_health_doctor": {
+        "value": "ClickHouse 상태 진단기…",
+        "location": "Object Explorer → Server / Database context menu → Tools submenu: item that opens ClickHouse Health Doctor for the selected ClickHouse server or database."
+      },
+      "clickhouse_storage_studio": {
+        "value": "ClickHouse 스토리지 스튜디오…",
+        "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
       }
     },
     "native_restore": {
@@ -31841,6 +31913,10 @@
         "value": "비교",
         "location": "Results → Execution Plan pane → header: button shown once two or more plans were captured; switches the pane to a side-by-side comparison of two captures."
       },
+      "compare_different_query_button": {
+        "value": "그래도 비교",
+        "location": "Results → Execution Plan pane → plan comparison: button under the warning that the two captured plans come from different queries (for example a rewritten query); compares them anyway."
+      },
       "comparison_button": {
         "value": "비교: {capture}",
         "location": "Results → Execution Plan pane → Comparison view: button showing which capture is compared against the baseline; clicking cycles to the next capture. {capture} is a label like “Capture 3 · Actual plan”."
@@ -32218,6 +32294,46 @@
       "version_unknown": {
         "value": "버전 알 수 없음",
         "location": "Query toolbar → Explain options popover: dim line at the top of the popover when the server version could not be determined; flags assume a default version."
+      },
+      "clickhouse_mode_label": {
+        "value": "ClickHouse EXPLAIN 모드",
+        "location": "Query toolbar → Explain options popover (ClickHouse): section heading above the ClickHouse EXPLAIN mode buttons."
+      },
+      "mode_plan": {
+        "value": "실행 계획 (연산자 및 프루닝)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PLAN with MergeTree index pruning."
+      },
+      "mode_estimate": {
+        "value": "추정치 (파트, 행 및 마크)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN ESTIMATE returning estimated parts, rows and marks without executing the query."
+      },
+      "mode_pipeline": {
+        "value": "파이프라인 (프로세서)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN PIPELINE showing parallel execution processors."
+      },
+      "mode_syntax": {
+        "value": "구문 (재작성된 SQL)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN SYNTAX showing the server-rewritten query."
+      },
+      "mode_ast": {
+        "value": "AST (구문 트리)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN AST showing the abstract syntax tree."
+      },
+      "mode_query_tree": {
+        "value": "쿼리 트리 (분석기)",
+        "location": "Query toolbar → Explain options popover (ClickHouse): mode option for EXPLAIN QUERY TREE showing analyzer passes."
+      },
+      "flag_indexes": {
+        "value": "인덱스 (그래뉼 및 파트 프루닝)",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for indexes = 1 on EXPLAIN PLAN."
+      },
+      "flag_actions": {
+        "value": "작업 (PREWHERE 및 표현식)",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for actions = 1 on EXPLAIN PLAN."
+      },
+      "flag_projections": {
+        "value": "프로젝션",
+        "location": "Query toolbar → Explain options popover → flags (ClickHouse): checkbox label for projections = 1 on EXPLAIN PLAN."
       }
     },
     "history": {
@@ -39752,6 +39868,78 @@
           "value": "내보내기에 쿼리 텍스트 포함",
           "location": "Results pane → Kusto Stats tab → Toolbar: checkbox next to Export profile that adds the query text to the exported file (off by default)."
         }
+      }
+    },
+    "plan_estimates": {
+      "heading": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: heading above the per-table scan estimate grid.",
+        "value": "ClickHouse 스캔 추정치 (정적 메타데이터)"
+      },
+      "subtitle": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: note clarifying that counts come from MergeTree part metadata without running the query.",
+        "value": "파티션 및 기본 키 프루닝 후 추정된 파트, 행 및 마크 수입니다(쿼리는 실행되지 않음)."
+      },
+      "col_database": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for database name.",
+        "value": "데이터베이스"
+      },
+      "col_table": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for table name.",
+        "value": "테이블"
+      },
+      "col_parts": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated parts to read.",
+        "value": "파트"
+      },
+      "col_rows": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated rows to read.",
+        "value": "행"
+      },
+      "col_marks": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE grid: column header for estimated marks (granules) to read.",
+        "value": "마크"
+      },
+      "summary_totals": {
+        "location": "Execution Plan view → ClickHouse EXPLAIN ESTIMATE panel: summary line with the summed totals (labelled counts, so a count of 1 reads correctly).",
+        "value": "{tables}개 테이블 · {parts}개 파트 · {rows}개 행 · {marks}개 마크"
+      }
+    },
+    "clickhouse_telemetry": {
+      "live_scanning": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running without a known total row target.",
+        "value": "{rows}개 행 스캔 중 ({bytes}) · {elapsed}"
+      },
+      "live_scanning_pct": {
+        "location": "Results pane → ClickHouse live query telemetry bar: shown while a ClickHouse query is running with an approximate total row target.",
+        "value": "{rows} / {total_rows}개 행 스캔 중 ({percent}%) · {bytes} · {elapsed}"
+      },
+      "finished_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side read rows, read bytes, and peak memory for the completed query.",
+        "value": "{rows}개 행 읽음 ({bytes}) · 메모리 {memory}"
+      },
+      "written_stats": {
+        "location": "Results pane → ClickHouse finished query telemetry bar: server-side written rows and bytes when a statement wrote data.",
+        "value": "{rows}개 행 기록됨 ({bytes})"
+      },
+      "copy_query_id": {
+        "location": "Results pane → ClickHouse telemetry bar: button label displaying the abbreviated ClickHouse query_id that copies the full query_id when clicked.",
+        "value": "ID: {short_id}"
+      },
+      "copy_query_id_tooltip": {
+        "location": "Results pane → ClickHouse telemetry bar: tooltip on the query_id button.",
+        "value": "ClickHouse query_id 복사 ({query_id})"
+      },
+      "query_id_copied": {
+        "location": "Results pane → ClickHouse telemetry bar: notification status after copying the ClickHouse query_id to the clipboard.",
+        "value": "ClickHouse query_id를 클립보드에 복사했습니다"
+      },
+      "load_query_log_stats": {
+        "location": "Results pane → ClickHouse telemetry bar: button that fetches finalized execution metrics from system.query_log or system.user_query_log.",
+        "value": "query_log에서 새로 고침"
+      },
+      "query_log_unavailable": {
+        "location": "Results pane → ClickHouse telemetry bar: status shown when query_log has not flushed the query yet or the current role cannot read query_log.",
+        "value": "{query_id}에 대한 query_log 항목을 아직 찾지 못했습니다"
       }
     }
   },
@@ -63236,6 +63424,10 @@
       "version_unknown": {
         "value": "버전을 알 수 없음",
         "location": "Toolbar → Explain options popover: fallback header line shown when connected to an engine without plan support and no more specific reason is available; means the server version is unknown."
+      },
+      "explain_single_statement_only": {
+        "value": "EXPLAIN을 실행하기 전에 단일 SQL 문을 선택하세요",
+        "location": "Workbench → Status bar: error shown when the user requests an estimated EXPLAIN on a multi-statement script without selecting a single statement."
       }
     },
     "procedure": {
@@ -65592,6 +65784,14 @@
       "capture_with_options_tooltip": {
         "value": "실제 실행 계획 캡처 (⌘L) — {summary}",
         "location": "Workbench → Query toolbar: tooltip on the execution-plan button when extra plan options are enabled; {summary} lists the active options (e.g. ANALYZE, BUFFERS)."
+      },
+      "options_tooltip": {
+        "value": "Explain 옵션",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon (a plan icon left of ⋮) that opens the popover of plan options for the connection's engine (PostgreSQL/MySQL flags, ClickHouse EXPLAIN modes). Keep \"Explain\" as the technical term."
+      },
+      "options_with_summary_tooltip": {
+        "value": "Explain 옵션: {summary}",
+        "location": "Workbench → Query toolbar: tooltip on the Explain options icon when plan options other than the defaults are set; {summary} lists them (e.g. ANALYZE, BUFFERS or the ClickHouse mode)."
       }
     },
     "results": {
@@ -77365,6 +77565,278 @@
           "location": "Diagram Studio → AI-Assisted DDL Conversion modal → Footer: button that exports the validated, reviewed SQL DDL to a .sql file."
         }
       }
+    }
+  },
+  "clickhouse_health": {
+    "title": {
+      "location": "ClickHouse Health Doctor dialog → Header: main dialog title for ClickHouse Health Doctor.",
+      "value": "ClickHouse 상태 진단기"
+    },
+    "subtitle": {
+      "location": "ClickHouse Health Doctor dialog → Header: subtitle explaining read-only scan behavior.",
+      "value": "읽기 전용 클러스터 및 MergeTree 상태 진단 — SQLly는 OPTIMIZE, KILL 또는 DDL을 자동으로 실행하지 않습니다."
+    },
+    "scope_database_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional database filter.",
+      "value": "모든 데이터베이스 (선택적 필터)"
+    },
+    "scope_cluster_placeholder": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: input placeholder for optional clusterAllReplicas cluster name.",
+      "value": "로컬 노드 (선택적 클러스터)"
+    },
+    "run_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: primary button to start a read-only diagnostic scan.",
+      "value": "상태 스캔 실행"
+    },
+    "scanning_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button label while a diagnostic scan is running.",
+      "value": "스캔 중…"
+    },
+    "cancel_scan_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to cancel an in-flight diagnostic scan.",
+      "value": "취소"
+    },
+    "redact_toggle": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: checkbox that redacts SQL literals and identifiers in exported reports.",
+      "value": "내보낼 때 SQL 및 이름 가리기"
+    },
+    "export_markdown_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a Markdown diagnostic report.",
+      "value": "Markdown 내보내기"
+    },
+    "export_json_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open a JSON diagnostic report.",
+      "value": "JSON 내보내기"
+    },
+    "export_html_button": {
+      "location": "ClickHouse Health Doctor dialog → Toolbar: button to copy or open an HTML diagnostic report.",
+      "value": "HTML 내보내기"
+    },
+    "script_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that opens the selected finding's SQL in a new query tab for review.",
+      "value": "편집기에서 SQL 열기"
+    },
+    "copy_remediation_button": {
+      "location": "ClickHouse Health Doctor dialog → Finding detail footer: button that copies the selected finding's diagnostic or remediation SQL.",
+      "value": "SQL 복사"
+    },
+    "summary_overall": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for overall health status.",
+      "value": "전체 상태"
+    },
+    "summary_findings": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of active findings.",
+      "value": "진단 항목"
+    },
+    "summary_checks_ok": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for count of checks that ran cleanly.",
+      "value": "통과한 검사"
+    },
+    "summary_checks_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: card label for checks skipped due to permissions or unsupported tables.",
+      "value": "건너뜀 / 거부됨"
+    },
+    "summary_diff_line": {
+      "location": "ClickHouse Health Doctor dialog → Summary strip: banner comparing the latest scan against the previous scan in this session.",
+      "value": "이전 스캔과 비교: 해결됨 {resolved}건 · 신규 {new_count}건 · 악화됨 {worsened}건 · 개선됨 {improved}건"
+    },
+    "tab_findings": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing ranked diagnostic findings.",
+      "value": "진단 항목 ({count})"
+    },
+    "tab_checks": {
+      "location": "ClickHouse Health Doctor dialog → View tabs: tab label showing every collector check status and any permission notes.",
+      "value": "검사 항목 ({count})"
+    },
+    "col_severity": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for severity.",
+      "value": "심각도"
+    },
+    "col_rule": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule identifier.",
+      "value": "규칙"
+    },
+    "col_target": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for affected table, disk, replica, or query.",
+      "value": "대상"
+    },
+    "col_measured": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for measured metric value.",
+      "value": "측정값"
+    },
+    "col_threshold": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for rule threshold.",
+      "value": "임계값"
+    },
+    "col_confidence": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for finding confidence.",
+      "value": "신뢰도"
+    },
+    "col_risk": {
+      "location": "ClickHouse Health Doctor dialog → Findings grid: column header for remediation risk level.",
+      "value": "조치 위험도"
+    },
+    "col_check_name": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check name.",
+      "value": "검사"
+    },
+    "col_check_status": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for check execution status.",
+      "value": "상태"
+    },
+    "col_check_note": {
+      "location": "ClickHouse Health Doctor dialog → Checks grid: column header for unsupported or permission-denied explanation.",
+      "value": "상세 정보"
+    },
+    "severity_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Healthy status.",
+      "value": "정상"
+    },
+    "severity_warning": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Warning status.",
+      "value": "경고"
+    },
+    "severity_critical": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label for Critical status.",
+      "value": "심각"
+    },
+    "severity_unknown": {
+      "location": "ClickHouse Health Doctor dialog → Severity badge: badge label when no checks could complete.",
+      "value": "알 수 없음"
+    },
+    "detail_remediation_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for recommended operator action.",
+      "value": "권장 조치"
+    },
+    "detail_evidence_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for sample evidence rows.",
+      "value": "근거 데이터"
+    },
+    "detail_sql_heading": {
+      "location": "ClickHouse Health Doctor dialog → Selected finding detail: section heading for diagnostic or remediation SQL.",
+      "value": "검토용 SQL"
+    },
+    "empty_healthy": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when a scan completes with zero warnings or critical findings.",
+      "value": "검사한 ClickHouse 시스템 테이블에서 활성 문제가 감지되지 않았습니다."
+    },
+    "empty_all_skipped": {
+      "location": "ClickHouse Health Doctor dialog → Empty state: message when all collectors were denied or unsupported.",
+      "value": "현재 사용자의 권한으로 ClickHouse 시스템 테이블을 읽을 수 있는 검사가 없습니다. 테이블별 자세한 내용은 검사 항목 탭에서 확인하세요."
+    },
+    "report_copied_status": {
+      "location": "ClickHouse Health Doctor dialog → Status bar: status message when a formatted health report is opened.",
+      "value": "{format} 상태 진단 보고서를 준비했습니다"
+    }
+  },
+  "clickhouse_storage": {
+    "title": {
+      "location": "ClickHouse Storage Studio dialog → Header: main dialog title for ClickHouse Storage & Benchmark Studio.",
+      "value": "ClickHouse 스토리지 및 벤치마크 스튜디오"
+    },
+    "subtitle": {
+      "location": "ClickHouse Storage Studio dialog → Header: subtitle describing MergeTree storage inspection and A/B benchmarks.",
+      "value": "MergeTree 파티션, 활성 파트, 병합, 뮤테이션, 컬럼 압축 코덱 및 A/B 쿼리 벤치마크를 검사합니다."
+    },
+    "filter_database_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for database filter.",
+      "value": "데이터베이스 필터 (예: default)"
+    },
+    "filter_table_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: input placeholder for optional table filter.",
+      "value": "테이블 필터 (선택 사항)"
+    },
+    "refresh_button": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: button to reload storage views from ClickHouse system tables.",
+      "value": "새로 고침"
+    },
+    "loading_label": {
+      "location": "ClickHouse Storage Studio dialog → Toolbar: status indicator while loading ClickHouse system tables.",
+      "value": "불러오는 중…"
+    },
+    "tab_partitions": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing aggregated active parts per MergeTree partition.",
+      "value": "파티션 ({count})"
+    },
+    "tab_parts": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing individual active MergeTree data parts.",
+      "value": "활성 파트 ({count})"
+    },
+    "tab_merges": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing currently running background merges from system.merges.",
+      "value": "진행 중인 병합 ({count})"
+    },
+    "tab_mutations": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing pending, failed, and recent mutations from system.mutations.",
+      "value": "뮤테이션 ({count})"
+    },
+    "tab_compression": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab showing per-column storage footprint and codec recommendations from system.parts_columns.",
+      "value": "압축 어드바이저 ({count})"
+    },
+    "tab_benchmark": {
+      "location": "ClickHouse Storage Studio dialog → View tabs: tab for interleaved A/B read-only query benchmarking.",
+      "value": "벤치마크 랩"
+    },
+    "mutations_async_banner": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: banner explaining ClickHouse asynchronous mutations.",
+      "value": "ALTER TABLE … UPDATE 및 DELETE 문은 ClickHouse가 수락하는 즉시 반환되며, 백그라운드 파트 재작성은 여기 system.mutations에서 비동기적으로 완료됩니다."
+    },
+    "script_optimize_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an OPTIMIZE TABLE … PARTITION ID statement in a query tab.",
+      "value": "파티션 OPTIMIZE 스크립트 생성"
+    },
+    "script_detach_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DETACH PARTITION ID statement in a query tab.",
+      "value": "파티션 DETACH 스크립트 생성"
+    },
+    "script_drop_partition": {
+      "location": "ClickHouse Storage Studio dialog → Partitions tab: action button that opens an ALTER TABLE … DROP PARTITION ID statement in a query tab.",
+      "value": "파티션 DROP 스크립트 생성"
+    },
+    "script_kill_mutation": {
+      "location": "ClickHouse Storage Studio dialog → Mutations tab: action button that opens a KILL MUTATION statement in a query tab for operator review.",
+      "value": "KILL MUTATION 스크립트 생성"
+    },
+    "script_apply_codec": {
+      "location": "ClickHouse Storage Studio dialog → Compression Advisor tab: action button that opens an ALTER TABLE … MODIFY COLUMN … CODEC(…) statement in a query tab.",
+      "value": "권장 CODEC 스크립트 생성"
+    },
+    "select_row_hint": {
+      "location": "ClickHouse Storage Studio dialog → Footer: hint shown when no grid row is selected for scripting an action.",
+      "value": "쿼리 탭에 검토용 SQL을 생성하려면 먼저 행을 선택하세요."
+    },
+    "benchmark_query_a_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for baseline SQL query A.",
+      "value": "기준 SELECT 쿼리 A…"
+    },
+    "benchmark_query_b_placeholder": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: input placeholder for candidate SQL query B.",
+      "value": "후보 SELECT 쿼리 B…"
+    },
+    "benchmark_run_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: primary button to run warmups and interleaved A/B measurements.",
+      "value": "A/B 벤치마크 실행"
+    },
+    "benchmark_running_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button label while benchmark iterations are running.",
+      "value": "벤치마크 실행 중…"
+    },
+    "benchmark_cancel_button": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: button to cancel an in-flight benchmark.",
+      "value": "취소"
+    },
+    "benchmark_readonly_note": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: safety note explaining read-only interleaved runs.",
+      "value": "읽기 전용 SELECT 쿼리 전용 · 워밍업 + 교차 실행 및 결과 해시 동등성 검증을 수행합니다."
+    },
+    "benchmark_equivalent_yes": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: result badge when Query A and Query B returned identical row counts and checksums.",
+      "value": "결과 집합 일치 ({rows}개 행)"
+    },
+    "benchmark_equivalent_no": {
+      "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
+      "value": "결과 불일치 (A: {rows_a}개 행 vs B: {rows_b}개 행)"
     }
   }
 }

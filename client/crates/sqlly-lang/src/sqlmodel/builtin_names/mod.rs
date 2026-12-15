@@ -15,7 +15,7 @@ mod warehouse;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-use super::Dialect;
+use super::{DatabaseType, Dialect};
 
 const DIALECTS: [Dialect; 5] = [
     Dialect::SqlServer,
@@ -38,6 +38,17 @@ pub fn builtin_function_names(dialect: Dialect) -> &'static [&'static str] {
     }
 }
 
+/// Every built-in function name of `server` (common entries included),
+/// ASCII-uppercased and sorted. ClickHouse gets its own catalog rather than
+/// MySQL's.
+pub fn builtin_function_names_for_server(server: DatabaseType) -> &'static [&'static str] {
+    if server == DatabaseType::ClickHouse {
+        data::CLICKHOUSE_FUNCTIONS
+    } else {
+        builtin_function_names(server.family())
+    }
+}
+
 /// Every built-in data type name of `dialect`, ASCII-uppercased and sorted.
 pub fn builtin_type_names(dialect: Dialect) -> &'static [&'static str] {
     match dialect {
@@ -46,6 +57,15 @@ pub fn builtin_type_names(dialect: Dialect) -> &'static [&'static str] {
         Dialect::MySql => data::MYSQL_TYPES,
         Dialect::Oracle => data::ORACLE_TYPES,
         Dialect::Sqlite => data::SQLITE_TYPES,
+    }
+}
+
+/// Every built-in data type name of `server`, ASCII-uppercased and sorted.
+pub fn builtin_type_names_for_server(server: DatabaseType) -> &'static [&'static str] {
+    if server == DatabaseType::ClickHouse {
+        data::CLICKHOUSE_TYPES
+    } else {
+        builtin_type_names(server.family())
     }
 }
 
@@ -79,11 +99,13 @@ fn all_builtin_function_names() -> &'static [&'static str] {
             .iter()
             .map(|&d| builtin_function_names(d).len())
             .sum::<usize>()
+            + data::CLICKHOUSE_FUNCTIONS.len()
             + warehouse::WAREHOUSE_FUNCTIONS.len();
         let mut merged = Vec::with_capacity(cap);
         for d in DIALECTS {
             merged.extend_from_slice(builtin_function_names(d));
         }
+        merged.extend_from_slice(data::CLICKHOUSE_FUNCTIONS);
         merged.extend_from_slice(warehouse::WAREHOUSE_FUNCTIONS);
         merged.sort_unstable();
         merged.dedup();
@@ -94,11 +116,16 @@ fn all_builtin_function_names() -> &'static [&'static str] {
 fn all_builtin_type_names() -> &'static [&'static str] {
     static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
     ALL.get_or_init(|| {
-        let cap: usize = DIALECTS.iter().map(|&d| builtin_type_names(d).len()).sum();
+        let cap: usize = DIALECTS
+            .iter()
+            .map(|&d| builtin_type_names(d).len())
+            .sum::<usize>()
+            + data::CLICKHOUSE_TYPES.len();
         let mut merged = Vec::with_capacity(cap);
         for d in DIALECTS {
             merged.extend_from_slice(builtin_type_names(d));
         }
+        merged.extend_from_slice(data::CLICKHOUSE_TYPES);
         merged.sort_unstable();
         merged.dedup();
         merged
@@ -108,6 +135,45 @@ fn all_builtin_type_names() -> &'static [&'static str] {
 /// Whether `name` is a built-in function of `dialect`. Case-insensitive.
 pub fn is_builtin_function(dialect: Dialect, name: &str) -> bool {
     contains(builtin_function_names(dialect), name)
+}
+
+const CLICKHOUSE_COMBINATORS: &[&str] = &[
+    "MergeState",
+    "OrDefault",
+    "Resample",
+    "Distinct",
+    "ForEach",
+    "OrNull",
+    "ArgMin",
+    "ArgMax",
+    "Array",
+    "State",
+    "Merge",
+    "If",
+];
+
+/// Whether `name` is a built-in function of `server`. Case-insensitive, plus
+/// ClickHouse's case-sensitive aggregate combinator suffixes.
+pub fn is_builtin_function_for_server(server: DatabaseType, name: &str) -> bool {
+    if contains(builtin_function_names_for_server(server), name) {
+        return true;
+    }
+    if server == DatabaseType::ClickHouse {
+        let mut rest = name;
+        for _ in 0..8 {
+            let Some(&suffix) = CLICKHOUSE_COMBINATORS
+                .iter()
+                .find(|&&comb| rest.len() > comb.len() && rest.ends_with(comb))
+            else {
+                break;
+            };
+            rest = &rest[..rest.len() - suffix.len()];
+            if contains(data::CLICKHOUSE_FUNCTIONS, rest) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether `name` is a built-in function of any supported dialect, or of
@@ -120,6 +186,11 @@ pub fn is_builtin_function_in_any_dialect(name: &str) -> bool {
 /// Whether `name` is a built-in data type of `dialect`. Case-insensitive.
 pub fn is_builtin_type(dialect: Dialect, name: &str) -> bool {
     contains(builtin_type_names(dialect), name)
+}
+
+/// Whether `name` is a built-in data type of `server`. Case-insensitive.
+pub fn is_builtin_type_for_server(server: DatabaseType, name: &str) -> bool {
+    contains(builtin_type_names_for_server(server), name)
 }
 
 /// Whether `name` is a built-in data type of any supported dialect.
@@ -138,6 +209,8 @@ mod tests {
             for names in [
                 builtin_function_names(d),
                 builtin_type_names(d),
+                data::CLICKHOUSE_FUNCTIONS,
+                data::CLICKHOUSE_TYPES,
                 warehouse::WAREHOUSE_FUNCTIONS,
             ] {
                 assert!(!names.is_empty(), "{d:?}");

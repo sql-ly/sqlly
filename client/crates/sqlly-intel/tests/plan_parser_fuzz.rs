@@ -15,12 +15,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sqlly_intel::plans::dialects::{
-    extract_sqlserver_message_stats, parse_clickhouse_explain_json,
-    parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text, parse_cockroach_explain_text,
-    parse_duckdb_explain_json, parse_duckdb_explain_text, parse_mysql_explain_analyze_tree,
-    parse_mysql_explain_json, parse_mysql_explain_json_v2, parse_mysql_explain_table,
-    parse_oracle_plan_lines, parse_oracle_xplan_plans, parse_pg_explain_json_multi,
-    parse_pg_explain_text, parse_pg_explain_xml, parse_pg_explain_yaml, parse_spark_explain_text,
+    extract_sqlserver_message_stats, parse_clickhouse_explain_estimate,
+    parse_clickhouse_explain_json, parse_clickhouse_explain_pipeline,
+    parse_clickhouse_explain_text, parse_cockroach_explain_text, parse_duckdb_explain_json,
+    parse_duckdb_explain_text, parse_mysql_explain_analyze_tree, parse_mysql_explain_json,
+    parse_mysql_explain_json_v2, parse_mysql_explain_table, parse_oracle_plan_lines,
+    parse_oracle_xplan_plans, parse_pg_explain_json_multi, parse_pg_explain_text,
+    parse_pg_explain_xml, parse_pg_explain_yaml, parse_spark_explain_text,
     parse_sqlite_query_plan_any, parse_sqlite_query_plan_text, parse_sqlserver_showplan_text,
     parse_trino_explain_text,
 };
@@ -236,7 +237,7 @@ const DIALECTS: [PlanDialect; 8] = [
 
 /// Every way into the parsers. The import paths get the raw text; the format
 /// parsers get it cleaned, as the import path hands it to them.
-const TARGETS: [Target; 27] = [
+const TARGETS: [Target; 28] = [
     ("import_plan_document", |text| {
         let _ = import_plan_document(text);
     }),
@@ -308,6 +309,9 @@ const TARGETS: [Target; 27] = [
     }),
     ("parse_clickhouse_explain_json", |text| {
         let _ = parse_clickhouse_explain_json(&clean_plan_text(text));
+    }),
+    ("parse_clickhouse_explain_estimate", |text| {
+        let _ = parse_clickhouse_explain_estimate(&clean_plan_text(text));
     }),
     ("parse_cockroach_explain_text", |text| {
         let _ = parse_cockroach_explain_text(&clean_plan_text(text));

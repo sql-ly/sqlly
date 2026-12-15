@@ -40,6 +40,8 @@ pub(crate) fn classify_load_error(error: String) -> LoadState {
         "permission denied",
         "is not able to access the database",
         "cannot open database",
+        "not enough privileges",
+        "access_denied",
     ]
     .iter()
     .any(|needle| lower.contains(needle));
@@ -59,6 +61,10 @@ const SYSTEM_DATABASES: [&str; 4] = ["master", "tempdb", "model", "msdb"];
 /// The direct analog of SQL Server's shipped [`SYSTEM_DATABASES`].
 const PG_SYSTEM_DATABASES: [&str; 3] = ["template0", "template1", "postgres"];
 
+/// Databases ClickHouse ships with for catalog introspection and SQL standard
+/// metadata views.
+const CH_SYSTEM_DATABASES: [&str; 2] = ["system", "information_schema"];
+
 /// Schemas SQL Server ships with, for the system-schema placement preference.
 /// `db_*` role schemas are matched by prefix in [`is_system_schema`].
 const SYSTEM_SCHEMAS: [&str; 3] = ["sys", "INFORMATION_SCHEMA", "guest"];
@@ -76,6 +82,11 @@ pub(crate) fn is_system_database(name: &str, db_type: DatabaseType) -> bool {
     }
     if db_type.connection_kind() == ConnectionKind::PostgresWire {
         return PG_SYSTEM_DATABASES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name));
+    }
+    if db_type.connection_kind() == ConnectionKind::ClickHouseHttp {
+        return CH_SYSTEM_DATABASES
             .iter()
             .any(|s| s.eq_ignore_ascii_case(name));
     }
@@ -1218,33 +1229,35 @@ async fn load_children_unfiltered(
                 },
                 child_depth,
             ));
-            children.push(TreeNode::new(
-                format!("{node_id}:statistics"),
-                crate::localization::text("explorer.schema_tree.statistics_folder"),
-                NodeKind::StatisticsFolder {
-                    schema: schema.clone(),
-                    table: name.clone(),
-                },
-                child_depth,
-            ));
-            children.push(TreeNode::new(
-                format!("{node_id}:foreignkeys"),
-                crate::localization::text("explorer.schema_tree.foreign_keys_folder"),
-                NodeKind::ForeignKeysFolder {
-                    schema: schema.clone(),
-                    table: name.clone(),
-                },
-                child_depth,
-            ));
-            children.push(TreeNode::new(
-                format!("{node_id}:triggers"),
-                crate::localization::text("explorer.schema_tree.table_triggers_folder"),
-                NodeKind::TriggersFolder {
-                    schema: schema.clone(),
-                    table: name.clone(),
-                },
-                child_depth,
-            ));
+            if profile.database_type != DatabaseType::ClickHouse {
+                children.push(TreeNode::new(
+                    format!("{node_id}:statistics"),
+                    crate::localization::text("explorer.schema_tree.statistics_folder"),
+                    NodeKind::StatisticsFolder {
+                        schema: schema.clone(),
+                        table: name.clone(),
+                    },
+                    child_depth,
+                ));
+                children.push(TreeNode::new(
+                    format!("{node_id}:foreignkeys"),
+                    crate::localization::text("explorer.schema_tree.foreign_keys_folder"),
+                    NodeKind::ForeignKeysFolder {
+                        schema: schema.clone(),
+                        table: name.clone(),
+                    },
+                    child_depth,
+                ));
+                children.push(TreeNode::new(
+                    format!("{node_id}:triggers"),
+                    crate::localization::text("explorer.schema_tree.table_triggers_folder"),
+                    NodeKind::TriggersFolder {
+                        schema: schema.clone(),
+                        table: name.clone(),
+                    },
+                    child_depth,
+                ));
+            }
             children.push(TreeNode::new(
                 format!("{node_id}:constraints"),
                 crate::localization::text("explorer.schema_tree.constraints_folder"),
@@ -2084,6 +2097,7 @@ pub(crate) fn fill_folder_from_snapshot(
                     entry,
                     child_depth,
                     scoped,
+                    db_type,
                     &mut layout.children,
                 )
             })
@@ -2093,9 +2107,15 @@ pub(crate) fn fill_folder_from_snapshot(
     }
     for (schema, name, entry) in entries {
         children.push(match &folder.kind {
-            NodeKind::TablesFolder => {
-                hydrated_table_node(&node_id, &schema, &name, entry, child_depth, scoped)
-            }
+            NodeKind::TablesFolder => hydrated_table_node_for_db(
+                &node_id,
+                &schema,
+                &name,
+                entry,
+                child_depth,
+                scoped,
+                db_type,
+            ),
             NodeKind::ViewsFolder => {
                 hydrated_view_node(&node_id, &schema, &name, entry, child_depth, scoped)
             }
@@ -2164,6 +2184,7 @@ type SnapshotTable<'a> = (
 
 /// [`hydrated_table_node`] plus, for a partitioned table, its Partitions
 /// folder holding the hydrated partitions (recursively).
+#[allow(clippy::too_many_arguments)]
 fn hydrated_table_tree(
     folder_id: &str,
     schema: &str,
@@ -2171,9 +2192,18 @@ fn hydrated_table_tree(
     entry: &std::sync::Arc<sqlly_lang::sqlmodel::ObjectEntry>,
     depth: usize,
     schema_scoped: bool,
+    db_type: DatabaseType,
     partitions: &mut std::collections::HashMap<TableKey, Vec<SnapshotTable<'_>>>,
 ) -> TreeNode {
-    let mut node = hydrated_table_node(folder_id, schema, name, entry, depth, schema_scoped);
+    let mut node = hydrated_table_node_for_db(
+        folder_id,
+        schema,
+        name,
+        entry,
+        depth,
+        schema_scoped,
+        db_type,
+    );
     if let Some(parts) = partitions.remove(&(schema.to_string(), name.to_string())) {
         let partitions_id = format!("{}:partitions", node.id);
         let children = parts
@@ -2186,6 +2216,7 @@ fn hydrated_table_tree(
                     e,
                     depth + 2,
                     schema_scoped,
+                    db_type,
                     partitions,
                 )
             })
@@ -2201,13 +2232,14 @@ fn hydrated_table_tree(
     node
 }
 
-pub(crate) fn hydrated_table_node(
+pub(crate) fn hydrated_table_node_for_db(
     folder_id: &str,
     schema: &str,
     name: &str,
     entry: &sqlly_lang::sqlmodel::ObjectEntry,
     depth: usize,
     schema_scoped: bool,
+    db_type: DatabaseType,
 ) -> TreeNode {
     let id = format!(
         "{folder_id}:t:{}:{}",
@@ -2234,33 +2266,35 @@ pub(crate) fn hydrated_table_node(
             },
             depth + 1,
         ));
-        children.push(TreeNode::new(
-            format!("{id}:statistics"),
-            crate::localization::text("explorer.schema_tree.statistics_folder"),
-            NodeKind::StatisticsFolder {
-                schema: schema.to_string(),
-                table: name.to_string(),
-            },
-            depth + 1,
-        ));
-        children.push(TreeNode::new(
-            format!("{id}:foreignkeys"),
-            crate::localization::text("explorer.schema_tree.foreign_keys_folder"),
-            NodeKind::ForeignKeysFolder {
-                schema: schema.to_string(),
-                table: name.to_string(),
-            },
-            depth + 1,
-        ));
-        children.push(TreeNode::new(
-            format!("{id}:triggers"),
-            crate::localization::text("explorer.schema_tree.table_triggers_folder"),
-            NodeKind::TriggersFolder {
-                schema: schema.to_string(),
-                table: name.to_string(),
-            },
-            depth + 1,
-        ));
+        if db_type != DatabaseType::ClickHouse {
+            children.push(TreeNode::new(
+                format!("{id}:statistics"),
+                crate::localization::text("explorer.schema_tree.statistics_folder"),
+                NodeKind::StatisticsFolder {
+                    schema: schema.to_string(),
+                    table: name.to_string(),
+                },
+                depth + 1,
+            ));
+            children.push(TreeNode::new(
+                format!("{id}:foreignkeys"),
+                crate::localization::text("explorer.schema_tree.foreign_keys_folder"),
+                NodeKind::ForeignKeysFolder {
+                    schema: schema.to_string(),
+                    table: name.to_string(),
+                },
+                depth + 1,
+            ));
+            children.push(TreeNode::new(
+                format!("{id}:triggers"),
+                crate::localization::text("explorer.schema_tree.table_triggers_folder"),
+                NodeKind::TriggersFolder {
+                    schema: schema.to_string(),
+                    table: name.to_string(),
+                },
+                depth + 1,
+            ));
+        }
         children.push(TreeNode::new(
             format!("{id}:constraints"),
             crate::localization::text("explorer.schema_tree.constraints_folder"),

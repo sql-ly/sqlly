@@ -257,6 +257,7 @@ fn provider_to_engine(provider: &str, driver: &str) -> Option<DatabaseType> {
         "sqlserver" => Some(DatabaseType::SqlServer),
         "sqlite" => Some(DatabaseType::Sqlite),
         "clickhouse" => Some(DatabaseType::ClickHouse),
+        "generic" if driver.contains("clickhouse") => Some(DatabaseType::ClickHouse),
         "generic" | "duckdb" if driver.contains("duckdb") => Some(DatabaseType::DuckDb),
         _ => None,
     }
@@ -520,6 +521,7 @@ fn tableplus_driver_to_engine(driver: &str) -> Option<DatabaseType> {
         "microsoftsqlserver" | "sqlserver" | "mssql" => Some(DatabaseType::SqlServer),
         "sqlite" => Some(DatabaseType::Sqlite),
         "cockroachdb" => Some(DatabaseType::CockroachDb),
+        "clickhouse" => Some(DatabaseType::ClickHouse),
         _ => None,
     }
 }
@@ -1486,6 +1488,10 @@ mod tests {
     #[test]
     fn tableplus_driver_mapping_skips_unsupported() {
         assert_eq!(tableplus_driver_to_engine("Redis"), None);
+        assert_eq!(
+            tableplus_driver_to_engine("ClickHouse"),
+            Some(DatabaseType::ClickHouse)
+        );
         let rec = TablePlusRecord {
             name: Some("x".into()),
             driver: Some("Redis".into()),

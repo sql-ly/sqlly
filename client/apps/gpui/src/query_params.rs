@@ -287,6 +287,16 @@ pub fn validate_value(ty: ParamType, raw: &str) -> Result<(), String> {
     }
 }
 
+/// Validate a raw strip value against a parameter spec, honoring ClickHouse
+/// `{name:Type}` range/nullability constraints when `spec.name` declares a
+/// native ClickHouse type.
+pub fn validate_spec_value(spec: &ParamSpec, raw: &str) -> Result<(), String> {
+    if let Some((_, ch_type)) = parse_clickhouse_strip_key(&spec.name) {
+        return validate_clickhouse_param_value(ch_type, raw);
+    }
+    validate_value(spec.ty, raw)
+}
+
 /// The first declared parameter whose effective value (typed value, else
 /// declared default) is missing or fails type validation — the row Run
 /// should focus when substitution blocks. `None` when every parameter
@@ -302,7 +312,7 @@ pub fn first_unresolved(specs: &[ParamSpec], values: &[(String, String)]) -> Opt
         match effective {
             None => return Some(spec.name.clone()),
             Some(value) => {
-                if validate_value(spec.ty, value).is_err() {
+                if validate_spec_value(spec, value).is_err() {
                     return Some(spec.name.clone());
                 }
             }
@@ -516,12 +526,22 @@ enum LexState {
     BlockComment(u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashCommentRule {
+    None,
+    Any,
+    /// ClickHouse only treats `# ` (whitespace) and `#!` (shebang) or a
+    /// trailing `#` at end-of-line/input as comments, never `#ident`.
+    SpaceOrBang,
+}
+
 /// The engine's quoting rules that decide where code ends and data begins.
 struct LexRules {
     bracket_quotes: bool,
     backslash_escapes: bool,
-    hash_comments: bool,
+    hash_comments: HashCommentRule,
     dollar_quotes: bool,
+    postgres_e_strings: bool,
 }
 
 impl LexRules {
@@ -535,8 +555,16 @@ impl LexRules {
         Self {
             bracket_quotes: matches!(db.family(), Dialect::SqlServer | Dialect::Sqlite),
             backslash_escapes: mysql_like,
-            hash_comments: mysql_like,
-            dollar_quotes: kind == ConnectionKind::PostgresWire,
+            hash_comments: match kind {
+                ConnectionKind::MySqlWire => HashCommentRule::Any,
+                ConnectionKind::ClickHouseHttp => HashCommentRule::SpaceOrBang,
+                _ => HashCommentRule::None,
+            },
+            dollar_quotes: matches!(
+                kind,
+                ConnectionKind::PostgresWire | ConnectionKind::ClickHouseHttp
+            ),
+            postgres_e_strings: kind == ConnectionKind::PostgresWire,
         }
     }
 }
@@ -647,7 +675,18 @@ where
                 index += 2;
                 continue;
             }
-            (b'#', _) if rules.hash_comments => state = LexState::LineComment,
+            (b'#', _)
+                if match rules.hash_comments {
+                    HashCommentRule::None => false,
+                    HashCommentRule::Any => true,
+                    HashCommentRule::SpaceOrBang => match next {
+                        None | Some(b'!' | b' ' | b'\t' | b'\r' | b'\n') => true,
+                        Some(_) => false,
+                    },
+                } =>
+            {
+                state = LexState::LineComment;
+            }
             (b'/', Some(b'*')) => {
                 state = LexState::BlockComment(1);
                 out.push_str("/*");
@@ -656,7 +695,7 @@ where
             }
             (b'\'', _) => {
                 // PostgreSQL `E'…'` is the escape-string form.
-                let e_string = rules.dollar_quotes
+                let e_string = rules.postgres_e_strings
                     && matches!(prev, Some(b'E' | b'e'))
                     && index
                         .checked_sub(2)
@@ -1093,6 +1132,7 @@ pub fn positional_before(db: DatabaseType, buffer: &str, offset: usize) -> u32 {
 /// each placeholder found in the SQL that no directive declares, once per
 /// key in first-appearance order (`:id` and `:ID` are one parameter).
 pub fn strip_specs(db: DatabaseType, sql: &str, detect_placeholders: bool) -> Vec<ParamSpec> {
+    use sqlly_lang::sqlmodel::ConnectionKind;
     let mut specs = parse_param_directives(sql);
     if detect_placeholders {
         for placeholder in find_placeholders(db, sql) {
@@ -1105,6 +1145,21 @@ pub fn strip_specs(db: DatabaseType, sql: &str, detect_placeholders: bool) -> Ve
                     ty: ParamType::Auto,
                     default: None,
                 });
+            }
+        }
+        if db.connection_kind() == ConnectionKind::ClickHouseHttp
+            && sql.contains('{')
+            && let Ok(ch_params) = scan_clickhouse_named_params(sql)
+        {
+            for param in ch_params {
+                let key = param.strip_key();
+                if !specs.iter().any(|spec| spec.name == key) {
+                    specs.push(ParamSpec {
+                        name: key,
+                        ty: clickhouse_param_family(&param.canonical_type),
+                        default: None,
+                    });
+                }
             }
         }
     }
@@ -1206,6 +1261,379 @@ pub fn substitute_placeholders(
     }
     out.push_str(&sql[copied..]);
     Ok(out)
+}
+
+/// ClickHouse `{name:Type}` typed named parameter support. Leaves `{name:Type}`
+/// untouched in the SQL text and wraps resolved values in the
+/// `/* sqlly:ch_params <json> */` envelope consumed by `ClickHouseClient` so
+/// ClickHouse substitutes them server-side via `param_<name>` HTTP parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClickHouseNamedPlaceholder {
+    pub name: String,
+    pub canonical_type: String,
+}
+
+impl ClickHouseNamedPlaceholder {
+    pub fn strip_key(&self) -> String {
+        format!("{{{}:{}}}", self.name, self.canonical_type)
+    }
+}
+
+pub fn parse_clickhouse_strip_key(key: &str) -> Option<(&str, &str)> {
+    let inner = key.strip_prefix('{')?.strip_suffix('}')?;
+    let (name, ty) = inner.split_once(':')?;
+    let name = name.trim();
+    let ty = ty.trim();
+    (!name.is_empty() && !ty.is_empty()).then_some((name, ty))
+}
+
+pub fn scan_clickhouse_named_params(
+    sql: &str,
+) -> Result<Vec<ClickHouseNamedPlaceholder>, ParamRunError> {
+    if !sql.contains('{') {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<ClickHouseNamedPlaceholder> = Vec::new();
+    let mut conflict: Option<ParamRunError> = None;
+    rewrite_code_tokens(DatabaseType::ClickHouse, sql, |remaining, _out| {
+        if !remaining.starts_with('{') || conflict.is_some() {
+            return None;
+        }
+        let (name, canonical_type, consumed) = try_scan_clickhouse_placeholder(remaining)?;
+        if let Some(existing) = found.iter().find(|p| p.name == name) {
+            if existing.canonical_type != canonical_type {
+                let key = existing.strip_key();
+                conflict = Some(ParamRunError {
+                    message: format!(
+                        "ClickHouse parameter '{}' declared with conflicting types ({} vs {})",
+                        name, existing.canonical_type, canonical_type
+                    ),
+                    focus: Some(key),
+                });
+            }
+        } else {
+            found.push(ClickHouseNamedPlaceholder {
+                name,
+                canonical_type,
+            });
+        }
+        Some(consumed)
+    });
+    if let Some(err) = conflict {
+        return Err(err);
+    }
+    Ok(found)
+}
+
+fn try_scan_clickhouse_placeholder(sql: &str) -> Option<(String, String, usize)> {
+    let bytes = sql.as_bytes();
+    let mut i = 1usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let name_start = i;
+    match bytes.get(i) {
+        Some(c) if c.is_ascii_alphabetic() || *c == b'_' => i += 1,
+        _ => return None,
+    }
+    while let Some(c) = bytes.get(i) {
+        if c.is_ascii_alphanumeric() || *c == b'_' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let name = &sql[name_start..i];
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b':') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let type_start = i;
+    if !bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let mut paren_depth = 0usize;
+    let mut in_quote = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' {
+                if i + 1 >= bytes.len() {
+                    return None;
+                }
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if paren_depth == 0 {
+            if b == b'}' {
+                let raw_type = sql[type_start..i].trim();
+                if raw_type.is_empty() {
+                    return None;
+                }
+                return Some((
+                    name.to_string(),
+                    canonicalize_clickhouse_type(raw_type),
+                    i + 1,
+                ));
+            }
+            if b == b'(' {
+                paren_depth = 1;
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b' ' || b == b'\t' {
+                i += 1;
+                continue;
+            }
+            return None;
+        } else {
+            match b {
+                b'\'' => in_quote = true,
+                b'(' => paren_depth += 1,
+                b')' => paren_depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn canonicalize_clickhouse_type(type_name: &str) -> String {
+    let mut out = String::with_capacity(type_name.len());
+    let mut chars = type_name.trim().chars().peekable();
+    let mut in_quote = false;
+    let mut pending_space = false;
+    while let Some(ch) = chars.next() {
+        if in_quote {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    out.push(chars.next().unwrap());
+                } else {
+                    in_quote = false;
+                }
+            }
+            continue;
+        }
+        if ch.is_ascii_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if matches!(ch, '(' | ')' | ',' | '=') {
+            pending_space = false;
+            out.push(ch);
+            while chars.peek().is_some_and(char::is_ascii_whitespace) {
+                chars.next();
+            }
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        if ch == '\'' {
+            in_quote = true;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn peel_clickhouse_wrappers(ty: &str) -> (&str, bool) {
+    let mut current = ty.trim();
+    let mut nullable = false;
+    loop {
+        if let Some(rest) = current
+            .strip_prefix("Nullable(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            nullable = true;
+            current = rest.trim();
+            continue;
+        }
+        if let Some(rest) = current
+            .strip_prefix("LowCardinality(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            current = rest.trim();
+            continue;
+        }
+        break;
+    }
+    let base = current.split('(').next().unwrap_or(current).trim();
+    (base, nullable)
+}
+
+fn clickhouse_param_family(ty: &str) -> ParamType {
+    let (base, _) = peel_clickhouse_wrappers(ty);
+    match base {
+        "Int8" | "Int16" | "Int32" | "Int64" | "Int128" | "Int256" | "UInt8" | "UInt16"
+        | "UInt32" | "UInt64" | "UInt128" | "UInt256" => ParamType::Int,
+        "Float32" | "Float64" | "BFloat16" | "Decimal" | "Decimal32" | "Decimal64"
+        | "Decimal128" | "Decimal256" => ParamType::Decimal,
+        "Bool" => ParamType::Bool,
+        "Date" | "Date32" => ParamType::Date,
+        "DateTime" | "DateTime64" => ParamType::DateTime,
+        "Time" | "Time64" => ParamType::Time,
+        "UUID" => ParamType::Uuid,
+        "JSON" | "Object" => ParamType::Json,
+        _ => ParamType::Text,
+    }
+}
+
+fn validate_clickhouse_param_value(ch_type: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    let (base, nullable) = peel_clickhouse_wrappers(ch_type);
+    if trimmed.eq_ignore_ascii_case("null") || trimmed == "\\N" {
+        return if nullable {
+            Ok(())
+        } else {
+            Err(crate::localization::format(
+                "query.params.value_type_invalid",
+                &[("parameter_type", ch_type)],
+            ))
+        };
+    }
+    let ok = match base {
+        "Int8" => trimmed.parse::<i8>().is_ok(),
+        "Int16" => trimmed.parse::<i16>().is_ok(),
+        "Int32" => trimmed.parse::<i32>().is_ok(),
+        "Int64" => trimmed.parse::<i64>().is_ok(),
+        "Int128" => trimmed.parse::<i128>().is_ok(),
+        "Int256" => {
+            let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        "UInt8" => trimmed.parse::<u8>().is_ok(),
+        "UInt16" => trimmed.parse::<u16>().is_ok(),
+        "UInt32" => trimmed.parse::<u32>().is_ok(),
+        "UInt64" => trimmed.parse::<u64>().is_ok(),
+        "UInt128" => trimmed.parse::<u128>().is_ok(),
+        "UInt256" => {
+            let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        "Float32" | "Float64" | "BFloat16" => {
+            matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "nan" | "inf" | "+inf" | "-inf" | "infinity" | "-infinity"
+            ) || trimmed.parse::<f64>().is_ok()
+        }
+        "Decimal" | "Decimal32" | "Decimal64" | "Decimal128" | "Decimal256" => {
+            is_plain_number(trimmed)
+        }
+        "Bool" => matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "true" | "false" | "0" | "1"
+        ),
+        "Date" | "Date32" => is_iso_date(trimmed),
+        "DateTime" | "DateTime64" => {
+            is_iso_date(trimmed) || is_iso_datetime_like(trimmed) || trimmed.parse::<i64>().is_ok()
+        }
+        "Time" | "Time64" => is_iso_time(trimmed),
+        "UUID" => is_uuid(trimmed),
+        "JSON" | "Object" => serde_json::from_str::<serde_json::Value>(trimmed).is_ok(),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(crate::localization::format(
+            "query.params.value_type_invalid",
+            &[("parameter_type", ch_type)],
+        ))
+    }
+}
+
+pub fn bind_clickhouse_named_params(
+    sql: &str,
+    values: &[(String, String)],
+) -> Result<String, ParamRunError> {
+    let found = scan_clickhouse_named_params(sql)?;
+    if found.is_empty() {
+        return Ok(sql.to_string());
+    }
+    #[derive(serde::Serialize)]
+    struct WireEntry<'a> {
+        name: &'a str,
+        kind: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<serde_json::Value>,
+    }
+    let mut entries: Vec<WireEntry<'_>> = Vec::with_capacity(found.len());
+    let mut missing: Vec<String> = Vec::new();
+    for param in &found {
+        let strip_key = param.strip_key();
+        let brace_name = format!("{{{}}}", param.name);
+        let supplied = values
+            .iter()
+            .find(|(k, _)| k == &strip_key || k == &brace_name || k == &param.name)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty());
+        let Some(raw) = supplied else {
+            missing.push(strip_key);
+            continue;
+        };
+        validate_clickhouse_param_value(&param.canonical_type, raw).map_err(|err| {
+            ParamRunError {
+                message: crate::localization::format(
+                    "query.params.named_value_invalid",
+                    &[("name", &strip_key), ("error", &err)],
+                ),
+                focus: Some(strip_key.clone()),
+            }
+        })?;
+        let (_, nullable) = peel_clickhouse_wrappers(&param.canonical_type);
+        if nullable && (raw.eq_ignore_ascii_case("null") || raw == "\\N") {
+            entries.push(WireEntry {
+                name: &param.name,
+                kind: "null",
+                value: None,
+            });
+        } else {
+            entries.push(WireEntry {
+                name: &param.name,
+                kind: "string",
+                value: Some(serde_json::Value::String(raw.to_string())),
+            });
+        }
+    }
+    if let Some(first) = missing.first() {
+        let key = if missing.len() == 1 {
+            "query.params.missing_value_one"
+        } else {
+            "query.params.missing_value_many"
+        };
+        return Err(ParamRunError {
+            message: crate::localization::format(key, &[("names", &missing.join(", "))]),
+            focus: Some(first.clone()),
+        });
+    }
+    let json = serde_json::to_string(&entries)
+        .expect("WireEntry serialization is infallible")
+        .replace('/', "\\u002f");
+    Ok(format!("/* sqlly:ch_params {json} */ {sql}"))
 }
 
 /// The literal for an undeclared placeholder's value, read the way a person
@@ -2038,5 +2466,43 @@ mod tests {
             &vars,
         );
         assert_eq!(out, "SELECT '${greeting}' /* ${greeting} */ café 🙂");
+    }
+
+    #[test]
+    fn clickhouse_typed_named_params_populate_strip_ignore_maps_and_bind_envelope() {
+        let sql = "SELECT {'a': 1, 'b': 2} AS m, $$raw {fake:UInt64}$$ AS raw_doc # {comment:Int32}\n\
+                   FROM events WHERE id = {id:UInt64} AND id = { id : UInt64 } \
+                   AND tag = {tag:Enum8('a}b' = 1)} AND note = {note:Nullable(String)}";
+        let specs = strip_specs(DatabaseType::ClickHouse, sql, true);
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "{id:UInt64}",
+                "{tag:Enum8('a}b'=1)}",
+                "{note:Nullable(String)}"
+            ]
+        );
+        assert_eq!(specs[0].ty, ParamType::Int);
+        // Unsigned validation rejects -1 on UInt64 and NULL on non-Nullable.
+        assert!(validate_spec_value(&specs[0], "-1").is_err());
+        assert!(validate_spec_value(&specs[0], "NULL").is_err());
+        assert!(validate_spec_value(&specs[2], "NULL").is_ok());
+
+        let bound = bind_clickhouse_named_params(
+            sql,
+            &[
+                ("{id:UInt64}".into(), "42".into()),
+                ("{tag:Enum8('a}b'=1)}".into(), "a}b".into()),
+                ("{note:Nullable(String)}".into(), "NULL".into()),
+            ],
+        )
+        .unwrap();
+        assert!(bound.starts_with("/* sqlly:ch_params ["));
+        assert!(bound.ends_with(sql));
+        // Map-only queries pass through completely untouched.
+        let map_sql = "SELECT {'env': 'prod', 'count': '3'}";
+        assert!(strip_specs(DatabaseType::ClickHouse, map_sql, true).is_empty());
+        assert_eq!(bind_clickhouse_named_params(map_sql, &[]).unwrap(), map_sql);
     }
 }

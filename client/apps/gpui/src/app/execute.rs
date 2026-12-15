@@ -457,13 +457,18 @@ pub(super) fn apply_query_param_substitution(
         let before = crate::query_params::positional_before(db_type, full_buffer, region.start);
         let placeholders =
             crate::query_params::find_placeholders_after(db_type, &user_sql, before, full_buffer);
-        crate::query_params::substitute_placeholders(
+        let replaced = crate::query_params::substitute_placeholders(
             db_type,
             &user_sql,
             &placeholders,
             &specs,
             param_values,
-        )?
+        )?;
+        if db_type.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::ClickHouseHttp {
+            crate::query_params::bind_clickhouse_named_params(&replaced, param_values)?
+        } else {
+            replaced
+        }
     } else {
         user_sql
     };
@@ -802,16 +807,28 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let tab = self.tabs.get(tab_idx)?;
-        let buffer = tab.editor.read(cx).text().to_string();
+        let (target_sql, buffer, region_start) = {
+            let editor = tab.editor.read(cx);
+            let full = editor.text().to_string();
+            if let Some(range) = editor.selection_range()
+                && !range.is_empty()
+                && range.end <= full.len()
+                && !full[range.clone()].trim().is_empty()
+            {
+                (full[range.clone()].to_string(), full, range.start)
+            } else {
+                (full.clone(), full, 0)
+            }
+        };
         let values = tab.query_params.values();
         let region = ParamRegion {
-            start: 0,
+            start: region_start,
             detect_placeholders: self.detect_query_placeholders(),
         };
         match apply_query_param_substitution(
             &ExecuteOrigin::UserRun,
             tab.proc_mode.enabled,
-            &buffer,
+            &target_sql,
             &buffer,
             region,
             db_type,

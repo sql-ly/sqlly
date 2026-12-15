@@ -269,6 +269,14 @@ pub(crate) fn is_clause_keyword(text: &str) -> bool {
             | b"intersect"
             | b"fetch"
             | b"option"
+            | b"final"
+            | b"prewhere"
+            | b"sample"
+            | b"settings"
+            | b"format"
+            | b"qualify"
+            | b"global"
+            | b"asof"
     )
 }
 

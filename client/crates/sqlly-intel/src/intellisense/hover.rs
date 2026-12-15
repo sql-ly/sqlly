@@ -4,11 +4,13 @@
 //! editor calls this only after a hover dwell.
 
 use sqlly_lang::sqlmodel::{
-    Dialect, ModelSnapshot, ObjectBody, ObjectKind, ObjectRef, ParamMode, SqlName, TableBody,
-    ViewBody,
+    DatabaseType, Dialect, ModelSnapshot, ObjectBody, ObjectKind, ObjectRef, ParamMode, SqlName,
+    TableBody, ViewBody,
 };
 
-use crate::intellisense::builtins::{BuiltinFunction, WordDoc, builtins};
+use crate::intellisense::builtins::{
+    BuiltinCatalog, BuiltinFunction, WordDoc, builtins, builtins_for,
+};
 use crate::intellisense::complete::scan;
 use crate::intellisense::goto::{
     ClickedRole, NavigationTarget, RoutineKind, SymbolResolution, resolve_symbol_at,
@@ -160,7 +162,32 @@ pub fn builtin_hover_at(
     sql: &str,
     offset: usize,
 ) -> Option<(HoverInfo, (usize, usize))> {
-    let tokens = scan::scan_tokens(sql);
+    builtin_hover_in(builtins(dialect), sql, offset)
+}
+
+/// [`builtin_hover_at`] for the concrete server a connection talks to.
+/// ClickHouse parses with the MySQL family, so a [`Dialect`] alone cannot
+/// select its vocabulary; the server type does. Every other server resolves
+/// to its family's catalog.
+pub fn builtin_hover_for(
+    server: DatabaseType,
+    sql: &str,
+    offset: usize,
+) -> Option<(HoverInfo, (usize, usize))> {
+    builtin_hover_in(builtins_for(server), sql, offset)
+}
+
+fn builtin_hover_in(
+    catalog: &BuiltinCatalog,
+    sql: &str,
+    offset: usize,
+) -> Option<(HoverInfo, (usize, usize))> {
+    let server = if catalog.is_clickhouse {
+        DatabaseType::ClickHouse
+    } else {
+        catalog.dialect.default_database_type()
+    };
+    let tokens = scan::scan_tokens_for(sql, server);
     let idx = token_at_offset(&tokens, offset)?;
     let token = &tokens[idx];
     let span = (token.byte_offset, token.end_byte);
@@ -180,21 +207,21 @@ pub fn builtin_hover_at(
         return None;
     }
     let word = token.text.as_str();
-    let catalog = builtins(dialect);
     let called = tokens
         .get(idx + 1)
         .is_some_and(|t| t.kind == scan::ScanTokenKind::LeftParen);
 
-    if called && let Some(f) = catalog.function(word) {
-        return Some((HoverInfo::Builtin(Box::new(f.clone())), span));
+    if called && let Some(f) = catalog.resolve_function(word) {
+        return Some((HoverInfo::Builtin(Box::new(f.into_owned())), span));
     }
     // A fixed word in an argument slot: `DATEDIFF(minute, …)`.
-    if let Some(ctx) = crate::intellisense::signature::call_context_at(sql, token.byte_offset)
+    if let Some(ctx) =
+        crate::intellisense::signature::call_context_at_for(sql, token.byte_offset, server)
         && !ctx.callee.contains('.')
         && let Some(param) = catalog.slot_param(&ctx.callee, ctx.active_parameter, word)
     {
         let function = catalog
-            .function(&ctx.callee)
+            .resolve_function(&ctx.callee)
             .map(|f| f.name.clone())
             .unwrap_or(ctx.callee);
         return Some((
@@ -226,14 +253,18 @@ pub fn builtin_hover_at(
     if catalog.is_keyword_word(&word.to_ascii_lowercase()) {
         return None;
     }
-    if let Some(doc) = catalog.data_type(word) {
+    if let Some(doc) = catalog
+        .data_type(word)
+        .or_else(|| catalog.engine(word))
+        .or_else(|| catalog.codec(word))
+    {
         return Some((HoverInfo::DataType(doc.clone()), span));
     }
     // A function named without its parentheses (`CURRENT_TIMESTAMP`, or a
     // call not typed yet).
     catalog
-        .function(word)
-        .map(|f| (HoverInfo::Builtin(Box::new(f.clone())), span))
+        .resolve_function(word)
+        .map(|f| (HoverInfo::Builtin(Box::new(f.into_owned())), span))
 }
 
 fn kind_matches(kind: ObjectKind, target: &NavigationTarget) -> bool {
@@ -1019,5 +1050,52 @@ mod builtin_hover_tests {
         // without a call does not pretend to be the function unless nothing
         // else claims it.
         assert_eq!(at(Dialect::SqlServer, "SELECT fo|obar FROM t"), None);
+    }
+
+    fn at_server(server: DatabaseType, sql: &str) -> Option<HoverInfo> {
+        let offset = sql.find('|').expect("cursor mark");
+        let text = sql.replacen('|', "", 1);
+        builtin_hover_for(server, &text, offset).map(|(info, _)| info)
+    }
+
+    /// ClickHouse parses as MySQL, so only the server type can pick its
+    /// catalog: hover must show ClickHouse's own functions, never MySQL's.
+    #[test]
+    fn clickhouse_hover_follows_the_server() {
+        for word in [
+            "countIf",
+            "arrayJoin",
+            "hasToken",
+            "JSONExtractString",
+            "quantileExact",
+            "splitByString",
+            "toStartOfHour",
+        ] {
+            let Some(HoverInfo::Builtin(f)) =
+                at_server(DatabaseType::ClickHouse, &format!("SELECT {word}|(x)"))
+            else {
+                panic!("expected a ClickHouse card for {word}");
+            };
+            assert_eq!(f.name, word);
+            assert!(!f.summary.is_empty(), "{word} has no summary");
+            assert!(
+                f.signatures.iter().all(|s| !s.returns.is_empty()),
+                "{word} has a signature without a return type"
+            );
+        }
+        // MySQL-only names have no ClickHouse card …
+        assert_eq!(
+            at_server(DatabaseType::ClickHouse, "SELECT GROUP_CON|CAT(x)"),
+            None
+        );
+        assert_eq!(
+            at_server(DatabaseType::ClickHouse, "SELECT JSON_EXT|RACT(d)"),
+            None
+        );
+        // … and a MySQL connection still gets its own vocabulary.
+        assert!(matches!(
+            at(Dialect::MySql, "SELECT GROUP_CON|CAT(x)"),
+            Some(HoverInfo::Builtin(_))
+        ));
     }
 }

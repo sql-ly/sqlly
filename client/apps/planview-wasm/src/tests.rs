@@ -792,3 +792,36 @@ fn warning_labels_read_as_sentences() {
         "Lookup per row into Orders"
     );
 }
+
+#[test]
+fn clickhouse_explain_estimate_ast_and_query_tree_render_in_planview_wasm() {
+    let estimate = "┏━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━┳━━━━━━━━━┳━━━━━━━┓\n\
+        ┃ database ┃ table     ┃ parts ┃    rows ┃ marks ┃\n\
+        ┡━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━╇━━━━━━━━━╇━━━━━━━┩\n\
+        │ default  │ orders    │    12 │ 1000000 │   194 │\n\
+        │          │           │       │ (1.00 million) │ │\n\
+        │ default  │ customers │     1 │   50000 │     6 │\n\
+        └──────────┴───────────┴───────┴─────────┴───────┘\n";
+    let doc = analyze(estimate, &auto()).expect("EXPLAIN ESTIMATE should analyze");
+    assert_eq!(doc["format"], "clickhouse");
+    assert_eq!(doc["sourceFormat"], "clickhouse-estimate");
+    let stmt = &doc["statements"][0];
+    assert_eq!(stmt["estimates"].as_array().unwrap().len(), 2);
+    assert_eq!(stmt["estimates"][0]["table"], "orders");
+    assert_eq!(stmt["estimates"][0]["rows"], 1_000_000.0);
+    assert!(!stmt["nodes"].as_array().unwrap().is_empty());
+    assert!(!stmt["diagram"]["nodes"].as_array().unwrap().is_empty());
+
+    let ast = "SelectWithUnionQuery (children 1)\n ExpressionList (children 1)\n  SelectQuery (children 1)\n   ExpressionList (children 1)\n    Identifier id\n";
+    let ast_doc = analyze(ast, &auto()).expect("EXPLAIN AST should analyze");
+    assert_eq!(ast_doc["format"], "clickhouse");
+    assert_eq!(ast_doc["statements"][0]["statementType"], "EXPLAIN AST");
+
+    let qt = "QUERY id: 0\n  PROJECTION COLUMNS\n    id UInt64\n  JOIN TREE\n    TABLE id: 1, table_name: default.events\n";
+    let qt_doc = analyze(qt, &auto()).expect("EXPLAIN QUERY TREE should analyze");
+    assert_eq!(qt_doc["format"], "clickhouse");
+    assert_eq!(
+        qt_doc["statements"][0]["statementType"],
+        "EXPLAIN QUERY TREE"
+    );
+}

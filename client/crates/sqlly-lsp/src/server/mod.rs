@@ -55,9 +55,10 @@ pub use document::{
     apply_content_change, apply_did_change, offset_to_position, position_to_offset,
 };
 pub use features::{
-    IdentOccurrence, build_hover, completion_to_lsp, definition_spans, document_symbols,
-    format_document, identifier_at, scan_identifiers, semantic_token_legend, semantic_tokens,
-    semantic_tokens_for, tokenize_semantic, tokenize_semantic_for,
+    IdentOccurrence, build_hover, build_hover_for_server, completion_to_lsp, definition_spans,
+    document_symbols, format_document, format_document_for_server, identifier_at, scan_identifiers,
+    semantic_token_legend, semantic_tokens, semantic_tokens_for, semantic_tokens_for_server,
+    tokenize_semantic, tokenize_semantic_for, tokenize_semantic_for_server,
 };
 pub use kinds::completion_kind_to_lsp;
 pub use lifecycle::{initialize_result, server_capabilities};

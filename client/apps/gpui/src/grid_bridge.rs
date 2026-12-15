@@ -195,6 +195,9 @@ struct CellPlan {
     /// A `date=` directive: its `strftime` pattern plus the column's
     /// effective `DateFormat` (for the display time zone). Wins over `date`.
     date_directive: Option<(String, DateFormat)>,
+    /// Explicit IANA zone declared on the column type (e.g. ClickHouse
+    /// `DateTime('Europe/Berlin')`).
+    source_tz: Option<chrono_tz::Tz>,
 }
 
 fn column_cell_plan(
@@ -278,6 +281,7 @@ fn column_cell_plan(
                     .and_then(|prefs| date_display_format(column, inferred, prefs))
                     .map(with_directive_zone),
                 date_directive,
+                source_tz: crate::result_cell_format::declared_datetime_zone(&column.data_type),
             }
         })
         .collect()
@@ -475,9 +479,16 @@ fn apply_date_display(cell: GridCell, plan: &CellPlan) -> GridCell {
     };
     let rendered = match (&plan.date_directive, &plan.date) {
         (Some((pattern, zone)), _) => {
-            crate::result_cell_format::format_date_text_with_pattern(raw, pattern, zone)
+            crate::result_cell_format::format_date_text_with_pattern_in_zone(
+                raw,
+                pattern,
+                zone,
+                plan.source_tz,
+            )
         }
-        (None, Some(fmt)) => crate::result_cell_format::format_datetime_text(raw, fmt),
+        (None, Some(fmt)) => {
+            crate::result_cell_format::format_datetime_text_in_zone(raw, fmt, plan.source_tz)
+        }
         (None, None) => None,
     };
     match rendered {

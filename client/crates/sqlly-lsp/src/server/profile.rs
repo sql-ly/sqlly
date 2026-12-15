@@ -50,6 +50,7 @@ fn default_port_for(db: sqlly_lang::sqlmodel::DatabaseType) -> u16 {
         SqlServer | AzureSqlDatabase => 1433,
         Postgres | CockroachDb | YugabyteDb | WarehousePg => 5432,
         MySql | MariaDb | AmazonAurora | AmazonRds => 3306,
+        ClickHouse => 8123,
         Oracle => 1521,
         Db2 => 50000,
         // File-based and cloud-native engines have no meaningful default TCP

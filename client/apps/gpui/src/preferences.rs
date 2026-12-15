@@ -6209,7 +6209,7 @@ mod tests {
 
         assert!(SqlDialect::all().contains(&SqlDialect::AutoDetect));
         assert_eq!(SqlDialect::AutoDetect.display_title(), "Auto Detect");
-        assert_eq!(SqlDialect::all().len(), 9);
+        assert_eq!(SqlDialect::all().len(), 10);
 
         // A formatter must never delete a comment: there is no Remove option.
         assert_eq!(CommentStyle::all().len(), 2);

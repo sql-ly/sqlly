@@ -23,6 +23,10 @@ pub(crate) struct StatementParser<'c, 'a> {
     pub(crate) references: &'c mut Vec<SymbolUse>,
     pub(crate) ctes: &'c mut Vec<CteDef>,
     pub(crate) derived: &'c mut Vec<DerivedSource>,
+    /// ClickHouse scalar CTE aliases (`WITH <expr> AS <alias>`) visible in this statement.
+    pub(crate) scalar_ctes: Vec<String>,
+    /// ClickHouse lambda parameters `(paren_depth, name)` active in the current expression.
+    pub(crate) lambda_params: Vec<(u32, String)>,
 }
 
 impl<'c, 'a> StatementParser<'c, 'a> {

@@ -153,6 +153,10 @@ pub enum ExplorerMenuAction {
     RedisMemoryAnalyzer,
     /// Open the Redis Cluster topology pane for this connection.
     RedisClusterTopology,
+    /// Open ClickHouse Health Doctor for this server or database.
+    ClickHouseHealthDoctor,
+    /// Open ClickHouse Storage Studio for this server, database, or table.
+    ClickHouseStorageStudio,
     /// Delete every key matching this folder's prefix (or a database's
     /// pattern) after a dry-run count, in confirmed UNLINK batches.
     RedisBulkDelete,
@@ -1302,7 +1306,46 @@ pub(crate) fn menu_entries_for_context(
     }
     insert_pin_to_group(&mut entries, availability);
     insert_extent_xray(&mut entries, ctx, availability);
+    insert_clickhouse_studios(&mut entries, ctx, availability);
     entries
+}
+
+/// ClickHouse server, database, and table nodes expose Health Doctor and
+/// Storage Studio inside their Tools submenu so diagnostics and part/mutation
+/// inspection open pre-scoped to the right-clicked target.
+fn insert_clickhouse_studios(
+    entries: &mut [MenuEntry],
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) {
+    if availability.db.connection_kind() != sqlly_lang::sqlmodel::ConnectionKind::ClickHouseHttp
+        || !matches!(
+            ctx.kind,
+            NodeKind::Server { .. } | NodeKind::Database(_) | NodeKind::Table { .. }
+        )
+    {
+        return;
+    }
+    let Some(MenuEntry::SubmenuOwned { entries: tools, .. }) =
+        entries.iter_mut().find(|e| is_tools_submenu(e))
+    else {
+        return;
+    };
+    if !matches!(tools.last(), Some(MenuEntry::Separator) | None) {
+        tools.push(MenuEntry::Separator);
+    }
+    if matches!(ctx.kind, NodeKind::Server { .. } | NodeKind::Database(_)) {
+        tools.push(localized_action(
+            "explorer.menus.clickhouse_health_doctor",
+            ExplorerMenuAction::ClickHouseHealthDoctor,
+            availability.has_connection,
+        ));
+    }
+    tools.push(localized_action(
+        "explorer.menus.clickhouse_storage_studio",
+        ExplorerMenuAction::ClickHouseStorageStudio,
+        availability.has_connection,
+    ));
 }
 
 /// Kusto tables offer Extent X-ray right after Count Rows (read-only, so a
@@ -2591,12 +2634,13 @@ pub(crate) fn action_to_event_for(
         },
         // The memory analyzer opens its read-only report pane on the
         // right-clicked database; the dispatcher retargets first.
-        ExplorerMenuAction::RedisMemoryAnalyzer | ExplorerMenuAction::RedisClusterTopology => {
-            SchemaTreeEvent::ExplorerActionRequested {
-                context: ctx.clone(),
-                action: action.clone(),
-            }
-        }
+        ExplorerMenuAction::RedisMemoryAnalyzer
+        | ExplorerMenuAction::RedisClusterTopology
+        | ExplorerMenuAction::ClickHouseHealthDoctor
+        | ExplorerMenuAction::ClickHouseStorageStudio => SchemaTreeEvent::ExplorerActionRequested {
+            context: ctx.clone(),
+            action: action.clone(),
+        },
         // Search indexes: Open runs FT.INFO at once (a read the user asked
         // for); the query, explain, profile and drop scripts open for
         // editing and review, and the drop confirms when run.

@@ -28,6 +28,7 @@ pub mod hover;
 pub mod signature;
 pub use builtins::{
     BuiltinCatalog, BuiltinFunction, FunctionParam, FunctionSignature, WordDoc, builtins,
+    builtins_for,
 };
 pub use goto::{
     ClickedRole, NavigationTarget, RoutineKind, SymbolResolution, navigable_span_at,
@@ -35,10 +36,11 @@ pub use goto::{
 };
 pub use hover::{
     HoverColumn, HoverInfo, HoverParameter, MAX_HOVER_COLUMNS, RoutineSignature, builtin_hover_at,
-    hover_at,
+    builtin_hover_for, hover_at,
 };
 pub use signature::{
-    CallContext, SignatureHelp, call_context_at, signature_help_at, signature_help_for,
+    CallContext, SignatureHelp, call_context_at, call_context_at_for, signature_help_at,
+    signature_help_for, signature_help_for_server,
 };
 
 pub use alias::{
@@ -55,10 +57,13 @@ pub use clause_insert::{
 };
 pub use complete::{
     AllowedKindsMask, CompletionSlotOutcome, DDL_KINDS, PreparedCompletion, SLOT_VALUE_SCORE,
-    add_builtin_function_items, at_at_items, at_drop_table_name, complete, complete_from_snapshot,
-    complete_prepared, current_prefix, ddl_items, default_snippets, join_awaiting_on,
-    join_condition_without_on, query_aliases, replace_builtin_function_items,
-    retain_rowset_functions_in_table_slot, return_items, slot_value_items,
+    add_builtin_function_items, add_builtin_function_items_for_server, at_at_items,
+    at_at_items_for_server, at_drop_table_name, complete, complete_for_server,
+    complete_from_snapshot, complete_prepared, complete_prepared_for_server, current_prefix,
+    ddl_items, ddl_items_for_server, default_snippets, join_awaiting_on, join_condition_without_on,
+    query_aliases, replace_builtin_function_items, replace_builtin_function_items_for_server,
+    retain_rowset_functions_in_table_slot, retain_rowset_functions_in_table_slot_for_server,
+    return_items, slot_value_items, slot_value_items_for_server,
 };
 pub use quoting::{QuotedPath, apply_identifier_quoting, quote_path_if_needed, quoted_path_at};
 pub use rank::{

@@ -3,7 +3,6 @@ statements: 1
 
 == statement 1
 dialect: "ClickHouse"
-estimated_rows: 49152
 source_format: "clickhouse-text"
 statement_type: "EXPLAIN"
 operators: 11
