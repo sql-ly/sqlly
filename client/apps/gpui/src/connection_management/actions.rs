@@ -84,8 +84,24 @@ impl ConnectionManagement {
             cx.notify();
             return false;
         }
-        let profile = self.build_profile(cx);
+        let profile = match self.build_profile(cx) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.status_message = error;
+                cx.notify();
+                return false;
+            }
+        };
+        let previous_cloud = match self.store_lance_secrets(&profile, cx) {
+            Ok(previous) => previous,
+            Err(error) => {
+                self.status_message = error;
+                cx.notify();
+                return false;
+            }
+        };
         let secret_warning = self.commit_profile(&profile);
+        self.finish_lance_save(previous_cloud, &profile, cx);
         self.refresh_tree(cx);
         self.dirty = false;
         self.close_confirm = false;
@@ -116,7 +132,11 @@ impl ConnectionManagement {
         }
         let warning = match self.duplicate_of.take() {
             Some(pending) => {
-                let failures = copy_duplicate_secrets(&pending.copy.secrets);
+                let failures = if profile.database_type.is_lance() {
+                    0
+                } else {
+                    copy_duplicate_secrets(&pending.copy.secrets)
+                };
                 store.add_after(pending.source, profile.clone());
                 self.selected = Some(format!("profile:{}", profile.id.0));
                 secrets_not_copied_warning(failures)
@@ -165,6 +185,12 @@ impl ConnectionManagement {
         let mut copy =
             original.duplicate_named(sqlly_core::unique_copy_name(&original.name, taken));
         self.load_profile(copy.profile.clone(), window, cx);
+        // Cloud Lance secrets are never copied: the sign-in section asks
+        // for them again and says why.
+        if copy.profile.is_lance_remote() {
+            self.lance_cloud
+                .update(cx, |form, cx| form.mark_duplicate(cx));
+        }
         self.editing_id = None;
         self.selected = None;
 
@@ -219,10 +245,26 @@ impl ConnectionManagement {
             cx.notify();
             return;
         }
-        let profile = self.build_profile(cx);
+        let profile = match self.build_profile(cx) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.status_message = error;
+                cx.notify();
+                return;
+            }
+        };
+        let previous_cloud = match self.store_lance_secrets(&profile, cx) {
+            Ok(previous) => previous,
+            Err(error) => {
+                self.status_message = error;
+                cx.notify();
+                return;
+            }
+        };
         if let Some(warning) = self.commit_profile(&profile) {
             self.status_message = warning;
         }
+        self.finish_lance_save(previous_cloud, &profile, cx);
         self.refresh_tree(cx);
         self.dirty = false;
         self.close_confirm = false;
@@ -348,6 +390,72 @@ impl ConnectionManagement {
         .detach();
     }
 
+    /// Before a cloud Lance profile is stored: check the files it names and
+    /// write its typed secrets to the system keychain, so the profile only
+    /// ever holds references. Returns the settings it replaces (for keychain
+    /// cleanup); `Err` leaves the form open with the reason.
+    fn store_lance_secrets(
+        &mut self,
+        profile: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<sqlly_core::lance_remote::LanceRemoteConfig>, String> {
+        let previous = self
+            .editing_id
+            .and_then(|id| ConnectionStore::global().get(id))
+            .and_then(|saved| saved.lance_remote);
+        if !profile.is_lance_remote() {
+            return Ok(previous);
+        }
+        let cloud = self.lance_cloud.read(cx);
+        if let Some(issue) = cloud.issues(true).into_iter().next() {
+            return Err(issue);
+        }
+        cloud.persist_secrets()?;
+        Ok(previous)
+    }
+
+    /// After a cloud Lance profile was stored: drop keychain entries it no
+    /// longer references (including all entries when switching cloud → local)
+    /// and blank the secret fields.
+    fn finish_lance_save(
+        &mut self,
+        previous: Option<sqlly_core::lance_remote::LanceRemoteConfig>,
+        profile: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) {
+        if previous.is_some() || profile.lance_remote.is_some() {
+            self.lance_cloud.update(cx, |form, cx| {
+                form.finish_save(previous.as_ref(), profile.lance_remote.as_ref(), cx)
+            });
+        }
+    }
+
+    /// Test a cloud Lance location: the sign-in section opens it read-only
+    /// with a Cancel button and reports identity and capabilities. Typed
+    /// secrets ride in memory on the test profile; nothing is saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_lance_cloud(&mut self, cx: &mut Context<Self>) {
+        let issues = self.lance_cloud.read(cx).issues(true);
+        let profile = match issues.into_iter().next() {
+            Some(issue) => Err(issue),
+            None => self.build_lance_profile(super::lance_cloud_model::SecretMode::Test, cx),
+        };
+        match profile {
+            Ok(profile) => {
+                self.test_result = None;
+                self.status_message.clear();
+                self.lance_cloud
+                    .update(cx, |form, cx| form.start_test(profile, cx));
+            }
+            Err(error) => {
+                self.status_message = error;
+                self.test_result = Some(self.status_message.clone());
+                self.test_success = false;
+            }
+        }
+        cx.notify();
+    }
+
     /// Toggle the selected saved connection's favorite star. Pickers list
     /// favorites first.
     pub(super) fn handle_toggle_favorite(
@@ -398,7 +506,22 @@ impl ConnectionManagement {
             cx.notify();
             return;
         }
-        let profile = match crate::sql_credentials::hydrate_profile(self.build_profile(cx)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.database_type.is_lance() && self.lance_cloud.read(cx).is_active() {
+            self.test_lance_cloud(cx);
+            return;
+        }
+        let profile = match self.build_profile(cx) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.status_message = error;
+                self.test_result = Some(self.status_message.clone());
+                self.test_success = false;
+                cx.notify();
+                return;
+            }
+        };
+        let profile = match crate::sql_credentials::hydrate_profile(profile) {
             Ok(profile) => profile,
             Err(error) => {
                 self.status_message = crate::localization::format(
@@ -620,6 +743,16 @@ impl ConnectionManagement {
             && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
         {
             let _ = crate::sql_credentials::delete_password(secret_id);
+        }
+        // Cloud Lance keys, SAS tokens, service-account keys and API keys.
+        if let Some(config) = store.get(id).and_then(|p| p.lance_remote) {
+            for secret_ref in config.credentials.secret_refs() {
+                if secret_ref.provider == sqlly_core::SecretProvider::MacOsKeychain
+                    && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
+                {
+                    let _ = crate::sql_credentials::delete_password(secret_id);
+                }
+            }
         }
         // A PostgreSQL OAuth connection's cached sign-in goes with it.
         #[cfg(not(target_arch = "wasm32"))]

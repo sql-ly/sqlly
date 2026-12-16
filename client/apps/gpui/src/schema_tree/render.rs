@@ -488,6 +488,18 @@ pub(crate) fn object_tooltip(
     }
 }
 
+/// Diameter of a server row's connection-health dot, before UI scaling.
+const HEALTH_DOT_SIZE: f32 = 6.0;
+
+/// Left offset (unscaled) of a server row's health dot. The dot floats in
+/// the row's left inset, just before the disclosure arrow, so a connected
+/// server's arrow, icon and name stay in the same column as its
+/// disconnected siblings instead of being pushed right by an in-flow dot.
+pub(crate) fn health_dot_left(depth: usize) -> f32 {
+    let inset = TREE_ROW_INSET + depth as f32 * TREE_LEVEL_INDENT;
+    (inset - HEALTH_DOT_SIZE - 1.0).max(0.0)
+}
+
 /// The failed-load marker is a status dot, never the word "failed".
 pub(crate) fn failed_load_inline_word() -> Option<&'static str> {
     None
@@ -1092,6 +1104,11 @@ impl Render for SchemaTree {
 
         let row_h = crate::schema_tree::tree_row_height();
         let (win_start, win_end) = viewport_window(visible.len(), viewport_h, offset_y, row_h);
+        // Rows that moved under a still pointer (wheel, scrollbar, a node
+        // expanding above) must not keep the tooltip of the row that was there.
+        let row_tooltips = self
+            .list_tooltips
+            .attach_tooltips_in((offset_y.to_bits(), win_start, visible.len()), cx);
 
         let scroll_content = div()
             .id("schema_tree_scroll")
@@ -1199,7 +1216,35 @@ impl Render for SchemaTree {
                                     object_tooltip(&kind, &title, detail.as_deref(), &node_id)
                                 }),
                         };
+                        // A Lance connection that may change data says so on
+                        // its row for as long as it can: a small pencil in
+                        // the warning colour in the marker column beside the
+                        // environment dot, so the name keeps the rest of the
+                        // row; the row tooltip spells it out. (SQLLY's own
+                        // bundled pencil: the Lucide one is not embedded.)
+                        // Read-only is the quiet default and needs no mark.
+                        let writable = server_id
+                            .and_then(|sid| self.profiles.iter().find(|p| p.id.0 == sid))
+                            .is_some_and(lance_writes_enabled);
+                        let base_tooltip = if writable {
+                            format!(
+                                "{base_tooltip}\n{}",
+                                crate::localization::text(
+                                    "explorer.schema_render.lance_writes_enabled_tooltip"
+                                )
+                            )
+                        } else {
+                            base_tooltip
+                        };
                         let row_tooltip = with_load_state(base_tooltip, &load_state);
+                        let writes_chip = writable.then(|| {
+                            div().flex_shrink_0().text_color(Theme::warning()).child(
+                                Icon::empty()
+                                    .path(crate::icon_catalog::AppIcon::Pencil.path())
+                                    .size(px(Theme::font_size() * 0.85)),
+                            )
+                        });
+                        let name_first = matches!(kind, NodeKind::LanceRef(_));
 
                         let row_base = div()
                             .id(gpui::SharedString::from(format!("schema-row-{node_id}")))
@@ -1331,10 +1376,17 @@ impl Render for SchemaTree {
                                     }
                                 };
                                 let color = Theme::selection_fg(is_selected, color);
+                                // Out of flow, in the left inset: an in-flow
+                                // dot shifted this row's arrow and name right
+                                // of every disconnected sibling.
                                 let dot = div()
-                                    .flex_shrink_0()
-                                    .w(px(Theme::scaled(6.0)))
-                                    .h(px(Theme::scaled(6.0)))
+                                    .absolute()
+                                    .left(px(Theme::scaled(health_dot_left(depth))))
+                                    .top(px((crate::schema_tree::tree_row_height()
+                                        - Theme::scaled(HEALTH_DOT_SIZE))
+                                        / 2.0))
+                                    .w(px(Theme::scaled(HEALTH_DOT_SIZE)))
+                                    .h(px(Theme::scaled(HEALTH_DOT_SIZE)))
                                     .rounded_full()
                                     .bg(color);
                                 if pulse {
@@ -1439,6 +1491,7 @@ impl Render for SchemaTree {
                                 gutter
                             })
                             .children(env_dot)
+                            .children(writes_chip)
                             .child(
                                 div()
                                     .id(gpui::SharedString::from(format!("schema-name-{node_id}")))
@@ -1470,6 +1523,12 @@ impl Render for SchemaTree {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_ellipsis()
+                                    // One line, wrap or not: a name with a
+                                    // space ("Product Media (writable)")
+                                    // otherwise wraps at the space instead of
+                                    // ellipsizing when the scrollbar narrows
+                                    // the rail.
+                                    .line_clamp(1)
                                     // Aligned metadata rows: pin the name cell
                                     // to the widest sibling so the data-type
                                     // column starts on one vertical line. It can
@@ -1479,13 +1538,19 @@ impl Render for SchemaTree {
                                         Some(a) => {
                                             d.w(px(Theme::cell_width(a.name_chars, name_advance)))
                                         }
+                                        // A tag or branch name is the row:
+                                        // it keeps its width and the dim
+                                        // detail gets what is left.
+                                        None if name_first => d.flex_shrink(1.0),
                                         None => d.flex_1(),
                                     })
                                     // Wrapping, not the plain chip: identifiers
                                     // run to 128 characters each and a qualified
                                     // name is three of them, so an uncapped
                                     // tooltip is wider than the display.
-                                    .app_tooltip_wrapping(row_tooltip.clone())
+                                    .when(row_tooltips, |d| {
+                                        d.app_tooltip_wrapping(row_tooltip.clone())
+                                    })
                                     .child(highlighted_title(
                                         &title,
                                         title_lower.as_ref(),
@@ -1646,7 +1711,13 @@ impl Render for SchemaTree {
                                         // pairs) must not squeeze the name to
                                         // nothing: it gets at most half the row
                                         // and ellipsizes; the tooltip has it all.
-                                        .max_w(gpui::relative(0.5))
+                                        .map(|d| {
+                                            if name_first {
+                                                d.flex_1()
+                                            } else {
+                                                d.max_w(gpui::relative(0.5))
+                                            }
+                                        })
                                         .min_w_0()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -1720,10 +1791,12 @@ impl Render for SchemaTree {
                                     .rounded_full()
                                     .bg(fg_error)
                                     .cursor(gpui::CursorStyle::PointingHand)
-                                    .app_tooltip_wrapping(crate::localization::format(
-                                        "explorer.schema_render.retry_tooltip",
-                                        &[("tooltip", &row_tooltip)],
-                                    ))
+                                    .when(row_tooltips, |d| {
+                                        d.app_tooltip_wrapping(crate::localization::format(
+                                            "explorer.schema_render.retry_tooltip",
+                                            &[("tooltip", &row_tooltip)],
+                                        ))
+                                    })
                                     .children(failed_load_inline_word().map(|word| {
                                         div()
                                             .text_size(px(Theme::font_size_ratio(0.74)))
@@ -1759,9 +1832,16 @@ impl Render for SchemaTree {
                                     .id(gpui::SharedString::from(format!(
                                         "schema-srv-more-{node_id}"
                                     )))
-                                    .flex_shrink_0()
-                                    .ml_auto()
-                                    .p(px(Theme::scaled(4.0)))
+                                    // Floats over the row's right end instead
+                                    // of reserving a trailing gutter, so the
+                                    // name keeps the full width until hover.
+                                    .absolute()
+                                    .right(px(Theme::scaled(2.0)))
+                                    .top_0()
+                                    .bottom_0()
+                                    .px(px(Theme::scaled(4.0)))
+                                    .rounded(px(Theme::scaled(4.0)))
+                                    .bg(Theme::row_hover())
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1775,13 +1855,15 @@ impl Render for SchemaTree {
                                     .text_color(fg_dim)
                                     .cursor(gpui::CursorStyle::PointingHand)
                                     .hover(|s| s.text_color(Theme::text()))
-                                    .app_tooltip(|_window, cx| {
-                                        crate::app::tooltip_view(
-                                            crate::localization::text(
-                                                "explorer.schema_render.connection_actions_tooltip",
-                                            ),
-                                            cx,
-                                        )
+                                    .when(row_tooltips, |d| {
+                                        d.app_tooltip(|_window, cx| {
+                                            crate::app::tooltip_view(
+                                                crate::localization::text(
+                                                    "explorer.schema_render.connection_actions_tooltip",
+                                                ),
+                                                cx,
+                                            )
+                                        })
                                     })
                                     .child(
                                         Icon::empty()
@@ -2141,6 +2223,11 @@ impl Render for SchemaTree {
     }
 }
 
+/// A local Lance profile that opted in to writes (cloud profiles never do).
+fn lance_writes_enabled(profile: &sqlly_core::ConnectionProfile) -> bool {
+    profile.database_type.is_lance() && !profile.block_all_but_select && !profile.enforce_read_only
+}
+
 #[cfg(test)]
 pub(crate) mod render_tests {
     use super::super::{
@@ -2150,6 +2237,36 @@ pub(crate) mod render_tests {
     use sqlly_core::AzureSqlDiscovery;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn only_writable_lance_profiles_wear_the_writes_chip() {
+        let mut profile = sqlly_core::ConnectionProfile::lance_local(
+            "raw",
+            "/tmp/table.lance",
+            sqlly_lang::sqlmodel::DatabaseType::Lance,
+        )
+        .unwrap();
+        assert!(!lance_writes_enabled(&profile), "read-only is the default");
+        profile.block_all_but_select = false;
+        profile.enforce_read_only = false;
+        assert!(lance_writes_enabled(&profile));
+        profile.enforce_read_only = true;
+        assert!(!lance_writes_enabled(&profile));
+        let mut other = profile.clone();
+        other.enforce_read_only = false;
+        other.database_type = sqlly_lang::sqlmodel::DatabaseType::SqlServer;
+        assert!(!lance_writes_enabled(&other), "other engines never show it");
+    }
+
+    #[test]
+    fn health_dot_sits_inside_the_left_inset_before_the_arrow() {
+        for depth in 0..4 {
+            let left = health_dot_left(depth);
+            let inset = TREE_ROW_INSET + depth as f32 * TREE_LEVEL_INDENT;
+            assert!(left >= 0.0);
+            assert!(left + HEALTH_DOT_SIZE <= inset, "depth {depth}");
+        }
+    }
 
     fn compile_q(needle: &str) -> crate::explorer_search::CompiledQuery {
         crate::explorer_search::CompiledQuery::compile(

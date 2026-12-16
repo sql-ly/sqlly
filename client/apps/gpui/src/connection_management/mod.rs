@@ -41,6 +41,10 @@ mod cloud_iam_form;
 mod entities;
 mod form;
 mod init;
+pub(crate) mod lance_cloud_form;
+pub(crate) mod lance_cloud_model;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod lance_cloud_summary;
 mod tree;
 mod widgets;
 
@@ -449,10 +453,19 @@ pub struct ConnectionManagement {
     statement_timeout_input: Entity<InputState>,
     startup_sql_input: Entity<TextareaState>,
     notes_input: Entity<TextareaState>,
+    /// Whether the Notes placeholder currently uses the Lance wording;
+    /// shared with the placeholder's language-change closure.
+    notes_placeholder_lance: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The engine the server field's placeholder was last set for (a Lance
+    /// folder hint instead of a host name).
+    server_placeholder_engine: std::cell::Cell<Option<DatabaseType>>,
     url_paste_input: Entity<InputState>,
     url_paste_open: bool,
     client_select: Entity<SelectState<Vec<String>>>,
     project_select: Entity<SelectState<Vec<String>>>,
+    /// Sign-in section for Lance locations in object stores or managed
+    /// LanceDB (shown only for those locations).
+    lance_cloud: Entity<lance_cloud_form::LanceCloudForm>,
     _subscriptions: Vec<Subscription>,
     environment: ConnectionEnvironment,
     auth_mode: AuthMode,
@@ -522,6 +535,7 @@ impl gpui::Focusable for ConnectionManagement {
 
 impl Render for ConnectionManagement {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_notes_placeholder(window, cx);
         if !self.focus_requested {
             self.focus_requested = true;
             window.focus(&self.focus_handle, cx);
@@ -1442,6 +1456,153 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(cancelled.get(), 1, "Escape closes a clean dialog");
+    }
+
+    // Selecting a read-only Lance folder here said "Writes are enabled" and
+    // saved it writable: loading reset the write choice for saved profiles.
+    #[gpui::test]
+    fn management_reopened_lance_profile_keeps_its_write_choice(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_management(cx);
+        view.update_in(cx, |form, window, cx| {
+            for writable in [false, true] {
+                let mut profile = ConnectionProfile::lance_local(
+                    "Items",
+                    "/tmp/items.lance",
+                    DatabaseType::Lance,
+                )
+                .unwrap();
+                profile.block_all_but_select = !writable;
+                profile.enforce_read_only = !writable;
+                form.load_profile(profile, window, cx);
+                assert_eq!(form.block_select, !writable);
+                let built = form.build_profile(cx).unwrap();
+                assert_eq!(built.block_all_but_select, !writable);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn management_lance_engine_switch_matches_modal_safe_profile(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        view.update_in(cx, |form, window, cx| {
+            for (engine, directory) in [
+                (DatabaseType::Lance, "/tmp/数据/table.lance"),
+                (DatabaseType::LanceDb, r"C:\data\embedded"),
+            ] {
+                form.name = "Local vectors".into();
+                form.server = directory.into();
+                form.username = "old-user".into();
+                form.startup_sql = "DELETE FROM vectors".into();
+                form.password
+                    .update(cx, |input, cx| input.set_value("old-password", window, cx));
+                form.apply_engine(engine, window, cx);
+
+                assert_eq!(form.database, "main");
+                assert_eq!(form.database_input.read(cx).value(), "main");
+                assert!(form.username.is_empty());
+                assert_eq!(form.username_input.read(cx).value(), "");
+                assert_eq!(form.password.read(cx).value(), "");
+                assert!(form.block_select);
+                assert!(!form.rollback);
+                assert!(form.startup_sql.is_empty());
+                assert_eq!(form.startup_sql_input.read(cx).value(), "");
+                assert!(!form.encrypt);
+                assert_eq!(form.tls_mode, TlsMode::Disable);
+
+                let profile = form.build_profile(cx).unwrap();
+                assert_eq!(profile.name, "Local vectors");
+                assert_eq!(profile.server, directory);
+                assert_eq!(profile.database_type, engine);
+                assert_eq!(profile.port, 0);
+                assert_eq!(profile.database.as_deref(), Some("main"));
+                assert!(profile.block_all_but_select);
+                assert!(profile.enforce_read_only);
+                assert!(!profile.auto_wrap_rollback);
+                assert_eq!(profile.startup_sql, None);
+                assert_eq!(profile.route, sqlly_core::ConnectionRoute::Direct);
+                assert!(profile.transport.is_empty());
+                assert!(!profile.encrypt);
+                assert_eq!(profile.effective_tls_mode(), TlsMode::Disable);
+                assert!(profile.validate_lance_local().is_empty());
+                assert!(
+                    profile
+                        .authentication
+                        .secret_ref()
+                        .unwrap()
+                        .is_empty_in_memory()
+                );
+                let mut expected =
+                    ConnectionProfile::lance_local("Local vectors", directory, engine).unwrap();
+                expected.id.0 = profile.id.0;
+                assert_eq!(
+                    serde_json::to_value(&profile).unwrap(),
+                    serde_json::to_value(&expected).unwrap()
+                );
+            }
+
+            // Clearing Select-only is the explicit write opt-in: the local
+            // profile saves and opens writable, with no runtime read-only.
+            form.block_select = false;
+            let writable = form.build_profile(cx).unwrap();
+            assert!(!writable.block_all_but_select);
+            assert!(!writable.enforce_read_only);
+            assert!(writable.validate_lance().is_empty());
+            assert!(writable.validate_lance_local_writable().is_empty());
+            form.block_select = true;
+
+            form.database_type = DatabaseType::Lance;
+            form.server = "/tmp/not-a-dataset".into();
+            let error = form.build_profile(cx).unwrap_err();
+            assert!(error.contains(".lance"), "{error}");
+            assert!(
+                form.validation_errors(cx)
+                    .iter()
+                    .any(|error| error.contains(".lance"))
+            );
+        });
+    }
+
+    #[test]
+    fn carry_unexposed_fields_never_adds_transport_to_lance() {
+        let mut source =
+            ConnectionStore::create_sql_login("source", "db", 5432, None, "u", "", true, false);
+        source.route = sqlly_core::connection::ConnectionRoute::ViaRelay {
+            relay_device_id: "device".into(),
+            pair_id: "pair".into(),
+            relay_hint: None,
+        };
+        source.tunnel_profile = Some(Uuid::new_v4());
+        source.confirm_data_changes = true;
+        source.allow_unbounded_mutations = false;
+        source.rollback_policy_defaulted = true;
+        let mut profile =
+            ConnectionProfile::lance_local("raw", "/tmp/table.lance", DatabaseType::Lance).unwrap();
+        form::carry_unexposed_fields(&mut profile, &source);
+        assert_eq!(profile.route, sqlly_core::ConnectionRoute::Direct);
+        assert_eq!(profile.tunnel_profile, None);
+        assert!(profile.transport.is_empty());
+        assert!(!profile.confirm_data_changes);
+        assert!(profile.allow_unbounded_mutations);
+        assert!(!profile.rollback_policy_defaulted);
+        assert!(profile.validate_lance_local().is_empty());
     }
 }
 

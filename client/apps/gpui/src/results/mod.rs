@@ -10436,88 +10436,52 @@ impl ResultsView {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                if self.active_result_set().is_none() {
+                if !self.has_active_result_set() {
+                    cx.notify();
                     return;
                 }
                 let ext = format.extension();
-                let filename = format!("results.{}", ext);
-                // Prompt for the save path BEFORE heavy export rendering / XLSX
-                // building so cancelling does zero work, then run rendering and
-                // disk I/O off the UI thread.
-                let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+                let filename = format!("results.{ext}");
+                let default_dir = default_export_directory();
+                // Prompt for the save path BEFORE snapshotting/exporting so
+                // cancelling does zero work, then run rendering and disk I/O
+                // off the UI thread.
+                let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
                 cx.spawn_in(window, async move |this, cx| {
                     let Ok(Ok(Some(path))) = rx.await else {
                         return;
                     };
-                    let work = this.update_in(cx, |this, window, cx| {
-                        let slot = this.active_tab;
-                        if format == ExportFormat::Xlsx {
-                            this.prepare_excel_export(slot, cx);
-                            let (bytes, truncated) = this.export_bytes_capped(
+                    let snapshot = this
+                        .update_in(cx, |this, window, cx| {
+                            let opts = adhoc_export_options(format, &this.effective_export_prefs());
+                            let (job, truncated) = this.snapshot_active_export_capped(
                                 format,
                                 result_export::EXPORT_MAX_ROWS,
+                                opts,
                                 cx,
                             )?;
                             if truncated {
                                 this.note_truncated_export(window, cx);
                             }
-                            this.note_preview_cells_in_export(slot, cx);
-                            return Some(Ok(bytes));
-                        }
-                        let rs = this.active_result_set()?;
-                        let columns = rs.columns.clone();
-                        let (rows, truncated) = this.visible_rows_for_slot_capped(
-                            slot,
-                            result_export::EXPORT_MAX_ROWS,
-                            cx,
-                        );
-                        let prefs = this.effective_formatting_for_slot(slot);
-                        let db = this.source_db_type();
-                        if truncated {
-                            this.note_truncated_export(window, cx);
-                        }
-                        this.note_preview_cells_in_export(slot, cx);
-                        Some(Err((columns, rows, prefs, db)))
-                    });
-                    let Ok(Some(payload)) = work else {
+                            this.note_preview_cells_in_export(this.active_tab, cx);
+                            Some(job)
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(job) = snapshot else {
                         return;
                     };
-                    let write_result = cx
+                    let write_outcome = cx
                         .background_executor()
-                        .spawn(async move {
-                            let bytes = match payload {
-                                Ok(bytes) => bytes,
-                                Err((columns, rows, prefs, db)) => {
-                                    let rows = crate::result_cell_format::apply_export_masks(
-                                        &columns, rows, &prefs,
-                                    );
-                                    if format.is_binary() {
-                                        let Some(bytes) =
-                                            export_bytes_for_format(format, &columns, &rows)
-                                        else {
-                                            return Ok(());
-                                        };
-                                        bytes
-                                    } else {
-                                        let opts =
-                                            crate::export_options::ExportOptions::default_for(
-                                                format,
-                                            );
-                                        let Some(text) = export_text_for_format_with(
-                                            format, db, &columns, &rows, &opts,
-                                        ) else {
-                                            return Ok(());
-                                        };
-                                        text.into_bytes()
-                                    }
-                                }
-                            };
-                            write_export_bytes(&path, &bytes, false)
-                        })
+                        .spawn(async move { job.write_to_path_deferred(&path, false) })
                         .await;
-                    if let Err(message) = write_result {
+                    if let Err(message) = write_outcome {
                         let _ = this.update_in(cx, |this, window, cx| {
-                            this.note_export_write_failed(message, window, cx);
+                            this.note_export_write_failed(
+                                crate::localization::message(message),
+                                window,
+                                cx,
+                            );
                         });
                     }
                 })
@@ -10546,7 +10510,7 @@ impl ResultsView {
                 }
                 if let Some(bytes) = bytes {
                     let ext = format.extension();
-                    let filename = format!("results.{}", ext);
+                    let filename = format!("results.{ext}");
                     if let Err(message) = crate::browser_download::download_bytes(&filename, &bytes)
                     {
                         self.note_export_write_failed(message, window, cx);
@@ -11057,6 +11021,61 @@ impl ResultsView {
             export_bytes_for_format(format, &rs.columns, &rows)?,
             truncated,
         ))
+    }
+
+    /// Captures the minimal data needed to serialize `slot` on a background
+    /// executor (rows, columns, mask preferences, and grid/pivot metadata for
+    /// XLSX) without running masking, formatting, or compression on the UI thread.
+    pub(crate) fn snapshot_slot_export_capped(
+        &mut self,
+        slot: usize,
+        format: ExportFormat,
+        cap: usize,
+        opts: crate::export_options::ExportOptions,
+        cx: &mut Context<Self>,
+    ) -> Option<(ExportSnapshotJob, bool)> {
+        if format == ExportFormat::Xlsx {
+            self.prepare_excel_export(slot, cx);
+        }
+        let columns = self.result_sets.get(slot)?.columns.clone();
+        let (rows, truncated) = self.visible_rows_for_slot_capped(slot, cap, cx);
+        let prefs = self.effective_formatting_for_slot(slot);
+        let job = if format == ExportFormat::Xlsx {
+            let snapshot = self
+                .snapshot_excel_workbook(slot, columns, rows, cx)
+                .with_export_masks(prefs);
+            ExportSnapshotJob::Excel {
+                snapshot: Box::new(snapshot),
+            }
+        } else if format.is_binary() {
+            ExportSnapshotJob::Bytes {
+                format,
+                columns,
+                rows,
+                mask_prefs: Some(prefs),
+            }
+        } else {
+            ExportSnapshotJob::Text {
+                format,
+                db: self.source_db_type(),
+                columns,
+                rows,
+                opts,
+                mask_prefs: Some(prefs),
+            }
+        };
+        Some((job, truncated))
+    }
+
+    /// Captures the active result slot for background serialization and I/O.
+    pub(crate) fn snapshot_active_export_capped(
+        &mut self,
+        format: ExportFormat,
+        cap: usize,
+        opts: crate::export_options::ExportOptions,
+        cx: &mut Context<Self>,
+    ) -> Option<(ExportSnapshotJob, bool)> {
+        self.snapshot_slot_export_capped(self.active_tab, format, cap, opts, cx)
     }
 
     /// A source row for stats/inspection: from memory for normal sets, or

@@ -273,6 +273,15 @@ pub struct PreferencesWindow {
     /// far, so the first can go without an opening hairline. Reset per pane
     /// body in `render_pane_body`.
     section_index: std::cell::Cell<u32>,
+    /// A section a deep link asked to scroll to; see `anchor.rs`.
+    pending_anchor: anchor::PendingAnchorSlot,
+    /// The section header highlighted after a deep link, until its timer
+    /// clears it.
+    anchor_highlight: Option<String>,
+    /// A deep link landed on this pane: the pane body gets a viewport-high
+    /// runway below it so a section near the end can still scroll to the
+    /// top. Cleared when another pane is selected.
+    anchor_runway: bool,
     /// The sidebar should scroll the selected row into view on the next
     /// render (set when a search is cleared or the dialog reopens).
     sidebar_reveal_pending: std::cell::Cell<bool>,
@@ -611,6 +620,7 @@ enum AiRuntimeProbe {
 // `impl PreferencesWindow` blocks (plus, in `layout`, the `Render` impl).
 mod advanced;
 mod ai;
+mod anchor;
 mod appearance;
 mod data_model;
 mod ddl;
@@ -629,6 +639,8 @@ mod snippets;
 mod sql_formatting;
 mod state;
 mod widgets;
+
+pub use anchor::SettingsAnchor;
 
 // ============================================================================
 // File-system helpers (small, kept local to this module so the PreferencesStore

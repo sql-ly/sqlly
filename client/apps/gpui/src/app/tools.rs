@@ -1572,6 +1572,43 @@ impl AppView {
         cx.notify();
     }
 
+    /// Opens Settings at an anchor id (see `SettingsAnchor`). An id that
+    /// does not parse still opens Settings, on the last pane used.
+    pub(super) fn handle_open_settings_at(
+        &mut self,
+        action: &OpenSettingsAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::preferences_ui::SettingsAnchor::parse(&action.anchor) {
+            Some(anchor) => self.open_settings_at(&anchor, window, cx),
+            None => {
+                tracing::warn!(anchor = %action.anchor, "unknown settings anchor");
+                self.handle_open_preferences(&OpenPreferences, window, cx);
+            }
+        }
+    }
+
+    /// Opens (or focuses) Settings on `anchor`'s pane with its section
+    /// scrolled to the top and briefly highlighted.
+    pub(crate) fn open_settings_at(
+        &mut self,
+        anchor: &crate::preferences_ui::SettingsAnchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(win) = &self.overlays.preferences_window {
+            win.update(cx, |view, cx| view.reveal_anchor(anchor, cx));
+            return;
+        }
+        let store = crate::preferences::PreferencesStore::new();
+        let win = cx.new(|cx| crate::preferences_ui::PreferencesWindow::new(store, window, cx));
+        cx.subscribe(&win, Self::handle_preferences_event).detach();
+        win.update(cx, |view, cx| view.reveal_anchor(anchor, cx));
+        self.overlays.preferences_window = Some(win);
+        cx.notify();
+    }
+
     /// Help ▸ Formatting Directives — opens the same reference window the
     /// editor's `-- sqlly …` hover popup links to, so the directive language
     /// is discoverable without already knowing its syntax.

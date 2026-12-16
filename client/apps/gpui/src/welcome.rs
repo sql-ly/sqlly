@@ -149,6 +149,8 @@ pub fn engine_label(database_type: DatabaseType) -> &'static str {
         DatabaseType::ClickHouse => return "ClickHouse",
         DatabaseType::Oracle => return "Oracle",
         DatabaseType::LibSql => return "libSQL",
+        DatabaseType::Lance => return "Lance",
+        DatabaseType::LanceDb => return "LanceDB",
         // Kusto borrows the T-SQL family only for its SQL surface; its
         // queries are KQL, so the badge names the engine.
         DatabaseType::Kusto => return "Kusto",
@@ -853,6 +855,8 @@ mod tests {
         assert_eq!(engine_label(DatabaseType::Redis), "Redis");
         assert_eq!(engine_label(DatabaseType::Valkey), "Redis");
         assert_eq!(engine_label(DatabaseType::TiDb), "MySQL");
+        assert_eq!(engine_label(DatabaseType::Lance), "Lance");
+        assert_eq!(engine_label(DatabaseType::LanceDb), "LanceDB");
     }
 
     /// The first-party engines that borrow another family's grammar still

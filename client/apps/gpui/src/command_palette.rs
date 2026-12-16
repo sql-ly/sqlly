@@ -87,6 +87,117 @@ pub struct ShellCommand {
     pub keywords: Vec<&'static str>,
 }
 
+pub fn lance_command_visible(command_id: &str) -> bool {
+    if command_id == "query.cancel" {
+        return true;
+    }
+    if command_id.starts_with("query.")
+        || command_id.starts_with("edit.")
+        || command_id.starts_with("notebook.")
+        || command_id.starts_with("results.")
+        || command_id.starts_with("view.split")
+    {
+        return false;
+    }
+    !matches!(
+        command_id,
+        "file.newNotebook" | "file.openNotebook" | "file.saveNotebook" | "tab.moveToNewWindow"
+    )
+}
+
+/// Commands that jump to a panel of the open Lance dataset. They need a
+/// Lance table tab to act on.
+pub fn lance_panel_command(command_id: &str) -> bool {
+    lance_tab_jump(command_id)
+        || matches!(
+            command_id,
+            "lance.explainRetrieval"
+                | "lance.benchmarkSearch"
+                | "lance.autopsyIndex"
+                | "lance.inspectEmbeddings"
+                | "lance.compareVersions"
+                | "lance.exploreMedia"
+                | "lance.manageData"
+                | "lance.maintainIndexes"
+                | "lance.ingestData"
+                | "lance.inspectTraces"
+                | "lance.openProject"
+                | "lance.openNotebook"
+                | "lance.goToBrowse"
+                | "lance.goToRetrieve"
+                | "lance.goToInspect"
+                | "lance.goToChange"
+                | "lance.goToData"
+                | "lance.goToOverview"
+                | "lance.goToSchema"
+                | "lance.goToIndexes"
+                | "lance.goToVersions"
+                | "lance.goToSearch"
+                | "lance.goToExport"
+                | "lance.goToSection"
+                | "lance.goToTab1"
+                | "lance.goToTab2"
+                | "lance.goToTab3"
+                | "lance.goToTab4"
+                | "lance.goToTab5"
+                | "lance.goToTab6"
+        )
+}
+
+/// A palette jump straight to one inner tab ("Lance: Search Lab › Results").
+pub fn lance_tab_jump(command_id: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::lance::inner_tabs::inner_tab_for_command(command_id).is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = command_id;
+        false
+    }
+}
+
+/// The commands "Lance: Go to Section…" lists: one per section of the
+/// Lance table view, the four group jumps, and every inner tab.
+pub fn lance_section_jump(command_id: &str) -> bool {
+    lance_tab_jump(command_id)
+        || matches!(
+            command_id,
+            "lance.goToBrowse"
+                | "lance.goToRetrieve"
+                | "lance.goToInspect"
+                | "lance.goToChange"
+                | "lance.goToData"
+                | "lance.goToOverview"
+                | "lance.goToSchema"
+                | "lance.goToIndexes"
+                | "lance.goToVersions"
+                | "lance.goToExport"
+                | "lance.goToSearch"
+                | "lance.explainRetrieval"
+                | "lance.benchmarkSearch"
+                | "lance.autopsyIndex"
+                | "lance.inspectEmbeddings"
+                | "lance.exploreMedia"
+                | "lance.inspectTraces"
+                | "lance.manageData"
+                | "lance.compareVersions"
+                | "lance.ingestData"
+                | "lance.openProject"
+        )
+}
+
+/// Why a Lance panel command can't run here: away from a Lance table tab
+/// the palette still lists it, so searching "Lance" finds every Lance tool,
+/// but dimmed with this reason instead of hiding it.
+pub fn lance_panel_unavailable_reason(
+    command_id: &str,
+    on_lance_table_tab: bool,
+) -> Option<String> {
+    (lance_panel_command(command_id) && !on_lance_table_tab)
+        .then(|| crate::localization::text("command_palette.lance_needs_table_tab"))
+}
+
 #[derive(Clone)]
 pub struct CommandRegistry {
     commands: Vec<ShellCommand>,
@@ -129,6 +240,10 @@ impl CommandRegistry {
 
     pub fn all(&self) -> &[ShellCommand] {
         &self.commands
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&ShellCommand) -> bool) {
+        self.commands.retain(|command| keep(command));
     }
 
     pub fn default_registry() -> Self {
@@ -187,6 +302,277 @@ impl CommandRegistry {
             category: CommandCategory::File,
             keywords: vec!["workspace", "rename", "duplicate", "delete"],
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.openDataset".to_string(),
+            title: "Open Lance Dataset or LanceDB…".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "lancedb", "dataset", "open", "vector"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.newTable".to_string(),
+            title: "Lance: New Table…".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "lancedb", "table", "create", "new", "schema"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.explainRetrieval".to_string(),
+            title: "Lance: Explain a Retrieval".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "retrieval",
+                "detective",
+                "explain",
+                "missing",
+                "result",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.benchmarkSearch".to_string(),
+            title: "Lance: Compare Search Configurations".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "search", "lab", "compare", "benchmark", "recall"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.autopsyIndex".to_string(),
+            title: "Lance: Benchmark an Index".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance", "index", "autopsy", "ann", "recall", "latency", "pareto", "nprobes",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.inspectEmbeddings".to_string(),
+            title: "Lance: Inspect Embeddings".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "embedding",
+                "observatory",
+                "vector",
+                "quality",
+                "drift",
+                "pca",
+                "outlier",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.compareVersions".to_string(),
+            title: "Lance: Compare Dataset Versions".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance", "version", "time", "machine", "restore", "compare", "diff",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.exploreMedia".to_string(),
+            title: "Lance: Explore Similar Media".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "media",
+                "explorer",
+                "image",
+                "similar",
+                "duplicate",
+                "gallery",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.manageData".to_string(),
+            title: "Lance: Manage Data (Edit, Import, Tables)".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "manage",
+                "management",
+                "edit",
+                "update",
+                "delete",
+                "import",
+                "tables",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.maintainIndexes".to_string(),
+            title: "Lance: Index and Table Maintenance".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "maintenance",
+                "index",
+                "create",
+                "drop",
+                "compact",
+                "optimize",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.ingestData".to_string(),
+            title: "Lance: Ingest and Chunk Data".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "ingest",
+                "ingestion",
+                "lab",
+                "chunk",
+                "pipeline",
+                "embed",
+                "import",
+                "rag",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.inspectTraces".to_string(),
+            title: "Lance: Inspect RAG Traces".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "rag", "trace", "context", "citation", "jsonl"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.openProject".to_string(),
+            title: "Lance: Open Retrieval Project".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance",
+                "project",
+                "projects",
+                "workspace",
+                "bind",
+                "export",
+                "portable",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.openNotebook".to_string(),
+            title: "Lance: Open SQL Notebook on This Dataset".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "notebook", "sql", "datafusion", "cells"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToBrowse".to_string(),
+            title: "Lance: Go to Browse".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "browse", "group"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToRetrieve".to_string(),
+            title: "Lance: Go to Retrieve".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "retrieve", "group"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToInspect".to_string(),
+            title: "Lance: Go to Inspect".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "inspect", "group"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToChange".to_string(),
+            title: "Lance: Go to Change".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "change", "group"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToSection".to_string(),
+            title: "Lance: Go to Section…".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "panel", "jump", "picker"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToData".to_string(),
+            title: "Lance: Go to Data".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "data", "rows"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToOverview".to_string(),
+            title: "Lance: Go to Overview".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "overview"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToSchema".to_string(),
+            title: "Lance: Go to Schema".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "schema", "columns"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToIndexes".to_string(),
+            title: "Lance: Go to Indexes".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "indexes"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToVersions".to_string(),
+            title: "Lance: Go to Versions".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "versions", "history"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToExport".to_string(),
+            title: "Lance: Go to Export".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "lance", "go", "section", "export", "csv", "parquet", "download",
+            ],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "lance.goToSearch".to_string(),
+            title: "Lance: Go to Search".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["lance", "go", "section", "search", "vector"],
+        });
+        // One jump per inner tab, titled "Lance: <tool> › <tab>" from the
+        // tool's and the tab's own labels.
+        #[cfg(not(target_arch = "wasm32"))]
+        for tab in crate::lance::inner_tabs::INNER_TABS {
+            reg.register(ShellCommand {
+                id: tab.command_id.to_string(),
+                title: crate::lance::inner_tabs::palette_title(tab),
+                category: CommandCategory::Tools,
+                keywords: vec!["lance", "go", "tab", "jump"],
+            });
+        }
+        // ⌘⌥1–⌘⌥6: the tabs inside the current section.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (index, id) in crate::lance::inner_tabs::NUMBERED_TAB_COMMANDS
+            .iter()
+            .enumerate()
+        {
+            reg.register(ShellCommand {
+                id: (*id).to_string(),
+                title: crate::lance::inner_tabs::numbered_palette_title(index),
+                category: CommandCategory::Tools,
+                keywords: vec!["lance", "go", "tab", "inner", "number"],
+            });
+        }
         reg.register(ShellCommand {
             id: "file.closeTab".to_string(),
             title: "Close Tab".to_string(),
@@ -2776,7 +3162,8 @@ mod tests {
         let reg = CommandRegistry::default_registry();
         for cmd in reg.all() {
             assert!(
-                crate::app::AppView::PALETTE_DISPATCH_IDS.contains(&cmd.id.as_str()),
+                crate::app::AppView::PALETTE_DISPATCH_IDS.contains(&cmd.id.as_str())
+                    || lance_tab_jump(&cmd.id),
                 "palette command {} has no execute_command dispatch arm",
                 cmd.id
             );
@@ -2899,5 +3286,87 @@ mod tests {
             matches[0].command.id, "file.newQuery",
             "exact title match outranks a recency-boosted non-match"
         );
+    }
+}
+
+#[cfg(test)]
+mod lance_command_visibility_tests {
+    use super::{
+        CommandPaletteMatcher, CommandRegistry, lance_command_visible, lance_panel_command,
+        lance_panel_unavailable_reason,
+    };
+
+    // Searching "Lance" from any tab used to find only "New Table" and
+    // "Open Lance Dataset": the panel tools were dropped from the registry
+    // away from a Lance tab. They now match everywhere and are dimmed with a
+    // reason instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lance_query_matches_every_lance_tool() {
+        let registry = CommandRegistry::default_registry();
+        let matched: Vec<String> = CommandPaletteMatcher::search("lance", registry.all())
+            .into_iter()
+            .map(|m| m.command.id)
+            .collect();
+        for id in [
+            "lance.openDataset",
+            "lance.newTable",
+            "lance.explainRetrieval",
+            "lance.benchmarkSearch",
+            "lance.autopsyIndex",
+            "lance.inspectEmbeddings",
+            "lance.compareVersions",
+            "lance.exploreMedia",
+            "lance.manageData",
+            "lance.maintainIndexes",
+            "lance.ingestData",
+            "lance.inspectTraces",
+            "lance.openProject",
+            "lance.openNotebook",
+        ] {
+            assert!(
+                matched.iter().any(|m| m == id),
+                "{id} missing from {matched:?}"
+            );
+        }
+        for (query, id) in [
+            ("detective", "lance.explainRetrieval"),
+            ("observatory", "lance.inspectEmbeddings"),
+            ("autopsy", "lance.autopsyIndex"),
+            ("ingestion", "lance.ingestData"),
+        ] {
+            assert!(
+                CommandPaletteMatcher::search(query, registry.all())
+                    .iter()
+                    .any(|m| m.command.id == id),
+                "{query} should find {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn panel_commands_are_dimmed_only_away_from_a_lance_table_tab() {
+        assert!(lance_panel_command("lance.compareVersions"));
+        assert!(lance_panel_unavailable_reason("lance.compareVersions", false).is_some());
+        assert!(lance_panel_unavailable_reason("lance.compareVersions", true).is_none());
+        // Opening a dataset and creating a table never need an open tab.
+        assert!(lance_panel_unavailable_reason("lance.openDataset", false).is_none());
+        assert!(lance_panel_unavailable_reason("lance.newTable", false).is_none());
+        assert!(lance_panel_unavailable_reason("file.newQuery", false).is_none());
+    }
+
+    #[test]
+    fn lance_tabs_keep_cancellation_and_general_commands_only() {
+        assert!(lance_command_visible("query.cancel"));
+        assert!(lance_command_visible("file.newQuery"));
+        assert!(lance_command_visible("file.closeTab"));
+        assert!(!lance_command_visible("query.execute"));
+        assert!(!lance_command_visible("query.openAsNotebook"));
+        assert!(!lance_command_visible("query.toggleTransaction"));
+        assert!(!lance_command_visible("results.stage_undo"));
+        assert!(!lance_command_visible("edit.replace"));
+        assert!(!lance_command_visible("file.newNotebook"));
+        assert!(!lance_command_visible("view.splitVertical"));
+        assert!(!lance_command_visible("tab.moveToNewWindow"));
     }
 }

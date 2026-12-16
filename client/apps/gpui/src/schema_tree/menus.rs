@@ -275,6 +275,8 @@ pub enum ExplorerMenuAction {
     /// A property graph action (`crate::graph::schema_tree::GraphAction`),
     /// routed to `AppView`.
     Graph(crate::graph::schema_tree::GraphAction),
+    /// A Lance table or reference action, routed to `AppView`.
+    Lance(super::lance_menu::LanceMenuAction),
 
     /// A multi-selection action: acts on every selected object.
     Bulk(super::BulkTreeAction),
@@ -1193,6 +1195,17 @@ pub(crate) fn menu_entries_for_context(
         return entries;
     }
 
+    if availability.db.is_lance() && matches!(ctx.kind, NodeKind::Table { .. }) {
+        return super::lance_menu::lance_table_menu_entries(
+            &super::lance_menu::LanceMenuFacts::from_context(ctx, availability),
+        );
+    }
+    if let NodeKind::LanceRef(_) = &ctx.kind {
+        return super::lance_menu::lance_ref_menu_entries(
+            &super::lance_menu::LanceMenuFacts::from_context(ctx, availability),
+        );
+    }
+
     let mut entries = match &ctx.kind {
         // The large menus lay out their own groups (Copy and Pin sit in the
         // footer with Refresh and Properties) so the actions people reach for
@@ -1216,6 +1229,10 @@ pub(crate) fn menu_entries_for_context(
         NodeKind::Statistic { .. } | NodeKind::Type { .. } | NodeKind::ForeignKey { .. } => {
             with_copy(child_object_menu_entries())
         }
+        NodeKind::DatasetVersion(node) => super::lance_menu::lance_version_menu_entries(
+            &super::lance_menu::LanceMenuFacts::from_context(ctx, availability),
+            node.is_current,
+        ),
         NodeKind::Trigger { .. }
         | NodeKind::Sequence { .. }
         | NodeKind::Synonym { .. }
@@ -1243,6 +1260,8 @@ pub(crate) fn menu_entries_for_context(
         NodeKind::TablesFolder
         | NodeKind::ProgrammabilityFolder
         | NodeKind::IndexesFolder { .. }
+        | NodeKind::VersionsFolder { .. }
+        | NodeKind::LanceFolder { .. }
         | NodeKind::StatisticsFolder { .. }
         | NodeKind::ForeignKeysFolder { .. }
         | NodeKind::TypesFolder
@@ -1301,6 +1320,15 @@ pub(crate) fn menu_entries_for_context(
         // still copyable, so a bare Copy Name (no trailing separator) stands in.
         _ => copy_name_only_entries_trimmed(),
     };
+    if availability.db.is_lance()
+        && matches!(
+            ctx.kind,
+            NodeKind::Server { .. } | NodeKind::Database(_) | NodeKind::TablesFolder
+        )
+    {
+        let facts = super::lance_menu::LanceMenuFacts::from_context(ctx, availability);
+        entries.splice(0..0, super::lance_menu::lance_new_table_entries(&facts));
+    }
     if let Some(schema) = flat_mode_object_schema(ctx, availability) {
         add_hide_object_schema(&mut entries, schema, availability);
     }
@@ -2564,10 +2592,12 @@ pub(crate) fn action_to_event_for(
             context: ctx.clone(),
             action: ExplorerMenuAction::TransferDataTo,
         },
-        ExplorerMenuAction::Graph(_) => SchemaTreeEvent::ExplorerActionRequested {
-            context: ctx.clone(),
-            action: action.clone(),
-        },
+        ExplorerMenuAction::Graph(_) | ExplorerMenuAction::Lance(_) => {
+            SchemaTreeEvent::ExplorerActionRequested {
+                context: ctx.clone(),
+                action: action.clone(),
+            }
+        }
         ExplorerMenuAction::ExportDatabaseSql => SchemaTreeEvent::ExportDatabaseSql {
             server_id: ctx.server_id,
             database: ctx.database.clone(),

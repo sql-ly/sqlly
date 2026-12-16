@@ -87,6 +87,21 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         })?,
         None => sqlly_lang::sqlmodel::DatabaseType::default(),
     };
+    if database_type.is_lance() {
+        if matches!(&auth, AuthenticationType::SqlLogin { .. })
+            || params.encrypt
+            || params.trust_server_certificate
+            || params.port.is_some_and(|port| port != 0)
+            || params.database.as_deref().is_some_and(|db| db != "main")
+        {
+            return Err("Lance local profiles accept only a directory and database=main".into());
+        }
+        return ConnectionProfile::lance_local(
+            format!("{} (main)", params.server),
+            &params.server,
+            database_type,
+        );
+    }
     Ok(ConnectionProfile {
         id: sqlly_core::ConnectionId::new(),
         name: format!(
@@ -144,6 +159,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         clickhouse_native_port: None,
         hidden_schemas: Default::default(),
         display_time_zone: None,
+        lance_remote: None,
         masking: sqlly_core::MaskingOverrides::default(),
         tls_trust_os_roots: false,
         tls_direct: false,
@@ -202,5 +218,20 @@ mod tests {
         // Unknown names error instead of silently validating as T-SQL.
         let err = build_profile(params(Some("mongodb"), None)).unwrap_err();
         assert!(err.contains("mongodb"), "{err}");
+    }
+
+    #[test]
+    fn lance_connections_use_the_safe_local_profile() {
+        let mut params = params(Some("lance"), None);
+        params.server = "/tmp/chunks.lance".into();
+        params.database = None;
+        params.username = None;
+        let profile = build_profile(params.clone()).unwrap();
+        assert_eq!(profile.database.as_deref(), Some("main"));
+        assert!(profile.block_all_but_select);
+        assert!(profile.validate_lance_local().is_empty());
+
+        params.username = Some("secret-user".into());
+        assert!(build_profile(params).is_err());
     }
 }

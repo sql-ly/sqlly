@@ -54,7 +54,21 @@ pub(crate) struct EngineConnection {
 }
 
 impl EngineConnection {
-    pub(crate) fn into_profile(self) -> ConnectionProfile {
+    /// Build the profile this request describes. A Lance/LanceDB request is
+    /// handled up front so an invalid Lance path returns an error instead of
+    /// constructing a SQL profile or dropping the Lance read-only invariants.
+    pub(crate) fn into_profile(self) -> Result<ConnectionProfile, EngineError> {
+        if let Some(database_type) = self
+            .database_type
+            .filter(|database_type| database_type.is_lance())
+        {
+            let mut profile =
+                ConnectionProfile::lance_local(&self.server, &self.server, database_type).map_err(
+                    |message| EngineError::protocol(format!("invalid Lance connection: {message}")),
+                )?;
+            profile.statement_timeout_seconds = self.statement_timeout_seconds;
+            return Ok(profile);
+        }
         let mut profile = match self.auth.as_str() {
             "entra-browser" => ConnectionProfile::azure_sql_entra_browser(
                 &self.server,
@@ -138,7 +152,7 @@ impl EngineConnection {
             profile.database_type = database_type;
         }
         profile.statement_timeout_seconds = self.statement_timeout_seconds;
-        profile
+        Ok(profile)
     }
 }
 
@@ -283,8 +297,8 @@ impl EnginePools {
         &self,
         connection: EngineConnection,
     ) -> Result<ConnectionProfile, EngineError> {
-        match (&self.proxy, connection.proxy_profile) {
-            (None, None) => Ok(connection.into_profile()),
+        let profile = match (&self.proxy, connection.proxy_profile) {
+            (None, None) => connection.into_profile(),
             (None, Some(_)) => Err(EngineError::unsupported(
                 "this engine hosts no proxied connections; connect to a relay proxy",
             )),
@@ -308,7 +322,13 @@ impl EnginePools {
                         "proxy mode: no proxied connection with id {id}; the relay's credential file may have changed — reload"
                     ))
                 }),
+        }?;
+        if self.proxy.is_some() && profile.database_type.is_lance() {
+            return Err(EngineError::unsupported(
+                "local Lance datasets cannot be opened through a relay proxy",
+            ));
         }
+        Ok(profile)
     }
 }
 

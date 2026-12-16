@@ -16,6 +16,8 @@ mod ai_panel;
 mod ai_playground;
 mod ai_review;
 mod ai_templates;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod announce;
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod app_data_reset;
@@ -220,6 +222,8 @@ mod kql_custom_range_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod kql_debugger;
 mod kql_productivity;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lance;
 #[cfg(not(target_arch = "wasm32"))]
 mod library_git;
 mod list_tools;
@@ -443,6 +447,8 @@ mod screenshot;
 mod scrollbars;
 mod security_dialog;
 mod security_model;
+// The keyboard-driven switch is used by desktop-only panels.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod segmented;
 mod selection_stats;
 mod service_router;
@@ -526,10 +532,47 @@ static TOKIO_RT: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn tokio_handle() -> tokio::runtime::Handle {
+    // Unit tests have no `main`; install the test runtime on first use so a
+    // test never depends on another one having run first.
+    #[cfg(test)]
+    ensure_test_tokio_runtime();
     TOKIO_RT
         .get()
         .expect("tokio runtime initialized in main")
         .clone()
+}
+
+/// Stack size for the app's tokio threads. Lance/LanceDB opens build deep
+/// async state machines that a debug build overflowed on the 512 KiB GCD
+/// threads gpui's background executor runs on.
+#[cfg(not(target_arch = "wasm32"))]
+const TOKIO_WORKER_STACK: usize = 8 * 1024 * 1024;
+
+/// Runs `work` to completion on its own thread from tokio's blocking pool
+/// (with [`TOKIO_WORKER_STACK`]) and resolves with its output. Use this
+/// instead of `tokio_handle().block_on` inside `background_spawn`: gpui's
+/// background threads are GCD workers with 512 KiB stacks and no alternate
+/// signal stack, so a deep future overflows them and macOS kills the process
+/// with SIGILL. Like the `block_on` it replaces, dropping the returned future
+/// does not stop the work; cancel it with its token. A panic in `work` is
+/// resumed in the caller.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_on_tokio<F>(work: F) -> impl std::future::Future<Output = F::Output> + Send + 'static
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let runtime = tokio_handle();
+    let handle = runtime
+        .clone()
+        .spawn_blocking(move || runtime.block_on(work));
+    async move {
+        match handle.await {
+            Ok(output) => output,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(error) => panic!("tokio task ended without output: {error}"),
+        }
+    }
 }
 
 /// Unit tests have no `main` to install the runtime; give them one. The
@@ -542,6 +585,7 @@ pub(crate) fn ensure_test_tokio_runtime() {
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
+        .thread_stack_size(TOKIO_WORKER_STACK)
         .enable_all()
         .build()
         .expect("test tokio runtime");
@@ -603,6 +647,7 @@ pub fn run_native() {
     // cx.spawn (foreground) tasks have a tokio reactor. Background tasks
     // retrieve the handle via tokio_handle() and call handle.enter().
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(TOKIO_WORKER_STACK)
         .enable_all()
         .build()
         .expect("failed to build tokio runtime");

@@ -241,6 +241,14 @@ pub fn inactive_tab_connection_cue(server: Option<&str>, database: Option<&str>)
     }
 }
 
+/// The cue as painted after an inactive tab's title: led by one `·` so the
+/// dim connection never reads as more of the title. Both are dim on an
+/// inactive tab, and with only a gap between them `chunks` on "Support
+/// Chunks (writable)" read as one odd `chunks  Support Chunks (writabl…`.
+pub fn inactive_tab_cue_label(server: Option<&str>, database: Option<&str>) -> Option<String> {
+    inactive_tab_connection_cue(server, database).map(|cue| format!("· {cue}"))
+}
+
 /// Run is armed only while the active tab is connected.
 #[cfg(test)]
 pub fn run_enabled(connected: bool) -> bool {
@@ -300,7 +308,7 @@ pub fn disconnect_tab_action(
 }
 
 pub fn tab_targets_connection(tab: &QueryTab, profile_id: Option<&uuid::Uuid>) -> bool {
-    if tab.snapshot_only || tab.is_tool_tab() {
+    if tab.snapshot_only || tab.is_tool_tab() || tab.is_lance() {
         return false;
     }
     match &tab.connection_target {
@@ -836,6 +844,9 @@ pub struct QueryTab {
     /// viewer instead of the editor+results stack. DDL tabs are session-only
     /// (not persisted to the workspace session).
     pub ddl_view: Option<Entity<DdlViewerView>>,
+    /// When `Some`, this tab is a session-only, read-only Lance table workbench.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub lance_view: Option<Entity<crate::lance::LanceTableView>>,
     /// Session-only Security Simulator workbench tab.
     pub security_simulator: Option<Entity<crate::security_simulator::SecuritySimulatorView>>,
     /// Session-only Fabric Studio workbench tab.
@@ -995,6 +1006,8 @@ impl QueryTab {
             results_detached: false,
             detached_results: None,
             ddl_view: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lance_view: None,
             security_simulator: None,
             fabric_studio: None,
             sql_to_kql: None,
@@ -1148,6 +1161,17 @@ impl QueryTab {
 
     pub fn is_notebook(&self) -> bool {
         self.notebook.is_some()
+    }
+
+    pub fn is_lance(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.lance_view.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     pub fn is_diagram(&self) -> bool {
@@ -1861,6 +1885,17 @@ mod tests {
         );
         assert_eq!(inactive_tab_connection_cue(Some("  "), Some("sales")), None);
         assert_eq!(inactive_tab_connection_cue(None, Some("sales")), None);
+    }
+
+    #[test]
+    fn inactive_cue_is_set_off_from_the_title_by_one_separator() {
+        let cue = inactive_tab_cue_label(Some("Support Chunks (LanceDB)"), None).unwrap();
+        assert_eq!(cue, "· Support Chunks (LanceDB)");
+        let composed = format!("{} {cue}", "chunks");
+        assert_eq!(composed, "chunks · Support Chunks (LanceDB)");
+        assert!(!composed.contains("  "), "{composed}");
+        assert_eq!(composed.matches('·').count(), 1, "{composed}");
+        assert_eq!(inactive_tab_cue_label(Some("  "), None), None);
     }
 
     // Azure Data Studio #25857: two tabs on one server, each querying a

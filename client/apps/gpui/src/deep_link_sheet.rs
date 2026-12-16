@@ -1,4 +1,4 @@
-//! Confirmation sheet for `sqlly://` deep links and SQLite file opens.
+//! Confirmation sheet for `sqlly://` deep links and local database opens.
 
 use gpui::{
     AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement,
@@ -105,7 +105,8 @@ impl DeepLinkSheetModel {
                 }
             }
             DeepLink::OpenDatabaseFile { path, engine } => {
-                if !path.exists() {
+                if !path.exists() || (*engine == sqlly_core::DatabaseType::Lance && !path.is_dir())
+                {
                     return Err(crate::localization::format(
                         "connections.deep_link.missing_database_file",
                         &[
@@ -121,12 +122,9 @@ impl DeepLinkSheetModel {
     }
 }
 
-/// Engines whose URL sign-in takes a password (file engines take none).
+/// Engines whose URL sign-in takes a password (local file/directory engines take none).
 fn password_applies(engine: sqlly_core::DatabaseType) -> bool {
-    !matches!(
-        engine,
-        sqlly_core::DatabaseType::Sqlite | sqlly_core::DatabaseType::DuckDb
-    )
+    !crate::engine_form::is_file_engine(engine)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +379,49 @@ mod tests {
             },
             true,
         );
+        assert!(model.validate().is_err());
+    }
+
+    #[test]
+    fn lance_schemes_never_ask_for_a_password() {
+        for uri in ["lance:/tmp/table.lance", r"lancedb:C:\data\embedded"] {
+            let link = sqlly_core::parse_deep_link(uri).unwrap();
+            let model = DeepLinkSheetModel::new_connect_url(link, None);
+            assert!(!model.asks_password, "{uri}");
+            let DeepLink::ConnectUrl { parsed } = model.confirmed_link(Some("ignored".into()))
+            else {
+                panic!("Lance scheme parses as a connection URL");
+            };
+            assert_eq!(parsed.password, None, "{uri}");
+            assert!(parsed.username.is_none(), "{uri}");
+        }
+    }
+
+    #[test]
+    fn raw_lance_open_requires_a_directory_without_a_password_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("table.lance");
+        std::fs::create_dir(&directory).unwrap();
+        let model = DeepLinkSheetModel::new(
+            DeepLink::OpenDatabaseFile {
+                path: directory.clone(),
+                engine: sqlly_core::DatabaseType::Lance,
+            },
+            false,
+        );
+        assert!(!model.asks_password);
+        assert!(model.validate().is_ok());
+
+        let file = temp.path().join("file.lance");
+        std::fs::write(&file, b"not a dataset directory").unwrap();
+        let model = DeepLinkSheetModel::new(
+            DeepLink::OpenDatabaseFile {
+                path: file,
+                engine: sqlly_core::DatabaseType::Lance,
+            },
+            false,
+        );
+        assert!(!model.asks_password);
         assert!(model.validate().is_err());
     }
 }

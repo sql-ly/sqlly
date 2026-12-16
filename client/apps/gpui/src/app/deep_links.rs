@@ -1,11 +1,11 @@
-//! `sqlly://` deep links, SQLite/DuckDB file opens, and second-instance hand-off.
+//! `sqlly://` deep links, local database file/directory opens, and second-instance hand-off.
 
 use std::path::Path;
 use std::sync::Mutex;
 
 use sqlly_core::{
-    AuthenticationType, ConnectionProfile, DatabaseType, DeepLink, SecretProvider, SecretRef,
-    describe_deep_link, file_connection_name, file_database_engine, parse_deep_link,
+    ConnectionProfile, DatabaseType, DeepLink, describe_deep_link, file_connection_name,
+    file_database_engine, parse_deep_link,
 };
 use sqlly_services::open_requests;
 
@@ -109,14 +109,7 @@ impl AppView {
         let link = match parse_deep_link(&raw) {
             Ok(link) => link,
             Err(error) => {
-                self.set_status(
-                    StatusLevel::Error,
-                    crate::localization::format(
-                        "shell.deep_links.open_failed",
-                        &[("error", error)],
-                    ),
-                );
-                cx.notify();
+                self.report_deep_link_open_failed(error, cx);
                 return;
             }
         };
@@ -131,14 +124,24 @@ impl AppView {
             DeepLink::NewConnection { .. } => true,
             DeepLink::ConnectUrl { parsed } => {
                 let profiles = ConnectionStore::global().list();
-                let matched = sqlly_core::connect_url::find_matching_profile(parsed, &profiles)
-                    .map(|profile| profile.name.clone());
+                let matched = if parsed.engine.is_lance() {
+                    saved_file_profile(profiles, Path::new(&parsed.server), parsed.engine)
+                        .map(|profile| profile.name)
+                } else {
+                    sqlly_core::connect_url::find_matching_profile(parsed, &profiles)
+                        .map(|profile| profile.name.clone())
+                };
                 let model = DeepLinkSheetModel::new_connect_url(link.clone(), matched);
                 self.show_deep_link_sheet(model, cx);
                 return;
             }
         };
         let mut model = DeepLinkSheetModel::new(link, connection_found);
+        if let DeepLink::OpenDatabaseFile { path, engine } = &model.link
+            && engine.is_lance()
+        {
+            crate::sandbox_access::remember(path);
+        }
         if let DeepLink::OpenDatabaseFile { path, engine } = &model.link
             && !path.exists()
         {
@@ -175,6 +178,16 @@ impl AppView {
             .list()
             .into_iter()
             .find(|profile| profile.name.eq_ignore_ascii_case(name))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn report_deep_link_open_failed(&mut self, error: impl ToString, cx: &mut Context<Self>) {
+        let error = error.to_string();
+        self.set_status(
+            StatusLevel::Error,
+            crate::localization::format("shell.deep_links.open_failed", &[("error", &error)]),
+        );
+        cx.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -254,23 +267,12 @@ impl AppView {
                 let profile = if let Some(existing) = self.find_file_profile(&path, engine) {
                     existing
                 } else {
-                    let mut profile = ConnectionStore::create_sql_login(
-                        file_connection_name(&path, engine),
-                        path.to_string_lossy(),
-                        0,
-                        None,
-                        String::new(),
-                        String::new(),
-                        false,
-                        false,
-                    );
-                    profile.database_type = engine;
-                    profile.authentication = AuthenticationType::SqlLogin {
-                        username: String::new(),
-                        secret_ref: SecretRef {
-                            provider: SecretProvider::InMemory,
-                            key: String::new(),
-                        },
+                    let profile = match database_file_profile(&path, engine) {
+                        Ok(profile) => profile,
+                        Err(error) => {
+                            self.report_deep_link_open_failed(error, cx);
+                            return;
+                        }
                     };
                     ConnectionStore::global().add(profile.clone());
                     self.sidebar
@@ -296,8 +298,13 @@ impl AppView {
     ) {
         let store = ConnectionStore::global();
         let profiles = store.list();
-        if let Some(saved) = sqlly_core::connect_url::find_matching_profile(&parsed, &profiles) {
-            let mut profile = saved.clone();
+        let saved = if parsed.engine.is_lance() {
+            crate::sandbox_access::remember(Path::new(&parsed.server));
+            saved_file_profile(profiles, Path::new(&parsed.server), parsed.engine)
+        } else {
+            sqlly_core::connect_url::find_matching_profile(&parsed, &profiles).cloned()
+        };
+        if let Some(mut profile) = saved {
             if let Some(database) = parsed.database.clone().filter(|d| !d.is_empty()) {
                 profile.database = Some(database);
             }
@@ -332,6 +339,37 @@ fn split_table_ref(table: &str) -> (Option<String>, &str) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn database_file_profile(path: &Path, engine: DatabaseType) -> Result<ConnectionProfile, String> {
+    if engine.is_lance() {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        return ConnectionProfile::lance_local(
+            file_connection_name(path, engine),
+            canonical,
+            engine,
+        );
+    }
+    let mut profile = ConnectionStore::create_sql_login(
+        file_connection_name(path, engine),
+        path.to_string_lossy(),
+        0,
+        None,
+        String::new(),
+        String::new(),
+        false,
+        false,
+    );
+    profile.database_type = engine;
+    profile.authentication = sqlly_core::AuthenticationType::SqlLogin {
+        username: String::new(),
+        secret_ref: sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: String::new(),
+        },
+    };
+    Ok(profile)
+}
+
 /// The saved connection for a database file opened from the command line,
 /// Finder or a drop, matched by raw or canonical path: a file that is already
 /// saved is reused, never refused as a duplicate.
@@ -343,11 +381,19 @@ fn saved_file_profile(
 ) -> Option<ConnectionProfile> {
     let canonical = path.canonicalize().ok();
     profiles.into_iter().find(|profile| {
-        profile.database_type == engine
-            && (profile.server == path.to_string_lossy()
-                || canonical
-                    .as_ref()
-                    .is_some_and(|resolved| profile.server == resolved.to_string_lossy()))
+        if profile.database_type != engine {
+            return false;
+        }
+        if profile.server == path.to_string_lossy() {
+            return true;
+        }
+        canonical.as_ref().is_some_and(|resolved| {
+            let saved = Path::new(&profile.server);
+            saved == resolved.as_path()
+                || saved
+                    .canonicalize()
+                    .is_ok_and(|saved_canonical| saved_canonical.as_path() == resolved.as_path())
+        })
     })
 }
 
@@ -423,5 +469,62 @@ mod tests {
         }
         // Another engine on the same path is a different connection.
         assert!(saved_file_profile(profiles, &file, DatabaseType::DuckDb).is_none());
+    }
+
+    #[test]
+    fn raw_lance_open_builds_a_safe_profile_and_reuses_either_path_form() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("数据 set.LANCE");
+        std::fs::create_dir(&directory).unwrap();
+        let canonical = directory.canonicalize().unwrap();
+
+        let profile = database_file_profile(&directory, DatabaseType::Lance).unwrap();
+        assert_eq!(profile.name, "数据 set");
+        assert_eq!(profile.server, canonical.to_string_lossy());
+        assert_eq!(profile.port, 0);
+        assert_eq!(profile.database.as_deref(), Some("main"));
+        assert!(profile.block_all_but_select);
+        assert!(profile.enforce_read_only);
+        assert!(profile.validate_lance_local().is_empty());
+        assert!(
+            profile
+                .authentication
+                .secret_ref()
+                .unwrap()
+                .is_empty_in_memory()
+        );
+
+        let id = profile.id;
+        assert_eq!(
+            saved_file_profile(vec![profile.clone()], &directory, DatabaseType::Lance)
+                .map(|profile| profile.id),
+            Some(id)
+        );
+        let mut alias_saved = profile.clone();
+        alias_saved.server = directory.to_string_lossy().into_owned();
+        assert_eq!(
+            saved_file_profile(vec![alias_saved], &canonical, DatabaseType::Lance)
+                .map(|profile| profile.id),
+            Some(id)
+        );
+        assert!(
+            saved_file_profile(vec![profile], &canonical, DatabaseType::LanceDb).is_none(),
+            "an embedded root is explicit and never aliases a raw dataset"
+        );
+    }
+
+    #[test]
+    fn raw_lance_startup_path_uses_the_core_deep_link_parser() {
+        let arg = "vectors.lance";
+        assert!(deep_link_candidate(arg));
+        let prepared = prepare_startup_arg(arg);
+        assert!(Path::new(&prepared).is_absolute(), "{prepared}");
+        match parse_deep_link(&prepared) {
+            Ok(DeepLink::OpenDatabaseFile { path, engine }) => {
+                assert_eq!(engine, DatabaseType::Lance);
+                assert!(path.ends_with("vectors.lance"), "{path:?}");
+            }
+            other => panic!("expected a raw Lance link, got {other:?}"),
+        }
     }
 }

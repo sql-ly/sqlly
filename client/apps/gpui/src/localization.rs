@@ -627,6 +627,87 @@ pub(crate) fn restore(snapshot: sqlly_i18n::Snapshot) {
     sync_component_locale();
 }
 
+/// An integer that [`count`] can format: any primitive integer, by value
+/// or by reference.
+pub trait CountValue {
+    fn as_i128(&self) -> i128;
+}
+
+macro_rules! count_value {
+    ($($t:ty),*) => {
+        $(impl CountValue for $t {
+            fn as_i128(&self) -> i128 {
+                i128::try_from(*self).unwrap_or(i128::MAX)
+            }
+        })*
+    };
+}
+
+count_value!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+);
+
+impl<T: CountValue + ?Sized> CountValue for &T {
+    fn as_i128(&self) -> i128 {
+        (**self).as_i128()
+    }
+}
+
+/// A count (rows, files, items) with the active language's digit grouping:
+/// 5,119 in English, 5.119 in German. For quantities only; version
+/// numbers, ids and line numbers keep their plain digits.
+pub fn count(value: impl CountValue) -> String {
+    sqlly_i18n::format_integer(value.as_i128())
+}
+
+/// A decimal quantity rounded to `decimals` places with the active
+/// language's grouping and decimal mark: 0.25 in English, 0,25 in German.
+pub fn decimal(value: f64, decimals: usize) -> String {
+    sqlly_i18n::format_decimal(value, decimals)
+}
+
+/// Reads a typed whole count, plain ("25000") or grouped the way [`count`]
+/// writes it in any language ("25,000", "25.000", "25 000"). Groups must be
+/// three digits, so "1,5" or "2.50" are rejected rather than misread.
+pub fn parse_count(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.chars().all(|c| c.is_ascii_digit()) {
+        return text.parse().ok();
+    }
+    let separator = text.chars().find(|c| !c.is_ascii_digit())?;
+    if !matches!(
+        separator,
+        ',' | '.' | '_' | ' ' | '\'' | '\u{a0}' | '\u{202f}'
+    ) {
+        return None;
+    }
+    let groups: Vec<&str> = text.split(separator).collect();
+    let well_formed = groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit()))
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|g| g.len() == 3);
+    if !well_formed {
+        return None;
+    }
+    groups.concat().parse().ok()
+}
+
+/// Reads a typed decimal that may use the active language's decimal mark
+/// ("0,01" in German) as well as a point. Digit grouping is not accepted,
+/// so an English "1,5" stays an error instead of becoming 15 or 1.5.
+pub fn parse_decimal(text: &str) -> Option<f64> {
+    parse_decimal_with(text, current_language().number_separators().decimal)
+}
+
+fn parse_decimal_with(text: &str, decimal_mark: char) -> Option<f64> {
+    let text = text.trim();
+    let normalized = if decimal_mark != '.' && !text.contains('.') {
+        text.replacen(decimal_mark, ".", 1)
+    } else {
+        text.to_owned()
+    };
+    normalized.parse::<f64>().ok()
+}
+
 /// The language the UI is showing now. On the browser build the host page can
 /// switch it, so this, not the saved preference, is what Settings starts from.
 pub(crate) fn current_language() -> Language {
@@ -767,6 +848,28 @@ pub(crate) fn test_language_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_parse_plain_or_grouped_in_any_language() {
+        assert_eq!(parse_count(" 25000 "), Some(25_000));
+        assert_eq!(parse_count("25,000"), Some(25_000));
+        assert_eq!(parse_count("25.000"), Some(25_000));
+        assert_eq!(parse_count("1\u{202f}000\u{202f}000"), Some(1_000_000));
+        assert_eq!(parse_count("1,5"), None);
+        assert_eq!(parse_count("2.50"), None);
+        assert_eq!(parse_count("1,000.5"), None);
+        assert_eq!(parse_count(""), None);
+        assert_eq!(parse_count("-5"), None);
+    }
+
+    #[test]
+    fn decimals_parse_with_the_language_mark_or_a_point() {
+        assert_eq!(parse_decimal_with("0,01", ','), Some(0.01));
+        assert_eq!(parse_decimal_with(" 0.01 ", ','), Some(0.01));
+        assert_eq!(parse_decimal_with("0,01", '.'), None);
+        assert_eq!(parse_decimal_with("1.000,5", ','), None);
+        assert_eq!(parse_decimal_with("0.25", '.'), Some(0.25));
+    }
 
     fn language_guard() -> TestLanguageGuard {
         test_language(Language::English)

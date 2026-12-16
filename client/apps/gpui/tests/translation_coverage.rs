@@ -2309,6 +2309,16 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
 /// unresolved call site, so the list only shrinks.
 const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
     (
+        "src/connection_management/lance_cloud_summary.rs",
+        "failure_explanation",
+        "the storage error sentence is a &'static str key from store_error_key's match of brace-free lance.cloud_form.test.store_error_* keys, read through text()",
+    ),
+    (
+        "src/lance/inner_tabs.rs",
+        "palette_title",
+        "each INNER_TABS entry carries its own brace-free command_palette.lance_tab_* title key, read through text()",
+    ),
+    (
         "src/command_palette.rs",
         "default_registry",
         "notebook editing commands read their title through text() from the &'static str title_key of each CommandSpec in notebook::editing::keys::COMMANDS",
@@ -2319,14 +2329,14 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "the sweep note is a &'static str key from the benchmark refusal match in analysis/run.rs (notebook.analysis.sweep.*, all brace-free), read through text()",
     ),
     (
+        "src/graph/schema_tree.rs",
+        "parse_probe",
+        "`cell` here is the file's private catalog-row reader (column name to cell text); it shares a name with a translation wrapper elsewhere but takes no catalog key",
+    ),
+    (
         "src/notebook/editing/mod.rs",
         "restore_step",
         "picks nothing_to_undo or nothing_to_redo (both brace-free) with an if expression and reads it through text()",
-    ),
-    (
-        "src/notebook/export_dialog.rs",
-        "render_options",
-        "SQL placement labels come from the local key closure over SqlPlacement (sql_inline/sql_appendix/sql_none, all brace-free), read through text()",
     ),
     (
         "src/notebook/local/render.rs",
@@ -2352,6 +2362,16 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "src/app_update.rs",
         "part",
         "the caller passes a singular/plural key pair as parameters, both formatted with {count}",
+    ),
+    (
+        "src/preferences_ui/anchor.rs",
+        "section_title",
+        "the settings anchor carries a section-header key parsed from an OpenSettingsAt id and validated against the pane's settings.*.section_header.* keys (brace-free), read through text()",
+    ),
+    (
+        "src/lance/view_support/readable.rs",
+        "field_label",
+        "evidence field labels come from field_key's match of brace-free lance.detective.field_* keys, read through text()",
     ),
     (
         "src/cell_actions.rs",

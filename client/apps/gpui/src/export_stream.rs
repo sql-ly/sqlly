@@ -906,7 +906,9 @@ impl<W: Write> Write for CountingWriter<W> {
 
 /// Buffered file sink with `CountingWriter` sitting directly around `File` so
 /// progress tracks actual written (compressed) bytes and updates the atomic
-/// counter once per 128 KiB flush instead of twice per row.
+/// counter once per 128 KiB flush instead of twice per row. Concrete so gzip
+/// trailer, CRC32, and final flush errors are returned explicitly by
+/// [`ExportSink::finish`] rather than dropped.
 enum ExportSink {
     Plain(BufWriter<CountingWriter<std::fs::File>>),
     Gzip(BufWriter<flate2::write::GzEncoder<CountingWriter<std::fs::File>>>),
@@ -915,15 +917,15 @@ enum ExportSink {
 impl Write for ExportSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            ExportSink::Plain(w) => w.write(buf),
-            ExportSink::Gzip(w) => w.write(buf),
+            Self::Plain(w) => w.write(buf),
+            Self::Gzip(w) => w.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            ExportSink::Plain(w) => w.flush(),
-            ExportSink::Gzip(w) => w.flush(),
+            Self::Plain(w) => w.flush(),
+            Self::Gzip(w) => w.flush(),
         }
     }
 }
@@ -931,8 +933,8 @@ impl Write for ExportSink {
 impl ExportSink {
     fn finish(self) -> std::io::Result<()> {
         match self {
-            ExportSink::Plain(mut w) => w.flush(),
-            ExportSink::Gzip(w) => {
+            Self::Plain(mut w) => w.flush(),
+            Self::Gzip(w) => {
                 let gz = w.into_inner().map_err(|e| e.into_error())?;
                 let mut counted = gz.finish()?;
                 counted.flush()
@@ -998,6 +1000,10 @@ pub fn run_export(
     progress: &TaskProgress,
     opts: &ExportOptions,
 ) -> Result<u64, DisplayMessage> {
+    if progress.is_cancelled() {
+        return Err(DisplayMessage::raw(CANCELLED));
+    }
+
     let final_path = gz_path(path, opts.gzip);
     let mut writer = writer_for(format, db, opts.clone()).expect("streamable format has a writer");
 
@@ -1007,15 +1013,6 @@ pub fn run_export(
 
     match source {
         ExportSource::Rows(rows) => {
-            if progress.is_cancelled() {
-                drop(out);
-                remove_partial(&final_path);
-                return Err(DisplayMessage::raw(CANCELLED));
-            }
-            if format == ExportFormat::Insert && rows.is_empty() {
-                out.finish().map_err(raw_error)?;
-                return Ok(0);
-            }
             writer.begin(&mut out, columns).map_err(raw_error)?;
             let mut batch = 0u64;
             for row in &rows {
@@ -1034,6 +1031,11 @@ pub fn run_export(
             }
             if batch > 0 {
                 progress.add_rows(batch);
+                if progress.is_cancelled() {
+                    drop(out);
+                    remove_partial(&final_path);
+                    return Err(DisplayMessage::raw(CANCELLED));
+                }
             }
             writer.end(&mut out).map_err(raw_error)?;
         }
@@ -1041,18 +1043,13 @@ pub fn run_export(
             path: spill_path,
             total,
         } => {
-            if progress.is_cancelled() {
+            let Ok(mut reader) = SpillReader::open(&spill_path) else {
                 drop(out);
                 remove_partial(&final_path);
-                return Err(DisplayMessage::raw(CANCELLED));
-            }
-            if format == ExportFormat::Insert && total == 0 {
-                out.finish().map_err(raw_error)?;
-                return Ok(0);
-            }
-            let mut reader = SpillReader::open(&spill_path).map_err(|_| {
-                crate::localization::deferred_text("results.export_stream.spill_open_failed")
-            })?;
+                return Err(crate::localization::deferred_text(
+                    "results.export_stream.spill_open_failed",
+                ));
+            };
             writer.begin(&mut out, columns).map_err(raw_error)?;
             let mut offset = 0;
             while offset < total {
@@ -1091,7 +1088,10 @@ pub fn run_export(
         }
     }
 
-    out.finish().map_err(raw_error)?;
+    if let Err(err) = out.finish() {
+        remove_partial(&final_path);
+        return Err(raw_error(err));
+    }
     Ok(rows_written)
 }
 
@@ -1161,7 +1161,7 @@ async fn export_query_to_file(
     let mut writer = writer_for(format, db, opts.clone()).ok_or_else(|| {
         crate::localization::deferred(
             "results.export_stream.not_streamable_format",
-            &[("format_name", &format.localized_label())],
+            &[("format_name", format.label())],
         )
     })?;
     let mut out = run_blocking(|| open_export_sink(path, opts, progress.clone()))?;
@@ -1183,7 +1183,10 @@ async fn export_query_to_file(
     let mut events = handle.events;
     match stream_query_events(&mut events, writer.as_mut(), &mut out, progress).await {
         Ok(rows) => {
-            run_blocking(|| out.finish()).map_err(raw_error)?;
+            if let Err(err) = run_blocking(|| out.finish()) {
+                remove_partial(path);
+                return Err(raw_error(err));
+            }
             Ok(rows)
         }
         Err(stop) => {
@@ -1805,7 +1808,34 @@ mod tests {
         dec.read_to_string(&mut plain).unwrap();
         let want = crate::result_export::csv(&cols, &rows, true);
         assert_eq!(plain, want);
+        assert_eq!(
+            progress.bytes(),
+            bytes.len() as u64,
+            "CountingWriter must count exact compressed bytes written"
+        );
         std::fs::remove_file(&gz_path).ok();
+    }
+
+    #[test]
+    fn empty_insert_export_writes_empty_file_matching_whole_document_renderer() {
+        let cols = sample_columns();
+        let path = temp_export_path("empty_insert");
+        let progress = TaskProgress::default();
+        let opts = ExportOptions::default_for(ExportFormat::Insert);
+        let written = run_export(
+            &path,
+            ExportFormat::Insert,
+            DatabaseType::SqlServer,
+            &cols,
+            ExportSource::Rows(Vec::new()),
+            &progress,
+            &opts,
+        )
+        .expect("empty insert succeeds");
+        assert_eq!(written, 0);
+        let content = std::fs::read_to_string(&path).expect("empty insert file exists");
+        assert_eq!(content, "");
+        std::fs::remove_file(&path).ok();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -1,9 +1,9 @@
 use sqlly_core::{AuthenticationType, DatabaseType};
 
 /// Engines the desktop app can connect to with its bundled native drivers. The
-/// first eleven are first-party; the rest are wire-compatible labels grouped
+/// first thirteen are first-party; the rest are wire-compatible labels grouped
 /// by family (see `DatabaseType::compatible_with`).
-pub const SELECTABLE_ENGINES: [DatabaseType; 32] = [
+pub const SELECTABLE_ENGINES: [DatabaseType; 34] = [
     DatabaseType::SqlServer,
     DatabaseType::AzureSqlDatabase,
     DatabaseType::Postgres,
@@ -12,6 +12,8 @@ pub const SELECTABLE_ENGINES: [DatabaseType; 32] = [
     DatabaseType::Sqlite,
     DatabaseType::LibSql,
     DatabaseType::DuckDb,
+    DatabaseType::Lance,
+    DatabaseType::LanceDb,
     DatabaseType::ClickHouse,
     DatabaseType::Oracle,
     DatabaseType::Kusto,
@@ -48,11 +50,19 @@ pub fn label_for(engine: DatabaseType) -> String {
     crate::localization::format(key, &[("engine_name", engine.display_name())])
 }
 
-pub fn labels() -> Vec<String> {
+pub fn connection_engine_supported(engine: DatabaseType) -> bool {
+    SELECTABLE_ENGINES.contains(&engine)
+        && (cfg!(not(target_arch = "wasm32")) || !engine.is_lance())
+}
+
+fn selectable_engines() -> impl Iterator<Item = DatabaseType> {
     SELECTABLE_ENGINES
-        .iter()
-        .map(|engine| label_for(*engine))
-        .collect()
+        .into_iter()
+        .filter(|engine| connection_engine_supported(*engine))
+}
+
+pub fn labels() -> Vec<String> {
+    selectable_engines().map(label_for).collect()
 }
 
 /// What an engine-picker entry stands for: one engine, or the Redis-family
@@ -72,8 +82,7 @@ pub fn auto_detect_label() -> String {
 /// Auto-detect entry heading the Redis-compatible group.
 pub fn picker_labels() -> Vec<String> {
     let mut labels = labels();
-    let at = SELECTABLE_ENGINES
-        .iter()
+    let at = selectable_engines()
         .position(|engine| engine.compatible_with() == Some(DatabaseType::Redis))
         .unwrap_or(labels.len());
     labels.insert(at, auto_detect_label());
@@ -147,8 +156,7 @@ pub fn auto_detect_hint(engine: DatabaseType) -> String {
 /// The engine a picker label names (the localized [`label_for`] text, or
 /// the bare display name).
 pub fn from_label(label: &str) -> Option<DatabaseType> {
-    SELECTABLE_ENGINES
-        .into_iter()
+    selectable_engines()
         .find(|engine| label_for(*engine) == label || engine.display_name() == label)
 }
 
@@ -161,7 +169,10 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         DatabaseType::Oracle => 1521,
         // sqld's port; a pasted libsql:// or https:// URL sets 443 itself.
         DatabaseType::LibSql => 8080,
-        DatabaseType::Sqlite | DatabaseType::DuckDb => 0,
+        DatabaseType::Sqlite
+        | DatabaseType::DuckDb
+        | DatabaseType::Lance
+        | DatabaseType::LanceDb => 0,
         // The cluster URI carries the address; HTTPS is implied.
         DatabaseType::Kusto => 443,
         other => match other.compatible_with().unwrap_or(other) {
@@ -173,10 +184,69 @@ pub fn default_port(engine: DatabaseType) -> u16 {
     }
 }
 
-/// Engines that open a local file (or `:memory:`) instead of dialing a
-/// server: no port, no credentials, the Server field holds the path.
+/// Engines that open a local file or directory instead of dialing a server:
+/// no port, no credentials, the Server field holds the path.
 pub fn is_file_engine(engine: DatabaseType) -> bool {
-    matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb)
+    matches!(
+        engine,
+        DatabaseType::Sqlite | DatabaseType::DuckDb | DatabaseType::Lance | DatabaseType::LanceDb
+    )
+}
+
+pub fn lance_directory_label(engine: DatabaseType) -> Option<String> {
+    let key = match engine {
+        DatabaseType::Lance => "lance.connection.raw_directory_label",
+        DatabaseType::LanceDb => "lance.connection.embedded_directory_label",
+        _ => return None,
+    };
+    Some(crate::localization::text(key))
+}
+
+/// The Read-only checkbox on a local Lance connection (its Select-only flag).
+pub fn lance_read_only_label() -> String {
+    crate::localization::text("lance.connection.read_only_label")
+}
+
+pub fn lance_read_only_note() -> String {
+    crate::localization::text("lance.connection.read_only_note")
+}
+
+/// Catalog key for the Notes placeholder. Lance datasets and LanceDB
+/// databases are data locations (a folder, a bucket, a managed database),
+/// so the server wording ("who owns this server") does not fit them.
+/// The translated Notes placeholder for the engine kind (see [`notes_placeholder_key`]).
+pub fn notes_placeholder_text(lance: bool, management: bool) -> String {
+    crate::localization::text(notes_placeholder_key(lance, management))
+}
+
+pub fn notes_placeholder_key(lance: bool, management: bool) -> &'static str {
+    match (lance, management) {
+        (false, false) => "connections.editor.notes_placeholder",
+        (true, false) => "connections.editor.notes_placeholder_lance",
+        (false, true) => "connections.management.notes_placeholder",
+        (true, true) => "connections.management.notes_placeholder_lance",
+    }
+}
+
+pub fn lance_browse_button_label() -> String {
+    crate::localization::text("lance.connection.browse_button")
+}
+
+pub fn lance_read_only_breadcrumb() -> String {
+    crate::localization::text("lance.table.read_only_breadcrumb")
+}
+
+pub fn lance_write_enabled_breadcrumb() -> String {
+    crate::localization::text("lance.table.write_enabled_breadcrumb")
+}
+
+pub fn lance_write_enabled_note() -> String {
+    crate::localization::text("lance.connection.write_enabled_note")
+}
+
+/// Shown under a cloud Lance location: what the field accepts.
+pub fn lance_location_hint() -> String {
+    crate::localization::text("lance.cloud_form.location_hint")
 }
 
 /// Engines addressed by a cluster URI (Azure Data Explorer): the Server
@@ -191,7 +261,12 @@ pub const CLUSTER_URI_SHAPE: &str = "https://<cluster>.<region>.kusto.windows.ne
 
 /// Example text in the Server / Cluster URI field.
 pub fn server_placeholder(engine: DatabaseType) -> &'static str {
-    if uses_cluster_uri(engine) {
+    // Lance's "server" field is a directory, not a host name.
+    if engine == DatabaseType::Lance {
+        "/path/to/dataset.lance"
+    } else if engine == DatabaseType::LanceDb {
+        "/path/to/lancedb"
+    } else if uses_cluster_uri(engine) {
         "https://mycluster.westeurope.kusto.windows.net"
     } else if engine == DatabaseType::ClickHouse {
         "service.region.clickhouse.cloud"
@@ -205,7 +280,7 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
 /// cluster URI and none of them apply, so the sections are left out rather
 /// than shown as "not available".
 pub fn shows_transport_sections(engine: DatabaseType) -> bool {
-    !uses_cluster_uri(engine)
+    !uses_cluster_uri(engine) && !engine.is_lance()
 }
 
 /// Whether the Database field offers the "all databases" tick. Azure Data
@@ -417,6 +492,7 @@ pub fn port_after_engine_change(
     if current_port.trim().is_empty()
         || current_port.trim() == default_port(previous).to_string()
         || is_file_engine(previous)
+        || is_file_engine(next)
     {
         let port = default_port(next);
         if port == 0 {
@@ -688,17 +764,42 @@ mod tests {
     #[test]
     fn every_engine_label_resolves_back_to_its_engine() {
         let labels = labels();
-        assert_eq!(labels.len(), SELECTABLE_ENGINES.len());
-        for (engine, label) in SELECTABLE_ENGINES.iter().zip(&labels) {
-            assert_eq!(from_label(label), Some(*engine));
+        assert_eq!(labels.len(), selectable_engines().count());
+        for (engine, label) in selectable_engines().zip(&labels) {
+            assert_eq!(from_label(label), Some(engine));
         }
         assert_eq!(from_label("not an engine"), None);
+    }
+
+    /// Lance datasets and LanceDB databases are not servers, so their Notes
+    /// placeholder has its own wording in both connection forms.
+    #[test]
+    fn lance_engines_get_their_own_notes_placeholder() {
+        for management in [false, true] {
+            let server = notes_placeholder_key(false, management);
+            let lance = notes_placeholder_key(true, management);
+            assert_ne!(server, lance);
+            assert!(lance.ends_with("notes_placeholder_lance"), "{lance}");
+            assert!(server.ends_with(".notes_placeholder"), "{server}");
+        }
+        assert!(DatabaseType::Lance.is_lance() && DatabaseType::LanceDb.is_lance());
+        assert!(!DatabaseType::Postgres.is_lance());
+    }
+
+    #[test]
+    fn local_lance_connections_require_a_native_target() {
+        for engine in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            assert_eq!(
+                connection_engine_supported(engine),
+                cfg!(not(target_arch = "wasm32"))
+            );
+        }
     }
 
     #[test]
     fn auto_detect_heads_the_redis_compatible_group() {
         let labels = picker_labels();
-        assert_eq!(labels.len(), SELECTABLE_ENGINES.len() + 1);
+        assert_eq!(labels.len(), selectable_engines().count() + 1);
         let at = labels
             .iter()
             .position(|l| *l == auto_detect_label())
@@ -1051,6 +1152,29 @@ mod tests {
             "6379"
         );
         assert!(!uses_key_delimiter(DatabaseType::Postgres));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lance_engines_join_the_native_roster_with_local_directory_defaults() {
+        for (engine, label) in [
+            (DatabaseType::Lance, "Lance dataset directory"),
+            (DatabaseType::LanceDb, "LanceDB database directory"),
+        ] {
+            assert!(is_file_engine(engine));
+            assert_eq!(default_port(engine), 0);
+            assert_eq!(lance_directory_label(engine).as_deref(), Some(label));
+            assert_eq!(
+                port_after_engine_change("15433", DatabaseType::Postgres, engine),
+                ""
+            );
+            assert!(user_name_optional(engine));
+            assert!(!authentication_supported(engine, &sql_login()));
+            assert!(SELECTABLE_ENGINES.contains(&engine));
+            assert_eq!(from_label(engine.display_name()), Some(engine));
+        }
+        assert!(lance_read_only_note().contains("read-only"));
+        assert_eq!(lance_directory_label(DatabaseType::Sqlite), None);
     }
 
     #[test]

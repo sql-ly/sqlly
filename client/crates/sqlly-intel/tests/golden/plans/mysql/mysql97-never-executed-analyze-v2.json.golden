@@ -33,7 +33,7 @@ operators: 3
         index_name: "customers_email_idx"
         loops: 1
         output_columns: ["id", "name", "email"]
-        output_list: ["Actual time: 0.011583 ms", "customers", "Key: customers_email_idx"]
+        output_list: ["Actual time: 0.011583000000000001 ms", "customers", "Key: customers_email_idx"]
         properties: [{name="covering" value="false"}, {name="access_type" value="index"}, {name="key_columns" value="email"}, {name="index_access_type" value="index_lookup"}, {name="lookup_references" value="const"}]
         relation: "customers"
         relation_resolved: yes

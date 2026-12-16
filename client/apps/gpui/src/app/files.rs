@@ -140,7 +140,7 @@ fn write_pem(file: &sqlly_core::tool_import::redis_insight::PemFile) -> Result<(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DroppedKind {
     Sql,
-    /// A SQLite or DuckDB database file, opened as a connection.
+    /// A SQLite/DuckDB file or raw Lance directory, opened as a connection.
     #[cfg(not(target_arch = "wasm32"))]
     Database,
     Other,
@@ -650,13 +650,14 @@ impl AppView {
         results_entity: Entity<crate::results::ResultsView>,
         cx: &mut Context<Self>,
     ) {
-        if results_entity.read(cx).export_source(cx).is_none() {
+        if !results_entity.read(cx).has_active_result_set() {
             self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
             cx.notify();
             return;
         }
         let filename = format!("results.{}", format.extension());
-        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+        let default_dir = crate::results::default_export_directory();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -728,26 +729,36 @@ impl AppView {
             }
         })
         .detach();
-        let app_tick = app.clone();
+        let app_tick = cx.weak_entity();
         let async_cx_tick = async_cx.clone();
         cx.spawn(async move |_this, _cx| {
+            let mut last_progress = (0u64, 0u64);
             loop {
                 async_cx_tick
                     .background_executor()
                     .timer(std::time::Duration::from_millis(250))
                     .await;
                 let mut cx = async_cx_tick.clone();
-                let mut still_running = false;
-                app_tick.update(&mut cx, |this, _| {
-                    still_running = this
-                        .background_tasks
-                        .get(id)
-                        .is_some_and(|t| t.state == TaskState::Running);
-                });
+                let still_running = app_tick
+                    .update(&mut cx, |this, cx| {
+                        let Some(task) = this
+                            .background_tasks
+                            .get(id)
+                            .filter(|t| t.state == TaskState::Running)
+                        else {
+                            return false;
+                        };
+                        let current = (task.progress.rows(), task.progress.bytes());
+                        if current != last_progress {
+                            last_progress = current;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
                 if !still_running {
                     break;
                 }
-                app_tick.update(&mut cx, |_, cx| cx.notify());
             }
         })
         .detach();
@@ -1060,7 +1071,8 @@ impl AppView {
             ExportSecrets::Include => "sqlly-connections-with-passwords.json",
             ExportSecrets::Omit => "sqlly-connections.json",
         };
-        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(suggested));
+        let default_dir = crate::results::default_export_directory();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(suggested));
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -1193,7 +1205,8 @@ impl AppView {
                 .map(sqlly_core::profile_store::export_profile)
                 .collect();
         let export = sqlly_core::tool_export::export_for_tool(tool, &profiles);
-        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(tool.file_name()));
+        let default_dir = crate::results::default_export_directory();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(tool.file_name()));
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -2211,7 +2224,8 @@ impl AppView {
                 return;
             }
 
-            let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some("query.sql"));
+            let default_dir = crate::results::default_export_directory();
+            let rx = cx.prompt_for_new_path(&default_dir, Some("query.sql"));
             let weak_self = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
@@ -2356,7 +2370,8 @@ impl AppView {
                 .unwrap_or(ExportFormat::Csv);
             let default_name = format!("results.{}", default_format.extension());
 
-            let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&default_name));
+            let default_dir = crate::results::default_export_directory();
+            let rx = cx.prompt_for_new_path(&default_dir, Some(&default_name));
             let weak_self = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
@@ -2384,7 +2399,8 @@ impl AppView {
 
     /// Write the active result set to `path` in a non-streamed `format`
     /// (File ▸ Save Results). A windowed result's first rows are read off
-    /// the UI thread first; the write then runs with them in memory.
+    /// the UI thread first; serialization, compression, and disk I/O then run
+    /// on the background executor so the UI thread stays responsive.
     #[cfg(not(target_arch = "wasm32"))]
     fn save_results_file(
         &mut self,
@@ -2415,90 +2431,45 @@ impl AppView {
         // while the dialog was open, and the freshest set
         // is what the user expects to land on disk.
         let opts = crate::preferences::ExportOptionsPreferences::load().to_options(format);
-        enum SaveJob {
-            Workbook(crate::xlsx_workbook::Workbook),
-            Table {
-                columns: Vec<sqlly_core::ResultColumn>,
-                rows: Vec<Vec<sqlly_core::CellValue>>,
-                db: sqlly_lang::sqlmodel::DatabaseType,
-            },
-        }
-        let (job, truncated) = if format == ExportFormat::Xlsx {
-            results_entity.update(cx, |v, cx| {
-                let slot = v.active_slot();
-                v.prepare_excel_export(slot, cx);
-            });
-            match results_entity
-                .read(cx)
-                .active_excel_workbook_capped(crate::result_export::EXPORT_MAX_ROWS, cx)
-            {
-                Some((workbook, truncated)) => (SaveJob::Workbook(workbook), truncated),
-                None => {
-                    self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            match results_entity
-                .read(cx)
-                .active_export_table_capped(crate::result_export::EXPORT_MAX_ROWS, cx)
-            {
-                Some((columns, rows, db, truncated)) => {
-                    (SaveJob::Table { columns, rows, db }, truncated)
-                }
-                None => {
-                    self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
-                    cx.notify();
-                    return;
-                }
-            }
+        let effective_gzip = opts.gzip && !format.is_binary();
+        let Some((job, truncated)) = results_entity.update(cx, |v, cx| {
+            v.snapshot_active_export_capped(format, crate::result_export::EXPORT_MAX_ROWS, opts, cx)
+        }) else {
+            self.set_status(StatusLevel::Info, Self::no_results_to_export_message());
+            cx.notify();
+            return;
         };
         let write_path = path.clone();
-        let write_opts = opts.clone();
-        let bg = cx.background_executor().spawn(async move {
-            match job {
-                SaveJob::Workbook(workbook) => {
-                    use std::io::Write as _;
-                    let file = std::fs::File::create(&write_path)
-                        .map_err(|e| sqlly_core::DisplayMessage::raw(e.to_string()))?;
-                    let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
-                    sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)
-                        .and_then(|()| writer.flush())
-                        .map_err(|e| sqlly_core::DisplayMessage::raw(e.to_string()))
-                }
-                SaveJob::Table { columns, rows, db } => {
-                    let Some(text) = crate::results::export_text_for_format_with(
-                        format,
-                        db,
-                        &columns,
-                        &rows,
-                        &write_opts,
-                    ) else {
-                        return Ok(());
+        let weak_self = cx.weak_entity();
+        let async_cx = cx.to_async();
+        cx.spawn(async move |_this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(bytes) = job.serialize() else {
+                        return Ok::<bool, sqlly_core::DisplayMessage>(false);
                     };
                     crate::results::write_export_bytes_deferred(
                         &write_path,
-                        text.as_bytes(),
-                        write_opts.gzip,
-                    )
-                }
-            }
-        });
-        let weak_self = cx.weak_entity();
-        let async_cx = cx.to_async();
-        cx.spawn(async move |_this, _cx| {
-            let write_result = bg.await;
+                        &bytes,
+                        effective_gzip,
+                    )?;
+                    Ok(true)
+                })
+                .await;
             let mut cx = async_cx.clone();
             let _ = weak_self.update(&mut cx, |this, cx| {
-                match write_result {
-                    Ok(()) => {
+                match outcome {
+                    Ok(false) => {
+                        this.set_status(StatusLevel::Info, Self::no_results_to_export_message());
+                    }
+                    Ok(true) => {
                         let level = if truncated {
                             StatusLevel::Warning
                         } else {
                             StatusLevel::Success
                         };
-                        let saved_path = crate::export_stream::gz_path(&path, opts.gzip);
+                        let saved_path = crate::export_stream::gz_path(&path, effective_gzip);
                         let saved_path = saved_path.display().to_string();
                         let saved = if truncated {
                             crate::localization::format(
@@ -2528,12 +2499,12 @@ impl AppView {
                         });
                     }
                     Err(e) => {
-                        let detail = crate::localization::message(e);
+                        let error_text = crate::localization::message(e);
                         this.set_status(
                             StatusLevel::Error,
                             crate::localization::format(
                                 "shell.files.result_save_failed",
-                                &[("error", &detail)],
+                                &[("error", &error_text)],
                             ),
                         );
                     }
@@ -2584,7 +2555,8 @@ impl AppView {
                 .unwrap_or_else(|| {
                     crate::localization::text("shell.files.schema_docs_fallback_title")
                 });
-            let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some("schema-docs.md"));
+            let default_dir = crate::results::default_export_directory();
+            let rx = cx.prompt_for_new_path(&default_dir, Some("schema-docs.md"));
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
@@ -2678,7 +2650,8 @@ impl AppView {
             _ => return,
         };
         let default_name = format!("{name}.{extension}");
-        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&default_name));
+        let default_dir = crate::results::default_export_directory();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&default_name));
         let services = self.services_for_profile(&profile);
         let identifier = qt.multipart_identifier();
         let csv_opts = crate::results::adhoc_export_options(
@@ -3553,10 +3526,8 @@ impl AppView {
             }
             // A notebook opened from Jupyter keeps offering its own format.
             let extension = crate::notebook::files::save_extension(notebook_path.as_deref());
-            let rx = cx.prompt_for_new_path(
-                std::path::Path::new("."),
-                Some(&format!("notebook.{extension}")),
-            );
+            let default_dir = crate::results::default_export_directory();
+            let rx = cx.prompt_for_new_path(&default_dir, Some(&format!("notebook.{extension}")));
             // The dialog is asynchronous: tabs may close or move and the
             // notebook may change meanwhile, so the tab is found again by
             // its id and the notebook read again when a path comes back.
@@ -3737,7 +3708,8 @@ impl AppView {
                 .first()
                 .map(|f| f.path.clone())
                 .unwrap_or_else(|| format!("notebook.{}", format.extension()));
-            let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&name));
+            let default_dir = crate::results::default_export_directory();
+            let rx = cx.prompt_for_new_path(&default_dir, Some(&name));
             let weak_self = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
@@ -3796,6 +3768,15 @@ mod dropped_path_tests {
         assert_eq!(
             classify_dropped_path(std::path::Path::new("/tmp/analytics.DuckDB")),
             DroppedKind::Database
+        );
+        assert_eq!(
+            classify_dropped_path(std::path::Path::new("/tmp/数据/table.LANCE")),
+            DroppedKind::Database
+        );
+        assert_eq!(
+            classify_dropped_path(std::path::Path::new("/tmp/embedded-lancedb")),
+            DroppedKind::Other,
+            "embedded LanceDB roots require an explicit picker or scheme"
         );
         assert_eq!(
             classify_dropped_path(std::path::Path::new("/tmp/query.sql")),

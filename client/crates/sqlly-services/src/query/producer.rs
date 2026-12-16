@@ -190,6 +190,9 @@ async fn run_query_producer_unlimited(
         ConnectionKind::DuckDbFile => {
             run_duckdb_query(profile, sql, events, rows_tx, cancel_slot).await
         }
+        ConnectionKind::LanceLocal => {
+            run_lance_query(profile, sql, events, rows_tx, cancel_slot).await
+        }
         ConnectionKind::ClickHouseHttp => {
             run_clickhouse_query(profile, sql, events, rows_tx, cancel_slot).await
         }
@@ -795,6 +798,26 @@ async fn run_duckdb_query(
     let client = sqlly_engines::duckdb::open_client(profile).await?;
     register_duckdb_cancel(cancel_slot, &client);
     sqlly_engines::duckdb::execute_on_client(&client, profile, sql, events, Some(rows_tx))
+        .await
+        .map(|()| None)
+}
+
+pub fn register_lance_cancel(cancel_slot: &CancelSlot, client: &sqlly_engines::lance::LanceClient) {
+    let handle = sqlly_engines::lance::cancel_handle(client);
+    *cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Box::new(move || handle.cancel()));
+}
+
+async fn run_lance_query(
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: &sqlly_core::RowSender,
+    cancel_slot: &CancelSlot,
+) -> StudioResult<Option<String>> {
+    let client = sqlly_engines::lance::open_client(profile).await?;
+    register_lance_cancel(cancel_slot, &client);
+    sqlly_engines::lance::execute_on_client(&client, sql, events, Some(rows_tx))
         .await
         .map(|()| None)
 }

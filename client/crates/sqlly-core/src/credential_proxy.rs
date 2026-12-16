@@ -479,6 +479,10 @@ pub fn redact_for_client(profile: &ConnectionProfile) -> ConnectionProfile {
             key: String::new(),
         };
     }
+    copy.lance_remote = copy
+        .lance_remote
+        .as_ref()
+        .map(crate::lance_remote::LanceRemoteConfig::without_secrets);
     copy.transport = TransportChain::default();
     copy.ssh_tunnel = None;
     copy.tunnel_profile = None;
@@ -500,7 +504,10 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         DatabaseType::Oracle => 1521,
         DatabaseType::LibSql => 8080,
         DatabaseType::Kusto => 443,
-        DatabaseType::Sqlite | DatabaseType::DuckDb => 0,
+        DatabaseType::Sqlite
+        | DatabaseType::DuckDb
+        | DatabaseType::Lance
+        | DatabaseType::LanceDb => 0,
         other => match other.compatible_with().unwrap_or(other) {
             DatabaseType::Postgres => 5432,
             DatabaseType::MySql | DatabaseType::MariaDb => 3306,
@@ -592,6 +599,139 @@ mod tests {
     }
 
     #[test]
+    fn redact_for_client_strips_all_lance_remote_secret_variants() {
+        use crate::lance_remote::{LanceRemoteConfig, LanceRemoteCredentials, LanceRemoteProvider};
+        use std::path::PathBuf;
+
+        let in_memory = |value: &str| SecretRef {
+            provider: SecretProvider::InMemory,
+            key: value.into(),
+        };
+        let keychain = |key: &str| SecretRef {
+            provider: SecretProvider::MacOsKeychain,
+            key: key.into(),
+        };
+
+        let cases = [
+            (
+                LanceRemoteProvider::S3,
+                "s3://bucket/db",
+                LanceRemoteCredentials::Ambient,
+                vec![],
+            ),
+            (
+                LanceRemoteProvider::S3,
+                "s3://bucket/db",
+                LanceRemoteCredentials::AwsProfile {
+                    profile: "analytics".into(),
+                },
+                vec![],
+            ),
+            (
+                LanceRemoteProvider::S3,
+                "s3://bucket/db",
+                LanceRemoteCredentials::AwsAccessKey {
+                    access_key_id: "AKIAEXAMPLE".into(),
+                    secret_ref: in_memory("aws-secret-value"),
+                    session_token_ref: Some(in_memory("aws-session-token")),
+                },
+                vec!["aws-secret-value", "aws-session-token"],
+            ),
+            (
+                LanceRemoteProvider::S3,
+                "s3://bucket/db",
+                LanceRemoteCredentials::AwsAccessKey {
+                    access_key_id: "AKIAEXAMPLE2".into(),
+                    secret_ref: keychain("credential.aws-secret-key"),
+                    session_token_ref: None,
+                },
+                vec!["credential.aws-secret-key"],
+            ),
+            (
+                LanceRemoteProvider::Azure,
+                "az://container/db",
+                LanceRemoteCredentials::AzureCli,
+                vec![],
+            ),
+            (
+                LanceRemoteProvider::Azure,
+                "az://container/db",
+                LanceRemoteCredentials::AzureAccountKey {
+                    secret_ref: in_memory("azure-account-secret"),
+                },
+                vec!["azure-account-secret"],
+            ),
+            (
+                LanceRemoteProvider::Azure,
+                "az://container/db",
+                LanceRemoteCredentials::AzureSasToken {
+                    secret_ref: in_memory("sv=2022&sig=azure-sas-secret"),
+                },
+                vec!["azure-sas-secret"],
+            ),
+            (
+                LanceRemoteProvider::Gcs,
+                "gs://bucket/db",
+                LanceRemoteCredentials::GcsServiceAccountFile {
+                    path: PathBuf::from("/etc/gcp/sa.json"),
+                },
+                vec![],
+            ),
+            (
+                LanceRemoteProvider::Gcs,
+                "gs://bucket/db",
+                LanceRemoteCredentials::GcsServiceAccountKey {
+                    secret_ref: in_memory("gcs-private-key-json"),
+                },
+                vec!["gcs-private-key-json"],
+            ),
+            (
+                LanceRemoteProvider::Managed,
+                "db://prod",
+                LanceRemoteCredentials::ApiKey {
+                    secret_ref: in_memory("lancedb-api-key-secret"),
+                },
+                vec!["lancedb-api-key-secret"],
+            ),
+        ];
+
+        for (provider, location, credentials, forbidden) in cases {
+            let mut config = LanceRemoteConfig::for_provider(provider);
+            config.credentials = credentials.clone();
+            if provider.is_managed() {
+                config.region = Some("us-east-1".into());
+            }
+            let mut profile =
+                ConnectionProfile::sql_login("remote", location, "", in_memory("sql-secret"));
+            profile.database_type = DatabaseType::LanceDb;
+            profile.lance_remote = Some(config);
+
+            let redacted = redact_for_client(&profile);
+            let redacted_remote = redacted
+                .lance_remote
+                .as_ref()
+                .expect("lance_remote shape survives redaction");
+            assert!(
+                redacted_remote
+                    .credentials
+                    .secret_refs()
+                    .iter()
+                    .all(|secret_ref| secret_ref.is_empty_in_memory()),
+                "secret ref survived for {credentials:?}"
+            );
+            assert_eq!(redacted_remote.provider, provider);
+            let json = serde_json::to_string(&redacted).unwrap();
+            assert!(!json.contains("sql-secret"));
+            for needle in forbidden {
+                assert!(
+                    !json.contains(needle),
+                    "leaked `{needle}` in redacted profile JSON: {json}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dangling_references_are_all_reported() {
         let text = FILE
             .replace("\"account\": \"Reader\"", "\"account\": \"Nobody\"")
@@ -680,6 +820,9 @@ mod tests {
         assert_eq!(default_port(DatabaseType::MySql), 3306);
         assert_eq!(default_port(DatabaseType::SqlServer), 1433);
         assert_eq!(default_port(DatabaseType::Sqlite), 0);
+        assert_eq!(default_port(DatabaseType::DuckDb), 0);
+        assert_eq!(default_port(DatabaseType::Lance), 0);
+        assert_eq!(default_port(DatabaseType::LanceDb), 0);
         assert_eq!(default_port(DatabaseType::Redis), 6379);
     }
 

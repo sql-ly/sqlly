@@ -607,6 +607,39 @@ pub fn default_bindings() -> HashMap<String, Vec<KeyBinding>> {
         "view.selectOutputDiff".into(),
         vec![KeyBinding::new('6', Modifiers::command())],
     );
+    // A Lance tab has no output panel, so while it has focus the same
+    // Cmd/Ctrl+1–4 jump between its section groups instead.
+    let lance_table = |key: char| KeyBinding {
+        strokes: vec![KeyStroke::new(key, Modifiers::command())],
+        when: Some("LanceTable".to_string()),
+    };
+    for (key, command_id) in [
+        ('1', "lance.goToBrowse"),
+        ('2', "lance.goToRetrieve"),
+        ('3', "lance.goToInspect"),
+        ('4', "lance.goToChange"),
+    ] {
+        m.insert(command_id.into(), vec![lance_table(key)]);
+    }
+    // Cmd/Ctrl+Option/Alt+1–6 in a Lance tab: the tabs inside the current
+    // section. Ctrl+Tab is taken by tab history; 7–0 are left alone because
+    // Ctrl+Alt is AltGr on Windows, where AltGr+7–0 type { [ ] }.
+    for (key, command_id) in [
+        ('1', "lance.goToTab1"),
+        ('2', "lance.goToTab2"),
+        ('3', "lance.goToTab3"),
+        ('4', "lance.goToTab4"),
+        ('5', "lance.goToTab5"),
+        ('6', "lance.goToTab6"),
+    ] {
+        m.insert(
+            command_id.into(),
+            vec![KeyBinding {
+                strokes: vec![KeyStroke::new(key, Modifiers::cmd_option())],
+                when: Some("LanceTable".to_string()),
+            }],
+        );
+    }
     for n in 1u8..=9 {
         let mut modifiers = Modifiers::control();
         modifiers.shift = true;
@@ -1088,6 +1121,34 @@ pub fn register_app_keybindings_from(settings: &KeybindingSettings, cx: &mut App
                 load_binding(&stroke, crate::app::ExecuteActiveQueryKeepResults, ctx, cx)
             }
             "results.findInGrid" => load_binding(&stroke, crate::app::FindInResults, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToBrowse" => {
+                load_binding(&stroke, crate::lance::model::GoToLanceBrowse, ctx, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToRetrieve" => {
+                load_binding(&stroke, crate::lance::model::GoToLanceRetrieve, ctx, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToInspect" => {
+                load_binding(&stroke, crate::lance::model::GoToLanceInspect, ctx, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToChange" => {
+                load_binding(&stroke, crate::lance::model::GoToLanceChange, ctx, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab1" => load_binding(&stroke, crate::lance::model::GoToLanceTab1, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab2" => load_binding(&stroke, crate::lance::model::GoToLanceTab2, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab3" => load_binding(&stroke, crate::lance::model::GoToLanceTab3, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab4" => load_binding(&stroke, crate::lance::model::GoToLanceTab4, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab5" => load_binding(&stroke, crate::lance::model::GoToLanceTab5, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToTab6" => load_binding(&stroke, crate::lance::model::GoToLanceTab6, ctx, cx),
             "results.gotoColumn" => load_binding(&stroke, crate::app::GotoColumnInResults, ctx, cx),
             "results.focusToggle" => {
                 load_binding(&stroke, crate::app::ToggleEditorResultsFocus, ctx, cx)
@@ -1332,6 +1393,51 @@ pub fn shortcut_hint(command_id: &str) -> String {
         cache.insert(command_id.to_owned(), hint.clone());
     }
     hint
+}
+
+/// Like [`shortcut_hint`], but spelled the way the platform spells keys
+/// (`⌥⌘1` on macOS, `Ctrl+Alt+1` elsewhere), for views that show a key
+/// beside a control the way the menus do. Only the first active binding;
+/// empty when the command carries none.
+pub fn shortcut_glyphs(command_id: &str) -> String {
+    let cache_key = format!("\u{1}glyphs\u{1}{command_id}");
+    if let Ok(cache) = HINT_CACHE.read()
+        && let Some(hint) = cache.get(&cache_key)
+    {
+        return hint.clone();
+    }
+    // Loads the active settings on first use.
+    if shortcut_hint(command_id).is_empty() {
+        return String::new();
+    }
+    let binding = ACTIVE_SETTINGS.read().ok().and_then(|guard| {
+        guard.as_ref().and_then(|settings| {
+            binding_for(
+                command_id,
+                settings.profile,
+                &settings.overrides,
+                default_bindings_table(),
+                ssms_overrides_table(),
+            )
+        })
+    });
+    let Some(binding) = binding else {
+        return String::new();
+    };
+    let glyphs = binding
+        .strokes
+        .iter()
+        .map(|stroke| {
+            parse_keystroke(&stroke.gpui_descriptor_string().replace('+', "-"))
+                .map(|keystroke| gpui_component::kbd::Kbd::format(&keystroke))
+                .unwrap_or_else(|_| stroke.display_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Ok(mut cache) = HINT_CACHE.write() {
+        cache.insert(cache_key, glyphs.clone());
+    }
+    glyphs
 }
 
 /// Replace the process-wide active settings and drop every memoized hint,
@@ -1826,6 +1932,17 @@ mod tests {
     // KeyStroke display
 
     #[test]
+    fn shortcut_glyphs_spell_keys_the_platform_way() {
+        let glyphs = shortcut_glyphs("lance.goToBrowse");
+        assert!(!glyphs.is_empty(), "the Browse group has a default key");
+        #[cfg(target_os = "macos")]
+        assert_eq!(glyphs, "⌘1");
+        #[cfg(not(target_os = "macos"))]
+        assert!(glyphs.contains('1') && !glyphs.contains("Cmd"));
+        assert!(shortcut_glyphs("no.such.command").is_empty());
+    }
+
+    #[test]
     fn keystroke_display_basic() {
         let ks = KeyStroke::new('p', Modifiers::cmd_shift());
         assert_eq!(ks.display_string(), format!("{PRIMARY_LABEL}+Shift+P"));
@@ -2132,6 +2249,60 @@ mod tests {
                 .any(|c| c.command_ids.iter().any(|id| id == "view.toggleSidebar")),
             "{conflicts:?}"
         );
+    }
+
+    #[test]
+    fn lance_group_jumps_reuse_cmd_digits_only_inside_a_lance_tab() {
+        let d = default_bindings();
+        for (digit, command) in [
+            ('1', "lance.goToBrowse"),
+            ('2', "lance.goToRetrieve"),
+            ('3', "lance.goToInspect"),
+            ('4', "lance.goToChange"),
+        ] {
+            let bindings = d.get(command).expect(command);
+            assert_eq!(bindings.len(), 1, "{command}");
+            assert_eq!(bindings[0].when.as_deref(), Some("LanceTable"));
+            assert_eq!(
+                bindings[0].strokes,
+                vec![KeyStroke::new(digit, Modifiers::command())]
+            );
+            assert!(validate_when_clause("LanceTable").is_some());
+        }
+        let conflicts = detect_conflicts(&d);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.command_ids.iter().any(|id| id.starts_with("lance."))),
+            "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn lance_inner_tab_jumps_use_cmd_option_digits_inside_a_lance_tab() {
+        let d = default_bindings();
+        for (digit, command) in [('1', "lance.goToTab1"), ('6', "lance.goToTab6")] {
+            let bindings = d.get(command).expect(command);
+            assert_eq!(bindings[0].when.as_deref(), Some("LanceTable"));
+            assert_eq!(
+                bindings[0].strokes,
+                vec![KeyStroke::new(digit, Modifiers::cmd_option())]
+            );
+        }
+        assert!(!d.contains_key("lance.goToTab7"));
+        let taken: Vec<&String> = d
+            .iter()
+            .filter(|(id, _)| !id.starts_with("lance.goToTab"))
+            .filter(|(_, bindings)| {
+                bindings.iter().any(|binding| {
+                    ('1'..='6').any(|digit| {
+                        binding.strokes == vec![KeyStroke::new(digit, Modifiers::cmd_option())]
+                    })
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert!(taken.is_empty(), "{taken:?}");
     }
 
     #[test]

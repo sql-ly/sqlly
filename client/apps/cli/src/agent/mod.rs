@@ -99,6 +99,12 @@ impl CliError {
         Self::error_code("internal", msg, None)
     }
 
+    /// A Lance ingestion run that failed for a reason other than a missing
+    /// approval or a bad config (`sqlly-cli ingest`).
+    pub fn ingestion(msg: impl Into<String>) -> Self {
+        Self::error_code("ingestion", msg, None)
+    }
+
     pub fn cancelled(msg: impl Into<String>) -> Self {
         Self::error_code("cancelled", msg, None)
     }
@@ -210,14 +216,16 @@ pub fn emit_raw(json: bool, ok_text: String, result: Result<(), CliError>) -> Ex
     }
 }
 
-fn print_json<T: Serialize>(value: &T) {
+pub(crate) fn print_json<T: Serialize>(value: &T) {
     let pretty = std::io::stdout().is_terminal();
     let text = if pretty {
         serde_json::to_string_pretty(value).expect("serialize envelope")
     } else {
         serde_json::to_string(value).expect("serialize envelope")
     };
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let stdout = std::io::stdout();
+    let mut writer = std::io::BufWriter::new(stdout.lock());
+    let _ = writeln!(writer, "{text}").and_then(|()| writer.flush());
 }
 
 /// Dispatch agent-facing commands. Returns `None` for legacy harness commands.

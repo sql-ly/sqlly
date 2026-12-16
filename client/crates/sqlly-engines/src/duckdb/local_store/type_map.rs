@@ -151,9 +151,8 @@ impl TypeFamily {
             ClickHouse => TypeFamily::ClickHouse,
             Kusto => TypeFamily::Kusto,
             Db2 | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Redis
-            | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
-                TypeFamily::Generic
-            }
+            | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance
+            | LanceDb => TypeFamily::Generic,
         }
     }
 }

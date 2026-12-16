@@ -50,13 +50,15 @@ struct DriverStatus {
 }
 
 pub async fn run(json: bool) -> ExitCode {
-    let result = build_report().map(|report| {
-        let text = render_text(&report);
-        let value = serde_json::to_value(&report).expect("doctor json");
-        (text, value)
-    });
-    match result {
-        Ok((text, value)) => emit(json, Some(text), Ok(value)),
+    match build_report() {
+        Ok(report) if json => {
+            let value = serde_json::to_value(&report).expect("doctor json");
+            emit(true, None, Ok(value))
+        }
+        Ok(report) => {
+            let text = render_text(&report);
+            emit(false, Some(text), Ok(Value::Null))
+        }
         Err(err) => emit(json, None, Err(err)),
     }
 }
@@ -249,6 +251,7 @@ fn driver_rows() -> Vec<DriverInfo> {
         },
         built_in("libSQL / Turso", "sqlly-engines::libsql"),
         built_in("Redis", "sqlly-engines::redis"),
+        built_in("Lance / LanceDB", "sqlly-engines::lance"),
         built_in("Azure Data Explorer (Kusto)", "sqlly-engines::kusto"),
     ]
 }
@@ -293,6 +296,7 @@ mod tests {
                 "Oracle Database",
                 "libSQL / Turso",
                 "Redis",
+                "Lance / LanceDB",
                 "Azure Data Explorer (Kusto)",
             ]
         );

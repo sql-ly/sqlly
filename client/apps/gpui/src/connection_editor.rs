@@ -21,6 +21,8 @@ use crate::connection::{
     ClientEntity, ConnectionStore, ProjectEntity, SafetyFeatures, SqlAuthAccount,
 };
 use crate::connection_management::AuthMode;
+use crate::connection_management::lance_cloud_model::SecretMode as LanceSecretMode;
+use crate::connection_management::lance_cloud_model::location_label as lance_location_label;
 use crate::dialog::{Dialog, DialogFrame};
 use crate::host_validator::{HostValidationResult, validate_host};
 use crate::scrollbars::DraggableScrollbar;
@@ -363,6 +365,9 @@ pub struct ConnectionEditor {
     startup_sql_input: Entity<TextareaState>,
     /// The connection's free-form notes (multi-line, display only).
     notes_input: Entity<TextareaState>,
+    /// Whether the Notes placeholder currently uses the Lance wording;
+    /// shared with the placeholder's language-change closure.
+    notes_placeholder_lance: std::rc::Rc<std::cell::Cell<bool>>,
     redis_delimiter_input: Entity<InputState>,
     redis_cluster_select: Entity<SelectState<Vec<String>>>,
     /// "Display time zone" for this connection's result grids.
@@ -417,6 +422,9 @@ pub struct ConnectionEditor {
     redis_node_map: String,
     /// Display time zone for result grids (`None` = the app setting).
     display_time_zone: Option<sqlly_core::DisplayTimeZone>,
+    /// Sign-in section for Lance locations in object stores or managed
+    /// LanceDB (shown only for those locations).
+    lance_cloud: Entity<crate::connection_management::lance_cloud_form::LanceCloudForm>,
     /// ClickHouse native-protocol port for Open in Terminal (blank = the
     /// conventional mapping from the HTTP port).
     clickhouse_native_port: String,
@@ -887,18 +895,34 @@ impl ConnectionEditor {
                     "connections.editor.startup_sql_placeholder",
                 ))
         });
+        let notes_placeholder_lance = std::rc::Rc::new(std::cell::Cell::new(false));
         let notes_input = cx.new(|cx| {
+            let lance = notes_placeholder_lance.clone();
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(3, 8)
-                .placeholder(crate::localization::input_placeholder(
+                .placeholder(crate::localization::input_placeholder_with(
                     window,
                     cx,
-                    "connections.editor.notes_placeholder",
+                    move || crate::engine_form::notes_placeholder_text(lance.get(), false),
                 ))
         });
 
         let mut subscriptions = Vec::new();
+        let lance_cloud = cx.new(|cx| {
+            crate::connection_management::lance_cloud_form::LanceCloudForm::new(window, cx)
+        });
+        subscriptions.push(cx.subscribe(
+            &lance_cloud,
+            |this: &mut Self,
+             _,
+             _: &crate::connection_management::lance_cloud_form::LanceCloudFormEvent,
+             cx| {
+                this.test_result = None;
+                this.error = None;
+                cx.notify();
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &name_input,
             window,
@@ -953,6 +977,19 @@ impl ConnectionEditor {
                         this.clear_test_outcome();
                     }
                     this.server = text.clone();
+                    let cloud_before = this.lance_cloud.read(cx).provider();
+                    this.lance_cloud
+                        .update(cx, |form, cx| form.set_location(&text, cx));
+                    if this.database_type.is_lance()
+                        && this.lance_cloud.read(cx).provider() != cloud_before
+                    {
+                        // The sign-in section appearing or changing would
+                        // re-centre the auto-height card and make it jump.
+                        // Pin the card where it is painted (a zero-length
+                        // move) so it grows downward instead.
+                        this.frame.begin_move(gpui::point(px(0.0), px(0.0)), window);
+                        this.frame.end();
+                    }
                     this.host_validation = if crate::engine_form::is_file_engine(this.database_type)
                     {
                         if text.trim().is_empty() {
@@ -1690,6 +1727,7 @@ impl ConnectionEditor {
             timeout_input,
             startup_sql_input,
             notes_input,
+            notes_placeholder_lance,
             redis_delimiter_input,
             sentinel: sentinel_fields,
             redis_cluster_select,
@@ -1720,6 +1758,7 @@ impl ConnectionEditor {
             redis_cluster_mode: sqlly_core::redis_cluster::RedisClusterMode::Auto,
             redis_node_map: String::new(),
             display_time_zone: None,
+            lance_cloud,
             clickhouse_native_port: String::new(),
             environment: ConnectionEnvironment::Unset,
             auth_mode: AuthMode::SqlLogin,
@@ -1889,6 +1928,9 @@ impl ConnectionEditor {
         let saved_tunnel_profile = profile.tunnel_profile;
         let mut editor = Self::new(router, log, entra_accounts_registry, window, cx);
         editor.editing_id = Some(id);
+        editor
+            .lance_cloud
+            .update(cx, |form, cx| form.load(&profile, window, cx));
         editor.environment = profile.environment;
         editor.database_type = profile.database_type;
         let server_placeholder = crate::engine_form::server_placeholder(profile.database_type);
@@ -2369,6 +2411,11 @@ impl ConnectionEditor {
         if editor.kube_target_select_stale {
             editor.sync_kube_target_select(window, cx);
         }
+        if editor.database_type.is_lance() {
+            // Reopening a saved Lance connection keeps its read-only / writes
+            // choice; only the fields Lance ignores are normalized.
+            editor.apply_lance_defaults(true, window, cx);
+        }
 
         editor
     }
@@ -2395,6 +2442,7 @@ impl ConnectionEditor {
         let original_id = original.id.0;
         let name = unique_copy_name(&original.name, existing_names);
         let DuplicatedProfile { profile, secrets } = original.duplicate_named(name);
+        let profile_is_lance_remote = profile.is_lance_remote();
         // The copy's re-minted password reference has no keyring entry until
         // Save; keep it, where an existing profile would open as blank.
         let fresh_account = profile
@@ -2407,6 +2455,13 @@ impl ConnectionEditor {
         editor.editing_id = None;
         editor.duplicate_of = Some(original_id);
         editor.sql_account = fresh_account;
+        // Cloud Lance secrets are never copied: the sign-in section asks for
+        // them again and says why.
+        if profile_is_lance_remote {
+            editor
+                .lance_cloud
+                .update(cx, |form, cx| form.mark_duplicate(cx));
+        }
 
         // Each fresh keyring reference the form now holds maps back to the
         // original's entry; read that entry into the matching input.
@@ -2820,13 +2875,18 @@ impl ConnectionEditor {
     }
 
     fn build_profile(&self, cx: &mut Context<Self>) -> Result<ConnectionProfile, String> {
-        let route = build_relay_route(
-            self.via_relay,
-            self.relay_device_id.as_deref(),
-            &self.relay_devices,
-            self.relay_hint.clone(),
-        )?;
-        let (tunnel_profile, transport) = self.build_transport_inputs(cx, true)?;
+        let (route, tunnel_profile, transport) = if self.database_type.is_lance() {
+            (ConnectionRoute::Direct, None, TransportChain::default())
+        } else {
+            let route = build_relay_route(
+                self.via_relay,
+                self.relay_device_id.as_deref(),
+                &self.relay_devices,
+                self.relay_hint.clone(),
+            )?;
+            let (tunnel_profile, transport) = self.build_transport_inputs(cx, true)?;
+            (route, tunnel_profile, transport)
+        };
         let sql_account = Some(self.sql_account.unwrap_or_else(Uuid::new_v4));
         let (server, port) = self.sentinel_host_fallback(cx);
         // A blank Name saves under the suggestion its placeholder shows
@@ -2853,6 +2913,10 @@ impl ConnectionEditor {
             startup_sql: self.startup_sql.clone(),
             notes: self.notes.clone(),
             display_time_zone: self.display_time_zone.clone(),
+            lance_remote: self
+                .lance_cloud
+                .read(cx)
+                .remote_config(LanceSecretMode::Save),
             redis_key_delimiter: self.redis_key_delimiter.clone(),
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
@@ -2888,6 +2952,8 @@ impl ConnectionEditor {
             tunnel_profile,
             transport,
         })?;
+        let mut profile = profile;
+        self.lance_cloud.read(cx).apply_tls(&mut profile);
         self.with_sentinel(profile, true, cx)
     }
 
@@ -2913,7 +2979,9 @@ impl ConnectionEditor {
         persistable: bool,
         cx: &mut Context<Self>,
     ) -> Result<ConnectionProfile, String> {
-        profile.redis_sentinel = self.sentinel.config(self.database_type, persistable, cx)?;
+        if !self.database_type.is_lance() {
+            profile.redis_sentinel = self.sentinel.config(self.database_type, persistable, cx)?;
+        }
         Ok(profile)
     }
 
@@ -2989,7 +3057,18 @@ impl ConnectionEditor {
         } else {
             name
         };
-        let (tunnel_profile, transport) = self.build_transport_inputs(cx, false)?;
+        let (route, tunnel_profile, transport) = if self.database_type.is_lance() {
+            (ConnectionRoute::Direct, None, TransportChain::default())
+        } else {
+            let route = build_relay_route(
+                self.via_relay,
+                self.relay_device_id.as_deref(),
+                &self.relay_devices,
+                self.relay_hint.clone(),
+            )?;
+            let (tunnel_profile, transport) = self.build_transport_inputs(cx, false)?;
+            (route, tunnel_profile, transport)
+        };
         let (server, port) = self.sentinel_host_fallback(cx);
         let profile = assemble_profile(ProfileInputs {
             database_type: self.database_type,
@@ -3004,6 +3083,10 @@ impl ConnectionEditor {
             startup_sql: self.startup_sql.clone(),
             notes: self.notes.clone(),
             display_time_zone: self.display_time_zone.clone(),
+            lance_remote: self
+                .lance_cloud
+                .read(cx)
+                .remote_config(LanceSecretMode::Test),
             redis_key_delimiter: self.redis_key_delimiter.clone(),
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
@@ -3038,16 +3121,13 @@ impl ConnectionEditor {
             // its databases through the relay session). An unresolved relay
             // route is an error the probe surfaces — falling back to Direct
             // here would probe a server the route says is unreachable.
-            route: build_relay_route(
-                self.via_relay,
-                self.relay_device_id.as_deref(),
-                &self.relay_devices,
-                self.relay_hint.clone(),
-            )?,
+            route,
             persistable: false,
             tunnel_profile,
             transport,
         })?;
+        let mut profile = profile;
+        self.lance_cloud.read(cx).apply_tls(&mut profile);
         self.with_sentinel(profile, false, cx)
     }
 
@@ -3158,6 +3238,25 @@ impl ConnectionEditor {
             }
         };
 
+        // Cloud Lance secrets go to the keychain before the profile (which
+        // holds only their references) is stored.
+        let store = ConnectionStore::global();
+        let previous_cloud = self
+            .editing_id
+            .and_then(|id| store.get(id))
+            .and_then(|saved| saved.lance_remote);
+        if profile.is_lance_remote() {
+            let cloud = self.lance_cloud.read(cx);
+            let stored = match cloud.issues(true).into_iter().next() {
+                Some(issue) => Err(issue),
+                None => cloud.persist_secrets(),
+            };
+            if let Err(e) = stored {
+                self.show_error(e, cx);
+                return;
+            }
+        }
+
         let password = self.password_input.read(cx).value().to_string();
         let mask = password_mask();
         // SQL-login passwords and libSQL auth tokens both live in the keyring.
@@ -3198,7 +3297,6 @@ impl ConnectionEditor {
             return;
         }
 
-        let store = ConnectionStore::global();
         if let AuthenticationType::SqlLogin {
             username,
             secret_ref,
@@ -3236,12 +3334,44 @@ impl ConnectionEditor {
         } else {
             store.add(profile.clone());
         }
+        if previous_cloud.is_some() || profile.lance_remote.is_some() {
+            self.lance_cloud.update(cx, |form, cx| {
+                form.finish_save(previous_cloud.as_ref(), profile.lance_remote.as_ref(), cx)
+            });
+        }
         Self::register_entities(&profile, store);
         cx.emit(ConnectionEditorEvent::Saved(Box::new(profile)));
     }
 
     fn handle_cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(ConnectionEditorEvent::Cancelled);
+    }
+
+    /// Test a cloud Lance location: the sign-in section opens it read-only
+    /// with a Cancel button and reports identity and capabilities. Typed
+    /// secrets ride in memory on the test profile; nothing is saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_lance_cloud(&mut self, cx: &mut Context<Self>) {
+        let issues = self.lance_cloud.read(cx).issues(true);
+        let profile = match issues.into_iter().next() {
+            Some(issue) => Err(issue),
+            None => self.build_connectable_profile(cx),
+        };
+        match profile {
+            Ok(profile) => {
+                self.error = None;
+                self.test_result = None;
+                self.lance_cloud
+                    .update(cx, |form, cx| form.start_test(profile, cx));
+                cx.notify();
+            }
+            Err(error) => {
+                // An earlier local test's "Connected" must not sit beside
+                // the reason this one cannot run.
+                self.test_result = None;
+                self.show_error(error, cx);
+            }
+        }
     }
 
     /// The dialog card's focus target.
@@ -3319,6 +3449,11 @@ impl ConnectionEditor {
     }
 
     fn handle_test(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.database_type.is_lance() && self.lance_cloud.read(cx).is_active() {
+            self.test_lance_cloud(cx);
+            return;
+        }
         // The result band below the form makes the dialog taller: keep its
         // top edge where it is so nothing moves under the pointer.
         self.frame.hold_position();
@@ -3691,6 +3826,85 @@ impl ConnectionEditor {
         });
     }
 
+    /// Normalizes the form for a Lance location. `keep_write_choice` keeps
+    /// the current read-only / writes setting (a saved Lance connection being
+    /// reopened, or a switch between Lance and LanceDB); otherwise the form
+    /// starts read-only.
+    fn apply_lance_defaults(
+        &mut self,
+        keep_write_choice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine_auto_detect = false;
+        self.auth_mode = AuthMode::SqlLogin;
+        self.username.clear();
+        self.sql_account = None;
+        self.entra_account = None;
+        self.username_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.password_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+
+        self.database = "main".to_string();
+        self.database_all = false;
+        self.database_dropdown_open = false;
+        self.database_list = None;
+        self.database_list_error = None;
+        self.database_input
+            .update(cx, |state, cx| state.set_value("main", window, cx));
+
+        self.encrypt = false;
+        self.trust_certificate = false;
+        self.tls_mode = TlsMode::Disable;
+        self.tls_trust_os_roots = false;
+        self.tls_direct = false;
+        self.tls_ca_file.clear();
+        self.tls_client_cert_file.clear();
+        self.tls_client_key_file.clear();
+        self.sync_tls_mode_select(window, cx);
+        for input in [
+            &self.tls_ca_input,
+            &self.tls_cert_input,
+            &self.tls_key_input,
+        ] {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+
+        if !keep_write_choice {
+            self.block_select = true;
+        }
+        self.rollback = false;
+        self.startup_sql.clear();
+        self.startup_sql_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.via_relay = false;
+        self.relay_device_id = None;
+        self.relay_hint = None;
+        self.selected_tunnel_profile = None;
+        self.ssh_enabled = false;
+        self.ssh_jump_enabled = false;
+        self.ssh_secret_id = None;
+        self.ssh_secret_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.proxy_enabled = false;
+        self.proxy_secret_id = None;
+        self.proxy_secret_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.kube_enabled = false;
+        self.ssm_enabled = false;
+    }
+
+    pub(crate) fn select_lance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_engine(DatabaseType::Lance, window, cx);
+        // apply_engine only follows the picker; opened from the palette, the
+        // picker must show Lance too.
+        let engine_label = crate::engine_form::picker_label(DatabaseType::Lance, false);
+        self.engine_select.update(cx, |state, cx| {
+            state.set_selected_value(&engine_label, window, cx)
+        });
+    }
+
     /// Switch the form to `engine`: port, TLS, placeholder and sign-in
     /// defaults follow. An Auto-detect switch onto a managed AWS cache also
     /// turns TLS on (MemoryDB and IAM sign-in need it).
@@ -3711,6 +3925,11 @@ impl ConnectionEditor {
         });
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.host_validation = if crate::engine_form::is_file_engine(engine) {
+            if engine.is_lance() {
+                // Lance <-> LanceDB keeps the write choice; arriving from
+                // another engine starts read-only.
+                self.apply_lance_defaults(old.is_lance(), window, cx);
+            }
             HostValidationResult::Valid
         } else {
             validate_server_text(engine, &self.server)
@@ -3840,7 +4059,7 @@ impl ConnectionEditor {
                         .child(div().flex_1().child(Self::labeled_field(&label, input, cx)))
                         .child(
                             Button::new(browse_id)
-                                .ghost()
+                                .outline()
                                 .label(crate::localization::text(
                                     "connections.editor.tls_browse_button",
                                 ))
@@ -3890,6 +4109,19 @@ impl ConnectionEditor {
         section.into_any_element()
     }
 
+    /// Switches the Notes placeholder between the server and Lance wording
+    /// when the engine changes (picked, detected or loaded from a profile).
+    fn sync_notes_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lance = self.database_type.is_lance();
+        if self.notes_placeholder_lance.get() == lance {
+            return;
+        }
+        self.notes_placeholder_lance.set(lance);
+        let value = crate::engine_form::notes_placeholder_text(lance, false);
+        self.notes_input
+            .update(cx, |state, cx| state.set_placeholder(value, window, cx));
+    }
+
     fn sync_tls_mode_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tls_mode_select_stale = false;
         let label = tls_mode_label(self.tls_mode).to_string();
@@ -3897,6 +4129,29 @@ impl ConnectionEditor {
             state.set_items(tls_mode_labels(), window, cx);
             state.set_selected_value(&label, window, cx);
         });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handle_browse_lance_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        if let Err(error) =
+            ConnectionProfile::lance_local(self.name.as_str(), &path, self.database_type)
+        {
+            self.show_error(error, cx);
+            return;
+        }
+        crate::sandbox_access::remember(&path);
+        self.server = path.to_string_lossy().into_owned();
+        self.host_validation = HostValidationResult::Valid;
+        let value = self.server.clone();
+        self.server_input
+            .update(cx, |state, cx| state.set_value(value, window, cx));
+        self.test_result = None;
+        self.server_info = None;
+        self.error = None;
+        cx.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -4350,7 +4605,7 @@ impl ConnectionEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !crate::engine_form::SELECTABLE_ENGINES.contains(&parsed.engine) {
+        if !crate::engine_form::connection_engine_supported(parsed.engine) {
             self.error = Some(crate::localization::format(
                 "connections.editor.unsupported_engine",
                 &[("engine_name", parsed.engine.display_name())],
@@ -6017,7 +6272,11 @@ impl ConnectionEditor {
                     .items_center()
                     .cursor(gpui::CursorStyle::PointingHand)
                     .border_1()
-                    .border_color(Theme::border())
+                    .border_color(if selected {
+                        Theme::accent()
+                    } else {
+                        Theme::border()
+                    })
                     .rounded(px(s(5.0)))
                     .text_size(px(Theme::font_size()))
                     .bg(if selected {
@@ -6079,7 +6338,11 @@ impl ConnectionEditor {
                         .items_center()
                         .cursor(gpui::CursorStyle::PointingHand)
                         .border_1()
-                        .border_color(Theme::border())
+                        .border_color(if selected {
+                            Theme::accent()
+                        } else {
+                            Theme::border()
+                        })
                         .rounded(px(s(5.0)))
                         .text_size(px(Theme::font_size()))
                         // A quiet selected fill with ink, like the query tabs:
@@ -6408,6 +6671,21 @@ impl ConnectionEditor {
                 )
             })
             .into_any_element()
+    }
+
+    fn paste_url_button_label() -> String {
+        crate::localization::text("connections.editor.paste_url_button")
+    }
+
+    /// "Paste URL…": opens the connection-string field under the form.
+    fn paste_url_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("ce-paste-url")
+            .outline()
+            .label(Self::paste_url_button_label())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.url_paste_open = !this.url_paste_open;
+                cx.notify();
+            }))
     }
 
     fn render_azure_server_control(&mut self, server: Input, cx: &mut Context<Self>) -> AnyElement {
@@ -6790,13 +7068,18 @@ impl ConnectionEditor {
             self.aws_region,
             self.aws_profile,
             self.ssh_keepalive,
-            (self.tls_trust_os_roots, self.tls_direct),
+            (
+                self.tls_trust_os_roots,
+                self.tls_direct,
+                self.lance_cloud.read(cx).fingerprint()
+            ),
         )
     }
 }
 
 impl Render for ConnectionEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_notes_placeholder(window, cx);
         // Dirty tracking: the first render (after any profile load populated
         // the form) captures the baseline; any divergence marks the dialog
         // dirty, which suspends easy close.
@@ -6813,14 +7096,16 @@ impl Render for ConnectionEditor {
         }
         // Lazily fetch the account's relay devices on first render so the
         // routing control can gate itself on real data.
-        self.ensure_relay_devices_loaded(cx);
+        if !self.database_type.is_lance() {
+            self.ensure_relay_devices_loaded(cx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.aws_profile_select_stale {
+        if self.aws_profile_select_stale && !self.database_type.is_lance() {
             self.sync_aws_profile_select(window, cx);
         }
         // Device lists change in async continuations, which have no `Window`;
         // the select's items are synced here where one exists.
-        if self.relay_select_stale {
+        if self.relay_select_stale && !self.database_type.is_lance() {
             self.sync_relay_select(window, cx);
         }
         if self.tls_mode_select_stale {
@@ -6844,6 +7129,8 @@ impl Render for ConnectionEditor {
         let environment = self.environment;
         let auth_mode = self.auth_mode;
         let file_engine = crate::engine_form::is_file_engine(self.database_type);
+        let lance_engine = self.database_type.is_lance();
+        let lance_cloud = lance_engine && self.lance_cloud.read(cx).is_active();
         let database_type = self.database_type;
         // Wire-compatible labels carry an honesty note; first-party engines
         // with outside requirements (Oracle's Instant Client) a setup note.
@@ -6861,7 +7148,7 @@ impl Render for ConnectionEditor {
         let confirm_changes = self.confirm_changes;
         let allow_unbounded = self.allow_unbounded;
         let production_override = self.production_override;
-        let testing = self.testing;
+        let testing = self.testing || self.lance_cloud.read(cx).is_testing();
         let test_result = self.test_result.clone();
         let test_token_env = self.test_token_env.clone();
         let test_error = self.test_error.clone();
@@ -6889,7 +7176,14 @@ impl Render for ConnectionEditor {
         let database_list_error = self.database_list_error.clone();
 
         let name = Input::new(&self.name_input);
-        let server = Input::new(&self.server_input).font_family(Theme::editor_font_family());
+        // A host name reads best in the code font; a Lance dataset location
+        // is a folder or bucket path, which uses the normal input font like
+        // the other path fields.
+        let server = if lance_engine {
+            Input::new(&self.server_input)
+        } else {
+            Input::new(&self.server_input).font_family(Theme::editor_font_family())
+        };
         let port = Input::new(&self.port_input)
             .font_family(Theme::editor_font_family())
             .disabled(file_engine);
@@ -6966,16 +7260,59 @@ impl Render for ConnectionEditor {
         // Azure Data Explorer takes its cluster URI as typed; the picker
         // lists Azure SQL servers only.
         let cluster_uri = crate::engine_form::uses_cluster_uri(database_type);
+        #[cfg(not(target_arch = "wasm32"))]
+        let server_control = if lance_engine {
+            let browse_entity = cx.entity();
+            // A long dataset path shows its tail while the caret sits at
+            // the end; hovering the field shows the whole path, and Home
+            // still reaches its start.
+            let full_path = self.server.trim().to_string();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(s(8.0)))
+                .child(
+                    div()
+                        .id("ce-lance-path")
+                        .flex_1()
+                        .min_w_0()
+                        .child(server)
+                        .when(!full_path.is_empty(), |field| {
+                            field.app_tooltip_wrapping(full_path)
+                        }),
+                )
+                .child(
+                    Button::new("ce-lance-browse-directory")
+                        .outline()
+                        .label(crate::engine_form::lance_browse_button_label())
+                        .on_click(move |_, window, app| {
+                            browse_entity.update(app, |this, cx| {
+                                this.handle_browse_lance_directory(window, cx);
+                            });
+                        }),
+                )
+                // Lance pastes a location URL beside the path it fills,
+                // at input height, instead of a full-width bar above it.
+                .child(self.paste_url_button(cx))
+                .into_any_element()
+        } else if auth_mode == AuthMode::EntraBrowser && !redis_entra && !cluster_uri {
+            self.render_azure_server_control(server, cx)
+        } else {
+            server.into_any_element()
+        };
+        #[cfg(target_arch = "wasm32")]
         let server_control = if auth_mode == AuthMode::EntraBrowser && !redis_entra && !cluster_uri
         {
             self.render_azure_server_control(server, cx)
         } else {
             server.into_any_element()
         };
+        let paste_beside_path = cfg!(not(target_arch = "wasm32")) && lance_engine;
         let client_field = self.render_entity_field(EntityField::Client, client, cx);
         let project_field = self.render_entity_field(EntityField::Project, project, cx);
         #[cfg(not(target_arch = "wasm32"))]
-        let routing_section = Some(self.render_routing_section(cx));
+        let routing_section = (!lance_engine).then(|| self.render_routing_section(cx));
         // Azure Data Explorer has no tunnel, port-forward or Session Manager
         // path, so those sections are left out instead of saying so.
         #[cfg(not(target_arch = "wasm32"))]
@@ -7075,6 +7412,10 @@ impl Render for ConnectionEditor {
         // the thumb scrolls with the content and appears detached from the
         // actual scroll position). Flex-constrained so the region shrinks with
         // the card when the user drag-resizes the dialog shorter.
+        // While more of the form sits below the fold, a hairline marks the
+        // scroll edge above the footer, so the last visible label reads as
+        // scrolled, not clipped.
+        let more_below = scrollable && -offset_y < max_scroll - 1.0;
         let signals = self.section_signals();
         let name_suggestion = self.name.trim().is_empty().then(|| {
             sections::suggested_name(
@@ -7132,7 +7473,9 @@ impl Render for ConnectionEditor {
                     )),
             )
             .into_any_element();
-        let safety_section = self.render_section(EditorSection::Safety, &signals, safety_body, cx);
+        // Lance holds its Select-only switch under the location instead.
+        let safety_section = (!lance_engine)
+            .then(|| self.render_section(EditorSection::Safety, &signals, safety_body, cx));
         let security_body = div()
             .flex()
             .flex_col()
@@ -7178,7 +7521,7 @@ impl Render for ConnectionEditor {
             )
             .into_any_element();
         // SQLite and DuckDB open a local file: there is nothing to encrypt.
-        let security_section = (!file_engine)
+        let security_section = (!file_engine && !lance_engine)
             .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
         let network_present = routing_section.is_some() || ssh_section.is_some();
         let network_body = div()
@@ -7197,11 +7540,13 @@ impl Render for ConnectionEditor {
             .flex()
             .flex_col()
             .gap(px(s(12.0)))
-            .child(Self::labeled_field(
-                &crate::localization::text("connections.editor.timeout_label"),
-                timeout,
-                cx,
-            ))
+            .when(!lance_engine, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.timeout_label"),
+                    timeout,
+                    cx,
+                ))
+            })
             // KQL users read "timeout" as the query's servertimeout; this one
             // only covers reaching the cluster.
             .when(cluster_uri, |d| {
@@ -7215,11 +7560,13 @@ impl Render for ConnectionEditor {
                         )),
                 )
             })
-            .child(Self::labeled_field(
-                &crate::localization::text("connections.editor.startup_sql_label"),
-                startup_sql,
-                cx,
-            ))
+            .when(!lance_engine, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.startup_sql_label"),
+                    startup_sql,
+                    cx,
+                ))
+            })
             .when(!key_delimiter_engine, |d| {
                 d.child(Self::labeled_field(
                     &crate::localization::text("connections.editor.display_zone_label"),
@@ -7276,11 +7623,14 @@ impl Render for ConnectionEditor {
                     .child(div().flex_1().child(project_field)),
             )
             // 10. Notes — free text the user keeps on the connection.
-            .child(Self::labeled_field(
-                &crate::localization::text("connections.editor.notes_label"),
-                notes,
-                cx,
-            ))
+            // (Lance shows it under the location instead.)
+            .when(!lance_engine, |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("connections.editor.notes_label"),
+                    notes,
+                    cx,
+                ))
+            })
             .into_any_element();
         let organization_section =
             self.render_section(EditorSection::Organization, &signals, organization_body, cx);
@@ -7291,6 +7641,9 @@ impl Render for ConnectionEditor {
             .min_h(px(0.0))
             .flex()
             .flex_col()
+            .when(more_below, |body| {
+                body.border_b_1().border_color(Theme::border())
+            })
             .child(
                 div()
                     .id("ce_form_scroll")
@@ -7374,25 +7727,28 @@ impl Render for ConnectionEditor {
                     })
                     // Left-aligned with the fields (centered, it read as a
                     // heading), and on a cluster it names what it accepts.
-                    .child(
-                        div().flex().flex_row().justify_start().child(
-                            // Outlined: as a ghost it read as a stray label.
-                            Button::new("ce-paste-url")
-                                .outline()
-                                .small()
-                                .label(if cluster_uri {
-                                    crate::localization::text(
-                                        "connections.editor.kusto_paste_url_button",
-                                    )
-                                } else {
-                                    crate::localization::text("connections.editor.paste_url_button")
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.url_paste_open = !this.url_paste_open;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
+                    // Desktop Lance shows it beside the path field instead.
+                    .when(!paste_beside_path, |body| {
+                        body.child(
+                            div().flex().flex_row().justify_start().child(
+                                Button::new("ce-paste-url")
+                                    // Outlined: as a ghost it read as a stray label.
+                                    .outline()
+                                    .small()
+                                    .label(if cluster_uri {
+                                        crate::localization::text(
+                                            "connections.editor.kusto_paste_url_button",
+                                        )
+                                    } else {
+                                        Self::paste_url_button_label()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.url_paste_open = !this.url_paste_open;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .when(self.url_paste_open, |body| {
                         body.child(Self::labeled_field(
                             &crate::localization::text(
@@ -7464,7 +7820,12 @@ impl Render for ConnectionEditor {
                                     .flex_row()
                                     .gap(px(s(8.0)))
                                     .child(div().flex_1().child(Self::labeled_field(
-                                        &if file_engine {
+                                        &if lance_engine {
+                                            lance_location_label(
+                                                database_type,
+                                                self.lance_cloud.read(cx).provider(),
+                                            )
+                                        } else if file_engine {
                                             crate::localization::text(
                                                 "connections.editor.database_file_label",
                                             )
@@ -7480,7 +7841,7 @@ impl Render for ConnectionEditor {
                                         server_control,
                                         cx,
                                     )))
-                                    .when(!cluster_uri, |row| {
+                                    .when(!lance_engine && !cluster_uri, |row| {
                                         row.child(div().w(px(s(100.0))).child(Self::labeled_field(
                                             &crate::localization::text(
                                                 "connections.editor.port_label",
@@ -7496,6 +7857,41 @@ impl Render for ConnectionEditor {
                                         .text_size(px(Theme::font_size()))
                                         .text_color(Theme::error())
                                         .child(msg.to_string()),
+                                )
+                            })
+                            .when(lance_engine, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.85)))
+                                        .text_color(Theme::text_dim())
+                                        .whitespace_normal()
+                                        .child(crate::engine_form::lance_location_hint()),
+                                )
+                            })
+                            // A cloud location's sign-in section states its
+                            // own read-only mode; a folder gets the switch
+                            // (the connection's Select-only flag, which the
+                            // hidden Safety section holds for other engines)
+                            // and a note on what it means.
+                            .when(lance_engine && !lance_cloud, |d| {
+                                d.child(Self::render_checkbox(
+                                    "ce-cb-lance-read-only",
+                                    &crate::engine_form::lance_read_only_label(),
+                                    block_select,
+                                    false,
+                                    cx,
+                                    Self::toggle_block_select,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.85)))
+                                        .text_color(Theme::text_dim())
+                                        .whitespace_normal()
+                                        .child(if block_select {
+                                            crate::engine_form::lance_read_only_note()
+                                        } else {
+                                            crate::engine_form::lance_write_enabled_note()
+                                        }),
                                 )
                             })
                             // Fabric Eventhouses aren't ARM resources, so Azure
@@ -7516,59 +7912,76 @@ impl Render for ConnectionEditor {
                                 },
                             ),
                     )
+                    // A Lance form is short but its Notes used to sit under
+                    // the environment, client and project rows, below the
+                    // fold at 1080p. Lance asks for nothing else up front, so
+                    // Notes follows the location, ahead of a cloud
+                    // location's sign-in fields.
+                    .when(lance_engine, |body| {
+                        body.child(Self::labeled_field(
+                            &crate::localization::text("connections.editor.notes_label"),
+                            Textarea::new(&self.notes_input),
+                            cx,
+                        ))
+                    })
+                    .when(lance_cloud, |body| body.child(self.lance_cloud.clone()))
                     // 3. Database (with "all" checkbox + lazy dropdown)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(s(4.0)))
-                            .child(
-                                div()
-                                    .text_size(px(Theme::font_size()))
-                                    .text_color(Theme::text_dim())
-                                    .child(crate::localization::text(
-                                        "connections.editor.database_label",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(s(6.0)))
-                                    .items_center()
-                                    .child(div().flex_1().child(database))
-                                    .when(offers_all_databases, |d| {
-                                        d.child(Self::render_checkbox(
-                                            "ce-cb-dball",
-                                            &crate::localization::text(
-                                                "connections.editor.database_all_label",
-                                            ),
-                                            database_all,
-                                            false,
-                                            cx,
-                                            Self::toggle_database_all,
-                                        ))
-                                    })
-                                    .when(database_dropdown_open && !database_all, |d| {
-                                        d.child(Self::render_database_dropdown(
-                                            database_list.clone(),
-                                            database_loading,
-                                            database_list_error.clone(),
-                                            cx,
-                                        ))
-                                    }),
-                            ),
-                    )
+                    .when(!lance_engine, |body| {
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(s(4.0)))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size()))
+                                        .text_color(Theme::text_dim())
+                                        .child(crate::localization::text(
+                                            "connections.editor.database_label",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(s(6.0)))
+                                        .items_center()
+                                        .child(div().flex_1().child(database))
+                                        .when(offers_all_databases, |d| {
+                                            d.child(Self::render_checkbox(
+                                                "ce-cb-dball",
+                                                &crate::localization::text(
+                                                    "connections.editor.database_all_label",
+                                                ),
+                                                database_all,
+                                                false,
+                                                cx,
+                                                Self::toggle_database_all,
+                                            ))
+                                        })
+                                        .when(database_dropdown_open && !database_all, |d| {
+                                            d.child(Self::render_database_dropdown(
+                                                database_list.clone(),
+                                                database_loading,
+                                                database_list_error.clone(),
+                                                cx,
+                                            ))
+                                        }),
+                                ),
+                        )
+                    })
                     // 4. Authentication options
-                    .child(Self::section_label(&crate::localization::text(
-                        "connections.editor.authentication_section",
-                    )))
-                    .child(Self::render_auth_segmented(
-                        auth_mode,
-                        self.database_type,
-                        cx,
-                    ))
+                    .when(!lance_engine, |body| {
+                        body.child(Self::section_label(&crate::localization::text(
+                            "connections.editor.authentication_section",
+                        )))
+                        .child(Self::render_auth_segmented(
+                            auth_mode,
+                            self.database_type,
+                            cx,
+                        ))
+                    })
                     // 5/6. Username / Password (SQL Login) or auth hint
                     .when(!file_engine && auth_mode == AuthMode::SqlLogin, |d| {
                         let d = d.child(Self::render_sql_account_picker(self, cx)).child(
@@ -7832,7 +8245,7 @@ impl Render for ConnectionEditor {
                         "connections.editor.environment_section",
                     )))
                     .child(Self::render_environment_segmented(environment, cx))
-                    .child(safety_section)
+                    .children(safety_section)
                     .children(security_section)
                     .children(network_section)
                     .child(behavior_section)
@@ -8252,6 +8665,8 @@ struct ProfileInputs {
     startup_sql: String,
     notes: String,
     display_time_zone: Option<sqlly_core::DisplayTimeZone>,
+    /// Cloud Lance settings carried over from the loaded profile.
+    lance_remote: Option<sqlly_core::lance_remote::LanceRemoteConfig>,
     redis_key_delimiter: String,
     redis_cluster_mode: sqlly_core::redis_cluster::RedisClusterMode,
     redis_node_map: String,
@@ -8437,6 +8852,55 @@ fn environment_safety_defaults(env: ConnectionEnvironment) -> (bool, bool) {
     }
 }
 
+fn assemble_lance_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
+    let mut profile = if sqlly_core::lance_remote::is_lance_remote_uri(input.server.trim()) {
+        // An s3:// / az:// / gs:// / db:// location: keep the loaded cloud
+        // settings when they still match the provider, otherwise start from
+        // the provider's default sign-in (ambient, or an API key for managed).
+        let (provider, _) =
+            sqlly_core::lance_remote::normalize_lance_remote_uri(input.server.trim())?;
+        let config = input
+            .lance_remote
+            .clone()
+            .filter(|config| config.provider == provider)
+            .unwrap_or_else(|| sqlly_core::lance_remote::LanceRemoteConfig::for_provider(provider));
+        ConnectionProfile::lance_remote(
+            input.name.trim(),
+            input.server.trim(),
+            input.database_type,
+            config,
+        )?
+    } else {
+        ConnectionProfile::lance_local(input.name.trim(), input.server.trim(), input.database_type)?
+    };
+    let opt = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    let timeout = input.timeout.trim().parse::<u64>().unwrap_or(30);
+    profile.environment = input.environment;
+    profile.client = opt(&input.client);
+    profile.project = opt(&input.project);
+    profile.timeout_seconds = if timeout == 0 { 30 } else { timeout };
+    profile.display_time_zone = input.display_time_zone;
+    profile.notes = opt(&input.notes);
+    // Clearing Select-only is a local profile's explicit write opt-in; cloud
+    // locations stay read-only whatever the checkbox says.
+    if !profile.is_lance_remote() {
+        profile.block_all_but_select = input.block_select;
+        profile.enforce_read_only = input.block_select;
+    }
+    if let Some(id) = input.editing_id {
+        profile.id.0 = id;
+    }
+    let errors = profile.validate_lance();
+    if errors.is_empty() {
+        Ok(profile)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 /// Validate and assemble a `ConnectionProfile` from the form inputs. Pure: no
 /// gpui dependencies, so it is directly unit-testable.
 fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
@@ -8452,6 +8916,9 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         return Err(crate::localization::text(
             "connections.editor.server_required",
         ));
+    }
+    if input.database_type.is_lance() {
+        return assemble_lance_profile(input);
     }
     if !crate::engine_form::is_file_engine(input.database_type) {
         match validate_server_text(input.database_type, &server) {
@@ -9897,6 +10364,7 @@ mod tests {
             startup_sql: String::new(),
             notes: String::new(),
             display_time_zone: None,
+            lance_remote: None,
             redis_key_delimiter: String::new(),
             redis_cluster_mode: sqlly_core::redis_cluster::RedisClusterMode::Auto,
             redis_node_map: String::new(),
@@ -11169,6 +11637,196 @@ mod tests {
         assert!(err.contains("both"), "unexpected error: {err}");
     }
 
+    #[test]
+    fn assemble_lance_profile_discards_network_secret_and_startup_inputs() {
+        for (engine, directory) in [
+            (DatabaseType::Lance, "/tmp/数据/table.LANCE"),
+            (DatabaseType::LanceDb, r"C:\data\embedded"),
+        ] {
+            let profile = assemble_profile(ProfileInputs {
+                database_type: engine,
+                name: "Local vectors".into(),
+                server: directory.into(),
+                port: "5432".into(),
+                database: "other".into(),
+                username: "secret-user".into(),
+                password: "secret-password".into(),
+                sql_account: Some(Uuid::new_v4()),
+                encrypt: true,
+                trust: true,
+                tls_mode: Some(TlsMode::VerifyFull),
+                tls_ca_file: "/tmp/ca.pem".into(),
+                tls_client_cert_file: "/tmp/client.pem".into(),
+                tls_client_key_file: "/tmp/client.key".into(),
+                tls_trust_os_roots: true,
+                tls_direct: true,
+                block_select: true,
+                rollback: true,
+                startup_sql: "DELETE FROM vectors".into(),
+                route: ConnectionRoute::ViaRelay {
+                    relay_device_id: "device".into(),
+                    pair_id: "pair".into(),
+                    relay_hint: None,
+                },
+                tunnel_profile: Some(Uuid::new_v4()),
+                ..inputs()
+            })
+            .unwrap();
+
+            assert_eq!(profile.database_type, engine);
+            assert_eq!(profile.server, directory);
+            assert_eq!(profile.port, 0);
+            assert_eq!(profile.database.as_deref(), Some("main"));
+            assert!(profile.block_all_but_select);
+            assert!(profile.enforce_read_only);
+            assert!(!profile.auto_wrap_rollback);
+            assert_eq!(profile.startup_sql, None);
+            assert_eq!(profile.route, ConnectionRoute::Direct);
+            assert_eq!(profile.tunnel_profile, None);
+            assert!(profile.transport.is_empty());
+            assert!(profile.ssh_tunnel.is_none());
+            assert!(!profile.encrypt);
+            assert!(!profile.trust_server_certificate);
+            assert_eq!(profile.effective_tls_mode(), TlsMode::Disable);
+            assert_eq!(profile.tls_ca_file, None);
+            assert_eq!(profile.tls_client_cert_file, None);
+            assert_eq!(profile.tls_client_key_file, None);
+            assert!(!profile.tls_trust_os_roots);
+            assert!(!profile.tls_direct);
+            let AuthenticationType::SqlLogin {
+                username,
+                secret_ref,
+            } = &profile.authentication
+            else {
+                panic!("Lance uses the credential-free SQL-login shape");
+            };
+            assert!(username.is_empty());
+            assert!(secret_ref.is_empty_in_memory());
+            assert!(profile.validate_lance_local().is_empty());
+            let mut expected =
+                ConnectionProfile::lance_local("Local vectors", directory, engine).unwrap();
+            expected.id.0 = profile.id.0;
+            assert_eq!(
+                serde_json::to_value(&profile).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+        }
+
+        let error = assemble_profile(ProfileInputs {
+            database_type: DatabaseType::Lance,
+            server: "/tmp/not-a-dataset".into(),
+            ..inputs()
+        })
+        .unwrap_err();
+        assert!(error.contains(".lance"), "{error}");
+    }
+
+    #[test]
+    fn assemble_lance_profile_honors_the_local_write_opt_in_only() {
+        let local = |block_select| {
+            assemble_profile(ProfileInputs {
+                database_type: DatabaseType::LanceDb,
+                name: "Local vectors".into(),
+                server: "/tmp/vectors".into(),
+                port: "0".into(),
+                database: "main".into(),
+                block_select,
+                ..inputs()
+            })
+            .unwrap()
+        };
+        let read_only = local(true);
+        assert!(read_only.block_all_but_select && read_only.enforce_read_only);
+        let writable = local(false);
+        assert!(!writable.block_all_but_select && !writable.enforce_read_only);
+        assert!(writable.validate_lance_local_writable().is_empty());
+
+        let cloud = assemble_profile(ProfileInputs {
+            database_type: DatabaseType::LanceDb,
+            name: "Cloud vectors".into(),
+            server: "s3://bucket/vectors".into(),
+            port: "0".into(),
+            database: "main".into(),
+            block_select: false,
+            ..inputs()
+        })
+        .unwrap();
+        assert!(cloud.block_all_but_select && cloud.enforce_read_only);
+    }
+
+    #[gpui::test]
+    fn modal_lance_engine_switch_normalizes_form_and_builds_safe_profile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            editor.name = "Raw vectors".into();
+            editor.server = "/tmp/数据/table.lance".into();
+            editor.username = "old-user".into();
+            editor.startup_sql = "DELETE FROM vectors".into();
+            editor.via_relay = true;
+            editor.selected_tunnel_profile = Some(Uuid::new_v4());
+            editor
+                .password_input
+                .update(cx, |input, cx| input.set_value("old-password", window, cx));
+            editor.apply_engine(DatabaseType::Lance, window, cx);
+
+            assert_eq!(editor.database, "main");
+            assert_eq!(editor.database_input.read(cx).value(), "main");
+            assert!(editor.username.is_empty());
+            assert_eq!(editor.username_input.read(cx).value(), "");
+            assert_eq!(editor.password_input.read(cx).value(), "");
+            assert!(editor.block_select);
+            assert!(!editor.rollback);
+            assert!(editor.startup_sql.is_empty());
+            assert_eq!(editor.startup_sql_input.read(cx).value(), "");
+            assert!(!editor.encrypt);
+            assert_eq!(editor.tls_mode, TlsMode::Disable);
+            assert!(!editor.via_relay);
+            assert_eq!(editor.selected_tunnel_profile, None);
+
+            let profile = editor.build_profile(cx).unwrap();
+            assert_eq!(profile.name, "Raw vectors");
+            assert_eq!(profile.server, "/tmp/数据/table.lance");
+            assert_eq!(profile.database_type, DatabaseType::Lance);
+            assert_eq!(profile.port, 0);
+            assert_eq!(profile.database.as_deref(), Some("main"));
+            assert!(profile.block_all_but_select);
+            assert!(profile.enforce_read_only);
+            assert!(profile.validate_lance_local().is_empty());
+            assert!(
+                profile
+                    .authentication
+                    .secret_ref()
+                    .unwrap()
+                    .is_empty_in_memory()
+            );
+        });
+    }
+
+    // The palette's "Open Lance Dataset or LanceDB…" opened the form with
+    // the engine picker still on Microsoft SQL Server while the fields below
+    // were already Lance's.
+    #[gpui::test]
+    fn palette_lance_entry_moves_the_engine_picker_too(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            assert_eq!(
+                editor.engine_select.read(cx).selected_value(),
+                Some(&DatabaseType::SqlServer.display_name().to_string())
+            );
+            editor.select_lance(window, cx);
+            assert_eq!(editor.database_type, DatabaseType::Lance);
+            assert_eq!(
+                editor.engine_select.read(cx).selected_value(),
+                Some(&crate::engine_form::picker_label(
+                    DatabaseType::Lance,
+                    false
+                ))
+            );
+        });
+    }
+
     fn make_editor(
         cx: &mut gpui::TestAppContext,
     ) -> (
@@ -11376,6 +12034,50 @@ mod tests {
             )
         });
         (view, cx, temp)
+    }
+
+    // Reopening a read-only Lance folder showed "Writes are enabled" and
+    // saved it writable: loading reset the write choice for any edited
+    // profile.
+    #[gpui::test]
+    fn reopened_lance_profile_keeps_its_write_choice(cx: &mut gpui::TestAppContext) {
+        for writable in [false, true] {
+            let mut profile =
+                ConnectionProfile::lance_local("Items", "/tmp/items.lance", DatabaseType::Lance)
+                    .unwrap();
+            profile.block_all_but_select = !writable;
+            profile.enforce_read_only = !writable;
+            let (view, cx, _temp) = make_profile_editor(profile, cx);
+            view.update(cx, |editor, cx| {
+                assert_eq!(editor.block_select, !writable);
+                let built = editor.build_profile(cx).expect("saveable");
+                assert_eq!(built.block_all_but_select, !writable);
+            });
+        }
+    }
+
+    // The Lance form hid the Select-only setting while the app told users
+    // to turn it off: clearing the Read-only box under the folder is the
+    // way to make a local Lance connection writable, and it stays a real,
+    // saved choice in both directions.
+    #[gpui::test]
+    fn the_lance_read_only_box_makes_a_local_connection_writable(cx: &mut gpui::TestAppContext) {
+        let profile =
+            ConnectionProfile::lance_local("Items", "/tmp/items.lance", DatabaseType::Lance)
+                .unwrap();
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update_in(cx, |editor, window, cx| {
+            assert!(
+                editor.block_select,
+                "a new Lance connection starts read-only"
+            );
+            editor.toggle_block_select(false, window, cx);
+            let writable = editor.build_profile(cx).expect("saveable");
+            assert!(!writable.block_all_but_select && !writable.enforce_read_only);
+            editor.toggle_block_select(true, window, cx);
+            let read_only = editor.build_profile(cx).expect("saveable");
+            assert!(read_only.block_all_but_select && read_only.enforce_read_only);
+        });
     }
 
     // Regression (KC-N2): the Test result band was capped at 220 px, which

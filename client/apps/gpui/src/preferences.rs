@@ -4616,6 +4616,62 @@ fn agent_prefs_path() -> PathBuf {
     p
 }
 
+/// The multimodal encoder Lance Media Explorer uses for text and image
+/// search: a local embedding server speaking the OpenAI-compatible
+/// `/embeddings` call with Infinity's `modality` field. All empty means no
+/// encoder; SQLLY never picks one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MediaSearchEncoderPreferences {
+    pub base_url: String,
+    pub model: String,
+    /// Must equal the `embedding.space` metadata on the media vector column.
+    /// Empty means the model name.
+    pub embedding_space: String,
+    pub dimensions: usize,
+}
+
+impl MediaSearchEncoderPreferences {
+    pub fn load() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        return wasm_load_json("media-search-encoder.json");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = media_search_encoder_prefs_path();
+            match std::fs::read(&path) {
+                Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+                Err(_) => Self::default(),
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        #[cfg(target_arch = "wasm32")]
+        return wasm_save_json("media-search-encoder.json", self);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = media_search_encoder_prefs_path();
+            if let Ok(data) = crate::config_version::to_vec_pretty(self) {
+                let _ = crate::fs_safe::write_atomic(&path, &data);
+            }
+        }
+    }
+
+    /// Load, change and save in one step.
+    pub fn update(f: impl FnOnce(&mut Self)) {
+        let mut prefs = Self::load();
+        f(&mut prefs);
+        prefs.save();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn media_search_encoder_prefs_path() -> PathBuf {
+    let mut p = preferences_path();
+    p.push("media-search-encoder.json");
+    p
+}
+
 impl MaskingRules {
     pub fn load() -> Self {
         #[cfg(target_arch = "wasm32")]

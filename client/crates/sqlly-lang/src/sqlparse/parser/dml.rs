@@ -165,7 +165,8 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         }
         // PG `UPDATE ONLY <table>`: inheritance modifier, not the target.
         self.cur.eat_keyword("only");
-        let target = match self.parse_object_ref() {
+        let target_ref;
+        let mut target = match self.parse_object_ref() {
             Some((reference, span)) => {
                 let mut alias = None;
                 if let Some(t) = self.cur.peek().copied()
@@ -175,6 +176,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     alias = Some(t.ident_text().to_string());
                     self.cur.advance();
                 }
+                target_ref = self.references.len();
                 self.references.push(SymbolUse {
                     reference: reference.clone(),
                     use_kind: UseKind::TableSource,
@@ -202,6 +204,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // node (their references still register globally).
         let mut scratch = QueryNode::default();
         let end = self.scan_query_body(&mut scratch);
+        self.retarget_tsql_alias(&mut target, target_ref, &scratch.tables);
         StatementNode::Update(UpdateNode {
             target,
             span: self.span(Span::new(start, end)),
@@ -215,6 +218,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         // PG `DELETE FROM ONLY <table>`.
         self.cur.eat_keyword("only");
         let mut node = QueryNode::default();
+        let mut target_ref = None;
         if let Some((reference, span)) = self.parse_object_ref() {
             let mut alias = None;
             if let Some(t) = self.cur.peek().copied()
@@ -224,6 +228,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                 alias = Some(t.ident_text().to_string());
                 self.cur.advance();
             }
+            target_ref = Some(self.references.len());
             self.references.push(SymbolUse {
                 reference: reference.clone(),
                 use_kind: UseKind::TableSource,
@@ -239,8 +244,46 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             });
         }
         let end = self.scan_query_body(&mut node);
+        if let Some(idx) = target_ref
+            && let Some((first, rest)) = node.tables.split_first_mut()
+        {
+            self.retarget_tsql_alias(first, idx, rest);
+        }
         node.span = self.span(Span::new(start, end));
         StatementNode::Delete(node)
+    }
+
+    /// T-SQL `UPDATE p SET … FROM dbo.T p` / `DELETE p FROM dbo.T p`: the
+    /// target may name an alias declared by the statement's FROM clause.
+    /// When it does, point the target (and its recorded reference) at the
+    /// aliased table so it is not looked up as a table called `p`.
+    fn retarget_tsql_alias(
+        &mut self,
+        target: &mut TableSource,
+        ref_idx: usize,
+        sources: &[TableSource],
+    ) {
+        if self.dialect != crate::sqlmodel::Dialect::SqlServer
+            || target.alias.is_some()
+            || target.reference.namespace.is_some()
+            || target.reference.catalog.is_some()
+        {
+            return;
+        }
+        let name = target.reference.name.fold_key();
+        let Some(aliased) = sources.iter().find(|source| {
+            source.alias.as_deref().is_some_and(|alias| {
+                crate::sqlmodel::fold_identifier(alias, self.dialect, false) == name
+            })
+        }) else {
+            return;
+        };
+        target.reference = aliased.reference.clone();
+        target.alias = aliased.alias.clone();
+        if let Some(symbol) = self.references.get_mut(ref_idx) {
+            symbol.reference = aliased.reference.clone();
+            symbol.via_alias = aliased.alias.clone();
+        }
     }
 
     pub(crate) fn parse_exec(&mut self) -> StatementNode {

@@ -2,7 +2,7 @@
 //!
 //! `Dialect` (lib.rs) is the *parser family* axis — the five grammars the
 //! tokenizer/parser understand. `DatabaseType` is the *engine* axis: the
-//! concrete product a connection talks to. Twenty engines map onto the five
+//! concrete product a connection talks to. Engines map onto the five
 //! families, and each engine carries its own capability profile: which
 //! operations, keywords, and features it supports, how it quotes identifiers,
 //! how it limits row counts, and how logical types map onto native storage.
@@ -99,6 +99,12 @@ pub enum DatabaseType {
     /// EDB WarehousePG, the open-source Greenplum fork: PostgreSQL wire and
     /// catalog, with tables spread across segments by a distribution key.
     WarehousePg,
+    /// One raw Lance dataset directory (a `.lance` path), queried through
+    /// DataFusion. Not a PostgreSQL wire-compatible engine.
+    Lance,
+    /// An embedded LanceDB directory containing Lance datasets, queried
+    /// through DataFusion. Not a PostgreSQL wire-compatible engine.
+    LanceDb,
     /// Azure Data Explorer (Kusto) and Microsoft Fabric KQL databases,
     /// spoken over the Kusto REST API. Not SQL: queries are KQL and
     /// management commands start with a dot.
@@ -106,7 +112,7 @@ pub enum DatabaseType {
 }
 
 impl DatabaseType {
-    pub const ALL: [DatabaseType; 40] = [
+    pub const ALL: [DatabaseType; 42] = [
         DatabaseType::SqlServer,
         DatabaseType::AzureSqlDatabase,
         DatabaseType::Postgres,
@@ -146,6 +152,8 @@ impl DatabaseType {
         DatabaseType::AmazonElastiCache,
         DatabaseType::AmazonMemoryDb,
         DatabaseType::WarehousePg,
+        DatabaseType::Lance,
+        DatabaseType::LanceDb,
         DatabaseType::Kusto,
     ];
 
@@ -191,8 +199,15 @@ impl DatabaseType {
             DragonflyDb => "DragonflyDB",
             AmazonElastiCache => "Amazon ElastiCache",
             AmazonMemoryDb => "Amazon MemoryDB",
+            Lance => "Lance",
+            LanceDb => "LanceDB",
             Kusto => "Azure Data Explorer (Kusto)",
         }
+    }
+
+    /// Whether this is a local Lance dataset or an embedded LanceDB directory.
+    pub fn is_lance(self) -> bool {
+        matches!(self, DatabaseType::Lance | DatabaseType::LanceDb)
     }
 
     /// Nearest parser family. Engines the parser has no dedicated grammar for
@@ -215,7 +230,11 @@ impl DatabaseType {
             | DuckDb
             | Snowflake
             | Spanner
-            | Databricks => Dialect::Postgres,
+            | Databricks
+            // Only the editor grammar is borrowed. Lance executes DataFusion
+            // SQL, not PostgreSQL, and has its own capabilities below.
+            | Lance
+            | LanceDb => Dialect::Postgres,
             // ClickHouse borrows the MySQL grammar: backtick identifiers, the
             // database is the namespace level (no catalog above it), and
             // LIMIT/OFFSET row limiting. Its identifiers are case-sensitive,
@@ -317,6 +336,7 @@ impl DatabaseType {
             Sqlite => ConnectionKind::SqliteFile,
             LibSql => ConnectionKind::HranaHttp,
             DuckDb => ConnectionKind::DuckDbFile,
+            Lance | LanceDb => ConnectionKind::LanceLocal,
             Oracle => ConnectionKind::OracleNet,
             Db2 | Informix => ConnectionKind::Drda,
             Access => ConnectionKind::Odbc,
@@ -340,6 +360,7 @@ impl DatabaseType {
                 | ConnectionKind::SqliteFile
                 | ConnectionKind::HranaHttp
                 | ConnectionKind::DuckDbFile
+                | ConnectionKind::LanceLocal
                 | ConnectionKind::ClickHouseHttp
                 | ConnectionKind::KustoHttp
                 | ConnectionKind::OracleNet
@@ -412,6 +433,8 @@ impl DatabaseType {
             | Snowflake => Some("public"),
             // DuckDB's (and SQLite's) default schema is `main`.
             DuckDb => Some("main"),
+            // Lance profiles expose one logical `main` schema.
+            Lance | LanceDb => Some("main"),
             // libSQL serves one SQLite database; its schema is `main`.
             LibSql => Some("main"),
             _ => None,
@@ -446,7 +469,10 @@ impl DatabaseType {
             WhereIn | WhereNotIn | WhereBetween | WhereLike | WhereExists | GroupBy | Having
             | OrderBy | Union | InnerJoin | LeftOuterJoin => true,
             Cte => !matches!(self, Access),
-            RecursiveCte => !matches!(self, Access | Informix | Databricks | SapHana | ClickHouse),
+            RecursiveCte => !matches!(
+                self,
+                Access | Informix | Databricks | SapHana | ClickHouse | Lance | LanceDb
+            ),
             WindowFunctions => !matches!(self, Access),
             WhereIlike => matches!(
                 self,
@@ -545,7 +571,7 @@ impl DatabaseType {
                     | Oracle
                     | Spanner
             ),
-            TruncateTable => !matches!(self, Sqlite | Access),
+            TruncateTable => !matches!(self, Sqlite | Access | Lance | LanceDb),
         }
     }
 
@@ -557,8 +583,8 @@ impl DatabaseType {
             return Sqlite.supports_keyword(kw);
         }
         match kw {
-            Select | Insert | Update | Delete | From | Where | Having | GroupBy | OrderBy
-            | Distinct | Union | Join => true,
+            Select | From | Where | Having | GroupBy | OrderBy | Distinct | Union | Join => true,
+            Insert | Update | Delete => !self.is_lance(),
             Top => matches!(
                 self,
                 SqlServer | AzureSqlDatabase | Access | Teradata | SapHana
@@ -580,6 +606,8 @@ impl DatabaseType {
                     | SapHana
                     | Informix
                     | ClickHouse
+                    | Lance
+                    | LanceDb
             ),
             Offset => !matches!(self, Access),
             FetchFirst => matches!(
@@ -611,6 +639,11 @@ impl DatabaseType {
         use DbFeature::*;
         if self == LibSql {
             return Sqlite.supports_feature(feature);
+        }
+        // The local DataFusion adapter is read-only and exposes datasets, not
+        // relational schema objects or server-side session features.
+        if self.is_lance() {
+            return false;
         }
         match feature {
             Views => true,
@@ -707,6 +740,7 @@ impl DatabaseType {
             // Kusto tables are append-only: an upsert is a read followed by
             // an ingest.
             Access | ClickHouse | Kusto => UpsertPattern::SelectThenInsertOrUpdate,
+            Lance | LanceDb => UpsertPattern::Unsupported,
             // Redis has no rows: every write is a key set. The closest shape
             // is a read followed by a write.
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -798,7 +832,9 @@ impl DatabaseType {
             | Spanner
             | Databricks
             | Access
-            | ClickHouse => {
+            | ClickHouse
+            | Lance
+            | LanceDb => {
                 if value {
                     "TRUE"
                 } else {
@@ -997,7 +1033,7 @@ impl DatabaseType {
                 | PlanetScale | TiDb => m("longblob", Native),
                 Sqlite | LibSql => m("blob", Native),
                 Access => m("oleobject", Native),
-                Snowflake | Spanner | Databricks => m("binary", Native),
+                Snowflake | Spanner | Databricks | Lance | LanceDb => m("binary", Native),
                 Teradata => m("blob", Native),
                 ClickHouse => m("String", BinaryEncoded),
                 Kusto => m("string", BinaryEncoded),
@@ -1042,7 +1078,9 @@ impl DatabaseType {
                 | Snowflake
                 | Teradata
                 | SapHana
-                | Informix => m("timestamp", Native),
+                | Informix
+                | Lance
+                | LanceDb => m("timestamp", Native),
                 MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
                 | PlanetScale | TiDb => m("datetime", Native),
                 Access => m("datetime", Native),
@@ -1066,7 +1104,9 @@ impl DatabaseType {
                 | Supabase
                 | WarehousePg
                 | DuckDb
-                | Snowflake => m("timestamp with time zone", Native),
+                | Snowflake
+                | Lance
+                | LanceDb => m("timestamp with time zone", Native),
                 Oracle | Db2 | Teradata | SapHana | Informix => {
                     m("timestamp with time zone", Native)
                 }
@@ -1100,7 +1140,7 @@ impl DatabaseType {
                 Teradata | Db2 | Informix | SapHana => m("char(36)", TextEncoded),
                 MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
                 | PlanetScale | TiDb => m("char(36)", TextEncoded),
-                Sqlite | LibSql | Snowflake | Spanner | Databricks | Access => {
+                Sqlite | LibSql | Snowflake | Spanner | Databricks | Access | Lance | LanceDb => {
                     m("text", TextEncoded)
                 }
                 ClickHouse => m("UUID", Native),
@@ -1130,7 +1170,7 @@ impl DatabaseType {
                 Db2 | SapHana | Teradata | Informix => m("clob", TextEncoded),
                 SqlServer | AzureSqlDatabase => m("nvarchar(max)", TextEncoded),
                 Sqlite | LibSql | Access => m("text", TextEncoded),
-                Databricks => m("string", TextEncoded),
+                Databricks | Lance | LanceDb => m("string", TextEncoded),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1229,6 +1269,9 @@ pub enum ConnectionKind {
     HttpApi,
     /// Vendor-proprietary protocols (Teradata, SAP HANA).
     Proprietary,
+    /// In-process DataFusion access to a native Lance or LanceDB directory.
+    /// There is no network protocol, authentication, or PostgreSQL wire layer.
+    LanceLocal,
 }
 
 /// Identifier quoting styles across the reference engines.
@@ -1420,6 +1463,8 @@ pub enum UpsertPattern {
     InsertOrUpdate,
     /// No native form — client must SELECT then branch.
     SelectThenInsertOrUpdate,
+    /// Mutation is not supported by the engine adapter.
+    Unsupported,
 }
 
 // ---------------------------------------------------------------------------
@@ -1748,7 +1793,7 @@ mod tests {
         assert!(DatabaseType::Postgres.supports_feature(DbFeature::MaterializedViews));
         assert!(!DatabaseType::Access.supports_operation(SqlOperation::Cte));
         for db in DatabaseType::ALL {
-            assert!(db.supports_feature(DbFeature::Views));
+            assert_eq!(db.supports_feature(DbFeature::Views), !db.is_lance());
             assert!(db.supports_operation(SqlOperation::WhereIn));
         }
     }
@@ -1769,7 +1814,7 @@ mod tests {
         for db in DatabaseType::ALL {
             let meta = db.metadata();
             assert_eq!(meta.type_map.len(), LogicalType::ALL.len());
-            assert!(!meta.features.is_empty());
+            assert_eq!(meta.features.is_empty(), db.is_lance());
             let json = serde_json::to_string(&meta).expect("metadata serializes");
             assert!(json.contains(&meta.display_name));
         }
@@ -1830,7 +1875,7 @@ mod tests {
 
     #[test]
     fn all_registry_is_complete_and_unique() {
-        assert_eq!(DatabaseType::ALL.len(), 40);
+        assert_eq!(DatabaseType::ALL.len(), 42);
         let mut seen = std::collections::BTreeSet::new();
         for db in DatabaseType::ALL {
             assert!(seen.insert(db), "duplicate {db:?}");
@@ -1907,6 +1952,89 @@ mod tests {
     #[test]
     fn tidb_has_no_stored_procedures() {
         assert!(!DatabaseType::TiDb.supports_feature(DbFeature::StoredProcedures));
+    }
+
+    #[test]
+    fn lance_identity_uses_only_the_nearest_postgres_editor_grammar() {
+        for (db, name, serde_name) in [
+            (DatabaseType::Lance, "Lance", "Lance"),
+            (DatabaseType::LanceDb, "LanceDB", "LanceDb"),
+        ] {
+            assert!(db.is_lance());
+            assert_eq!(db.display_name(), name);
+            assert_eq!(db.family(), Dialect::Postgres);
+            assert_eq!(db.connection_kind(), ConnectionKind::LanceLocal);
+            assert_eq!(db.identifier_quoting(), IdentifierQuoting::DoubleQuotes);
+            assert_eq!(db.quote_identifier("a\"b"), "\"a\"\"b\"");
+            assert_eq!(db.row_limit_syntax(), RowLimitSyntax::Limit);
+            assert_eq!(db.default_schema(), Some("main"));
+            assert_eq!(db.compatible_with(), None);
+            assert!(db.supports_keyword(SqlKeyword::Select));
+            assert!(db.supports_keyword(SqlKeyword::Limit));
+            assert!(
+                db.render_limited_select("*", "\"items\"", 25)
+                    .ends_with("LIMIT 25")
+            );
+            assert!(!db.requires_tls());
+            assert!(DatabaseType::ALL.contains(&db));
+
+            let json = serde_json::to_string(&db).unwrap();
+            assert_eq!(json, format!("\"{serde_name}\""));
+            assert_eq!(serde_json::from_str::<DatabaseType>(&json).unwrap(), db);
+        }
+        assert!(!DatabaseType::Postgres.is_lance());
+        assert_eq!(
+            serde_json::to_string(&ConnectionKind::LanceLocal).unwrap(),
+            "\"LanceLocal\""
+        );
+    }
+
+    #[test]
+    fn lance_does_not_inherit_relational_write_or_schema_defaults() {
+        for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            for kw in [
+                SqlKeyword::Insert,
+                SqlKeyword::Update,
+                SqlKeyword::Delete,
+                SqlKeyword::Merge,
+                SqlKeyword::Truncate,
+                SqlKeyword::Returning,
+            ] {
+                assert!(
+                    !db.supports_keyword(kw),
+                    "{db:?} unexpectedly supports {kw:?}"
+                );
+            }
+            for op in [
+                SqlOperation::RecursiveCte,
+                SqlOperation::Merge,
+                SqlOperation::Upsert,
+                SqlOperation::Returning,
+                SqlOperation::TruncateTable,
+            ] {
+                assert!(
+                    !db.supports_operation(op),
+                    "{db:?} unexpectedly supports {op:?}"
+                );
+            }
+            for feature in DbFeature::ALL {
+                assert!(
+                    !db.supports_feature(feature),
+                    "{db:?} unexpectedly supports {feature:?}"
+                );
+            }
+            assert_eq!(db.upsert_pattern(), UpsertPattern::Unsupported);
+            assert!(db.supports_operation(SqlOperation::Cte));
+            assert!(db.supports_operation(SqlOperation::WhereIn));
+        }
+    }
+
+    #[test]
+    fn lance_native_driver_routes_through_service_dispatch() {
+        for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            assert_eq!(db.connection_kind(), ConnectionKind::LanceLocal);
+            assert!(db.has_native_driver());
+        }
     }
 
     #[test]

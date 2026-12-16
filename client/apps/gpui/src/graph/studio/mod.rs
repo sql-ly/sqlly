@@ -37,6 +37,7 @@ pub fn availability(db: DatabaseType) -> Capability {
             Capability::Available
         }
         db if db.is_command_engine() => Capability::Unavailable("graph.studio.unavailable_engine"),
+        Lance | LanceDb => Capability::Unavailable("lance.metadata.unsupported"),
         _ => Capability::Available,
     }
 }
@@ -94,5 +95,11 @@ mod tests {
         assert!(availability(DatabaseType::SqlServer).is_available());
         assert!(availability(DatabaseType::Sqlite).is_available());
         assert!(availability(DatabaseType::Redis).is_available());
+    }
+
+    #[test]
+    fn lance_datasets_do_not_open_the_relational_graph_studio() {
+        assert!(!availability(DatabaseType::Lance).is_available());
+        assert!(!availability(DatabaseType::LanceDb).is_available());
     }
 }

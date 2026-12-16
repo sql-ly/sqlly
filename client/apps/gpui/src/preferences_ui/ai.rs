@@ -64,6 +64,43 @@ impl PreferencesWindow {
                 "settings.ai.hint.agent_read_only_safeguards",
             )),
             self.section_header(&crate::localization::text(
+                "settings.ai.section_header.media_search_encoder",
+            )),
+            self.hint(&crate::localization::text(
+                "settings.ai.hint.media_encoder_help",
+            )),
+            self.labeled_row(
+                &crate::localization::text("settings.ai.labeled_row.media_encoder_url"),
+                div()
+                    .min_w(px(Theme::scaled(280.)))
+                    .child(self.prefs_input("media_encoder_url"))
+                    .into_any_element(),
+            ),
+            self.labeled_row(
+                &crate::localization::text("settings.ai.labeled_row.media_encoder_model"),
+                div()
+                    .min_w(px(Theme::scaled(280.)))
+                    .child(self.prefs_input("media_encoder_model"))
+                    .into_any_element(),
+            ),
+            self.labeled_row(
+                &crate::localization::text("settings.ai.labeled_row.media_encoder_space"),
+                div()
+                    .min_w(px(Theme::scaled(280.)))
+                    .child(self.prefs_input("media_encoder_space"))
+                    .into_any_element(),
+            ),
+            self.hint(&crate::localization::text(
+                "settings.ai.hint.media_encoder_space_help",
+            )),
+            self.labeled_row(
+                &crate::localization::text("settings.ai.labeled_row.media_encoder_dimensions"),
+                div()
+                    .min_w(px(Theme::scaled(120.)))
+                    .child(self.prefs_input("media_encoder_dims"))
+                    .into_any_element(),
+            ),
+            self.section_header(&crate::localization::text(
                 "settings.ai.section_header.local_ai_runtime",
             )),
             self.labeled_row(

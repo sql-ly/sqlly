@@ -77,6 +77,7 @@ pub enum AppIcon {
     RouteRelay,
     RouteDisconnected,
     Save,
+    Pencil,
     FormatSql,
     SidebarLeft,
     SidebarRight,
@@ -158,6 +159,7 @@ impl AppIcon {
             AppIcon::RouteRelay => "app/route_relay.svg",
             AppIcon::RouteDisconnected => "app/route_disconnected.svg",
             AppIcon::Save => "app/save.svg",
+            AppIcon::Pencil => "app/pencil.svg",
             AppIcon::FormatSql => "app/format_sql.svg",
             AppIcon::SidebarLeft => "app/sidebar_left.svg",
             AppIcon::SidebarRight => "app/sidebar_right.svg",
@@ -306,9 +308,7 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         "app/chevron_down.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/chevron_down.svg").as_bytes())
         }
-        "app/lock.svg" => {
-            Some(include_str!("../../../../assets/icons/hugeicons/lock.svg").as_bytes())
-        }
+        "app/lock.svg" => Some(include_str!("../../../../assets/glyphs/lock.svg").as_bytes()),
         "app/chevron_right.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/chevron_right.svg").as_bytes())
         }
@@ -375,6 +375,9 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         "app/save.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/save.svg").as_bytes())
         }
+        "app/pencil.svg" => {
+            Some(include_str!("../../../../assets/icons/hugeicons/pencil.svg").as_bytes())
+        }
         "app/format_sql.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/format_sql.svg").as_bytes())
         }
@@ -396,9 +399,7 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         "app/diagnostics.svg" => {
             Some(include_str!("../../../../assets/icons/hugeicons/diagnostics.svg").as_bytes())
         }
-        "app/copy.svg" => {
-            Some(include_str!("../../../../assets/icons/hugeicons/copy.svg").as_bytes())
-        }
+        "app/copy.svg" => Some(include_str!("../../../../assets/glyphs/copy.svg").as_bytes()),
         _ => None,
     }
 }
@@ -472,6 +473,7 @@ pub const ALL: &[AppIcon] = &[
     AppIcon::RouteRelay,
     AppIcon::RouteDisconnected,
     AppIcon::Save,
+    AppIcon::Pencil,
     AppIcon::FormatSql,
     AppIcon::SidebarLeft,
     AppIcon::SidebarRight,

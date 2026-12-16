@@ -1,0 +1,362 @@
+//! Code export for transfers (LANCE-018): a versioned recipe plus a Python or
+//! Rust script that repeats the same conversion outside SQLLY.
+//!
+//! Scripts never contain paths, hosts or credentials: source and target come
+//! from the command line, and only formats, batch size and column names are
+//! embedded (escaped for the target language). Rust dependency versions are
+//! the exact ones SQLLY is built and tested with; Python package versions are
+//! not pinned because SQLLY does not test against them.
+
+use serde::{Deserialize, Serialize};
+
+use super::convert::DatasetFormat;
+use super::{MAX_TRANSFER_BATCH_ROWS, MAX_TRANSFER_COLUMNS, invalid};
+use crate::error::{LanceError, Result};
+
+pub const TRANSFER_RECIPE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeFormat {
+    Lance,
+    Parquet,
+    ArrowIpc,
+    Csv,
+    JsonLines,
+}
+
+impl From<DatasetFormat> for RecipeFormat {
+    fn from(format: DatasetFormat) -> Self {
+        match format {
+            DatasetFormat::Lance => Self::Lance,
+            DatasetFormat::Parquet => Self::Parquet,
+            DatasetFormat::ArrowIpc => Self::ArrowIpc,
+        }
+    }
+}
+
+/// Versioned, path-free description of a transfer. Serialized as the config
+/// that accompanies generated code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferRecipe {
+    pub config_version: u32,
+    pub source_format: DatasetFormat,
+    pub target_format: RecipeFormat,
+    pub batch_rows: usize,
+    /// Columns to keep, in order; `None` keeps every column. Excluding search
+    /// score columns is expressed by leaving them out here.
+    pub columns: Option<Vec<String>>,
+}
+
+impl TransferRecipe {
+    pub fn new(source_format: DatasetFormat, target_format: RecipeFormat) -> Self {
+        Self {
+            config_version: TRANSFER_RECIPE_VERSION,
+            source_format,
+            target_format,
+            batch_rows: super::DEFAULT_TRANSFER_BATCH_ROWS,
+            columns: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferCodeLanguage {
+    Python,
+    Rust,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedTransferCode {
+    pub language: TransferCodeLanguage,
+    pub file_name: &'static str,
+    pub code: String,
+    /// The recipe as pretty JSON, to be saved next to the script.
+    pub config: String,
+    pub warnings: Vec<String>,
+}
+
+pub fn generate_transfer_code(
+    recipe: &TransferRecipe,
+    language: TransferCodeLanguage,
+) -> Result<GeneratedTransferCode> {
+    validate_recipe(recipe)?;
+    let config = serde_json::to_string_pretty(recipe).map_err(|source| LanceError::Json {
+        operation: "encode transfer recipe",
+        source,
+    })?;
+    let mut warnings = Vec::new();
+    if matches!(
+        recipe.target_format,
+        RecipeFormat::Csv | RecipeFormat::JsonLines
+    ) {
+        warnings.push(super::CSV_LOSSY_WARNING.replace("CSV is lossy", "Text output is lossy"));
+    }
+    let (file_name, code) = match language {
+        TransferCodeLanguage::Python => ("sqlly_transfer.py", python(recipe)),
+        TransferCodeLanguage::Rust => ("main.rs", rust(recipe)),
+    };
+    Ok(GeneratedTransferCode {
+        language,
+        file_name,
+        code,
+        config,
+        warnings,
+    })
+}
+
+fn validate_recipe(recipe: &TransferRecipe) -> Result<()> {
+    if recipe.config_version != TRANSFER_RECIPE_VERSION {
+        return Err(invalid(
+            "config_version",
+            format!(
+                "recipe version {} is not supported; expected {TRANSFER_RECIPE_VERSION}",
+                recipe.config_version
+            ),
+        ));
+    }
+    if recipe.batch_rows == 0 || recipe.batch_rows > MAX_TRANSFER_BATCH_ROWS {
+        return Err(invalid(
+            "batch_rows",
+            format!("batch rows must be in 1..={MAX_TRANSFER_BATCH_ROWS}"),
+        ));
+    }
+    if recipe.source_format == DatasetFormat::Lance && recipe.target_format == RecipeFormat::Lance {
+        return Err(LanceError::unsupported(
+            "convert Lance to Lance",
+            "copying a dataset is not a format conversion",
+        ));
+    }
+    if let Some(columns) = &recipe.columns {
+        if columns.is_empty() || columns.len() > MAX_TRANSFER_COLUMNS {
+            return Err(invalid(
+                "columns",
+                format!("select 1..={MAX_TRANSFER_COLUMNS} columns, or all"),
+            ));
+        }
+        if columns
+            .iter()
+            .any(|column| column.is_empty() || column.contains('\0'))
+        {
+            return Err(invalid(
+                "columns",
+                "column names must be nonempty and NUL-free",
+            ));
+        }
+    }
+    Ok(())
+}
+
+const HEADER: &str = "Generated by SQLLY from a transfer recipe. Source and target paths are command-line arguments; the script contains no paths or credentials and never overwrites an existing target.";
+
+fn python_string(value: &str) -> String {
+    serde_json::to_string(value).expect("strings always encode")
+}
+
+fn python(recipe: &TransferRecipe) -> String {
+    let columns = match &recipe.columns {
+        None => "None".to_owned(),
+        Some(columns) => format!(
+            "[{}]",
+            columns
+                .iter()
+                .map(|column| python_string(column))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let read = match recipe.source_format {
+        DatasetFormat::Lance => {
+            "reader = lance.dataset(source).scanner(columns=COLUMNS, batch_size=BATCH_ROWS).to_reader()"
+        }
+        DatasetFormat::Parquet => {
+            "reader = pads.dataset(source, format=\"parquet\").scanner(columns=COLUMNS, batch_size=BATCH_ROWS).to_reader()"
+        }
+        DatasetFormat::ArrowIpc => {
+            "reader = pads.dataset(source, format=\"ipc\").scanner(columns=COLUMNS, batch_size=BATCH_ROWS).to_reader()"
+        }
+    };
+    let write = match recipe.target_format {
+        RecipeFormat::Lance => "lance.write_dataset(reader, target, mode=\"create\")".to_owned(),
+        RecipeFormat::Parquet => "with pq.ParquetWriter(target, reader.schema) as writer:\n        for batch in reader:\n            writer.write_batch(batch)".to_owned(),
+        RecipeFormat::ArrowIpc => "with pa.OSFile(target, \"wb\") as sink, pa.ipc.new_file(sink, reader.schema) as writer:\n        for batch in reader:\n            writer.write_batch(batch)".to_owned(),
+        RecipeFormat::Csv => "with pcsv.CSVWriter(target, reader.schema) as writer:\n        for batch in reader:\n            writer.write_batch(batch)".to_owned(),
+        RecipeFormat::JsonLines => "with open(target, \"x\", encoding=\"utf-8\") as sink:\n        for batch in reader:\n            for row in batch.to_pylist():\n                sink.write(json.dumps(row, ensure_ascii=False, default=str) + \"\\n\")".to_owned(),
+    };
+    let lance_import = if recipe.source_format == DatasetFormat::Lance
+        || recipe.target_format == RecipeFormat::Lance
+    {
+        "import lance\n"
+    } else {
+        ""
+    };
+    format!(
+        "# {HEADER}\n\
+         # Recipe version {version}. Requires pyarrow{lance_requirement}; versions are not pinned by SQLLY.\n\
+         import json\n\
+         import os\n\
+         import sys\n\
+         \n\
+         import pyarrow as pa\n\
+         import pyarrow.csv as pcsv\n\
+         import pyarrow.dataset as pads\n\
+         import pyarrow.parquet as pq\n\
+         {lance_import}\
+         \n\
+         BATCH_ROWS = {batch_rows}\n\
+         COLUMNS = {columns}\n\
+         \n\
+         \n\
+         def main():\n    \
+             if len(sys.argv) != 3:\n        \
+                 sys.exit(\"usage: sqlly_transfer.py <source> <target>\")\n    \
+             source, target = sys.argv[1], sys.argv[2]\n    \
+             if os.path.exists(target):\n        \
+                 sys.exit(f\"{{target}} already exists; refusing to overwrite it\")\n    \
+             {read}\n    \
+             {write}\n\
+         \n\
+         \n\
+         if __name__ == \"__main__\":\n    \
+             main()\n",
+        version = recipe.config_version,
+        lance_requirement = if lance_import.is_empty() {
+            ""
+        } else {
+            " and pylance"
+        },
+        batch_rows = recipe.batch_rows,
+    )
+}
+
+fn rust_string(value: &str) -> String {
+    format!("\"{}\"", value.escape_debug())
+}
+
+fn rust(recipe: &TransferRecipe) -> String {
+    let columns = match &recipe.columns {
+        None => "None".to_owned(),
+        Some(columns) => format!(
+            "Some(&[{}])",
+            columns
+                .iter()
+                .map(|column| rust_string(column))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let (open, next) = match recipe.source_format {
+        DatasetFormat::Lance => (
+            "    let dataset = lance::Dataset::open(&source).await?;\n    \
+             let mut scanner = dataset.scan();\n    \
+             scanner.batch_size(BATCH_ROWS);\n    \
+             if let Some(columns) = COLUMNS {\n        \
+                 scanner.project(columns)?;\n    \
+             }\n    \
+             let mut stream = scanner.try_into_stream().await?;\n    \
+             let schema = project(RecordBatch::new_empty(lance::io::RecordBatchStream::schema(&stream)))?.schema();\n",
+            "stream.try_next().await?",
+        ),
+        DatasetFormat::Parquet => (
+            "    let mut reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(File::open(&source)?)?\n        \
+             .with_batch_size(BATCH_ROWS)\n        \
+             .build()?;\n    \
+             let schema = project(RecordBatch::new_empty(reader.schema()))?.schema();\n",
+            "reader.next().transpose()?",
+        ),
+        DatasetFormat::ArrowIpc => (
+            "    let mut reader = arrow_ipc::reader::FileReader::try_new(BufReader::new(File::open(&source)?), None)?;\n    \
+             let schema = project(RecordBatch::new_empty(reader.schema()))?.schema();\n",
+            "reader.next().transpose()?",
+        ),
+    };
+    let write = match recipe.target_format {
+        RecipeFormat::Lance => "    let batches = RecordBatchIterator::new(reader.map(|batch| batch.and_then(project)), schema);\n    \
+             lance::Dataset::write(batches, target.as_str(), None).await?;\n"
+            .to_owned(),
+        RecipeFormat::Parquet => write_loop(
+            "parquet::arrow::ArrowWriter::try_new(BufWriter::new(File::create_new(&target)?), schema, None)?",
+            next,
+            "    writer.into_inner()?.flush()?;\n",
+        ),
+        RecipeFormat::ArrowIpc => write_loop(
+            "arrow_ipc::writer::FileWriter::try_new(BufWriter::new(File::create_new(&target)?), &schema)?",
+            next,
+            "    writer.into_inner()?.flush()?;\n",
+        ),
+        RecipeFormat::Csv => write_loop(
+            "arrow_csv::Writer::new(BufWriter::new(File::create_new(&target)?))",
+            next,
+            "    writer.into_inner().flush()?;\n",
+        ),
+        RecipeFormat::JsonLines => write_loop(
+            "arrow_json::LineDelimitedWriter::new(BufWriter::new(File::create_new(&target)?))",
+            next,
+            "    writer.finish()?;\n    writer.into_inner().flush()?;\n",
+        ),
+    };
+    format!(
+        "// {HEADER}\n\
+         // Recipe version {version}. Tested by SQLLY with these exact versions:\n\
+         // [dependencies]\n\
+         // arrow-array = \"=59.3.3\"\n\
+         // arrow-schema = \"=59.3.3\"\n\
+         // arrow-ipc = \"=59.3.3\"\n\
+         // arrow-csv = \"=59.3.3\"\n\
+         // arrow-json = \"=59.3.3\"\n\
+         // parquet = {{ version = \"=59.3.3\", features = [\"arrow\"] }}\n\
+         // lance = \"=15.0.0\"\n\
+         // futures = \"0.3\"\n\
+         // tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
+         #![allow(dead_code, unused_imports, unused_mut, unused_variables)]\n\
+         \n\
+         use std::fs::File;\n\
+         use std::io::{{BufReader, BufWriter, Write}};\n\
+         \n\
+         use arrow_array::{{RecordBatch, RecordBatchIterator, RecordBatchReader}};\n\
+         use arrow_schema::ArrowError;\n\
+         use futures::TryStreamExt;\n\
+         \n\
+         const BATCH_ROWS: usize = {batch_rows};\n\
+         const COLUMNS: Option<&[&str]> = {columns};\n\
+         \n\
+         fn project(batch: RecordBatch) -> Result<RecordBatch, ArrowError> {{\n    \
+             let Some(columns) = COLUMNS else {{\n        \
+                 return Ok(batch);\n    \
+             }};\n    \
+             let schema = batch.schema();\n    \
+             let indices = columns\n        \
+                 .iter()\n        \
+                 .map(|column| schema.index_of(column))\n        \
+                 .collect::<Result<Vec<_>, _>>()?;\n    \
+             batch.project(&indices)\n\
+         }}\n\
+         \n\
+         #[tokio::main]\n\
+         async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{\n    \
+             let mut args = std::env::args().skip(1);\n    \
+             let usage = \"usage: sqlly-transfer <source> <target>\";\n    \
+             let source = args.next().ok_or(usage)?;\n    \
+             let target = args.next().ok_or(usage)?;\n    \
+             if std::path::Path::new(&target).exists() {{\n        \
+                 return Err(format!(\"{{target}} already exists; refusing to overwrite it\").into());\n    \
+             }}\n\
+         {open}\
+         {write}    \
+             Ok(())\n\
+         }}\n",
+        version = recipe.config_version,
+        batch_rows = recipe.batch_rows,
+    )
+}
+
+fn write_loop(create: &str, next: &str, finish: &str) -> String {
+    format!(
+        "    let mut writer = {create};\n    \
+         while let Some(batch) = {next} {{\n        \
+             writer.write(&project(batch)?)?;\n    \
+         }}\n\
+         {finish}"
+    )
+}

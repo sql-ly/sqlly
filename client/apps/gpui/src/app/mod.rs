@@ -53,6 +53,8 @@ use pending_dialogs::*;
 mod completion_cache;
 mod kql_intellisense;
 mod kql_productivity;
+#[cfg(not(target_arch = "wasm32"))]
+mod lance;
 mod redis_intellisense;
 mod redis_key_details;
 pub(crate) use redis_intellisense::RedisCompletionContext;
@@ -183,8 +185,9 @@ use crate::tab_switcher::{SwitchDirection, TabMru, TabSwitcherSession};
 use crate::tabs::{
     ConnectionBreadcrumb, MidRegionDestination, MidRegionTab, QueryTab, all_tabs_item_label,
     all_tabs_matches, apply_tab_reorder, auto_name_from_sql, clamp_ai_width, clamp_sidebar_width,
-    dirty_dot_is_neutral, inactive_tab_connection_cue, keep_split_out_panel,
-    mid_region_destination, name_looks_auto, remap_index_after_move, tab_chrome_state,
+    dirty_dot_is_neutral, inactive_tab_connection_cue, inactive_tab_cue_label,
+    keep_split_out_panel, mid_region_destination, name_looks_auto, remap_index_after_move,
+    tab_chrome_state,
 };
 use crate::theme::{Theme, ThemeKind};
 use crate::tool_output::{ToolOutputEvent, ToolOutputView};
@@ -401,6 +404,16 @@ actions!(
 
 actions!(sqlly_edit, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
 
+/// Open Settings at a pane, scrolled to one of its sections. `anchor` is a
+/// [`crate::preferences_ui::SettingsAnchor`] id (`Pane` or
+/// `Pane#section.header.key`), so any view can deep-link without naming the
+/// settings types.
+#[derive(Clone, PartialEq, Debug, serde::Deserialize, gpui::Action)]
+#[action(namespace = app_view, no_json)]
+pub struct OpenSettingsAt {
+    pub anchor: String,
+}
+
 /// Corner radius of the floating shell cards (query pane, results, log).
 fn shell_card_radius() -> f32 {
     Theme::scaled(10.0)
@@ -537,6 +550,15 @@ enum AccountSubscriptionState {
     Failed(String),
 }
 
+/// Typed classification for `AppView::status_message` when a caller needs to
+/// recognize and clear a specific status hint without comparing translated text.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppStatusKind {
+    #[default]
+    Other,
+    NewLanceTableNeedsConnection,
+}
+
 pub struct AppView {
     services: Services,
     /// Route-aware `Services` resolution: Direct → the in-process `services`,
@@ -671,6 +693,9 @@ pub struct AppView {
     /// Insertion/touch order for `value_lookup_cache` (most-recent last).
     value_lookup_cache_order: Vec<String>,
     status_message: String,
+    /// Typed classification of `status_message` for callers that need to
+    /// clear or supersede a specific hint without comparing translated text.
+    status_kind: AppStatusKind,
     /// The tab whose run produced `status_message`, when it is a run outcome
     /// ("1 statement · 50 rows · 0.5 s" or a run error). Any other status
     /// clears it. A run summary belongs to its tab: another tab shows its
@@ -1473,6 +1498,7 @@ impl AppView {
             value_lookup_cache: HashMap::new(),
             value_lookup_cache_order: Vec::new(),
             status_message: crate::localization::text("shell.status.ready"),
+            status_kind: AppStatusKind::Other,
             status_run_owner: None,
             tab_run_status: HashMap::new(),
             status_detail: None,
@@ -2447,8 +2473,11 @@ impl AppView {
         g!(RunNotebookCell, handle_run_notebook_cell);
         g!(RunAllNotebookCells, handle_run_all_notebook_cells);
         g!(StopNotebookRun, handle_stop_notebook_run);
-        g!(OpenAsNotebook, handle_open_as_notebook);
-        g!(ConvertNotebookToScript, handle_convert_notebook_to_script);
+        g!(OpenAsNotebook, handle_open_as_notebook_lance);
+        g!(
+            ConvertNotebookToScript,
+            handle_convert_notebook_to_script_lance
+        );
         g!(CloseTab, handle_close_tab_action);
         g!(ToggleSidebar, handle_toggle_sidebar);
         g!(ShowSqlLibrary, handle_show_sql_library);
@@ -2509,7 +2538,7 @@ impl AppView {
         g!(ExportForDataGrip, handle_export_for_data_grip);
         g!(ExportForDbGate, handle_export_for_db_gate);
         g!(OpenFolder, handle_open_folder);
-        g!(SaveSql, handle_save_sql);
+        g!(SaveSql, handle_save_sql_action);
         g!(SaveToLibrary, handle_save_to_library);
         g!(SaveResultsCsv, handle_save_results);
         g!(SaveWorkspaceAs, handle_save_workspace_as);
@@ -2598,6 +2627,7 @@ impl AppView {
         g!(PastePlan, handle_paste_plan);
         g!(OpenKeybindings, handle_open_keybindings);
         g!(OpenMcpServerSettings, handle_open_mcp_server_settings);
+        g!(OpenSettingsAt, handle_open_settings_at);
         g!(OpenExternalEditor, handle_open_external_editor);
         g!(SqllyHelp, handle_sqlly_help);
         #[cfg(target_arch = "wasm32")]
@@ -2775,6 +2805,15 @@ impl AppView {
     /// focus while the overlay is still mounted, then drop it.
     fn restore_workbench_focus(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.dismiss_floating_ui(cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(view) = self.active_lance_view() {
+            let handle = view.read(cx).focus_handle(cx);
+            view.update(cx, |view, cx| view.request_focus(cx));
+            if let Some(window) = window {
+                window.focus(&handle, cx);
+            }
+            return;
+        }
         if let Some(tab) = self.tabs.get(self.active_tab) {
             let handle = tab.editor.read(cx).focus_handle(cx);
             tab.editor.update(cx, |e, cx| {
@@ -5707,8 +5746,20 @@ impl AppView {
     /// write the status: assigning `status_message` directly would leave the
     /// previous level in place, so an old error would color a new success.
     fn set_status(&mut self, level: StatusLevel, message: impl Into<String>) {
+        self.set_status_with_kind(level, AppStatusKind::Other, message);
+    }
+
+    /// Set the status line together with a typed [`AppStatusKind`] so callers
+    /// can test or replace a specific hint without matching translated text.
+    fn set_status_with_kind(
+        &mut self,
+        level: StatusLevel,
+        kind: AppStatusKind,
+        message: impl Into<String>,
+    ) {
         self.status_level = level;
         self.status_message = message.into();
+        self.status_kind = kind;
         self.status_run_owner = None;
     }
 
@@ -5935,7 +5986,7 @@ impl AppView {
                 let is_renaming = rename_input.is_some();
                 let is_notebook = tab.is_notebook();
                 let cue = if i != active && !is_renaming {
-                    inactive_tab_connection_cue(connection_name, connection_database)
+                    inactive_tab_cue_label(connection_name, connection_database)
                 } else {
                     None
                 };
@@ -7302,7 +7353,11 @@ impl AppView {
                     this.convert_notebook_to_script(tab_idx, cx)
                 }),
             ));
-        } else if self.tabs.get(tab_idx).is_some_and(|t| !t.is_tool_tab()) {
+        } else if self
+            .tabs
+            .get(tab_idx)
+            .is_some_and(|t| !t.is_tool_tab() && !t.is_lance())
+        {
             rows.push(row(
                 "tab-menu-open-notebook",
                 crate::localization::text("notebook.shell.promote.open_menu"),
@@ -7325,7 +7380,7 @@ impl AppView {
         // Move the tab (text, caret, connection, results snapshot) to
         // another workbench window. Native-only: the browser has one window.
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if !self.tabs[tab_idx].is_lance() {
             rows.push(separator(3));
             rows.push(row(
                 "tab-menu-move-new-window",
@@ -7809,8 +7864,8 @@ impl AppView {
 
     /// One pane's full stack for `tab_idx`: the editor (with its per-tab DDL
     /// and history side panels), the procedure strip, the AI summary bar, and
-    /// the results pane behind its divider. DDL viewer tabs render the viewer
-    /// instead. Shared by the single-pane layout and both split panes;
+    /// the results pane behind its divider. DDL and Lance viewer tabs render
+    /// their specialized view instead. Shared by the single-pane layout and both split panes;
     /// `pane_tag` keeps per-pane element ids distinct.
     ///
     /// `header` picks the chrome. `Some` is the single-pane shell layout: the
@@ -7842,6 +7897,8 @@ impl AppView {
         let editor = tab.editor.clone();
         let results = tab.results.clone();
         let ddl_view = tab.ddl_view.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let lance_view = tab.lance_view.clone();
         let security_simulator = tab
             .security_simulator
             .clone()
@@ -7868,6 +7925,20 @@ impl AppView {
             .map(|s| s.to_string());
         let results_detached = tab.results_detached;
         let maximized = self.results_pane == crate::results_pane_state::ResultsPaneState::Maximized;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(lance_view) = lance_view {
+            return single(
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_h_0().child(lance_view)),
+            );
+        }
 
         if let Some(ddl_view) = ddl_view {
             // Read-only DDL tab: the viewer replaces the editor+results stack.
@@ -8688,6 +8759,16 @@ impl Render for AppView {
             self.same_buffer_view = None;
         }
 
+        let lance_view: Option<AnyElement> = self.active_tab().and_then(|tab| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                tab.lance_view.clone().map(|view| view.into_any_element())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
+        });
         let sql_to_kql_view = self.active_tab().and_then(|tab| tab.sql_to_kql.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let extent_xray_view = self.active_tab().and_then(|tab| tab.extent_xray.clone());
@@ -8794,6 +8875,7 @@ impl Render for AppView {
         let show_welcome = self.active_profile.is_none()
             && ddl_view.is_none()
             && security_simulator.is_none()
+            && lance_view.is_none()
             && sql_to_kql_view.is_none()
             && extent_xray_view.is_none()
             && self.active_tab().is_some_and(|tab| {
@@ -8831,6 +8913,19 @@ impl Render for AppView {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_empty_query_area(cx))
+                    .into_any_element(),
+            ])
+            .flex_1()
+            .into_any_element()
+        } else if let Some(lance_view) = lance_view.filter(|_| self.split.is_none()) {
+            shell_card([
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(lance_view))
                     .into_any_element(),
             ])
             .flex_1()

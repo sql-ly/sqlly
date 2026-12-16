@@ -66,6 +66,7 @@ impl PreferencesWindow {
         // A newly opened pane starts at its top; only a reopen of the dialog
         // restores a saved scroll position.
         if self.selected_pane != pane {
+            self.anchor_runway = false;
             self.pane_scroll.set_offset(point(px(0.), px(0.)));
             self.mark_search_index_stale();
         }

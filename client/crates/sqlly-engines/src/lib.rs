@@ -13,6 +13,8 @@ pub mod connect_hint;
 pub mod driver;
 pub mod duckdb;
 pub mod kusto;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lance;
 pub mod libsql;
 pub mod mysql;
 pub mod oracle;

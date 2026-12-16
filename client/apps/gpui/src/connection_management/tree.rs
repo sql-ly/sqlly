@@ -245,7 +245,7 @@ impl ConnectionManagement {
         // duplicate all disable, matching every other entry point.
         let proxied = crate::connection::connections_are_proxied();
         #[cfg(not(target_arch = "wasm32"))]
-        if self.aws_profile_select_stale {
+        if self.aws_profile_select_stale && !self.database_type.is_lance() {
             self.sync_aws_profile_select(window, cx);
         }
         let s = Theme::scaled;
@@ -270,6 +270,9 @@ impl ConnectionManagement {
         let environment = self.environment;
         let auth_mode = self.auth_mode;
         let file_engine = crate::engine_form::is_file_engine(self.database_type);
+        let lance_engine = self.database_type.is_lance();
+        let lance_cloud = lance_engine && self.lance_cloud.read(cx).is_active();
+        let lance_testing = self.lance_cloud.read(cx).is_testing();
         let iam_tls = matches!(
             auth_mode,
             AuthMode::AwsRdsIam
@@ -750,6 +753,35 @@ impl ConnectionManagement {
         }
 
         let cluster_uri = crate::engine_form::uses_cluster_uri(self.database_type);
+        #[cfg(not(target_arch = "wasm32"))]
+        let server_control = if lance_engine {
+            let browse_entity = cx.entity();
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(s(8.0)))
+                // min_w_0: a long path must scroll inside the field, not
+                // widen the whole form past the dialog's right edge.
+                .child(div().flex_1().min_w_0().child(server))
+                .child(
+                    // Normal height, level with the path field beside it.
+                    Button::new("cm-lance-browse-directory")
+                        .outline()
+                        .label(crate::engine_form::lance_browse_button_label())
+                        .on_click(move |_, window, app| {
+                            browse_entity.update(app, |this, cx| {
+                                this.handle_browse_lance_directory(window, cx);
+                            });
+                        }),
+                )
+                .into_any_element()
+        } else if auth_mode == AuthMode::EntraBrowser && !cluster_uri {
+            self.render_azure_server_control(server, cx)
+        } else {
+            Self::field_control(server)
+        };
+        #[cfg(target_arch = "wasm32")]
         let server_control = if auth_mode == AuthMode::EntraBrowser && !cluster_uri {
             self.render_azure_server_control(server, cx)
         } else {
@@ -779,16 +811,58 @@ impl ConnectionManagement {
                 Self::field_control(Input::new(&self.url_paste_input).cleanable(true)),
             ));
         }
-        server_rows.push(Self::card_row(
-            &crate::localization::text(if file_engine {
+        let directory_label = if lance_engine {
+            crate::engine_form::lance_directory_label(self.database_type)
+                .expect("Lance engines have directory labels")
+        } else {
+            crate::localization::text(if file_engine {
                 "connections.management.database_file_label"
             } else if cluster_uri {
                 "connections.editor.cluster_uri_label"
             } else {
                 "connections.management.host_label"
-            }),
-            server_control,
-        ));
+            })
+        };
+        server_rows.push(if lance_engine {
+            Self::card_row_stacked(&directory_label, server_control)
+        } else {
+            Self::card_row(&directory_label, server_control)
+        });
+        if lance_engine {
+            let note = |text: String| {
+                div()
+                    .px(px(s(12.0)))
+                    .pb(px(s(6.0)))
+                    .text_size(px(Theme::font_size_ratio(0.85)))
+                    .text_color(Theme::text_dim())
+                    .whitespace_normal()
+                    .child(text)
+                    .into_any_element()
+            };
+            server_rows.push(note(crate::engine_form::lance_location_hint()));
+            // A cloud location's sign-in section states its own read-only
+            // mode; the local switch and note would misdescribe it. A folder
+            // gets the Select-only switch here, since the Safety card is
+            // hidden for Lance.
+            if !lance_cloud {
+                server_rows.push(Self::card_row(
+                    &crate::engine_form::lance_read_only_label(),
+                    Self::render_checkbox(
+                        "cb-lance-read-only",
+                        "",
+                        self.block_select,
+                        false,
+                        cx,
+                        Self::toggle_block_select,
+                    ),
+                ));
+                server_rows.push(note(if self.block_select {
+                    crate::engine_form::lance_read_only_note()
+                } else {
+                    crate::engine_form::lance_write_enabled_note()
+                }));
+            }
+        }
         if let Some(msg) = host_error {
             server_rows.push(
                 div()
@@ -800,15 +874,42 @@ impl ConnectionManagement {
                     .into_any_element(),
             );
         }
-        if !cluster_uri {
+        if !lance_engine && !cluster_uri {
             server_rows.push(Self::card_row(
                 &crate::localization::text("connections.management.port_label"),
                 div().w(px(s(90.0))).child(port).into_any_element(),
             ));
         }
-        server_rows.push(Self::card_row(
-            &crate::localization::text("connections.management.database_label"),
-            database_control,
+        if !lance_engine {
+            server_rows.push(Self::card_row(
+                &crate::localization::text("connections.management.database_label"),
+                database_control,
+            ));
+        }
+
+        let mut advanced_rows = Vec::new();
+        if !lance_engine {
+            advanced_rows.push(Self::card_row(
+                &crate::localization::text("connections.management.timeout_label"),
+                div().w(px(s(90.0))).child(timeout).into_any_element(),
+            ));
+        }
+        advanced_rows.push(Self::card_row(
+            &crate::localization::text("connections.management.query_timeout_label"),
+            div()
+                .w(px(s(90.0)))
+                .child(statement_timeout)
+                .into_any_element(),
+        ));
+        if !lance_engine {
+            advanced_rows.push(Self::card_row_stacked(
+                &crate::localization::text("connections.management.startup_sql_label"),
+                startup_sql.into_any_element(),
+            ));
+        }
+        advanced_rows.push(Self::card_row_stacked(
+            &crate::localization::text("connections.management.notes_label"),
+            notes.into_any_element(),
         ));
 
         let form_body = div()
@@ -863,14 +964,30 @@ impl ConnectionManagement {
                 &crate::localization::text("connections.management.server_section"),
                 server_rows,
             ))
-            .child(Self::group(
-                &crate::localization::text("connections.management.authentication_section"),
-                auth_rows,
-            ))
-            .child(Self::group(
-                &crate::localization::text("connections.management.safety_section"),
-                safety_rows,
-            ))
+            .when(lance_cloud, |body| {
+                body.child(Self::group(
+                    &crate::localization::text("lance.cloud_form.management_section"),
+                    vec![
+                        div()
+                            .px(px(s(12.0)))
+                            .py(px(s(8.0)))
+                            .child(self.lance_cloud.clone())
+                            .into_any_element(),
+                    ],
+                ))
+            })
+            .when(!lance_engine, |body| {
+                body.child(Self::group(
+                    &crate::localization::text("connections.management.authentication_section"),
+                    auth_rows,
+                ))
+            })
+            .when(!lance_engine, |body| {
+                body.child(Self::group(
+                    &crate::localization::text("connections.management.safety_section"),
+                    safety_rows,
+                ))
+            })
             .when_some(health_message, |body, health| {
                 body.child(Self::group(
                     &crate::localization::text("connections.management.health_section"),
@@ -888,27 +1005,7 @@ impl ConnectionManagement {
             })
             .child(Self::group(
                 &crate::localization::text("connections.management.advanced_section"),
-                vec![
-                    Self::card_row(
-                        &crate::localization::text("connections.management.timeout_label"),
-                        div().w(px(s(90.0))).child(timeout).into_any_element(),
-                    ),
-                    Self::card_row(
-                        &crate::localization::text("connections.management.query_timeout_label"),
-                        div()
-                            .w(px(s(90.0)))
-                            .child(statement_timeout)
-                            .into_any_element(),
-                    ),
-                    Self::card_row_stacked(
-                        &crate::localization::text("connections.management.startup_sql_label"),
-                        startup_sql.into_any_element(),
-                    ),
-                    Self::card_row_stacked(
-                        &crate::localization::text("connections.management.notes_label"),
-                        notes.into_any_element(),
-                    ),
-                ],
+                advanced_rows,
             ))
             .when(!errors.is_empty(), |st| {
                 st.child(
@@ -961,7 +1058,7 @@ impl ConnectionManagement {
                     .child(Self::footer_button(
                         FooterAction::Test,
                         crate::localization::text("connections.management.test_button"),
-                        can_save,
+                        can_save && !lance_testing,
                         cx,
                         Self::handle_test,
                     ))
@@ -1038,6 +1135,10 @@ impl ConnectionManagement {
             .min_w_0()
             .h_full()
             .min_h_0()
+            // Without min_w_0 the pane grows to its widest line (a Lance
+            // location hint, a long path) and pushes the form's right column
+            // and the Save / Close buttons past the dialog edge.
+            .min_w_0()
             .flex()
             .flex_col()
             .child(form_body)
@@ -1048,6 +1149,7 @@ impl ConnectionManagement {
             .min_w_0()
             .h_full()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_row()
             .child(left_pane)

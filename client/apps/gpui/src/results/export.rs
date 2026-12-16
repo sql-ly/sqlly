@@ -310,10 +310,129 @@ pub fn toolbar_model_languages(
         .collect()
 }
 
+/// Minimal export inputs snapshotted on the UI thread so export masking,
+/// serialization, compression, and disk I/O run completely on a background
+/// executor.
+pub(crate) enum ExportSnapshotJob {
+    Excel {
+        snapshot: Box<excel_export::ExcelWorkbookSnapshot>,
+    },
+    Bytes {
+        format: ExportFormat,
+        columns: Vec<ResultColumn>,
+        rows: Vec<Vec<CellValue>>,
+        mask_prefs: Option<crate::preferences::ResultFormattingPreferences>,
+    },
+    Text {
+        format: ExportFormat,
+        db: sqlly_lang::sqlmodel::DatabaseType,
+        columns: Vec<ResultColumn>,
+        rows: Vec<Vec<CellValue>>,
+        opts: ExportOptions,
+        mask_prefs: Option<crate::preferences::ResultFormattingPreferences>,
+    },
+}
+
+impl ExportSnapshotJob {
+    /// Materializes export bytes (applying any deferred export masks). Safe to
+    /// call on a background executor thread.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn serialize(self) -> Option<Vec<u8>> {
+        self.serialize_with_saved_rules(None)
+    }
+
+    pub(crate) fn serialize_with_saved_rules(
+        self,
+        saved_rules: Option<&[sqlly_datatable::ConditionalRule]>,
+    ) -> Option<Vec<u8>> {
+        match self {
+            Self::Excel { snapshot } => Some(match saved_rules {
+                Some(rules) => snapshot.build_bytes_with_saved_rules(rules),
+                None => snapshot.build_bytes(),
+            }),
+            Self::Bytes {
+                format,
+                columns,
+                rows,
+                mask_prefs,
+            } => {
+                let rows = match &mask_prefs {
+                    Some(prefs) => {
+                        crate::result_cell_format::apply_export_masks(&columns, rows, prefs)
+                    }
+                    None => rows,
+                };
+                export_bytes_for_format(format, &columns, &rows)
+            }
+            Self::Text {
+                format,
+                db,
+                columns,
+                rows,
+                opts,
+                mask_prefs,
+            } => {
+                let rows = match &mask_prefs {
+                    Some(prefs) => {
+                        crate::result_cell_format::apply_export_masks(&columns, rows, prefs)
+                    }
+                    None => rows,
+                };
+                export_text_for_format_with(format, db, &columns, &rows, &opts)
+                    .map(String::into_bytes)
+            }
+        }
+    }
+
+    /// Serializes and writes the export to `path` on a background thread.
+    /// Streams `.xlsx` directly to disk through a buffered writer when `!gzip`
+    /// so large workbooks never buffer the full ZIP in memory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn write_to_path_deferred(
+        self,
+        path: &std::path::Path,
+        gzip: bool,
+    ) -> Result<(), sqlly_core::DisplayMessage> {
+        if !gzip && let Self::Excel { snapshot } = self {
+            use std::io::Write as _;
+            let write_res = (|| -> std::io::Result<()> {
+                let file = std::fs::File::create(path)?;
+                let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+                snapshot.write_to_writer(&mut writer)?;
+                writer.flush()
+            })();
+            return write_res.map_err(|error| {
+                crate::localization::deferred(
+                    "results.export.save_failed",
+                    &[
+                        ("file_path", &path.display().to_string()),
+                        ("error", &error.to_string()),
+                    ],
+                )
+            });
+        }
+        let Some(bytes) = self.serialize() else {
+            return Ok(());
+        };
+        write_export_bytes_deferred(path, &bytes, gzip)
+    }
+}
+
+/// Default directory for Save / Export dialogs: Downloads, then Documents,
+/// then Home, falling back to `.`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_export_directory() -> std::path::PathBuf {
+    dirs::download_dir()
+        .or_else(dirs::document_dir)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 /// Write export bytes to `path`, returning a deferred [`DisplayMessage`] on
 /// failure so background threads never touch thread-local UI localization.
-/// When `gzip` is true the payload is compressed directly to disk with fast
-/// compression and `.gz` is appended to the path unless already present.
+/// When `gzip` is true the payload streams directly through a buffered
+/// [`flate2::write::GzEncoder`] with fast compression to `<path>.gz` without
+/// cloning `bytes` or buffering the entire compressed payload in memory.
 pub(crate) fn write_export_bytes_deferred(
     path: &std::path::Path,
     bytes: &[u8],
@@ -323,16 +442,14 @@ pub(crate) fn write_export_bytes_deferred(
     let write_res: std::io::Result<()> = if gzip {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            (|| {
-                use std::io::Write as _;
+            (|| -> std::io::Result<()> {
+                use std::io::{BufWriter, Write};
                 let file = std::fs::File::create(&final_path)?;
-                let mut enc = flate2::write::GzEncoder::new(
-                    std::io::BufWriter::with_capacity(128 * 1024, file),
-                    flate2::Compression::fast(),
-                );
+                let buffered = BufWriter::with_capacity(256 * 1024, file);
+                let mut enc = flate2::write::GzEncoder::new(buffered, flate2::Compression::fast());
                 enc.write_all(bytes)?;
-                let mut buf = enc.finish()?;
-                buf.flush()
+                let mut buffered = enc.finish()?;
+                buffered.flush()
             })()
         }
         #[cfg(target_arch = "wasm32")]
@@ -354,7 +471,7 @@ pub(crate) fn write_export_bytes_deferred(
 }
 
 /// Write export bytes to `path`. When `gzip` is true the payload is
-/// compressed before writing and `.gz` is appended to the path unless it is
+/// compressed while writing and `.gz` is appended to the path unless it is
 /// already present.
 pub(crate) fn write_export_bytes(
     path: &std::path::Path,

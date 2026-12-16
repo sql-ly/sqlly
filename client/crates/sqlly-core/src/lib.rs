@@ -15,6 +15,7 @@ pub mod error;
 pub mod event;
 pub mod formula_guard;
 pub mod kusto_endpoint;
+pub mod lance_remote;
 pub mod object_model;
 pub mod operational;
 pub mod redact;
@@ -51,7 +52,7 @@ pub use capability::{
 pub use command::{Command, CommandBus};
 pub use connection::{
     AuthenticationType, AzureSqlConnectionDefaults, ConnectionEnvironment, ConnectionId,
-    ConnectionPreview, ConnectionProfile, ConnectionProvenance, ConnectionStatus,
+    ConnectionPreview, ConnectionProfile, ConnectionProvenance, ConnectionRoute, ConnectionStatus,
     ConnectionTestStatus, DatabaseSummary, DisplayTimeZone, DuplicatedProfile, EntraAccountBinding,
     KubePortForward, KubeTargetKind, MaskRule, MaskingOverrides, PgOAuthFlow, ProxyHop, ProxyKind,
     RuleScope, SecretCopy, SecretProvider, SecretRef, SshAuth, SshHop, SshKeepalive,
@@ -66,7 +67,7 @@ pub use connection_management_commands::{
 pub use connection_url::{ParseUrlError, ParsedConnectionUrl, parse_connection_url};
 pub use deep_link::{
     DeepLink, DeepLinkError, describe as describe_deep_link, file_connection_name,
-    file_database_engine, is_duckdb_path, is_sqlite_path, parse_deep_link,
+    file_database_engine, is_duckdb_path, is_lance_path, is_sqlite_path, parse_deep_link,
 };
 pub use error::{StudioError, StudioResult};
 pub use event::{

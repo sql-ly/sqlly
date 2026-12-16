@@ -51,7 +51,9 @@ pub fn probe_queries(db: DatabaseType) -> Vec<CatalogQuery> {
         Snowflake => "SELECT CURRENT_VERSION() AS server_version",
         Db2 => "SELECT service_level AS server_version FROM sysibmadm.env_inst_info",
         Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => "MODULE LIST",
-        Access | Spanner | Teradata | Informix | Databricks | SapHana | Kusto => return Vec::new(),
+        Access | Spanner | Teradata | Informix | Databricks | SapHana | Kusto | Lance | LanceDb => {
+            return Vec::new();
+        }
     };
     vec![CatalogQuery::new(PROBE_ID, text)]
 }
@@ -216,6 +218,13 @@ mod tests {
         assert!(text.contains("COL_LENGTH('sys.tables', 'is_node')"));
         assert!(!text.contains("FROM sys.tables"));
         assert!(!text.contains("FROM sys.edge_constraints"));
+    }
+
+    #[test]
+    fn lance_datasets_do_not_emit_graph_probes() {
+        for database_type in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            assert!(probe_queries(database_type).is_empty());
+        }
     }
 
     #[test]

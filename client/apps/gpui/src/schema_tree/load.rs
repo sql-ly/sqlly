@@ -212,6 +212,16 @@ pub(crate) fn database_extra_folders(
 }
 
 fn object_folders_for_db(node_id: &str, child_depth: usize, db: DatabaseType) -> Vec<TreeNode> {
+    if db.is_lance() {
+        let mut folders: Vec<_> = object_type_folders(node_id, child_depth)
+            .into_iter()
+            .filter(|node| matches!(node.kind, NodeKind::TablesFolder))
+            .collect();
+        for node in &mut folders {
+            node.set_localized_title(|| crate::localization::text("lance.explorer.tables_folder"));
+        }
+        return folders;
+    }
     let mut folders = object_type_folders(node_id, child_depth);
     folders.extend(database_extra_folders(node_id, child_depth, db));
     folders
@@ -339,6 +349,140 @@ pub(crate) fn prune_hidden_schemas(
 /// connection's hidden schemas apply to.
 fn level_lists_schemas(kind: &NodeKind) -> bool {
     matches!(kind, NodeKind::Database(_)) || lists_schema_entries(kind)
+}
+
+fn lance_metadata_state_node(
+    parent_id: &str,
+    depth: usize,
+    key: &'static str,
+    detail: Option<String>,
+) -> TreeNode {
+    let mut node = TreeNode::new(
+        format!("{parent_id}:state:{key}"),
+        "",
+        NodeKind::Error,
+        depth,
+    );
+    node.set_localized_title(move || crate::localization::text(key));
+    node.detail = detail;
+    node.load_state = LoadState::Loaded;
+    node
+}
+
+/// Versions listed directly under a Lance table's Versions folder, newest
+/// first; older ones fold into one "N older versions" folder.
+const RECENT_VERSIONS: usize = 5;
+/// The folded folder's id suffix. It is itself a Versions folder, so its
+/// version rows keep resolving their table, and a refresh of it reloads only
+/// the older versions.
+const OLDER_VERSIONS_SUFFIX: &str = ":older";
+
+fn version_nodes(
+    node_id: &str,
+    depth: usize,
+    mut versions: Vec<sqlly_services::metadata::DatasetVersionNode>,
+    schema: &str,
+    table: &str,
+) -> Vec<TreeNode> {
+    versions.sort_by_key(|version| std::cmp::Reverse(version.version));
+    let newest_day = versions
+        .first()
+        .map(|version| version.timestamp.date_naive());
+    if node_id.ends_with(OLDER_VERSIONS_SUFFIX) {
+        return versions
+            .into_iter()
+            .skip(RECENT_VERSIONS)
+            .map(|version| dataset_version_node(node_id, depth, version, newest_day))
+            .collect();
+    }
+    // Folding a single version would only add a click.
+    if versions.len() <= RECENT_VERSIONS + 1 {
+        return versions
+            .into_iter()
+            .map(|version| dataset_version_node(node_id, depth, version, newest_day))
+            .collect();
+    }
+    let older = versions.split_off(RECENT_VERSIONS);
+    let mut nodes: Vec<TreeNode> = versions
+        .into_iter()
+        .map(|version| dataset_version_node(node_id, depth, version, newest_day))
+        .collect();
+    let folder_id = format!("{node_id}{OLDER_VERSIONS_SUFFIX}");
+    let count = older.len().to_string();
+    let mut folder = TreeNode::new(
+        folder_id.clone(),
+        "",
+        NodeKind::VersionsFolder {
+            schema: schema.to_string(),
+            table: table.to_string(),
+        },
+        depth,
+    );
+    folder.set_localized_title(move || {
+        crate::localization::format("lance.explorer.older_versions", &[("count", &count)])
+    });
+    folder.children = older
+        .into_iter()
+        .map(|version| dataset_version_node(&folder_id, depth + 1, version, newest_day))
+        .collect();
+    folder.load_state = LoadState::Loaded;
+    nodes.push(folder);
+    nodes
+}
+
+/// `newest_day` is the newest version's UTC date: versions written that day
+/// show their time to the second, which is what tells a burst of commits
+/// apart; older days show the date and minute.
+fn dataset_version_node(
+    parent_id: &str,
+    depth: usize,
+    version: sqlly_services::metadata::DatasetVersionNode,
+    newest_day: Option<chrono::NaiveDate>,
+) -> TreeNode {
+    let version_number = version.version.to_string();
+    let mut node = TreeNode::new(
+        format!("{parent_id}:version:{}", version.version),
+        "",
+        NodeKind::DatasetVersion(version.clone()),
+        depth,
+    );
+    // The title stays the bare "v21" so a narrow rail never cuts it; the
+    // current head says so at the front of its detail instead.
+    node.set_localized_title(move || {
+        crate::localization::format(
+            "lance.versions.version_title",
+            &[("version", &version_number)],
+        )
+    });
+
+    let mut detail = Vec::with_capacity(version.metadata.len() + 2);
+    let format = if newest_day == Some(version.timestamp.date_naive()) {
+        "%H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    detail.push(version.timestamp.format(format).to_string());
+    detail.extend(
+        version
+            .metadata
+            .iter()
+            .map(|(key, value)| sanitize_display(&format!("{key}={value}"))),
+    );
+    if let Some(size) = version.manifest_size {
+        detail.push(format!("manifest_size={size}"));
+    }
+    let detail = detail.join(" · ");
+    if version.is_current {
+        node.set_localized_detail(move || {
+            format!(
+                "{} · {detail}",
+                crate::localization::text("lance.versions.current_marker")
+            )
+        });
+    } else {
+        node.detail = Some(detail);
+    }
+    node
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -722,6 +866,61 @@ async fn load_children_unfiltered(
                     n
                 })
                 .collect())
+        }
+        NodeKind::LanceFolder { table, content } => {
+            let listing = super::lance_load::load_lance_folder(profile, table, *content).await?;
+            Ok(super::lance_load::folder_nodes(
+                listing,
+                node_id,
+                child_depth,
+            ))
+        }
+        NodeKind::VersionsFolder { schema, table } => {
+            let db = extract_db_from_id(node_id);
+            let versions = match services
+                .metadata
+                .list_dataset_versions(profile, &db, schema, table)
+                .await
+            {
+                Ok(versions) => versions,
+                Err(error) => {
+                    let key = match &error {
+                        sqlly_core::StudioError::CapabilityNotSupported(_)
+                        | sqlly_core::StudioError::CapabilityNotSupportedMessage(_)
+                        | sqlly_core::StudioError::NotImplemented(_) => {
+                            Some("lance.metadata.unsupported")
+                        }
+                        sqlly_core::StudioError::PermissionDenied(_)
+                        | sqlly_core::StudioError::PermissionDeniedMessage(_) => {
+                            Some("lance.metadata.permission_denied")
+                        }
+                        sqlly_core::StudioError::Io(error)
+                            if error.kind() == std::io::ErrorKind::PermissionDenied =>
+                        {
+                            Some("lance.metadata.permission_denied")
+                        }
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        return Ok(vec![lance_metadata_state_node(
+                            node_id,
+                            child_depth,
+                            key,
+                            Some(error.to_string()),
+                        )]);
+                    }
+                    return Err(error.to_string());
+                }
+            };
+            if versions.is_empty() {
+                return Ok(vec![lance_metadata_state_node(
+                    node_id,
+                    child_depth,
+                    "lance.versions.no_versions",
+                    None,
+                )]);
+            }
+            Ok(version_nodes(node_id, child_depth, versions, schema, table))
         }
         NodeKind::StatisticsFolder { schema, table } => {
             let db = extract_db_from_id(node_id);
@@ -1220,7 +1419,7 @@ async fn load_children_unfiltered(
             // Folders trail the columns: columns are the everyday drill-down,
             // and a table with no indexes still shows both folders (their own
             // loads report the emptiness instead of hiding it here).
-            children.push(TreeNode::new(
+            let mut indexes_folder = TreeNode::new(
                 format!("{node_id}:indexes"),
                 crate::localization::text("explorer.schema_tree.indexes_folder"),
                 NodeKind::IndexesFolder {
@@ -1228,7 +1427,52 @@ async fn load_children_unfiltered(
                     table: name.clone(),
                 },
                 child_depth,
-            ));
+            );
+            if profile.database_type.is_lance() {
+                indexes_folder.set_localized_title(|| {
+                    crate::localization::text("lance.explorer.indexes_folder")
+                });
+            }
+            children.push(indexes_folder);
+            if profile.database_type.is_lance() {
+                let lance_folder = |content: super::lance_menu::LanceFolderContent| {
+                    let mut folder = TreeNode::new(
+                        format!("{node_id}:{}", content.glyph().to_ascii_lowercase()),
+                        "",
+                        NodeKind::LanceFolder {
+                            table: name.clone(),
+                            content,
+                        },
+                        child_depth,
+                    );
+                    folder.set_localized_title(move || {
+                        crate::localization::text(content.title_key())
+                    });
+                    folder
+                };
+                // Named tags and branches lead: they are what people look
+                // for, ahead of the numbered version list.
+                children.push(lance_folder(super::lance_menu::LanceFolderContent::Refs));
+                children.push(TreeNode::new(
+                    format!("{node_id}:versions"),
+                    crate::localization::text("lance.explorer.versions_folder"),
+                    NodeKind::VersionsFolder {
+                        schema: schema.clone(),
+                        table: name.clone(),
+                    },
+                    child_depth,
+                ));
+                children.push(lance_folder(
+                    super::lance_menu::LanceFolderContent::Experiments,
+                ));
+                // Fragments are a raw-dataset concept; a LanceDB table hides them.
+                if profile.database_type == DatabaseType::Lance {
+                    children.push(lance_folder(
+                        super::lance_menu::LanceFolderContent::Fragments,
+                    ));
+                }
+                return Ok(children);
+            }
             if profile.database_type != DatabaseType::ClickHouse {
                 children.push(TreeNode::new(
                     format!("{node_id}:statistics"),
@@ -1410,6 +1654,7 @@ pub(crate) fn copy_identity_for(
             name,
         } => copy_names(db, Some(schema), Some(table), name),
         NodeKind::Trigger { schema, name, .. } => copy_names(db, Some(schema), None, name),
+        NodeKind::DatasetVersion(version) => (version.version.to_string(), None),
         NodeKind::Constraint {
             schema,
             table,

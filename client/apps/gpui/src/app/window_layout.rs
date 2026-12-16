@@ -275,7 +275,8 @@ impl AppView {
     }
 
     /// Push the current app theme into every live grid: all result grids in
-    /// every tab, plus the object editor overlay's page grids if it is open.
+    /// every tab, the object editor overlay's page grids if it is open, and
+    /// the tool-dialog / Lance grids built by `tool_dialog::build_grid`.
     /// Grids opt out of the datatable crate's own OS-appearance theming, so
     /// every theme-change path must run this to re-theme them.
     pub(super) fn refresh_all_grid_themes(&mut self, cx: &mut Context<Self>) {
@@ -285,6 +286,7 @@ impl AppView {
         if let Some(editor) = self.overlays.object_editor.clone() {
             editor.update(cx, |ed, cx| ed.refresh_grid_themes(cx));
         }
+        crate::tool_dialog::refresh_tool_grid_themes(cx);
     }
 
     pub(super) fn handle_theme_system(

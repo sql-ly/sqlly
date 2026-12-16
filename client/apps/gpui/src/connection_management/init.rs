@@ -166,14 +166,16 @@ impl ConnectionManagement {
                     "connections.management.startup_sql_placeholder",
                 ))
         });
+        let notes_placeholder_lance = std::rc::Rc::new(std::cell::Cell::new(false));
         let notes_input = cx.new(|cx| {
+            let lance = notes_placeholder_lance.clone();
             TextareaState::new(window, cx)
                 .soft_wrap(true)
                 .auto_grow(3, 8)
-                .placeholder(crate::localization::input_placeholder(
+                .placeholder(crate::localization::input_placeholder_with(
                     window,
                     cx,
-                    "connections.management.notes_placeholder",
+                    move || crate::engine_form::notes_placeholder_text(lance.get(), true),
                 ))
         });
         let url_paste_input = cx.new(|cx| {
@@ -254,6 +256,9 @@ impl ConnectionManagement {
                                 };
                             this.server = text;
                             this.mark_dirty();
+                            let server = this.server.clone();
+                            this.lance_cloud
+                                .update(cx, |form, cx| form.set_location(&server, cx));
                             this.clear_test_outcome();
                             this.maybe_prefill_aws_region_from_server(window, cx);
                             if this.engine_auto_detect {
@@ -523,6 +528,15 @@ impl ConnectionManagement {
                 },
             ),
         );
+        let lance_cloud = cx.new(|cx| super::lance_cloud_form::LanceCloudForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &lance_cloud,
+            |this: &mut Self, _, _: &super::lance_cloud_form::LanceCloudFormEvent, cx| {
+                this.mark_dirty();
+                this.test_result = None;
+                cx.notify();
+            },
+        ));
         Self {
             router,
             log,
@@ -649,10 +663,13 @@ impl ConnectionManagement {
             statement_timeout_input,
             startup_sql_input,
             notes_input,
+            notes_placeholder_lance,
+            server_placeholder_engine: std::cell::Cell::new(None),
             url_paste_input,
             url_paste_open: false,
             client_select,
             project_select,
+            lance_cloud,
             _subscriptions: subscriptions,
         }
     }

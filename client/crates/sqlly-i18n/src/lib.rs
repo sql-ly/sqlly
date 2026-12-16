@@ -154,6 +154,98 @@ pub fn current_language() -> Language {
     STATE.with(|state| state.borrow().language)
 }
 
+/// How a language writes numbers (CLDR): the digit-group separator, the
+/// decimal mark, and how many digits the integer part needs before it is
+/// grouped at all (Spanish leaves 5119 alone but writes 25.000).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberSeparators {
+    pub group: &'static str,
+    pub decimal: char,
+    pub min_grouped_digits: usize,
+}
+
+impl Language {
+    /// This language's [`NumberSeparators`].
+    pub fn number_separators(self) -> NumberSeparators {
+        let (group, decimal, min_grouped_digits) = match self {
+            Self::English
+            | Self::SimplifiedChinese
+            | Self::Japanese
+            | Self::Korean
+            | Self::TraditionalChinese => (",", '.', 4),
+            Self::German | Self::BrazilianPortuguese => (".", ',', 4),
+            Self::Spanish => (".", ',', 5),
+            // No-break spaces, so a number never wraps between its groups.
+            Self::Russian => ("\u{a0}", ',', 4),
+            Self::French => ("\u{202f}", ',', 4),
+        };
+        NumberSeparators {
+            group,
+            decimal,
+            min_grouped_digits,
+        }
+    }
+
+    /// `value` with this language's digit grouping: 5,119 in English,
+    /// 5.119 in German.
+    pub fn format_integer(self, value: i128) -> String {
+        let separators = self.number_separators();
+        let digits = value.unsigned_abs().to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 3 + 1);
+        if value < 0 {
+            out.push('-');
+        }
+        out.push_str(&group_digits(&digits, separators));
+        out
+    }
+
+    /// `value` rounded to `decimals` places with this language's grouping
+    /// and decimal mark: 1,234.50 in English, 1.234,50 in German.
+    pub fn format_decimal(self, value: f64, decimals: usize) -> String {
+        if !value.is_finite() {
+            return value.to_string();
+        }
+        let separators = self.number_separators();
+        let fixed = format!("{:.*}", decimals, value.abs());
+        let (whole, fraction) = fixed.split_once('.').unwrap_or((fixed.as_str(), ""));
+        let mut out = String::with_capacity(fixed.len() + whole.len() / 3 * 3 + 1);
+        // "-0.00" reads as a sign error; a value that rounds to zero is 0.
+        if value < 0.0 && fixed.chars().any(|c| c.is_ascii_digit() && c != '0') {
+            out.push('-');
+        }
+        out.push_str(&group_digits(whole, separators));
+        if !fraction.is_empty() {
+            out.push(separators.decimal);
+            out.push_str(fraction);
+        }
+        out
+    }
+}
+
+fn group_digits(digits: &str, separators: NumberSeparators) -> String {
+    if digits.len() < separators.min_grouped_digits {
+        return digits.to_owned();
+    }
+    let mut out = String::with_capacity(digits.len() * 2);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push_str(separators.group);
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// [`Language::format_integer`] in the active language.
+pub fn format_integer(value: i128) -> String {
+    current_language().format_integer(value)
+}
+
+/// [`Language::format_decimal`] in the active language.
+pub fn format_decimal(value: f64, decimals: usize) -> String {
+    current_language().format_decimal(value, decimals)
+}
+
 /// Switch the active language and drop every runtime override. Overrides are
 /// written for one language, so keeping them across a switch would show
 /// language A's custom strings inside language B. Callers that want overrides
@@ -617,6 +709,25 @@ fn validate_placeholder_name(name: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_take_the_language_grouping_and_decimal_mark() {
+        assert_eq!(Language::English.format_integer(5119), "5,119");
+        assert_eq!(Language::German.format_integer(5119), "5.119");
+        assert_eq!(Language::German.format_integer(-1_234_567), "-1.234.567");
+        assert_eq!(Language::Spanish.format_integer(5119), "5119");
+        assert_eq!(Language::Spanish.format_integer(25_000), "25.000");
+        assert_eq!(Language::French.format_integer(10_240), "10\u{202f}240");
+        assert_eq!(Language::Russian.format_integer(10_240), "10\u{a0}240");
+        assert_eq!(Language::Japanese.format_integer(999), "999");
+        assert_eq!(Language::English.format_integer(0), "0");
+        assert_eq!(Language::English.format_decimal(1234.5, 2), "1,234.50");
+        assert_eq!(Language::German.format_decimal(1234.5, 2), "1.234,50");
+        assert_eq!(Language::German.format_decimal(0.123_456, 2), "0,12");
+        assert_eq!(Language::English.format_decimal(-0.001, 2), "0.00");
+        assert_eq!(Language::English.format_decimal(-2.5, 1), "-2.5");
+        assert_eq!(Language::English.format_decimal(3.0, 0), "3");
+    }
 
     const KEY: &str = "settings.appearance.language.title";
     const LOCATION: &str =

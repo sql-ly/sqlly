@@ -4,6 +4,8 @@ Usage: sqlly-cli [OPTIONS] <COMMAND>
 
 Commands:
   query          Run SQL against a saved connection and print the results
+  ingest         Run a Lance ingestion pipeline config (dry run unless --write)
+  retrieval      Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects
   schema         Inspect schema objects on a saved connection
   context        Export LLM-ready schema context from the cached catalog
   connections    List saved connections from the app store
@@ -22,4 +24,4 @@ Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused. Pass --json for a machine-readable envelope on stdout.
+Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate/assertion failed, 5 project invalid, 130 cancelled. Pass --json for a machine-readable envelope on stdout.

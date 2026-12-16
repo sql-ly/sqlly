@@ -60,7 +60,7 @@ operators: 9
               estimated_rows: 4013.10006
               join_type: "Inner"
               loops: 1
-              output_list: ["Actual time: 13.528021 ms"]
+              output_list: ["Actual time: 13.528020999999999 ms"]
               properties: [{name="access_type" value="join"}, {name="join_algorithm" value="nested_loop"}]
             #6 Filter: (o.`status` = 'paid') [Filter: (o.`status` = 'paid')]
                 actual_rows: 10000

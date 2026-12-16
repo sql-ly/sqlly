@@ -28,7 +28,8 @@ fn connection_request_maps_to_profile() {
         enforce_read_only: false,
         proxy_profile: None,
     }
-    .into_profile();
+    .into_profile()
+    .unwrap();
 
     assert_eq!(profile.server, "db.example.com");
     assert_eq!(profile.port, 1444);
@@ -44,7 +45,7 @@ fn connection_database_type_dispatches_engine_family() {
     let legacy: EngineConnection =
         serde_json::from_str(r#"{"server":"s","username":"u","password":"p"}"#).unwrap();
     assert_eq!(
-        legacy.into_profile().database_type,
+        legacy.into_profile().unwrap().database_type,
         sqlly_core::DatabaseType::SqlServer
     );
 
@@ -54,7 +55,7 @@ fn connection_database_type_dispatches_engine_family() {
     )
     .unwrap();
     assert_eq!(
-        pg.into_profile().database_type,
+        pg.into_profile().unwrap().database_type,
         sqlly_core::DatabaseType::Postgres
     );
 
@@ -62,9 +63,54 @@ fn connection_database_type_dispatches_engine_family() {
         r#"{"server":"/tmp/x.db","username":"","password":"","database_type":"Sqlite"}"#,
     )
     .unwrap();
-    let profile = sqlite.into_profile();
+    let profile = sqlite.into_profile().unwrap();
     assert_eq!(profile.database_type, sqlly_core::DatabaseType::Sqlite);
     assert_eq!(profile.server, "/tmp/x.db");
+}
+
+#[test]
+fn lance_connection_request_preserves_read_only_invariants() {
+    let connection: EngineConnection = serde_json::from_str(
+        r#"{"server":"/tmp/chunks.lance","port":1433,"database":"main","username":"u","password":"p","encrypt":true,"database_type":"Lance","block_all_but_select":false}"#,
+    )
+    .unwrap();
+    let profile = connection.into_profile().unwrap();
+    assert_eq!(profile.database_type, sqlly_core::DatabaseType::Lance);
+    assert_eq!(profile.port, 0);
+    assert!(profile.block_all_but_select);
+    assert_eq!(profile.statement_timeout_seconds, None);
+    assert!(profile.validate_lance_local().is_empty());
+}
+
+#[test]
+fn lance_connection_request_copies_statement_timeout_seconds() {
+    let connection: EngineConnection = serde_json::from_str(
+        r#"{"server":"/tmp/chunks.lance","username":"u","password":"p","database_type":"Lance","statement_timeout_seconds":45}"#,
+    )
+    .unwrap();
+    let profile = connection.into_profile().unwrap();
+    assert_eq!(profile.database_type, sqlly_core::DatabaseType::Lance);
+    assert_eq!(profile.statement_timeout_seconds, Some(45));
+}
+
+#[test]
+fn invalid_lance_connection_request_is_an_error_not_a_sql_profile() {
+    // A raw Lance profile must name one `.lance` directory; this path does not.
+    let connection: EngineConnection = serde_json::from_str(
+        r#"{"server":"/tmp/not-a-lance-dir","username":"u","password":"p","database_type":"Lance"}"#,
+    )
+    .unwrap();
+    let error = connection.into_profile().unwrap_err();
+    assert!(
+        error.to_string().contains("invalid Lance connection"),
+        "{error}"
+    );
+
+    let empty: EngineConnection = serde_json::from_str(
+        r#"{"server":"","username":"u","password":"p","database_type":"LanceDb"}"#,
+    )
+    .unwrap();
+    assert!(empty.into_profile().is_err());
 }
 
 #[test]
@@ -88,7 +134,8 @@ fn entra_connection_request_maps_to_entra_profile() {
         enforce_read_only: false,
         proxy_profile: None,
     }
-    .into_profile();
+    .into_profile()
+    .unwrap();
 
     assert!(matches!(
         profile.authentication,
@@ -128,7 +175,8 @@ fn entra_connection_without_safety_fields_does_not_block() {
         enforce_read_only: false,
         proxy_profile: None,
     }
-    .into_profile();
+    .into_profile()
+    .unwrap();
 
     assert!(
         !profile.block_all_but_select,
@@ -163,7 +211,8 @@ fn safety_fields_pass_through_into_profile() {
             enforce_read_only: false,
             proxy_profile: None,
         }
-        .into_profile();
+        .into_profile()
+        .unwrap();
         assert!(
             profile.block_all_but_select,
             "auth={auth} should pass block_all_but_select=true"
@@ -194,7 +243,7 @@ fn deserialized_safety_fields_default_to_false_when_absent() {
     assert!(!ec.block_all_but_select);
     assert!(!ec.auto_wrap_rollback);
 
-    let profile = ec.into_profile();
+    let profile = ec.into_profile().unwrap();
     assert!(
         !profile.block_all_but_select,
         "absent fields must not fall back to the Entra constructor default of true"
@@ -214,7 +263,7 @@ fn deserialized_safety_fields_round_trip_from_wire() {
     let ec: EngineConnection = serde_json::from_value(json).expect("deserialize connection");
     assert!(ec.block_all_but_select);
     assert!(ec.auto_wrap_rollback);
-    let profile = ec.into_profile();
+    let profile = ec.into_profile().unwrap();
     assert!(profile.block_all_but_select);
     assert!(profile.auto_wrap_rollback);
 }
@@ -230,7 +279,7 @@ fn decode_accepts_cloud_iam_auth_and_token() {
         "access_token": "iam-token-value"
     });
     let ec: EngineConnection = serde_json::from_value(json).expect("deserialize aws iam");
-    let profile = ec.into_profile();
+    let profile = ec.into_profile().unwrap();
     match profile.authentication {
         sqlly_core::AuthenticationType::AwsRdsIam { username, .. } => assert_eq!(username, "jane"),
         other => panic!("unexpected auth: {other:?}"),
@@ -324,6 +373,7 @@ fn sqlite_row_edit_profile(path: &std::path::Path) -> ConnectionProfile {
     serde_json::from_value::<EngineConnection>(json)
         .unwrap()
         .into_profile()
+        .unwrap()
 }
 
 /// `fk_labels` is advertised as a capability, so the engine must actually
@@ -1007,6 +1057,7 @@ fn sql_profile(server: &str, db: Option<&str>, user: &str) -> ConnectionProfile 
         proxy_profile: None,
     }
     .into_profile()
+    .unwrap()
 }
 
 #[test]
@@ -2027,7 +2078,7 @@ async fn sync_catalog_tombstones_and_resurrects() {
 #[tokio::test]
 async fn catalog_persists_across_reopen() {
     let catalog = test_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
 
     // First sync via the run function.
     let first = run_sync_catalog(
@@ -2054,7 +2105,7 @@ async fn catalog_persists_across_reopen() {
 #[tokio::test]
 async fn build_ai_cache_clears_stale_flags() {
     let catalog = test_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
 
     // Sync (makes everything stale).
     run_sync_catalog(
@@ -2091,7 +2142,7 @@ async fn build_ai_cache_clears_stale_flags() {
 #[tokio::test]
 async fn ask_schema_returns_answer() {
     let catalog = test_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
 
     // Seed the catalog.
     run_sync_catalog(
@@ -2368,7 +2419,7 @@ fn engine_connection_omitted_trust_certificate_defaults_false() {
     let json = r#"{"server":"localhost","port":1433,"auth":"sql","username":"sa","password":"pw","encrypt":true}"#;
     let conn: EngineConnection = serde_json::from_str(json).unwrap();
     assert!(!conn.trust_certificate);
-    let profile = conn.into_profile();
+    let profile = conn.into_profile().unwrap();
     assert!(!profile.trust_server_certificate);
 }
 
@@ -2557,7 +2608,7 @@ async fn validate_sql_required_tenant_on_wire_is_error() {
 #[tokio::test]
 async fn generate_sql_after_sync_yields_report() {
     let catalog = test_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
     run_sync_catalog(
         "s1".to_string(),
         &profile,
@@ -2643,7 +2694,7 @@ fn test_catalog_state_with_sql(sql: &str) -> DefaultCatalogService {
 #[tokio::test]
 async fn generate_sql_with_canned_provider_validates_output() {
     let catalog = test_catalog_state_with_sql("select o.OrderId from dbo.Orders o");
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
     run_sync_catalog(
         "s1".to_string(),
         &profile,
@@ -2693,7 +2744,7 @@ async fn generate_sql_with_canned_provider_validates_output() {
 #[tokio::test]
 async fn generate_sql_with_canned_provider_flags_destructive_output() {
     let catalog = test_catalog_state_with_sql("delete from dbo.Orders");
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
     run_sync_catalog(
         "s1".to_string(),
         &profile,
@@ -2785,7 +2836,7 @@ async fn ask_schema_times_out_with_terminal_frame() {
     env.set(SCHEMA_LLM_TIMEOUT_ENV, "1");
 
     let catalog = slow_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
     run_sync_catalog(
         "s1".to_string(),
         &profile,
@@ -2827,7 +2878,7 @@ async fn generate_sql_times_out_with_terminal_frame() {
     env.set(SCHEMA_LLM_TIMEOUT_ENV, "1");
 
     let catalog = slow_catalog_state();
-    let profile = test_connection().into_profile();
+    let profile = test_connection().into_profile().unwrap();
     run_sync_catalog(
         "s1".to_string(),
         &profile,
@@ -5779,5 +5830,23 @@ fn query_failures_map_plain_and_keyed_capability_errors_to_unsupported() {
     assert_eq!(
         query_failure(StudioError::QueryExecution("Msg 208".into())),
         EngineError::query("Query execution error: Msg 208")
+    );
+}
+
+#[test]
+fn proxy_mode_refuses_host_local_lance_directories() {
+    let catalog = sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(
+        r#"{"format":"sqlly-credentials","version":1,"connections":[{"name":"Local","engine":"lance","server":"/tmp/chunks.lance","database":"main","authentication":{"type":"none"}}]}"#,
+    )
+    .unwrap();
+    let id = catalog.profiles[0].id;
+    let pool = EnginePools::with_proxy(Some(Arc::new(catalog)));
+    let error = pool
+        .resolve_profile(request_connection(Some(id.0)))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot be opened through a relay proxy")
     );
 }

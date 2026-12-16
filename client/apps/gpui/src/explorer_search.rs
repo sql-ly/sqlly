@@ -289,6 +289,8 @@ pub(crate) fn is_structural_kind(kind: &NodeKind) -> bool {
             | NodeKind::ViewsFolder
             | NodeKind::ProgrammabilityFolder
             | NodeKind::IndexesFolder { .. }
+            | NodeKind::VersionsFolder { .. }
+            | NodeKind::LanceFolder { .. }
             | NodeKind::StatisticsFolder { .. }
             | NodeKind::ForeignKeysFolder { .. }
             | NodeKind::TypesFolder
@@ -324,6 +326,9 @@ pub(crate) fn is_rankable_object(kind: &NodeKind) -> bool {
             | NodeKind::Column
             | NodeKind::Parameter { .. }
             | NodeKind::Index { .. }
+            | NodeKind::DatasetVersion(_)
+            | NodeKind::LanceRef(_)
+            | NodeKind::LanceInfo
             | NodeKind::Statistic { .. }
             | NodeKind::ForeignKey { .. }
             | NodeKind::Type { .. }
@@ -407,6 +412,50 @@ mod tests {
         assert!(compiled.allows_kind(&NodeKind::Server {
             id: uuid::Uuid::nil()
         }));
+    }
+
+    #[test]
+    fn dataset_versions_are_searchable_metadata_under_a_structural_folder() {
+        let folder = NodeKind::VersionsFolder {
+            schema: "main".into(),
+            table: "vectors".into(),
+        };
+        let version = NodeKind::DatasetVersion(sqlly_services::metadata::DatasetVersionNode {
+            version: 4,
+            timestamp: chrono::DateTime::<chrono::Utc>::from_timestamp(1_700_000_000, 0).unwrap(),
+            metadata: Default::default(),
+            manifest_size: None,
+            is_current: true,
+        });
+        let unscoped = CompiledQuery::compile(&ExplorerQuery::parse("version 4", BTreeSet::new()));
+        assert!(unscoped.is_scoped_object(&version));
+        assert!(unscoped.allows_kind(&folder));
+        assert!(!unscoped.is_scoped_object(&folder));
+
+        let mut scopes = BTreeSet::new();
+        scopes.insert(ObjectScope::Tables);
+        let tables_only = CompiledQuery::compile(&ExplorerQuery::parse("", scopes));
+        assert!(tables_only.allows_kind(&folder));
+        assert!(!tables_only.allows_kind(&version));
+    }
+
+    #[test]
+    fn lance_tags_and_branches_are_searchable_objects() {
+        let reference = NodeKind::LanceRef(crate::schema_tree::lance_menu::LanceRefNode {
+            table: "vectors".into(),
+            kind: crate::schema_tree::lance_menu::LanceRefKind::Branch,
+            name: "experiment".into(),
+            branch: None,
+            version: 2,
+        });
+        let folder = NodeKind::LanceFolder {
+            table: "vectors".into(),
+            content: crate::schema_tree::lance_menu::LanceFolderContent::Refs,
+        };
+        let query = CompiledQuery::compile(&ExplorerQuery::parse("experiment", BTreeSet::new()));
+        assert!(query.is_scoped_object(&reference));
+        assert!(query.allows_kind(&folder));
+        assert!(!query.is_scoped_object(&folder));
     }
 
     // Regression: https://github.com/dbeaver/dbeaver/issues/42872 (a backslash

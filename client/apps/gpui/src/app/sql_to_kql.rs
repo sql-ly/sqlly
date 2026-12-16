@@ -106,15 +106,17 @@ impl AppView {
     /// The translator never runs anything, so its tab shows no query command
     /// bar (connection, Run, transaction controls) under the tab strip.
     pub(super) fn active_tab_hides_command_bar(&self) -> bool {
-        self.split.is_none()
-            && self
-                .active_tab()
-                // Tool tabs have no SQL editor to run (DDL view, Security
-                // Simulator, Fabric Studio, the translator, and Extent X-ray,
-                // which loads through its own buttons), so none offers Run or
-                // the query connection pickers. A split keeps the bar so both
-                // panes stay put when focus moves between them.
-                .is_some_and(|tab| tab.is_tool_tab())
+        // A Lance tab is its own workbench and never shows the query bar.
+        self.active_tab().is_some_and(|tab| tab.is_lance())
+            || self.split.is_none()
+                && self
+                    .active_tab()
+                    // Tool tabs have no SQL editor to run (DDL view, Security
+                    // Simulator, Fabric Studio, the translator, and Extent X-ray,
+                    // which loads through its own buttons), so none offers Run or
+                    // the query connection pickers. A split keeps the bar so both
+                    // panes stay put when focus moves between them.
+                    .is_some_and(|tab| tab.is_tool_tab())
     }
 
     /// The connection the status bar describes: none while the translator

@@ -10,8 +10,12 @@ mod agent;
 mod commands;
 mod engine;
 mod engine_error;
+mod fs_atomic;
+mod ingest_cmd;
 pub mod intellisense_cmd;
 mod mcp;
+mod retrieval_project_cmd;
+mod retrieval_qrels_cmd;
 
 use agent::context::ContextPurposeArg;
 use agent::dispatch_agent;
@@ -23,7 +27,7 @@ use agent::schema::SchemaKindFilter;
     name = "sqlly",
     about = "SQLLY command line — run SQL, inspect schemas, and export LLM-ready context against saved connections",
     version,
-    after_help = "Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused. Pass --json for a machine-readable envelope on stdout."
+    after_help = "Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate/assertion failed, 5 project invalid, 130 cancelled. Pass --json for a machine-readable envelope on stdout."
 )]
 struct Cli {
     /// Force the JSON envelope on stdout for every command.
@@ -60,6 +64,32 @@ enum Commands {
         /// Allow statements other than SELECT (refused on production regardless).
         #[arg(long)]
         allow_writes: bool,
+    },
+    /// Run a Lance ingestion pipeline config (dry run unless --write).
+    Ingest {
+        /// Pipeline configuration JSON; relative paths resolve against its directory.
+        #[arg(long)]
+        config: std::path::PathBuf,
+        /// Write the target table (the isolated test table unless the config says production).
+        #[arg(long)]
+        write: bool,
+        /// Also required when the config targets the production table.
+        #[arg(long)]
+        allow_production_write: bool,
+        /// Allow embedding calls whose configured price makes the estimate nonzero.
+        #[arg(long)]
+        approve_paid_calls: bool,
+        /// Allow sending text to an embedding endpoint that is not on this machine.
+        #[arg(long)]
+        approve_network: bool,
+        /// Write the config, a run script and a lineage-inspection example here instead of running.
+        #[arg(long)]
+        export: Option<std::path::PathBuf>,
+    },
+    /// Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects.
+    Retrieval {
+        #[command(subcommand)]
+        action: RetrievalAction,
     },
     /// Inspect schema objects on a saved connection.
     Schema {
@@ -530,6 +560,54 @@ enum AgentConnectionsAction {
 }
 
 #[derive(Subcommand)]
+enum RetrievalAction {
+    /// Evaluate a portable replay bundle and optionally enforce its regression gates.
+    Replay {
+        /// Suite, candidate runs, and optional baseline runs in one JSON file.
+        bundle: std::path::PathBuf,
+        #[arg(long, value_enum, default_value_t = commands::RetrievalOutputFormat::Json)]
+        format: commands::RetrievalOutputFormat,
+        /// Write the report to a file instead of stdout.
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Validate a portable retrieval project directory: manifest, artifact
+    /// scan (no secrets or undeclared files), and offline replay of stored suites.
+    ProjectValidate {
+        /// Directory containing sqlly-retrieval-project.json.
+        directory: std::path::PathBuf,
+    },
+    /// Analyze a RAG trace JSONL file: retrieved vs sent-to-model vs cited
+    /// chunks, the stage where expected chunks disappeared, and a minimal repro.
+    TraceInspect { traces: std::path::PathBuf },
+    /// Import judged relevance (JSONL, CSV or TREC qrels) into an evaluation
+    /// suite, replay bundle or project suite. Existing judgments are never replaced.
+    ImportQrels {
+        /// The qrels file. JSONL/CSV use query_id, record_id, grade; TREC uses
+        /// `query_id iteration record_id grade` per line.
+        qrels: std::path::PathBuf,
+        #[arg(long, value_enum)]
+        format: retrieval_qrels_cmd::QrelsFormatArg,
+        /// Suite, replay bundle or sqlly-retrieval-project.json to merge into.
+        /// Without it, the normalized import is printed.
+        #[arg(long)]
+        into: Option<std::path::PathBuf>,
+        /// Suite name inside a project manifest.
+        #[arg(long)]
+        suite: Option<String>,
+        /// Mark the judgments model-labeled: provider:model:revision.
+        #[arg(long)]
+        judge_model: Option<String>,
+        /// Model-labeled judgments were reviewed by a person.
+        #[arg(long)]
+        reviewed: bool,
+        /// Write the result to a file instead of stdout.
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum AgentSchemaAction {
     /// List tables, views, and programmable objects.
     List {
@@ -886,7 +964,7 @@ struct ConnectionArgs {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> std::process::ExitCode {
     // reqwest is built with `rustls-no-provider`; install ring as the process
     // default before any AI-provider HTTPS client is constructed.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -908,14 +986,44 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     if let Some(code) = dispatch_agent(&cli).await {
-        std::process::exit(code as i32);
+        return std::process::ExitCode::from(code as u8);
     }
 
-    run_legacy(cli.command).await
+    match run_legacy(cli.command, cli.json).await {
+        Ok(code) => code,
+        Err(err) => {
+            use std::io::Write;
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "Error: {err:?}").and_then(|()| stderr.flush());
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
-async fn run_legacy(command: Commands) -> anyhow::Result<()> {
+async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::process::ExitCode> {
     match command {
+        Commands::Ingest {
+            config,
+            write,
+            allow_production_write,
+            approve_paid_calls,
+            approve_network,
+            export,
+        } => {
+            let args = ingest_cmd::IngestArgs {
+                config,
+                write,
+                allow_production_write,
+                approve_paid_calls,
+                approve_network,
+                export,
+            };
+            let code = ingest_cmd::run(args, json).await?;
+            return Ok(std::process::ExitCode::from(
+                u8::try_from(code).unwrap_or(1),
+            ));
+        }
+        Commands::Retrieval { action } => return Ok(run_retrieval(action, json)),
         Commands::Engine { proxy_credentials } => {
             // The relay sets the env form so the path never appears in a
             // process listing's arguments.
@@ -1425,7 +1533,171 @@ async fn run_legacy(command: Commands) -> anyhow::Result<()> {
         _ => {}
     }
 
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn run_retrieval(action: RetrievalAction, json: bool) -> std::process::ExitCode {
+    if json
+        && matches!(
+            action,
+            RetrievalAction::Replay {
+                format: commands::RetrievalOutputFormat::Junit,
+                ..
+            }
+        )
+    {
+        let code = agent::emit(
+            true,
+            None,
+            Err(agent::CliError::usage(
+                "--json cannot be combined with --format junit",
+            )),
+        );
+        return std::process::ExitCode::from(code as u8);
+    }
+
+    match run_retrieval_inner(action, json) {
+        Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(err) => {
+            if json {
+                let cli_err = if err.downcast_ref::<std::io::Error>().is_some() {
+                    agent::CliError::io(format!("{err:#}"))
+                } else {
+                    agent::CliError::internal(format!("{err:#}"))
+                };
+                let code = agent::emit(true, None, Err(cli_err));
+                std::process::ExitCode::from(code as u8)
+            } else {
+                use std::io::Write;
+                let mut stderr = std::io::stderr().lock();
+                let _ = writeln!(stderr, "error: {err:#}").and_then(|()| stderr.flush());
+                std::process::ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn open_regular_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+
+    let not_regular = || {
+        anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "failed to read {}: path is not a regular file",
+                path.display()
+            ),
+        ))
+    };
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        // Windows refuses to open a directory at all ("Access is denied").
+        Err(_) if path.is_dir() => return Err(not_regular()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("failed to inspect {}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
+
+fn retrieval_envelope_error(exit_code: i32) -> Option<agent::ErrorBody> {
+    let (code, message) = match exit_code {
+        0 => return None,
+        4 => (
+            "gate_failed",
+            "one or more retrieval regression gates failed",
+        ),
+        5 => ("project_invalid", "retrieval project validation failed"),
+        130 => ("cancelled", "retrieval run was cancelled"),
+        _ => ("retrieval", "retrieval command failed"),
+    };
+    Some(agent::ErrorBody {
+        code,
+        message: message.to_string(),
+        hint: None,
+    })
+}
+
+fn run_retrieval_inner(action: RetrievalAction, json: bool) -> anyhow::Result<i32> {
+    let (output_path, output, exit_code) = match action {
+        RetrievalAction::Replay {
+            bundle,
+            format,
+            output,
+        } => {
+            let json = fs_atomic::read_to_string_bounded(&bundle, fs_atomic::MAX_JSON_FILE_BYTES)?;
+            let result = commands::retrieval_replay(&json, format)?;
+            (output, result.output, result.exit_code)
+        }
+        RetrievalAction::ProjectValidate { directory } => {
+            let result = retrieval_project_cmd::project_validate(&directory)?;
+            (None, result.output, result.exit_code)
+        }
+        RetrievalAction::TraceInspect { traces } => {
+            let file = open_regular_file(&traces)?;
+            let reader = std::io::BufReader::with_capacity(64 * 1024, file);
+            let result = retrieval_project_cmd::trace_inspect_reader(reader)?;
+            (None, result.output, result.exit_code)
+        }
+        RetrievalAction::ImportQrels {
+            qrels,
+            format,
+            into,
+            suite,
+            judge_model,
+            reviewed,
+            output,
+        } => {
+            let qrels_file = open_regular_file(&qrels)?;
+            let qrels_reader = std::io::BufReader::with_capacity(64 * 1024, qrels_file);
+            let target = into
+                .as_deref()
+                .map(|path| fs_atomic::read_to_string_bounded(path, fs_atomic::MAX_JSON_FILE_BYTES))
+                .transpose()?;
+            let result = retrieval_qrels_cmd::import_qrels_reader_command(
+                retrieval_qrels_cmd::ImportReaderRequest {
+                    qrels: qrels_reader,
+                    format: format.into(),
+                    source: retrieval_qrels_cmd::QrelsSource {
+                        judge_model: judge_model.as_deref(),
+                        reviewed,
+                    },
+                    target: target.as_deref(),
+                    suite_name: suite.as_deref(),
+                },
+            )?;
+            (output, result.output, result.exit_code)
+        }
+    };
+
+    if let Some(path) = output_path {
+        fs_atomic::write_bytes_atomic(&path, output.as_bytes())?;
+        if json {
+            let envelope = agent::Envelope {
+                ok: exit_code == 0,
+                data: Some(serde_json::json!({ "output": path })),
+                error: retrieval_envelope_error(exit_code),
+            };
+            agent::print_json(&envelope);
+        }
+    } else if json {
+        let data: serde_json::Value = serde_json::from_str(&output)?;
+        let envelope = agent::Envelope {
+            ok: exit_code == 0,
+            data: Some(data),
+            error: retrieval_envelope_error(exit_code),
+        };
+        agent::print_json(&envelope);
+    } else {
+        fs_atomic::write_stdout_ignoring_broken_pipe(output.as_bytes())?;
+    }
+    Ok(exit_code)
 }
 
 /// Maps the `--kind` backup flag onto the core `BackupType`.

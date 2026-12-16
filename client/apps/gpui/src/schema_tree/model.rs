@@ -341,6 +341,11 @@ pub enum NodeKind {
         schema: String,
         table: String,
     },
+    /// "Versions" folder under a Lance table. Lazy-loads immutable dataset versions.
+    VersionsFolder {
+        schema: String,
+        table: String,
+    },
     /// "Statistics" folder under a table. Lazy-loads `Statistic` children.
     StatisticsFolder {
         schema: String,
@@ -408,6 +413,19 @@ pub enum NodeKind {
         table: String,
         name: String,
     },
+    /// One immutable Lance dataset version. Activating it never checks it out or changes head.
+    DatasetVersion(sqlly_services::metadata::DatasetVersionNode),
+    /// A Lance tag or branch under the Versions folder; opening it is a
+    /// read-only checkout.
+    LanceRef(super::lance_menu::LanceRefNode),
+    /// A lazy folder under a Lance table: its tags and branches, or (raw
+    /// datasets only) a summary of its fragments.
+    LanceFolder {
+        table: String,
+        content: super::lance_menu::LanceFolderContent,
+    },
+    /// A read-only fact leaf inside a Lance folder (a fragment summary line).
+    LanceInfo,
     /// One statistics object under a table's Statistics folder. A leaf.
     Statistic {
         schema: String,
@@ -572,6 +590,8 @@ impl NodeKind {
             NodeKind::ViewsFolder => "explorer.schema_tree.views_folder",
             NodeKind::ProgrammabilityFolder => "explorer.schema_tree.programmability_folder",
             NodeKind::IndexesFolder { .. } => "explorer.schema_tree.indexes_folder",
+            NodeKind::VersionsFolder { .. } => "lance.explorer.versions_folder",
+            NodeKind::LanceFolder { content, .. } => content.title_key(),
             NodeKind::StatisticsFolder { .. } => "explorer.schema_tree.statistics_folder",
             NodeKind::ForeignKeysFolder { .. } => "explorer.schema_tree.foreign_keys_folder",
             NodeKind::TypesFolder => "explorer.schema_tree.types_folder",
@@ -620,6 +640,9 @@ impl NodeKind {
             NodeKind::ViewsFolder => "V",
             NodeKind::ProgrammabilityFolder => "P",
             NodeKind::IndexesFolder { .. } => "IX",
+            NodeKind::VersionsFolder { .. } => "VER",
+            NodeKind::LanceFolder { content, .. } => content.glyph(),
+            NodeKind::LanceInfo => "",
             NodeKind::StatisticsFolder { .. } => "ST",
             NodeKind::ForeignKeysFolder { .. } => "FK",
             NodeKind::TypesFolder => "TY",
@@ -640,6 +663,11 @@ impl NodeKind {
             NodeKind::Procedure { .. } => "SP",
             NodeKind::Function { .. } => "FN",
             NodeKind::Index { .. } => "IX",
+            NodeKind::DatasetVersion(_) => "VER",
+            NodeKind::LanceRef(node) => match node.kind {
+                super::lance_menu::LanceRefKind::Tag => "TAG",
+                super::lance_menu::LanceRefKind::Branch => "BR",
+            },
             NodeKind::Statistic { .. } => "ST",
             NodeKind::ForeignKey { outgoing } => {
                 if *outgoing {
@@ -714,6 +742,9 @@ impl NodeKind {
             NodeKind::Function { .. } => Some(crate::icon_catalog::AppIcon::Function.path()),
             NodeKind::Column => Some(crate::icon_catalog::AppIcon::Column.path()),
             NodeKind::Index { .. } => Some(crate::icon_catalog::AppIcon::Index.path()),
+            NodeKind::DatasetVersion(_) | NodeKind::LanceRef(_) => {
+                Some(crate::icon_catalog::AppIcon::History.path())
+            }
             NodeKind::Trigger { .. } => Some(crate::icon_catalog::AppIcon::Trigger.path()),
             NodeKind::Constraint { .. } => Some(crate::icon_catalog::AppIcon::Constraint.path()),
             NodeKind::Sequence { .. } => Some(crate::icon_catalog::AppIcon::Sequence.path()),
@@ -767,6 +798,8 @@ impl NodeKind {
                 | NodeKind::ViewsFolder
                 | NodeKind::ProgrammabilityFolder
                 | NodeKind::IndexesFolder { .. }
+                | NodeKind::VersionsFolder { .. }
+                | NodeKind::LanceFolder { .. }
                 | NodeKind::StatisticsFolder { .. }
                 | NodeKind::ForeignKeysFolder { .. }
                 | NodeKind::TypesFolder

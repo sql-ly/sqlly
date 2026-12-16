@@ -307,6 +307,9 @@ pub struct ExportedProfile {
     pub tls_trust_os_roots: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tls_direct: bool,
+    /// Cloud Lance settings with every secret reference removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lance_remote: Option<crate::lance_remote::LanceRemoteConfig>,
 }
 
 /// Secret-free proxy hop for export bundles.
@@ -588,6 +591,10 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
         tls_client_key_file: profile.tls_client_key_file.clone(),
         tls_trust_os_roots: profile.tls_trust_os_roots,
         tls_direct: profile.tls_direct,
+        lance_remote: profile
+            .lance_remote
+            .as_ref()
+            .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
     }
 }
 
@@ -672,7 +679,7 @@ impl ExportedProfile {
             entra_account: self.entra_account.clone(),
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
-            enforce_read_only: false,
+            enforce_read_only: self.database_type.is_lance(),
             provenance: ConnectionProvenance::Imported,
             status: crate::connection::ConnectionStatus::default(),
             route: self.route.clone(),
@@ -702,6 +709,10 @@ impl ExportedProfile {
             clickhouse_native_port: self.clickhouse_native_port,
             hidden_schemas: Default::default(),
             display_time_zone: None,
+            lance_remote: self
+                .lance_remote
+                .as_ref()
+                .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
             masking: MaskingOverrides::default(),
             tls_mode: self.tls_mode,
             tls_ca_file: self.tls_ca_file.clone(),
@@ -729,7 +740,13 @@ impl ExportedProfile {
             .proxy
             .as_ref()
             .is_some_and(|p| p.username.is_some());
-        matches!(self.authentication, ExportedAuthentication::SqlLogin { .. })
+        let lance_remote_needs = self
+            .lance_remote
+            .as_ref()
+            .is_some_and(|config| config.credentials.needs_secret());
+        (matches!(self.authentication, ExportedAuthentication::SqlLogin { .. })
+            && !self.database_type.is_lance())
+            || lance_remote_needs
             || ssh_needs
             || transport_ssh_needs
             || proxy_needs
@@ -852,6 +869,81 @@ mod tests {
             }
             other => panic!("unexpected auth: {other:?}"),
         }
+    }
+
+    #[test]
+    fn lance_export_import_stays_credential_free_and_read_only() {
+        for engine in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            let path = if engine == DatabaseType::Lance {
+                "/tmp/table.lance"
+            } else {
+                "/tmp/embedded"
+            };
+            let profile = ConnectionProfile::lance_local("local", path, engine).unwrap();
+            let exported = export_profile(&profile);
+            assert!(!exported.needs_secret());
+            let json = serde_json::to_string(&exported).unwrap();
+            assert!(!json.contains("secret_ref"));
+            assert!(!json.contains("MacOsKeychain"));
+
+            let restored = exported.into_profile();
+            assert_eq!(restored.database_type, engine);
+            assert!(restored.block_all_but_select);
+            assert!(restored.enforce_read_only);
+            assert!(restored.validate_lance_local().is_empty());
+            assert!(
+                restored
+                    .authentication
+                    .secret_ref()
+                    .unwrap()
+                    .is_empty_in_memory()
+            );
+        }
+    }
+
+    #[test]
+    fn lance_cloud_export_drops_secret_references_and_asks_again() {
+        use crate::lance_remote::{LanceRemoteConfig, LanceRemoteCredentials, LanceRemoteProvider};
+        let config = LanceRemoteConfig {
+            region: Some("us-west-2".into()),
+            credentials: LanceRemoteCredentials::AwsAccessKey {
+                access_key_id: "AKIAEXAMPLE".into(),
+                secret_ref: SecretRef {
+                    provider: SecretProvider::MacOsKeychain,
+                    key: "5a0c6f0e-keychain-account".into(),
+                },
+                session_token_ref: None,
+            },
+            ..LanceRemoteConfig::for_provider(LanceRemoteProvider::S3)
+        };
+        let profile = ConnectionProfile::lance_remote(
+            "cloud",
+            "s3://bucket/vectors.lance",
+            DatabaseType::Lance,
+            config,
+        )
+        .unwrap();
+        let exported = export_profile(&profile);
+        assert!(exported.needs_secret());
+        let json = serde_json::to_string(&exported).unwrap();
+        assert!(!json.contains("5a0c6f0e"), "{json}");
+        assert!(!json.contains("MacOsKeychain"), "{json}");
+        let restored = exported.into_profile();
+        assert_eq!(restored.server, "s3://bucket/vectors.lance");
+        assert!(restored.block_all_but_select);
+        assert!(
+            restored.validate_lance().is_empty(),
+            "{:?}",
+            restored.validate_lance()
+        );
+        assert!(
+            restored
+                .lance_remote
+                .as_ref()
+                .unwrap()
+                .credentials
+                .needs_secret()
+        );
     }
 
     #[test]

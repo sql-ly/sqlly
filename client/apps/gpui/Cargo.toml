@@ -25,10 +25,12 @@ translator-locator = ["sqlly-i18n/translator-locator", "gpui/sqlly-translator-lo
 
 [dependencies]
 async-trait = { workspace = true }
+futures = { workspace = true }
 sqlly-services = { workspace = true }
+sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.37.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.39.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
@@ -47,6 +49,9 @@ sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection
 sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", version = "1.56.0" }
 sqlly-datatable = "13.4.0"
 gpui-component = "0.11.0"
+# ScrollBounce, which gpui-component does not re-export: a scroller nested in
+# a Scrollable must be one too, or the outer one takes every wheel event.
+gpui-base = "0.11.0"
 gpui-kit-assets = "0.11.0"
 rust-i18n = "4.2.4"
 # GPUI Kit's gpui line: `gpui-pre` is the registry publication of the current
@@ -100,7 +105,9 @@ rand = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png"] }
+# JPEG, GIF and WebP let the Lance Media Explorer preview photos; GPUI already
+# builds the same decoders for its own image loading.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Glyph rasterizer for the IntelliSense-feedback popup facsimile: GPUI has no
 # in-app screenshot API, so we draw the completion popup to a PNG ourselves.
 ab_glyph = "0.2"
@@ -136,6 +143,7 @@ sqlly-remote = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-wire = { workspace = true }
 sqlly-engines = { workspace = true }
+sqlly-lance = { workspace = true }
 sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.56.0" }
 sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", features = ["sqlite"], version = "1.56.0" }
 dirs = "7"

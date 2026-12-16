@@ -46,14 +46,26 @@ pub mod deploy_cart;
 pub mod dump;
 pub mod dump_catalog;
 pub mod dump_render;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod embedding_lab;
 pub mod fakedb;
 pub mod graph_catalog;
 pub mod identifier_quoting;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod index_lab;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod index_lab_queries;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ingestion;
 pub mod intellisense;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lance_util;
 pub mod local_analytics;
 pub mod maintenance;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod media_lab;
 pub mod metadata;
 pub mod mysql_definer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,6 +84,7 @@ pub mod query;
 pub mod redis_live;
 pub mod remote;
 pub mod report;
+pub mod retrieval_lab;
 pub mod row_editing;
 #[cfg(not(target_arch = "wasm32"))]
 mod row_editing_duckdb;

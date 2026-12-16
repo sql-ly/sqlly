@@ -75,6 +75,11 @@ impl QualifiedTable {
     /// engines without schemas, like SQLite and MySQL).
     pub fn schema_qualified_table_for(&self, db: DatabaseType) -> String {
         let table = quote_identifier_for(db, &self.table);
+        // Lance SQL registers each table under its own single name; the
+        // explorer's `main` schema is not a DataFusion namespace.
+        if db.is_lance() {
+            return table;
+        }
         let schema = non_empty(&self.schema)
             .map(|s| s.to_string())
             .or_else(|| db.default_schema().map(str::to_string));
@@ -454,6 +459,10 @@ pub fn upsert_sql_for(
             "-- {} has no single-statement upsert; check for the row first, then INSERT or UPDATE.\n-- Keys: {}\n",
             db.display_name(),
             key_columns.join(", ")
+        ),
+        UpsertPattern::Unsupported => format!(
+            "-- {} does not support upsert; no statement was generated.\n",
+            db.display_name()
         ),
     }
 }
@@ -1684,6 +1693,25 @@ mod tests {
             &rows,
         );
         assert!(sql.contains("ON CONFLICT (\"id\") DO NOTHING;"), "{sql}");
+    }
+
+    #[test]
+    fn upsert_sql_for_lance_is_a_non_executable_explanation() {
+        let columns = vec![ColumnDescriptor {
+            name: "id".into(),
+            data_type: "integer".into(),
+            nullable: false,
+        }];
+        let rows = vec![vec![CellValue::I64(1)]];
+        let sql = upsert_sql_for(
+            DatabaseType::Lance,
+            &pg_table(),
+            &columns,
+            &["id".into()],
+            &rows,
+        );
+        assert!(sql.starts_with("-- Lance does not support upsert"), "{sql}");
+        assert!(!sql.contains("INSERT INTO"), "{sql}");
     }
 
     #[test]

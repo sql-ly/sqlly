@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct ParsedConnectionUrl {
     pub engine: DatabaseType,
-    /// Host (or SQLite file path). Includes `\instance` for SQL Server named instances.
+    /// Host (or local database file/directory path). Includes `\instance` for SQL Server named instances.
     pub server: String,
     /// `None` means "use the engine default port".
     pub port: Option<u16>,
@@ -174,6 +174,13 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
         return parse_duckdb_value(&working[7..]);
     }
 
+    if working.len() >= 6 && working[..6].eq_ignore_ascii_case("lance:") {
+        return parse_lance_value(&working[6..], DatabaseType::Lance);
+    }
+    if working.len() >= 8 && working[..8].eq_ignore_ascii_case("lancedb:") {
+        return parse_lance_value(&working[8..], DatabaseType::LanceDb);
+    }
+
     if let Some(pos) = working.find("://") {
         let scheme = &working[..pos];
         let rest = &working[pos + 3..];
@@ -182,6 +189,10 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
 
     if working.len() >= 5 && working[..5].eq_ignore_ascii_case("file:") {
         return parse_file_value(&working[5..], false);
+    }
+
+    if is_bare_lance_path(working) {
+        return Ok(lance_profile(working, DatabaseType::Lance));
     }
 
     if is_bare_duckdb_path(working) {
@@ -334,14 +345,89 @@ fn parse_duckdb_value(path: &str) -> Result<ParsedConnectionUrl, ParseUrlError> 
     Ok(duckdb_profile(&server))
 }
 
-/// `file:` values pick the engine from the extension: `.duckdb` / `.ddb`
-/// are DuckDB, everything else is SQLite as before.
+fn lance_profile(path: &str, engine: DatabaseType) -> ParsedConnectionUrl {
+    ParsedConnectionUrl {
+        engine,
+        server: path.to_string(),
+        port: None,
+        ..Default::default()
+    }
+}
+
+/// Local Lance schemes carry a path, never an authority, login, TLS options,
+/// or query parameters. Percent-encoding is decoded only for these explicit
+/// URI forms; a native path passed without a scheme is not percent-decoded.
+fn parse_lance_value(
+    path: &str,
+    engine: DatabaseType,
+) -> Result<ParsedConnectionUrl, ParseUrlError> {
+    let path = path.trim();
+    if path.is_empty() || path.contains(['?', '#']) {
+        return Err(ParseUrlError::Unrecognized);
+    }
+    // `lance:s3://bucket/t.lance`, `lancedb:gs://bucket/db`, `lancedb:db://prod`:
+    // cloud locations are normalized, never percent-decoded or treated as paths.
+    if crate::lance_remote::is_lance_remote_uri(path) {
+        let (provider, uri) = crate::lance_remote::normalize_lance_remote_uri(path)
+            .map_err(|_| ParseUrlError::Unrecognized)?;
+        if (engine == DatabaseType::Lance && !crate::lance_remote::is_raw_dataset_uri(&uri))
+            || (provider.is_managed() && engine != DatabaseType::LanceDb)
+        {
+            return Err(ParseUrlError::Unrecognized);
+        }
+        return Ok(lance_profile(&uri, engine));
+    }
+    if let Some(authority) = path.strip_prefix("//").map(|rest| {
+        rest.split_once('/')
+            .map_or(rest, |(authority, _)| authority)
+    }) && authority.contains('@')
+    {
+        return Err(ParseUrlError::Unrecognized);
+    }
+
+    let decoded = decode(path);
+    let mut server = match decoded.strip_prefix("///") {
+        // Three slashes mark an absolute path (`///tmp` → `/tmp`); a fourth
+        // slash is then the first slash of a UNC path (`////server` → `//server`).
+        Some(rest) => format!("/{rest}"),
+        // Two slashes already spell a UNC path (`//server/share`).
+        None => decoded,
+    };
+    // URI spellings such as `lance:///C:/data/table.lance` name a drive, not
+    // a directory rooted below the current drive. Native `C:\...` and UNC
+    // paths never pass through this branch and remain unchanged.
+    let drive_path = server.trim_start_matches('/');
+    let bytes = drive_path.as_bytes();
+    if drive_path.len() != server.len()
+        && bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+    {
+        server = drive_path.to_string();
+    }
+    if server.is_empty()
+        || server.contains('\0')
+        || (engine == DatabaseType::Lance && !is_bare_lance_path(&server))
+    {
+        return Err(ParseUrlError::Unrecognized);
+    }
+    Ok(lance_profile(&server, engine))
+}
+
+/// `file:` values pick the engine from the extension: `.lance` is a raw Lance
+/// directory, `.duckdb` / `.ddb` are DuckDB, everything else is SQLite as before.
 fn parse_file_value(path: &str, is_jdbc: bool) -> Result<ParsedConnectionUrl, ParseUrlError> {
-    if is_bare_duckdb_path(path.trim()) {
+    if is_bare_lance_path(path.trim()) {
+        parse_lance_value(path, DatabaseType::Lance)
+    } else if is_bare_duckdb_path(path.trim()) {
         parse_duckdb_value(path)
     } else {
         parse_sqlite_value(path, is_jdbc)
     }
+}
+
+fn is_bare_lance_path(s: &str) -> bool {
+    s.to_ascii_lowercase().ends_with(".lance")
 }
 
 fn is_bare_duckdb_path(s: &str) -> bool {
@@ -403,6 +489,8 @@ fn engine_from_scheme(scheme: &str) -> Result<DatabaseType, ParseUrlError> {
         "clickhouse" | "clickhouses" | "ch" | "clickhouse:http" | "clickhouse:https"
         | "ch:http" | "ch:https" => Ok(DatabaseType::ClickHouse),
         "duckdb" => Ok(DatabaseType::DuckDb),
+        "lance" => Ok(DatabaseType::Lance),
+        "lancedb" => Ok(DatabaseType::LanceDb),
         "redis" | "rediss" | "redis+sentinel" | "rediss+sentinel" => Ok(DatabaseType::Redis),
         "valkey" | "valkeys" | "valkey+sentinel" | "valkeys+sentinel" => Ok(DatabaseType::Valkey),
         "oracle" | "db2" => Err(ParseUrlError::UnsupportedEngine(scheme.to_string())),
@@ -547,7 +635,11 @@ fn parse_schemed(
     let engine = engine_from_scheme(scheme)?;
     if engine == DatabaseType::Sqlite {
         return if scheme.eq_ignore_ascii_case("file") {
-            parse_file_value(rest, is_jdbc)
+            if !rest.starts_with('/') && is_bare_lance_path(rest) {
+                parse_lance_value(&format!("//{rest}"), DatabaseType::Lance)
+            } else {
+                parse_file_value(rest, is_jdbc)
+            }
         } else {
             parse_sqlite_value(rest, is_jdbc)
         };
@@ -1481,6 +1573,99 @@ mod tests {
                 expect: err(ParseUrlError::Unrecognized),
             },
             Case {
+                input: "lance:///Users/me/my%20data/table.lance",
+                expect: ok(lance_profile(
+                    "/Users/me/my data/table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "lance:/Users/me/%E6%95%B0%E6%8D%AE/table.LANCE",
+                expect: ok(lance_profile(
+                    "/Users/me/数据/table.LANCE",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "/Users/me/table.lance",
+                expect: ok(lance_profile("/Users/me/table.lance", DatabaseType::Lance)),
+            },
+            Case {
+                input: "C:\\data\\table.LANCE",
+                expect: ok(lance_profile("C:\\data\\table.LANCE", DatabaseType::Lance)),
+            },
+            Case {
+                input: "lance:C:\\data\\my table.lance",
+                expect: ok(lance_profile(
+                    "C:\\data\\my table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "lance:///C:/data/table.lance",
+                expect: ok(lance_profile("C:/data/table.lance", DatabaseType::Lance)),
+            },
+            Case {
+                input: "lance://server/share/table.lance",
+                expect: ok(lance_profile(
+                    "//server/share/table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "lance:////server/share/table.lance",
+                expect: ok(lance_profile(
+                    "//server/share/table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "file://server/share/table.lance",
+                expect: ok(lance_profile(
+                    "//server/share/table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "lance://C:/data/table.lance",
+                expect: ok(lance_profile("C:/data/table.lance", DatabaseType::Lance)),
+            },
+            Case {
+                input: "lance:\\\\server\\share\\table.lance",
+                expect: ok(lance_profile(
+                    "\\\\server\\share\\table.lance",
+                    DatabaseType::Lance,
+                )),
+            },
+            Case {
+                input: "file:///Users/me/table.lance",
+                expect: ok(lance_profile("/Users/me/table.lance", DatabaseType::Lance)),
+            },
+            Case {
+                input: "lancedb:///Users/me/embedded",
+                expect: ok(lance_profile("/Users/me/embedded", DatabaseType::LanceDb)),
+            },
+            Case {
+                input: "lancedb:C:\\data\\embedded",
+                expect: ok(lance_profile("C:\\data\\embedded", DatabaseType::LanceDb)),
+            },
+            Case {
+                input: "lance:/Users/me/not-raw",
+                expect: err(ParseUrlError::Unrecognized),
+            },
+            Case {
+                input: "lancedb:",
+                expect: err(ParseUrlError::Unrecognized),
+            },
+            Case {
+                input: "lance://user:secret@host/table.lance",
+                expect: err(ParseUrlError::Unrecognized),
+            },
+            Case {
+                input: "lance:/tmp/table.lance?password=secret",
+                expect: err(ParseUrlError::Unrecognized),
+            },
+            Case {
                 input: "jdbc:oracle:thin:@//h:1521/XE",
                 expect: err(ParseUrlError::UnsupportedEngine("oracle".into())),
             },
@@ -1561,6 +1746,23 @@ mod tests {
             assert_eq!(parsed.server, "h", "input: {input}");
             assert_eq!(parsed.database.as_deref(), Some("db"), "input: {input}");
         }
+    }
+
+    #[test]
+    fn lance_paths_decode_only_explicit_uris_and_embedded_is_never_auto_detected() {
+        let native = parse_connection_url("/tmp/my%20data/table.lance").unwrap();
+        assert_eq!(native.server, "/tmp/my%20data/table.lance");
+
+        let explicit = parse_connection_url("lance:/tmp/a%23b%3Fc.lance").unwrap();
+        assert_eq!(explicit.server, "/tmp/a#b?c.lance");
+        assert!(explicit.username.is_none());
+        assert!(explicit.password.is_none());
+
+        let bare = parse_connection_url("/tmp/embedded").unwrap();
+        assert_ne!(bare.engine, DatabaseType::LanceDb);
+        let embedded = parse_connection_url("lancedb:/tmp/embedded").unwrap();
+        assert_eq!(embedded.engine, DatabaseType::LanceDb);
+        assert_eq!(embedded.server, "/tmp/embedded");
     }
 
     #[test]

@@ -774,6 +774,14 @@ impl AppView {
                     // carries no resolvable server id.
                     let target =
                         self.resolve_explorer_target(server_id.as_ref(), database.as_deref(), cx);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(profile) = target
+                        .as_ref()
+                        .filter(|profile| profile.database_type.is_lance())
+                    {
+                        self.open_lance_table(profile.clone(), name.clone(), None, window, cx);
+                        return;
+                    }
                     // Generate the SELECT for the target's dialect (known
                     // synchronously from the profile), not the possibly-stale
                     // active connection.
@@ -1502,6 +1510,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match &action {
+            ExplorerMenuAction::Lance(lance_action) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.handle_lance_explorer_action(*lance_action, &context, window, cx);
+                #[cfg(target_arch = "wasm32")]
+                let _ = lance_action;
+            }
             ExplorerMenuAction::Graph(graph_action) => {
                 self.handle_graph_action(*graph_action, &context, window, cx);
             }

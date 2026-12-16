@@ -118,6 +118,55 @@ pub(crate) trait AppTooltip: InteractiveElement + Sized {
 
 impl<E: InteractiveElement + Sized> AppTooltip for E {}
 
+/// Drops a scrolling list's row tooltips when its rows move under a still
+/// pointer.
+///
+/// gpui decides whether a shown tooltip is still hovered from the element's
+/// bounds at the moment it opened, and its scroll handler hit-tests against
+/// the frame before the scroll. A row that scrolls (or is pushed down by an
+/// expansion above it) while keeping its element id therefore keeps its chip
+/// on screen, describing a row that is no longer under the pointer. Rendering
+/// one frame without a tooltip builder is gpui's own way to discard the
+/// element's active tooltip, including a pending show timer.
+#[derive(Default)]
+pub(crate) struct ListTooltipReset {
+    last_layout: Option<u64>,
+}
+
+impl ListTooltipReset {
+    /// Records this frame's row layout (scroll offset, first rendered row,
+    /// row count, ...) and returns whether rows may attach tooltips. Returns
+    /// false for exactly the frame where the layout changed.
+    pub(crate) fn attach_tooltips(&mut self, layout: impl std::hash::Hash) -> bool {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        layout.hash(&mut hasher);
+        let key = hasher.finish();
+        let unchanged = self.last_layout.is_none_or(|last| last == key);
+        self.last_layout = Some(key);
+        unchanged
+    }
+
+    /// [`Self::attach_tooltips`] for a view's `render`: when this frame drops
+    /// the tooltips, it also schedules a follow-up frame that attaches them
+    /// again, so the next dwell can show the row now under the pointer even
+    /// if the list stops moving.
+    pub(crate) fn attach_tooltips_in<V: 'static>(
+        &mut self,
+        layout: impl std::hash::Hash,
+        cx: &mut gpui::Context<V>,
+    ) -> bool {
+        let attach = self.attach_tooltips(layout);
+        if !attach {
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
+        attach
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +192,33 @@ mod tests {
         assert!(
             !menus.any(),
             "an unbalanced close saturates at zero rather than wrapping"
+        );
+    }
+
+    /// A list that scrolls or reflows under a still pointer drops its row
+    /// tooltips for one frame, then attaches them again.
+    #[test]
+    fn list_tooltips_drop_for_one_frame_when_rows_move() {
+        let mut reset = ListTooltipReset::default();
+        assert!(
+            reset.attach_tooltips((0u32, 0usize)),
+            "first frame attaches"
+        );
+        assert!(
+            reset.attach_tooltips((0u32, 0usize)),
+            "a still list keeps them"
+        );
+        assert!(
+            !reset.attach_tooltips((24u32, 1usize)),
+            "scrolling drops the stale chip"
+        );
+        assert!(
+            reset.attach_tooltips((24u32, 1usize)),
+            "once the list settles, tooltips come back"
+        );
+        assert!(
+            !reset.attach_tooltips((24u32, 2usize)),
+            "rows shifting without a scroll also drop it"
         );
     }
 }

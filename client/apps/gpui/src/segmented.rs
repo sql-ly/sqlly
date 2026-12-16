@@ -3,11 +3,14 @@
 //!
 //! [`segmented_control`] builds a whole switcher from `(value, label)` pairs.
 //! Callers with richer segments (extra buttons, context menus) compose
-//! [`segmented_track`] and [`segment_shell`] directly.
+//! [`segmented_track`] and [`segment_shell`] directly, and make the track a
+//! keyboard stop with [`keyboard_track`].
 //!
 //! [`segmented_keys`] on a composed track makes a switcher a single tab
 //! stop: Left/Right step the selection and Home/End jump to the ends, as in
 //! a radio group.
+
+use std::rc::Rc;
 
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Window, div,
@@ -80,8 +83,15 @@ pub fn segmented_control<T: Copy + PartialEq + 'static, L: Into<String>>(
     selected: T,
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let on_select = std::rc::Rc::new(on_select);
-    segmented_track()
+    let on_select = Rc::new(on_select);
+    let items: Vec<(T, L)> = items.into_iter().collect();
+    let values: Vec<T> = items.iter().map(|(value, _)| *value).collect();
+    let selected_index = values
+        .iter()
+        .position(|value| *value == selected)
+        .unwrap_or_default();
+    let on_key_select = on_select.clone();
+    let track = segmented_track()
         .id(id)
         .children(items.into_iter().enumerate().map(|(i, (value, label))| {
             let on_select = on_select.clone();
@@ -91,9 +101,119 @@ pub fn segmented_control<T: Copy + PartialEq + 'static, L: Into<String>>(
             )
             .child(label.into())
             .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
+                // A click selects without taking keyboard focus from
+                // wherever it was, as a button press does.
+                window.prevent_default();
                 on_select(value, window, cx);
             })
-        }))
+        }));
+    keyboard_track(
+        track.focusable(),
+        selected_index,
+        values.len(),
+        move |index, window, cx| {
+            if let Some(value) = values.get(index).copied() {
+                on_key_select(value, window, cx);
+            }
+        },
+    )
+}
+
+/// Where a key press moves the selection of a strip of `len` segments whose
+/// selected segment is `current`: Left/Right step and wrap, Home/End jump to
+/// the ends. `None` for any other key, or when the selection would not move.
+pub fn segment_key_target(key: &str, current: usize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let current = current.min(len - 1);
+    let target = match key {
+        "right" => (current + 1) % len,
+        "left" => (current + len - 1) % len,
+        "home" => 0,
+        "end" => len - 1,
+        _ => return None,
+    };
+    (target != current).then_some(target)
+}
+
+/// Makes a segmented track one keyboard stop: Tab and Shift-Tab reach it as
+/// a whole, Left/Right (wrapping) and Home/End select the neighbouring or
+/// end segment straight away, and keyboard focus draws the app's focus ring
+/// (the accent colour, inset like a focused tab's) around the track.
+///
+/// The caller makes the track focusable: `.focusable()` for an element-owned
+/// handle, or `.track_focus(..)` with a handle built `.tab_stop(true)` when
+/// it needs to focus or test the strip itself. Arrow keys with a modifier
+/// pass through, so Alt+Left/Right bindings above the strip still work.
+pub fn keyboard_track(
+    track: gpui::Stateful<gpui::Div>,
+    selected: usize,
+    len: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let on_select = Rc::new(on_select);
+    track
+        .tab_stop(true)
+        .focus_visible(|style| style.shadow(vec![focus_ring_shadow()]))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let modifiers = &event.keystroke.modifiers;
+            if modifiers.alt
+                || modifiers.control
+                || modifiers.platform
+                || modifiers.shift
+                || modifiers.function
+            {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "left" | "right" | "home" | "end") {
+                return;
+            }
+            // The key belongs to the strip even when the selection is
+            // already at the requested end.
+            cx.stop_propagation();
+            if let Some(target) = segment_key_target(key, selected, len) {
+                on_select(target, window, cx);
+            }
+        })
+}
+
+/// The focus ring a keyboard-focused track wears: the theme's ring colour
+/// (accent), two pixels drawn inside the track so it neither shifts the
+/// layout nor gets clipped by the row it sits in.
+fn focus_ring_shadow() -> BoxShadow {
+    BoxShadow {
+        color: Theme::accent(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_step_and_wrap_and_home_end_jump() {
+        assert_eq!(segment_key_target("right", 0, 4), Some(1));
+        assert_eq!(segment_key_target("right", 3, 4), Some(0), "wraps forward");
+        assert_eq!(segment_key_target("left", 0, 4), Some(3), "wraps back");
+        assert_eq!(segment_key_target("left", 2, 4), Some(1));
+        assert_eq!(segment_key_target("home", 2, 4), Some(0));
+        assert_eq!(segment_key_target("end", 1, 4), Some(3));
+    }
+
+    #[test]
+    fn keys_that_do_not_move_the_selection_report_none() {
+        assert_eq!(segment_key_target("home", 0, 4), None);
+        assert_eq!(segment_key_target("end", 3, 4), None);
+        assert_eq!(segment_key_target("right", 0, 1), None);
+        assert_eq!(segment_key_target("up", 1, 4), None);
+        assert_eq!(segment_key_target("right", 0, 0), None);
+    }
 }
 
 /// Where a Left/Right/Home/End press moves the selection of a `len`-segment
@@ -189,7 +309,7 @@ pub fn segmented_tabs(
 }
 
 #[cfg(test)]
-mod tests {
+mod step_tests {
     use super::segment_step;
 
     #[test]

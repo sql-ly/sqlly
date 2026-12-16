@@ -16,6 +16,8 @@ use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 
 mod bulk_menu;
+mod lance_load;
+pub(crate) mod lance_menu;
 mod load;
 #[cfg(test)]
 mod menu_layout_tests;
@@ -563,6 +565,9 @@ pub struct SchemaTree {
     /// a prepaint probe compares them with the new one and re-renders once
     /// when they moved (the sidebar is frame-cached, so no other frame would).
     pub(crate) rendered_scroll_geometry: (gpui::Size<gpui::Pixels>, gpui::Point<gpui::Pixels>),
+    /// Drops row tooltips for a frame when rows move under the pointer, so a
+    /// chip from before a scroll does not stay up over a different row.
+    list_tooltips: crate::tooltip::ListTooltipReset,
     /// Favorited objects (persisted), shown in a strip above the tree.
     favorites: Vec<FavoriteObject>,
     /// Collapse state of the Favorites strip.
@@ -637,6 +642,7 @@ impl SchemaTree {
             context_menu_dismiss: None,
             scroll: ScrollHandle::new(),
             rendered_scroll_geometry: Default::default(),
+            list_tooltips: Default::default(),
             favorites: {
                 let mut favorites = load_favorites();
                 pin_groups::drop_unknown_groups(&mut favorites, &initial_pin_groups);
@@ -880,6 +886,7 @@ impl SchemaTree {
             }
             NodeKind::Trigger { table, .. } => table.clone(),
             NodeKind::Constraint { table, .. } => Some(table.clone()),
+            NodeKind::DatasetVersion(_) => lance_menu::version_table(&self.roots, &node_id),
             _ => None,
         };
         let columns = match &kind {
@@ -967,7 +974,9 @@ impl SchemaTree {
             is_loading: find_node(&self.roots, &menu_ctx.node_id)
                 .map(|n| matches!(n.load_state, LoadState::Loading))
                 .unwrap_or(false),
-            can_mutate: has_connection && safety.is_some_and(mutations_allowed),
+            can_mutate: has_connection
+                && !self.database_type_for(menu_ctx.server_id).is_lance()
+                && safety.is_some_and(mutations_allowed),
             has_connection,
             db: self.database_type_for(menu_ctx.server_id),
             custom_actions: custom_actions_for(&menu_ctx.kind),
@@ -1346,6 +1355,7 @@ impl SchemaTree {
             }
             NodeKind::Trigger { table, .. } => table.clone(),
             NodeKind::Constraint { table, .. } => Some(table.clone()),
+            NodeKind::DatasetVersion(_) => lance_menu::version_table(&self.roots, &id),
             _ => None,
         };
         let columns = match &kind {
@@ -3164,7 +3174,11 @@ fn collect_quick_open_candidates(
             | NodeKind::AzureArcFolder
             | NodeKind::AzureArcMachine
             | NodeKind::AzureSqlServer
-            | NodeKind::AzureDatabase(_) => continue,
+            | NodeKind::AzureDatabase(_)
+            | NodeKind::VersionsFolder { .. }
+            | NodeKind::LanceFolder { .. }
+            | NodeKind::LanceRef(_)
+            | NodeKind::DatasetVersion(_) => continue,
             NodeKind::Server { id } => {
                 out.push(QuickOpenCandidate {
                     node_id: node.id.clone(),
@@ -3377,6 +3391,26 @@ mod tests {
         NodeKind::Group {
             color_hex: None,
             image_path: None,
+        }
+    }
+
+    fn dataset_version(
+        version: u64,
+        is_current: bool,
+    ) -> sqlly_services::metadata::DatasetVersionNode {
+        sqlly_services::metadata::DatasetVersionNode {
+            version,
+            timestamp: chrono::DateTime::<chrono::Utc>::from_timestamp(
+                1_700_000_000 + version as i64,
+                0,
+            )
+            .unwrap(),
+            metadata: std::collections::BTreeMap::from([(
+                "operation".to_string(),
+                "Append".to_string(),
+            )]),
+            manifest_size: Some(1024 * version),
+            is_current,
         }
     }
 
@@ -3971,6 +4005,8 @@ mod tests {
                 assert_eq!(table.name, "Orders");
                 assert_eq!(table.title, "dbo.Orders");
                 assert!(!cands.iter().any(|c| c.title == "Tables"));
+                assert!(!cands.iter().any(|c| c.title == "Versions"));
+                assert!(!cands.iter().any(|c| c.title == "Version 3 (current)"));
                 assert_eq!(cands[3].kind, crate::quick_open::QuickOpenKind::Server);
                 assert_eq!(cands[3].title, "idle");
                 assert!(cands[3].database.is_none());
@@ -4174,7 +4210,7 @@ mod tests {
         let mut server = TreeNode::new("s", "prod", NodeKind::Server { id: Uuid::nil() }, 0);
         let mut db = TreeNode::new("s:db:sales", "sales", NodeKind::Database("sales".into()), 1);
         let mut tables = TreeNode::new("s:t", "Tables", NodeKind::TablesFolder, 2);
-        tables.children.push(TreeNode::new(
+        let mut orders = TreeNode::new(
             "s:t:orders",
             "dbo.Orders",
             NodeKind::Table {
@@ -4182,7 +4218,24 @@ mod tests {
                 name: "Orders".into(),
             },
             3,
+        );
+        let mut versions = TreeNode::new(
+            "s:t:orders:versions",
+            "Versions",
+            NodeKind::VersionsFolder {
+                schema: "dbo".into(),
+                table: "Orders".into(),
+            },
+            4,
+        );
+        versions.children.push(TreeNode::new(
+            "s:t:orders:versions:version:3",
+            "Version 3 (current)",
+            NodeKind::DatasetVersion(dataset_version(3, true)),
+            5,
         ));
+        orders.children.push(versions);
+        tables.children.push(orders);
         db.children.push(tables);
         server.children.push(db);
         let idle = TreeNode::new(
@@ -5412,6 +5465,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lance_table_menus_offer_lance_actions_and_never_relational_writes() {
+        for database_type in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            let mut availability = full_availability();
+            availability.db = database_type;
+            availability.can_mutate = true;
+            availability.custom_actions = vec![menus::CustomActionEntry {
+                name: "user template".into(),
+                mode: sqlly_services::ExplorerActionMode::Script,
+            }];
+            availability.pin_groups = vec![(Uuid::nil(), "group".into())];
+            let ctx = ctx_for_kind(NodeKind::Table {
+                schema: "main".into(),
+                name: "vectors".into(),
+            });
+            let entries = menu_entries_for_context(&ctx, &availability);
+            let actions = menu_actions(&entries);
+            for required in [
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::Browse),
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::InspectSchema),
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::RunSearch),
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::CompareVersions),
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::NewSqlQuery),
+                ExplorerMenuAction::CopyName,
+                ExplorerMenuAction::Refresh,
+            ] {
+                assert!(
+                    actions.contains(&required),
+                    "{database_type:?}: missing {required:?}"
+                );
+            }
+            assert!(
+                actions.iter().all(|action| matches!(
+                    action,
+                    ExplorerMenuAction::Lance(_)
+                        | ExplorerMenuAction::CopyName
+                        | ExplorerMenuAction::Refresh
+                )),
+                "unexpected action on {database_type:?}: {actions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lance_ref_nodes_open_read_only() {
+        let mut availability = full_availability();
+        availability.db = DatabaseType::Lance;
+        let ctx = ctx_for_kind(NodeKind::LanceRef(lance_menu::LanceRefNode {
+            table: "vectors".into(),
+            kind: lance_menu::LanceRefKind::Tag,
+            name: "release".into(),
+            branch: None,
+            version: 3,
+        }));
+        assert_eq!(
+            menu_actions(&menu_entries_for_context(&ctx, &availability)),
+            vec![
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::OpenRef),
+                ExplorerMenuAction::CopyName
+            ]
+        );
+    }
+
+    #[test]
+    fn dataset_version_menu_has_no_mutation_or_restore_actions() {
+        let mut availability = full_availability();
+        availability.db = DatabaseType::Lance;
+        availability.can_mutate = true;
+        let ctx = ctx_for_kind(NodeKind::DatasetVersion(dataset_version(7, false)));
+        let entries = menu_entries_for_context(&ctx, &availability);
+        assert_eq!(
+            menu_actions(&entries),
+            vec![
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::OpenVersion),
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::CompareVersions),
+                ExplorerMenuAction::CopyName
+            ]
+        );
+        // The current version has nothing newer to compare with.
+        let current = ctx_for_kind(NodeKind::DatasetVersion(dataset_version(8, true)));
+        assert_eq!(
+            menu_actions(&menu_entries_for_context(&current, &availability)),
+            vec![
+                ExplorerMenuAction::Lance(lance_menu::LanceMenuAction::OpenVersion),
+                ExplorerMenuAction::CopyName
+            ]
+        );
+    }
+
     /// A relay proxy's listing is read-only: the server menu keeps Edit (the
     /// editor opens read-only) but disables Duplicate, Delete, and Add Server.
     #[test]
@@ -5459,6 +5601,20 @@ mod tests {
                 MenuEntry::ActionOwned { label, .. } => out.push(label.clone()),
                 MenuEntry::SubmenuOwned { entries, .. } => out.extend(action_labels(entries)),
                 _ => {}
+            }
+        }
+        out
+    }
+
+    fn menu_actions(entries: &[MenuEntry]) -> Vec<ExplorerMenuAction> {
+        let mut out = Vec::new();
+        for entry in entries {
+            match entry {
+                MenuEntry::Action { action, .. } | MenuEntry::ActionOwned { action, .. } => {
+                    out.push(action.clone());
+                }
+                MenuEntry::SubmenuOwned { entries, .. } => out.extend(menu_actions(entries)),
+                MenuEntry::Separator => {}
             }
         }
         out
@@ -7984,6 +8140,10 @@ mod tests {
                 schema: "dbo".into(),
                 table: "Orders".into(),
             },
+            NodeKind::VersionsFolder {
+                schema: "main".into(),
+                table: "vectors".into(),
+            },
             NodeKind::StatisticsFolder {
                 schema: "dbo".into(),
                 table: "Orders".into(),
@@ -8006,6 +8166,8 @@ mod tests {
         tables: Vec<sqlly_services::metadata::MetadataNode>,
         columns: Vec<sqlly_services::metadata::MetadataNode>,
         indexes: Vec<sqlly_services::metadata::MetadataNode>,
+        dataset_versions: Vec<sqlly_services::metadata::DatasetVersionNode>,
+        dataset_versions_error: Option<String>,
         statistics: Vec<sqlly_services::metadata::MetadataNode>,
         types: Vec<sqlly_services::metadata::MetadataNode>,
         constraints: Vec<sqlly_services::metadata::MetadataNode>,
@@ -8108,6 +8270,21 @@ mod tests {
             Ok(self.indexes.clone())
         }
 
+        async fn list_dataset_versions(
+            &self,
+            _: &ConnectionProfile,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> sqlly_core::StudioResult<Vec<sqlly_services::metadata::DatasetVersionNode>> {
+            if let Some(message) = &self.dataset_versions_error {
+                return Err(sqlly_core::StudioError::CapabilityNotSupported(
+                    message.clone(),
+                ));
+            }
+            Ok(self.dataset_versions.clone())
+        }
+
         async fn list_triggers(
             &self,
             _: &ConnectionProfile,
@@ -8164,6 +8341,8 @@ mod tests {
             tables: Vec::new(),
             columns: Vec::new(),
             indexes: Vec::new(),
+            dataset_versions: Vec::new(),
+            dataset_versions_error: None,
             statistics: Vec::new(),
             types: Vec::new(),
             constraints: Vec::new(),
@@ -9043,6 +9222,291 @@ mod tests {
             NodeKind::ConstraintsFolder { .. }
         ));
         assert!(!children[2].expanded && children[2].children.is_empty());
+    }
+
+    #[test]
+    fn lance_table_children_include_versions_without_relational_folders() {
+        for database_type in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            let mut fake = fake_metadata();
+            fake.columns = vec![sqlly_services::metadata::MetadataNode::new(
+                "embedding",
+                ObjectKind::Column,
+            )];
+            let services = fake.services();
+            let mut profile = test_profile();
+            profile.database_type = database_type;
+            let kind = NodeKind::Table {
+                schema: "main".into(),
+                name: "vectors".into(),
+            };
+            let children = load_with_cache(
+                &services,
+                &ForeignKeyCache::default(),
+                &profile,
+                &kind,
+                "srv:x:db:main:t:main:vectors",
+            )
+            .unwrap();
+
+            let expected = if database_type == DatabaseType::Lance {
+                6
+            } else {
+                5
+            };
+            assert_eq!(children.len(), expected, "{database_type:?}");
+            assert!(matches!(children[0].kind, NodeKind::Column));
+            assert!(matches!(children[1].kind, NodeKind::IndexesFolder { .. }));
+            // Tags and branches lead the numbered versions.
+            assert!(matches!(
+                children[2].kind,
+                NodeKind::LanceFolder {
+                    content: lance_menu::LanceFolderContent::Refs,
+                    ..
+                }
+            ));
+            assert_eq!(
+                children.len() == 6,
+                children.iter().any(|child| matches!(
+                    child.kind,
+                    NodeKind::LanceFolder {
+                        content: lance_menu::LanceFolderContent::Fragments,
+                        ..
+                    }
+                )),
+                "only raw datasets list fragments"
+            );
+            match &children[3].kind {
+                NodeKind::VersionsFolder { schema, table } => {
+                    assert_eq!(schema, "main");
+                    assert_eq!(table, "vectors");
+                }
+                other => panic!("expected VersionsFolder, got {other:?}"),
+            }
+            assert_eq!(
+                children[3].kind.localized_title_key(),
+                Some("lance.explorer.versions_folder")
+            );
+            assert!(children[3].kind.is_expandable());
+            assert!(children.iter().all(|child| !matches!(
+                child.kind,
+                NodeKind::StatisticsFolder { .. }
+                    | NodeKind::ForeignKeysFolder { .. }
+                    | NodeKind::TriggersFolder { .. }
+                    | NodeKind::ConstraintsFolder { .. }
+            )));
+        }
+    }
+
+    #[test]
+    fn versions_folder_loads_real_metadata_and_marks_current_head() {
+        let mut historical = dataset_version(1, false);
+        historical.timestamp = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        historical.metadata = std::collections::BTreeMap::from([
+            ("operation".to_string(), "Overwrite".to_string()),
+            ("read_rows".to_string(), "42".to_string()),
+        ]);
+        historical.manifest_size = Some(512);
+        let current = dataset_version(2, true);
+        let mut fake = fake_metadata();
+        fake.dataset_versions = vec![historical, current];
+        let services = fake.services();
+        let mut profile = test_profile();
+        profile.database_type = DatabaseType::Lance;
+        let kind = NodeKind::VersionsFolder {
+            schema: "main".into(),
+            table: "vectors".into(),
+        };
+        let children = load_with_cache(
+            &services,
+            &ForeignKeyCache::default(),
+            &profile,
+            &kind,
+            "srv:x:db:main:t:main:vectors:versions",
+        )
+        .unwrap();
+
+        // Newest first: the current head leads.
+        assert_eq!(children.len(), 2);
+        match &children[1].kind {
+            NodeKind::DatasetVersion(version) => {
+                assert_eq!(version.version, 1);
+                assert_eq!(version.timestamp.to_rfc3339(), "2026-01-02T03:04:05+00:00");
+                assert_eq!(
+                    version.metadata.get("operation").map(String::as_str),
+                    Some("Overwrite")
+                );
+                assert_eq!(version.manifest_size, Some(512));
+                assert!(!version.is_current);
+            }
+            other => panic!("expected DatasetVersion, got {other:?}"),
+        }
+        assert_eq!(children[1].title, "v1");
+        // Another day than the newest version: date and minute.
+        assert_eq!(
+            children[1].detail.as_deref(),
+            Some("2026-01-02 03:04 · operation=Overwrite · read_rows=42 · manifest_size=512")
+        );
+        assert_eq!(
+            children[1].kind.glyph_icon(),
+            Some(crate::icon_catalog::AppIcon::History.path())
+        );
+        assert!(!children[1].kind.is_expandable());
+
+        match &children[0].kind {
+            NodeKind::DatasetVersion(version) => {
+                assert_eq!(version.version, 2);
+                assert!(version.is_current);
+            }
+            other => panic!("expected DatasetVersion, got {other:?}"),
+        }
+        // The title stays short; "current" leads the detail instead, and the
+        // newest day's versions show their time to the second.
+        assert_eq!(children[0].title, "v2");
+        assert!(
+            children[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.starts_with("current · 22:13:22 · "))
+        );
+        let (name, qualified) = copy_identity_for(
+            DatabaseType::Lance,
+            &children,
+            &children[0].id,
+            &children[0].kind,
+        );
+        assert_eq!(name.as_deref(), Some("2"));
+        assert_eq!(qualified, None);
+    }
+
+    #[test]
+    fn older_versions_fold_into_one_folder_that_reloads_alone() {
+        let mut fake = fake_metadata();
+        fake.dataset_versions = (1..=8)
+            .map(|version| dataset_version(version, version == 8))
+            .collect();
+        let services = fake.services();
+        let mut profile = test_profile();
+        profile.database_type = DatabaseType::Lance;
+        let kind = NodeKind::VersionsFolder {
+            schema: "main".into(),
+            table: "vectors".into(),
+        };
+        let folder_id = "srv:x:db:main:t:main:vectors:versions";
+        let children = load_with_cache(
+            &services,
+            &ForeignKeyCache::default(),
+            &profile,
+            &kind,
+            folder_id,
+        )
+        .unwrap();
+        let titles: Vec<_> = children.iter().map(|child| child.title.clone()).collect();
+        assert_eq!(&titles[..5], ["v8", "v7", "v6", "v5", "v4"]);
+        assert_eq!(children.len(), 6);
+        let older = &children[5];
+        assert!(matches!(older.kind, NodeKind::VersionsFolder { .. }));
+        assert!(older.title.contains('3'), "{}", older.title);
+        assert!(matches!(older.load_state, LoadState::Loaded));
+        let older_titles: Vec<_> = older.children.iter().map(|c| c.title.clone()).collect();
+        assert_eq!(older_titles, ["v3", "v2", "v1"]);
+        // Rows inside the fold still resolve their table.
+        assert_eq!(
+            lance_menu::version_table(&children_root(children.clone()), &older.children[0].id),
+            Some("vectors".to_string())
+        );
+        // Refreshing the fold reloads just the older versions.
+        let reloaded = load_with_cache(
+            &services,
+            &ForeignKeyCache::default(),
+            &profile,
+            &older.kind,
+            &older.id,
+        )
+        .unwrap();
+        let reloaded: Vec<_> = reloaded.iter().map(|c| c.title.clone()).collect();
+        assert_eq!(reloaded, ["v3", "v2", "v1"]);
+    }
+
+    fn children_root(children: Vec<TreeNode>) -> Vec<TreeNode> {
+        let mut folder = TreeNode::new(
+            "srv:x:db:main:t:main:vectors:versions",
+            "Versions",
+            NodeKind::VersionsFolder {
+                schema: "main".into(),
+                table: "vectors".into(),
+            },
+            0,
+        );
+        folder.expanded = true;
+        folder.children = children;
+        for child in &mut folder.children {
+            child.expanded = true;
+        }
+        vec![folder]
+    }
+
+    #[test]
+    fn unsupported_versions_metadata_is_an_explanatory_state() {
+        let mut fake = fake_metadata();
+        fake.dataset_versions_error = Some("manifest history is unavailable".into());
+        let services = fake.services();
+        let mut profile = test_profile();
+        profile.database_type = DatabaseType::LanceDb;
+        let kind = NodeKind::VersionsFolder {
+            schema: "main".into(),
+            table: "vectors".into(),
+        };
+        let children = load_with_cache(
+            &services,
+            &ForeignKeyCache::default(),
+            &profile,
+            &kind,
+            "srv:x:db:main:t:main:vectors:versions",
+        )
+        .unwrap();
+
+        assert_eq!(children.len(), 1);
+        assert!(matches!(children[0].kind, NodeKind::Error));
+        assert_eq!(
+            children[0].title,
+            crate::localization::text("lance.metadata.unsupported")
+        );
+        assert!(
+            children[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("manifest history is unavailable"))
+        );
+        assert!(matches!(children[0].load_state, LoadState::Loaded));
+    }
+
+    #[test]
+    fn empty_versions_result_is_not_an_empty_placeholder() {
+        let services = fake_metadata().services();
+        let mut profile = test_profile();
+        profile.database_type = DatabaseType::Lance;
+        let kind = NodeKind::VersionsFolder {
+            schema: "main".into(),
+            table: "vectors".into(),
+        };
+        let children = load_with_cache(
+            &services,
+            &ForeignKeyCache::default(),
+            &profile,
+            &kind,
+            "srv:x:db:main:t:main:vectors:versions",
+        )
+        .unwrap();
+
+        assert_eq!(children.len(), 1);
+        assert!(matches!(children[0].kind, NodeKind::Error));
+        assert_eq!(
+            children[0].title,
+            crate::localization::text("lance.versions.no_versions")
+        );
+        assert!(!children.iter().any(|child| child.title.is_empty()));
     }
 
     #[test]

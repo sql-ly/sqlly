@@ -219,7 +219,7 @@ pub fn adapter_for(database_type: DatabaseType) -> Box<dyn SecurityAdapter> {
         }
         Sqlite | DuckDb | LibSql => Box::new(embedded::EmbeddedSecurityAdapter::new(database_type)),
         CockroachDb | YugabyteDb | TiDb | PlanetScale | Snowflake | Databricks | Db2 | Teradata
-        | Informix | SapHana | Spanner | Access | Kusto => {
+        | Informix | SapHana | Spanner | Access | Kusto | Lance | LanceDb => {
             Box::new(fallback::FallbackSecurityAdapter::new(database_type))
         }
     }

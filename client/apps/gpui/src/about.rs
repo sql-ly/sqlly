@@ -79,6 +79,10 @@ impl Credit {
             "mysql_async" => "about.purposes.mysql_async",
             "rusqlite" => "about.purposes.rusqlite",
             "duckdb" => "about.purposes.duckdb_crate",
+            "lance" => "about.purposes.lance",
+            "lancedb" => "about.purposes.lancedb",
+            "datafusion" => "about.purposes.datafusion",
+            "arrow" => "about.purposes.arrow",
             "oracle" => "about.purposes.oracle",
             "reqwest" => "about.purposes.reqwest",
             "redis" => "about.purposes.redis",
@@ -232,6 +236,34 @@ pub static GROUPS: &[Group] = &[
                 license: "MIT",
                 url: "https://github.com/duckdb/duckdb-rs",
                 purpose: "Bundled DuckDB bindings for in-process DuckDB connections.",
+            },
+            Credit {
+                name: "lance",
+                version: "15.0.0",
+                license: "Apache-2.0",
+                url: "https://github.com/lance-format/lance",
+                purpose: "Native raw Lance dataset scans, metadata, and vector search.",
+            },
+            Credit {
+                name: "lancedb",
+                version: "0.42.1",
+                license: "Apache-2.0",
+                url: "https://github.com/lancedb/lancedb",
+                purpose: "Native embedded LanceDB connections, tables, and retrieval queries.",
+            },
+            Credit {
+                name: "datafusion",
+                version: "55.3.0",
+                license: "Apache-2.0",
+                url: "https://github.com/apache/datafusion",
+                purpose: "Scoped SQL execution over registered Lance and LanceDB tables.",
+            },
+            Credit {
+                name: "arrow",
+                version: "59.3.3",
+                license: "Apache-2.0",
+                url: "https://github.com/apache/arrow-rs",
+                purpose: "Arrow record batches and schema metadata shared by Lance and DataFusion.",
             },
             Credit {
                 name: "oracle",
@@ -868,6 +900,10 @@ mod tests {
             assert!(names.contains(&driver), "missing credit for {driver}");
         }
         assert!(names.contains(&"DuckDB"));
+        assert!(names.contains(&"lance"));
+        assert!(names.contains(&"lancedb"));
+        assert!(names.contains(&"datafusion"));
+        assert!(names.contains(&"arrow"));
         assert!(names.contains(&"ODPI-C"));
         let reqwest = all_credits()
             .into_iter()

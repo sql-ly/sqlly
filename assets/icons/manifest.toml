@@ -284,6 +284,10 @@ gpui = "hugeicons:Command"
 [icons.chevron_down]
 gpui = "hugeicons:ChevronDown"
 
+[icons.lock]
+gpui = "glyph:lock"
+sf_symbol = "lock"
+
 [icons.chevron_right]
 gpui = "hugeicons:ChevronRight"
 
@@ -355,6 +359,11 @@ gpui = "hugeicons:Plug01"
 [icons.save]
 gpui = "hugeicons:FloppyDisk"
 
+# Pencil: the "Writes enabled" mark on Lance connections and tabs.
+[icons.pencil]
+gpui = "hugeicons:PencilEdit01"
+sf_symbol = "pencil"
+
 [icons.format_sql]
 gpui = "hugeicons:SourceCode"
 
@@ -376,6 +385,10 @@ gpui = "hugeicons:Favourite"
 [icons.diagnostics]
 gpui = "hugeicons:Activity01"
 sf_symbol = "waveform.path.ecg"
+
+[icons.copy]
+gpui = "glyph:copy"
+sf_symbol = "doc.on.doc"
 
 # --- Node-kind -> icon key (generates macOS Icon(kind:)) -------------------
 

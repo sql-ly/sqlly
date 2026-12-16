@@ -180,7 +180,13 @@ pub fn command_capability(id: &str, db: Option<DatabaseType>) -> Option<Capabili
     let capability = match plan_command_kind(id) {
         Some(kind) => db.map(|db| plan(db, kind)),
         None if id == "graph.openStudio" => db.map(crate::graph::studio::availability),
-        None if CONNECTION_GATED_COMMANDS.contains(&id) => db.map(|_| Capability::Available),
+        None if CONNECTION_GATED_COMMANDS.contains(&id) => db.map(|db| {
+            if db.is_lance() {
+                Capability::Unavailable("lance.metadata.unsupported")
+            } else {
+                Capability::Available
+            }
+        }),
         None => AdminTool::from_command_id(id).and_then(|tool| db.map(|db| admin_tool(db, tool))),
     };
     let is_gated = plan_command_kind(id).is_some()
@@ -382,6 +388,11 @@ pub fn actual_plan(db: DatabaseType) -> Capability {
         ConnectionKind::ClickHouseHttp => {
             Capability::Unavailable("explorer.capabilities.reason_actual_plan_clickhouse")
         }
+        // EXPLAIN ANALYZE executes the query; Lance's read-only SQL gate
+        // rejects it rather than run it as a plan capture.
+        ConnectionKind::LanceLocal => {
+            Capability::Unavailable("explorer.capabilities.reason_actual_plan_lance")
+        }
         ConnectionKind::Resp => Capability::Unavailable("explorer.capabilities.reason_plan_redis"),
         _ => Capability::Unavailable("explorer.capabilities.reason_plan_unsupported"),
     }
@@ -399,6 +410,11 @@ pub fn estimated_plan(db: DatabaseType) -> Capability {
         | ConnectionKind::DuckDbFile
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::OracleNet => Capability::Available,
+        // DataFusion prints its plan as text rows: type EXPLAIN before the
+        // SELECT in the editor. The graphical plan viewer has no reader for it.
+        ConnectionKind::LanceLocal => {
+            Capability::Unavailable("explorer.capabilities.reason_estimated_plan_lance")
+        }
         ConnectionKind::Resp => Capability::Unavailable("explorer.capabilities.reason_plan_redis"),
         _ => Capability::Unavailable("explorer.capabilities.reason_plan_unsupported"),
     }
@@ -1585,6 +1601,12 @@ mod tests {
                     Some(ActivityDialect::Redis),
                     ProcToolDialect::TSql,
                 ),
+                // Lance runs read-only DataFusion SQL in process: no server
+                // plan, index, disk or activity catalogs exist to query, so
+                // none of the relational tool dialects apply.
+                DatabaseType::Lance | DatabaseType::LanceDb => {
+                    (None, None, None, None, ProcToolDialect::TSql)
+                }
                 // Azure Data Explorer: no plan, index, disk or activity
                 // tooling for KQL yet.
                 DatabaseType::Kusto => (None, None, None, None, ProcToolDialect::TSql),
@@ -2026,5 +2048,38 @@ mod tests {
             );
         }
         assert!(plan_unavailable_message(DatabaseType::SqlServer, PlanKind::Estimated).is_none());
+    }
+
+    #[test]
+    fn lance_plan_reasons_keep_explain_apart_from_explain_analyze() {
+        for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            assert_eq!(
+                estimated_plan(db),
+                Capability::Unavailable("explorer.capabilities.reason_estimated_plan_lance")
+            );
+            assert_eq!(
+                actual_plan(db),
+                Capability::Unavailable("explorer.capabilities.reason_actual_plan_lance")
+            );
+            assert_ne!(
+                plan_unavailable_reason(db, PlanKind::Estimated),
+                plan_unavailable_reason(db, PlanKind::Actual)
+            );
+        }
+    }
+
+    #[test]
+    fn lance_keeps_generic_relational_tools_unavailable() {
+        for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            for command in CONNECTION_GATED_COMMANDS {
+                assert_eq!(
+                    command_capability(command, Some(db)),
+                    Some(Capability::Unavailable("lance.metadata.unsupported")),
+                    "{command} on {db:?}"
+                );
+            }
+            assert!(!row_editing(db).is_available());
+            assert!(!database_ddl(db).is_available());
+        }
     }
 }

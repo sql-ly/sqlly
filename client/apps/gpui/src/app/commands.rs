@@ -1,8 +1,97 @@
 use super::*;
 use crate::command_palette::ObjectAction;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::lance::model::LanceSection;
 use gpui_component::WindowExt as _;
 
 impl AppView {
+    fn reject_lance_sql_action(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.active_tab().is_some_and(|tab| tab.is_lance()) {
+            return false;
+        }
+        self.set_status(
+            StatusLevel::Info,
+            crate::engine_form::lance_read_only_breadcrumb(),
+        );
+        cx.notify();
+        true
+    }
+
+    pub(super) fn handle_save_sql_action(
+        &mut self,
+        action: &SaveSql,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
+        self.handle_save_sql(action, window, cx);
+    }
+
+    pub(super) fn handle_open_as_notebook_lance(
+        &mut self,
+        action: &OpenAsNotebook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.active_tab().is_some_and(|tab| tab.is_lance()) {
+            self.open_lance_notebook(cx);
+            return;
+        }
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
+        self.handle_open_as_notebook(action, window, cx);
+    }
+
+    /// A Lance tab has no SQL text to promote, so "Open as Notebook" starts
+    /// a new notebook bound to the tab's connection with one DataFusion SQL
+    /// cell over the table. A historical checkout is refused: the notebook's
+    /// SQL reads the current head, and switching silently would mislead.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_lance_notebook(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.active_lance_view() else {
+            return;
+        };
+        let (table, pinned, db) = {
+            let view = view.read(cx);
+            (
+                view.table().to_owned(),
+                view.requested_version().is_some() || view.checkout().is_some(),
+                view.profile().database_type,
+            )
+        };
+        if pinned {
+            self.reject_lance_sql_action(cx);
+            return;
+        }
+        let connection = self
+            .notebook_tab_choice(self.active_tab)
+            .map(|choice| choice.to_ref("conn_1"));
+        let sql = format!(
+            "SELECT * FROM {} LIMIT 100",
+            crate::lance::model::quote_identifier(&table)
+        );
+        let model = crate::notebook::promote::notebook_from_query(&sql, connection, false, db);
+        self.new_notebook_tab_with(model, None, crate::notebook::view::NotebookOpening::New, cx);
+        self.save_workspace_session(cx);
+        cx.notify();
+    }
+
+    pub(super) fn handle_convert_notebook_to_script_lance(
+        &mut self,
+        action: &ConvertNotebookToScript,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
+        self.handle_convert_notebook_to_script(action, window, cx);
+    }
+
     /// Reinstall the application menus when the connection state has toggled,
     /// the active engine or the theme has changed since they were last built
     /// (View ▸ Theme checks the current theme), so the
@@ -159,25 +248,78 @@ impl AppView {
         self.overlays.command_palette = Some(palette);
     }
 
+    /// Jumps the open Lance dataset to one of its panels (command palette).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_lance_section(
+        &mut self,
+        section: crate::lance::model::LanceSection,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.active_lance_view() {
+            view.update(cx, |view, cx| view.show_section(section, cx));
+        }
+    }
+
+    /// Shows a section group of the open Lance dataset (command palette).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_lance_group(
+        &mut self,
+        group: crate::lance::model::LanceSectionGroup,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.active_lance_view() {
+            view.update(cx, |view, cx| view.show_group(group, cx));
+        }
+    }
+
+    /// Whether the active tab is a Lance table, the target of the Lance
+    /// panel commands. A "New Lance table" tab has no dataset yet, so its
+    /// panels can't open.
+    fn on_lance_table_tab(&self, cx: &App) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_lance_view()
+                .is_some_and(|view| !view.read(cx).is_new_table())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = cx;
+            false
+        }
+    }
+
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_command_palette_with(|_| true, window, cx);
+    }
+
+    /// The palette over only the commands `keep` accepts ("Lance: Go to
+    /// Section…" lists just the Lance section and group jumps).
+    fn open_command_palette_with(
+        &mut self,
+        keep: impl Fn(&str) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut registry = self.command_registry.clone();
+        let lance_table_tab = self.on_lance_table_tab(cx);
+        if lance_table_tab {
+            registry.retain(|command| crate::command_palette::lance_command_visible(&command.id));
+        }
+        registry.retain(|command| keep(&command.id));
         let database_type = self.active_profile.as_ref().map(|p| p.database_type);
         let unavailable_reasons = self
             .command_registry
             .all()
             .iter()
             .filter_map(|command| {
-                crate::capabilities::command_unavailable_reason(&command.id, database_type)
+                crate::command_palette::lance_panel_unavailable_reason(&command.id, lance_table_tab)
+                    .or_else(|| {
+                        crate::capabilities::command_unavailable_reason(&command.id, database_type)
+                    })
                     .map(|reason| (command.id.clone(), reason))
             })
             .collect();
-        let palette = cx.new(|cx| {
-            CommandPalette::new(
-                self.command_registry.clone(),
-                unavailable_reasons,
-                window,
-                cx,
-            )
-        });
+        let palette = cx.new(|cx| CommandPalette::new(registry, unavailable_reasons, window, cx));
         palette.update(cx, |palette, cx| palette.focus_search(window, cx));
         cx.subscribe_in(&palette, window, Self::handle_command_palette_event)
             .detach();
@@ -235,7 +377,119 @@ impl AppView {
             cx.notify();
             return;
         }
+        // A shortcut or menu reaches a Lance panel command without the
+        // palette's dimming, so the same reason is reported here.
+        if let Some(reason) = crate::command_palette::lance_panel_unavailable_reason(
+            cmd_id,
+            self.on_lance_table_tab(cx),
+        ) {
+            self.set_status(StatusLevel::Info, reason);
+            cx.notify();
+            return;
+        }
+        if self.active_tab().is_some_and(|tab| tab.is_lance())
+            && !crate::command_palette::lance_command_visible(cmd_id)
+        {
+            self.set_status(
+                StatusLevel::Info,
+                crate::engine_form::lance_read_only_breadcrumb(),
+            );
+            cx.notify();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tab) = crate::lance::inner_tabs::inner_tab_for_command(cmd_id) {
+            if let Some(view) = self.active_lance_view() {
+                view.update(cx, |view, cx| {
+                    view.show_inner_tab(tab.section, tab.index, cx)
+                });
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(index) = crate::lance::inner_tabs::numbered_tab_index(cmd_id) {
+            if let Some(view) = self.active_lance_view() {
+                view.update(cx, |view, cx| view.show_numbered_tab(index, cx));
+            }
+            return;
+        }
         match cmd_id {
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.openDataset" => self.open_lance_dataset_editor(window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.newTable" => self.open_lance_new_table_from_palette(window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.explainRetrieval" => self.show_lance_section(LanceSection::Detective, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.benchmarkSearch" => self.show_lance_section(LanceSection::SearchLab, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.autopsyIndex" => self.show_lance_section(LanceSection::IndexLab, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.inspectEmbeddings" => self.show_lance_section(LanceSection::Observatory, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.compareVersions" => self.show_lance_section(LanceSection::TimeMachine, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.exploreMedia" => self.show_lance_section(LanceSection::Media, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.manageData" => self.show_lance_section(LanceSection::Management, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.ingestData" => self.show_lance_section(LanceSection::Ingestion, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.inspectTraces" => self.show_lance_section(LanceSection::Traces, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.openProject" => self.show_lance_section(LanceSection::Projects, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.openNotebook" => self.open_lance_notebook(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToBrowse" => {
+                self.show_lance_group(crate::lance::model::LanceSectionGroup::Browse, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToRetrieve" => {
+                self.show_lance_group(crate::lance::model::LanceSectionGroup::Retrieve, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToInspect" => {
+                self.show_lance_group(crate::lance::model::LanceSectionGroup::Inspect, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToChange" => {
+                self.show_lance_group(crate::lance::model::LanceSectionGroup::Change, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToSection" => {
+                // The palette that ran this command just handed focus back
+                // to the Lance tab; that pending focus would land after the
+                // picker's search field takes it, leaving typing dead.
+                if let Some(view) = self.active_lance_view() {
+                    view.update(cx, |view, _| view.cancel_focus_request());
+                }
+                self.open_command_palette_with(
+                    crate::command_palette::lance_section_jump,
+                    window,
+                    cx,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToData" => self.show_lance_section(LanceSection::Data, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToOverview" => self.show_lance_section(LanceSection::Overview, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToSchema" => self.show_lance_section(LanceSection::Schema, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToIndexes" => self.show_lance_section(LanceSection::Indexes, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToVersions" => self.show_lance_section(LanceSection::Versions, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToSearch" => self.show_lance_section(LanceSection::Search, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.goToExport" => self.show_lance_section(LanceSection::Export, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "lance.maintainIndexes" => {
+                if let Some(view) = self.active_lance_view() {
+                    view.update(cx, |view, cx| view.show_maintenance(cx));
+                }
+            }
             "file.newQuery" => self.new_tab(cx, None),
             "file.newNotebook" => {
                 self.new_notebook_tab(crate::notebook::files::new_document(), None, cx);
@@ -1183,6 +1437,38 @@ impl AppView {
         "ai.mcpServerSettings",
         "tools.connectionManagement",
         "connections.tunnelProfiles",
+        "lance.openDataset",
+        "lance.newTable",
+        "lance.explainRetrieval",
+        "lance.benchmarkSearch",
+        "lance.autopsyIndex",
+        "lance.inspectEmbeddings",
+        "lance.compareVersions",
+        "lance.exploreMedia",
+        "lance.manageData",
+        "lance.maintainIndexes",
+        "lance.ingestData",
+        "lance.inspectTraces",
+        "lance.openProject",
+        "lance.openNotebook",
+        "lance.goToBrowse",
+        "lance.goToRetrieve",
+        "lance.goToInspect",
+        "lance.goToChange",
+        "lance.goToSection",
+        "lance.goToData",
+        "lance.goToOverview",
+        "lance.goToSchema",
+        "lance.goToIndexes",
+        "lance.goToVersions",
+        "lance.goToSearch",
+        "lance.goToExport",
+        "lance.goToTab1",
+        "lance.goToTab2",
+        "lance.goToTab3",
+        "lance.goToTab4",
+        "lance.goToTab5",
+        "lance.goToTab6",
         "tools.externalEditor",
         "tools.templateExplorer",
         "tools.deployCart",
@@ -1265,6 +1551,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.new_notebook_tab(crate::notebook::files::new_document(), None, cx);
         self.save_workspace_session(cx);
     }
@@ -1293,6 +1582,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.open_notebook(cx);
     }
 
@@ -1309,6 +1601,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         if let Some((idx, _)) = self.active_notebook() {
             self.save_notebook(idx, false, cx);
         } else {
@@ -1863,6 +2158,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.commit_transaction(self.active_tab, cx);
     }
 
@@ -1872,6 +2170,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.rollback_transaction(self.active_tab, cx);
     }
 
@@ -1881,6 +2182,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.toggle_transaction_mode(self.active_tab, cx);
     }
 
@@ -1973,6 +2277,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         self.validate_sql(self.active_tab, cx);
     }
 
@@ -1982,6 +2289,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_lance_sql_action(cx) {
+            return;
+        }
         if let Some(tab) = self.tabs.get(self.active_tab) {
             let editor = tab.editor.clone();
             editor.update(cx, |ed, cx| ed.format_sql_buffer(cx));
@@ -2283,7 +2593,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.is_notebook() || tab.is_tool_tab() {
+        if tab.is_notebook() || tab.is_tool_tab() || tab.is_lance() {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.commands.detach_query_tabs_only"),

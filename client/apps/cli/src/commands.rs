@@ -38,6 +38,178 @@ impl PgFormatArg {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default)]
+pub enum RetrievalOutputFormat {
+    #[default]
+    Json,
+    Junit,
+}
+
+pub struct RetrievalReplayResult {
+    pub output: String,
+    pub exit_code: i32,
+}
+
+pub fn retrieval_replay(
+    json: &str,
+    format: RetrievalOutputFormat,
+) -> Result<RetrievalReplayResult> {
+    let bundle = sqlly_retrieval::ReplayBundle::from_json(json)?;
+    let evaluation = bundle.replay()?;
+    let exit_code = retrieval_exit_code(&evaluation);
+    let mut output = match format {
+        RetrievalOutputFormat::Json => serde_json::to_string_pretty(&evaluation)?,
+        RetrievalOutputFormat::Junit => {
+            sqlly_services::retrieval_lab::evaluation_junit(&evaluation)
+        }
+    };
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    Ok(RetrievalReplayResult { output, exit_code })
+}
+
+pub(crate) fn retrieval_exit_code(evaluation: &sqlly_retrieval::EvaluationRun) -> i32 {
+    if evaluation
+        .per_query
+        .values()
+        .any(|query| query.status == sqlly_retrieval::ExecutionStatus::Cancelled)
+    {
+        return 130;
+    }
+    if evaluation.per_query.values().any(|query| {
+        matches!(
+            query.status,
+            sqlly_retrieval::ExecutionStatus::Failed
+                | sqlly_retrieval::ExecutionStatus::Partial
+                | sqlly_retrieval::ExecutionStatus::NotRun
+        )
+    }) {
+        return 1;
+    }
+    if evaluation
+        .assertions
+        .iter()
+        .any(|assertion| assertion.status != sqlly_retrieval::AssertionStatus::Passed)
+    {
+        4
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod retrieval_replay_tests {
+    use super::*;
+    use sqlly_retrieval::{
+        DatasetId, DatasetRef, DatasetSelector, EvaluationSuite, JudgedQuery, Judgment, QueryId,
+        RecordId, RegressionAssertion, ReplayBundle, RequiredDocument, ResolvedDataset, RunId,
+        RunProvenance, SearchHit, SearchInput, SearchIntent, SearchOutcome, SearchRun, SuiteId,
+    };
+    use std::collections::BTreeMap;
+
+    fn run(outcome: SearchOutcome) -> SearchRun {
+        let dataset = DatasetRef::new(
+            DatasetId::from("dataset"),
+            "connection".into(),
+            "chunks",
+            DatasetSelector::Version(1),
+        );
+        SearchRun::new(
+            RunId::from("candidate"),
+            QueryId::from("query"),
+            SearchIntent::full_text(dataset, "error code", 2),
+            ResolvedDataset::new(DatasetId::from("dataset"), 1),
+            RunProvenance::FixtureDeclared {
+                fixture_id: "cli-replay-test".into(),
+            },
+            None,
+            outcome,
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn bundle(outcome: SearchOutcome) -> ReplayBundle {
+        let mut query = JudgedQuery::new(
+            QueryId::from("query"),
+            DatasetId::from("dataset"),
+            SearchInput::Text("error code".into()),
+            2,
+        );
+        query
+            .judgments
+            .insert(RecordId::from("A"), Judgment::fixture_declared(1));
+        query
+            .judgments
+            .insert(RecordId::from("B"), Judgment::fixture_declared(0));
+        query.required.push(RequiredDocument {
+            record_id: RecordId::from("A"),
+            top_k: 2,
+        });
+        let mut suite = EvaluationSuite::new(
+            SuiteId::from("cli-suite"),
+            "CLI synthetic replay",
+            vec![query],
+        );
+        suite.assertions.push(RegressionAssertion::NoErrors);
+        ReplayBundle::new(
+            suite,
+            BTreeMap::from([(QueryId::from("query"), run(outcome))]),
+            BTreeMap::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_emits_json_and_junit_for_a_passing_suite() {
+        let bundle = bundle(SearchOutcome::succeeded(vec![SearchHit::unranked_score(
+            RecordId::from("A"),
+        )]));
+        let json = bundle.to_json_pretty().unwrap();
+        let json_report = retrieval_replay(&json, RetrievalOutputFormat::Json).unwrap();
+        assert_eq!(json_report.exit_code, 0);
+        assert!(json_report.output.contains("\"suite_id\": \"cli-suite\""));
+        assert!(json_report.output.ends_with('\n'));
+
+        let junit = retrieval_replay(&json, RetrievalOutputFormat::Junit).unwrap();
+        assert_eq!(junit.exit_code, 0);
+        assert!(junit.output.contains("failures=\"0\" errors=\"0\""));
+        assert!(junit.output.contains("name=\"query.query\""));
+    }
+
+    #[test]
+    fn replay_distinguishes_gate_execution_and_cancellation_codes() {
+        let gate = bundle(SearchOutcome::succeeded(vec![SearchHit::unranked_score(
+            RecordId::from("B"),
+        )]));
+        let report = retrieval_replay(
+            &gate.to_json_pretty().unwrap(),
+            RetrievalOutputFormat::Junit,
+        )
+        .unwrap();
+        assert_eq!(report.exit_code, 4);
+        assert!(report.output.contains("<failure"));
+
+        let failed = bundle(SearchOutcome::failed("adapter failed"));
+        let report = retrieval_replay(
+            &failed.to_json_pretty().unwrap(),
+            RetrievalOutputFormat::Junit,
+        )
+        .unwrap();
+        assert_eq!(report.exit_code, 1);
+        assert!(report.output.contains("<error"));
+
+        let cancelled = bundle(SearchOutcome::cancelled("cancel requested"));
+        let report = retrieval_replay(
+            &cancelled.to_json_pretty().unwrap(),
+            RetrievalOutputFormat::Json,
+        )
+        .unwrap();
+        assert_eq!(report.exit_code, 130);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn dump_options_from_args(
     content: DumpContentArg,

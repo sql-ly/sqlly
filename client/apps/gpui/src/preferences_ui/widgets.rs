@@ -44,7 +44,11 @@ impl PreferencesWindow {
     pub(super) fn section_header(&self, title: &str) -> AnyElement {
         let index = self.section_index.get();
         self.section_index.set(index + 1);
-        div()
+        // A deep link (`reveal_anchor`) scrolls this header to the top and
+        // tints it for a moment so the eye lands on it.
+        let anchored = !self.indexing() && anchor::anchor_matches(&self.pending_anchor, title);
+        let highlighted = !self.indexing() && self.anchor_highlighted(title);
+        let header = div()
             .text_color(Theme::text_dim())
             .text_size(px(Theme::font_size_ratio(0.92)))
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -56,8 +60,23 @@ impl PreferencesWindow {
                     .border_color(Theme::border())
                     .pt(px(Theme::scaled(8.)))
             })
-            .child(self.match_text(title))
-            .into_any_element()
+            .when(highlighted, |header| {
+                header
+                    .bg(Theme::accent().alpha(0.18))
+                    .rounded(px(Theme::scaled(4.)))
+                    .px(px(Theme::scaled(6.)))
+                    .mx(px(-Theme::scaled(6.)))
+                    .text_color(Theme::text())
+            })
+            .child(self.match_text(title));
+        if anchored {
+            header
+                .relative()
+                .child(self.anchor_marker())
+                .into_any_element()
+        } else {
+            header.into_any_element()
+        }
     }
 
     /// A paragraph of help under the row it explains. It pulls toward that

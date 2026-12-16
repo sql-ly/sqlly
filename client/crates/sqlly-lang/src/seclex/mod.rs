@@ -102,6 +102,9 @@ impl LexEngine {
             ConnectionKind::DuckDbFile => Some(LexEngine::DuckDb),
             ConnectionKind::ClickHouseHttp => Some(LexEngine::ClickHouse),
             ConnectionKind::OracleNet => Some(LexEngine::Oracle),
+            // DataFusion is not PostgreSQL. Until it has a dedicated security
+            // lexer, every modelled reading applies and the gates fail closed.
+            ConnectionKind::LanceLocal => None,
             _ => None,
         }
     }

@@ -325,6 +325,15 @@ fn js_now_ms() -> u64 {
     js_sys::Date::now() as u64
 }
 
+fn reject_local_lance(profile: &ConnectionProfile) -> StudioResult<()> {
+    if profile.database_type.is_lance() {
+        return Err(StudioError::CapabilityNotSupported(
+            "local Lance datasets are not available in the browser preview".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Streaming query executor over the in-browser backend. Synchronous under
 /// the hood: the full event stream is buffered into the channel up front.
 pub struct BrowserQueryExecutor {
@@ -357,6 +366,7 @@ impl BrowserQueryExecutor {
         grid: bool,
         limits: CellLimits,
     ) -> StudioResult<QueryHandle> {
+        reject_local_lance(profile)?;
         let task_id = format!(
             "browser-{}",
             self.task_counter.fetch_add(1, Ordering::Relaxed)
@@ -466,6 +476,7 @@ pub struct BrowserConnectionManager;
 #[async_trait]
 impl ConnectionManager for BrowserConnectionManager {
     async fn test_connection(&self, profile: &ConnectionProfile) -> StudioResult<()> {
+        reject_local_lance(profile)?;
         if pglite::is_pglite_profile(profile) {
             return pglite::exec("SELECT 1").await.map(|_| ());
         }
@@ -476,6 +487,7 @@ impl ConnectionManager for BrowserConnectionManager {
         &self,
         profile: &ConnectionProfile,
     ) -> StudioResult<Vec<DatabaseSummary>> {
+        reject_local_lance(profile)?;
         if pglite::is_pglite_profile(profile) {
             // PGlite is a single-database Postgres; report what it calls itself.
             let names = pglite::query_scalar_strings("SELECT current_database()").await?;
@@ -1357,5 +1369,40 @@ impl RowEditingService for BrowserRowEditingService {
         _request: BatchRequest,
     ) -> StudioResult<BatchOutcome> {
         Err(unsupported("Row editing"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConnectionManager as _, QueryExecutor as _};
+    use sqlly_core::DatabaseType;
+
+    #[tokio::test]
+    async fn local_lance_never_runs_against_the_browser_sample_backend() {
+        let profile =
+            ConnectionProfile::lance_local("chunks", "/tmp/chunks.lance", DatabaseType::Lance)
+                .unwrap();
+
+        let query_error = BrowserQueryExecutor::new()
+            .execute(&profile, "SELECT 1", 10)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            query_error,
+            StudioError::CapabilityNotSupported(_)
+        ));
+        assert!(
+            BrowserConnectionManager
+                .test_connection(&profile)
+                .await
+                .is_err()
+        );
+        assert!(
+            BrowserConnectionManager
+                .list_databases(&profile)
+                .await
+                .is_err()
+        );
     }
 }

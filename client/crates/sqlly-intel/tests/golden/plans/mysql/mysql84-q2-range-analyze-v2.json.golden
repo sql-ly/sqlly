@@ -79,7 +79,7 @@ operators: 5
           index_name: "orders_customer_idx"
           loops: 41
           output_columns: ["id", "customer_id", "total"]
-          output_list: ["Actual time: 0.015185975609756095 ms", "orders", "Key: orders_customer_idx"]
+          output_list: ["Actual time: 0.015185975609756097 ms", "orders", "Key: orders_customer_idx"]
           properties: [{name="covering" value="false"}, {name="access_type" value="index"}, {name="index_access_type" value="index_lookup"}]
           relation: "orders"
           relation_resolved: yes

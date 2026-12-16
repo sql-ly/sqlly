@@ -211,6 +211,11 @@ impl AppView {
     /// `with_entra_sql_token`, and a database picked from the query bar survives
     /// unless the editor names one itself.
     pub(super) fn adopt_saved_profile(&mut self, saved: ConnectionProfile, cx: &mut Context<Self>) {
+        // Open Lance tabs on this connection follow a Read-only change at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        for view in self.tabs.iter().filter_map(|tab| tab.lance_view.clone()) {
+            view.update(cx, |view, cx| view.adopt_saved_profile(&saved, cx));
+        }
         let Some(active) = self.active_profile.as_ref() else {
             return;
         };

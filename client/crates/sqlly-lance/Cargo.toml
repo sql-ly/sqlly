@@ -1,0 +1,62 @@
+[package]
+name = "sqlly-lance"
+version = "0.3.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlly-retrieval = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+arrow = { version = "=59.3.3", default-features = false }
+arrow-array = "=59.3.3"
+arrow-csv = "=59.3.3"
+arrow-ipc = "=59.3.3"
+arrow-json = "=59.3.3"
+arrow-schema = "=59.3.3"
+parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+datafusion = { version = "=55.3.0", default-features = false, features = ["sql"] }
+# Object-store providers for s3:// (and S3-compatible endpoints), az:// and
+# gs:// datasets. See ADR 024 for the dependency and cargo-deny review.
+lance = { version = "=15.0.0", default-features = false, features = ["aws", "azure", "gcp"] }
+lance-index = { version = "=15.0.0", default-features = false }
+lance-linalg = { version = "=15.0.0", default-features = false }
+# `remote` is the managed LanceDB (db://) client; it ships behind a preview
+# capability flag until it is integration-tested against LanceDB Cloud
+# (tests/managed_rest.rs covers the open-source LanceDB REST server).
+lancedb = { version = "=0.42.1", default-features = false, features = ["remote"] }
+
+[features]
+# Test support only: exposes a constructor that accepts a plain-HTTP loopback
+# host for managed LanceDB, so tests can drive the managed client against the
+# open-source LanceDB REST server. Turned on by this crate's own
+# dev-dependency below; no product crate enables it.
+loopback-http-tests = []
+
+[dev-dependencies]
+tempfile = "3"
+sqlly-lance = { path = ".", features = ["loopback-http-tests"], version = "0.3.0" }
+# The open-source LanceDB REST server (a namespace REST adapter over a local
+# directory) that the managed-LanceDB tests run against. Pinned to the lance
+# release above.
+lance-namespace-impls = { version = "=15.0.0", default-features = false, features = ["rest-adapter"] }
+lance-namespace = "=15.0.0"
+async-trait = { workspace = true }
+bytes = { workspace = true }
+axum = { version = "0.7.9", default-features = false, features = ["tokio", "http1"] }
+reqwest = { workspace = true }
+# Dataset D example writes its synthetic source database as SQLite.
+rusqlite = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

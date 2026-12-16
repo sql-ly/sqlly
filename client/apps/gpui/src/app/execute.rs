@@ -579,6 +579,14 @@ impl AppView {
 
     pub(super) fn cancel_tab_query(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         let notebook_stopped = self.cancel_notebook_queries(index, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let lance_stopped = self
+            .tabs
+            .get(index)
+            .and_then(|tab| tab.lance_view.clone())
+            .is_some_and(|view| view.update(cx, |view, cx| view.cancel_all_operations(cx)));
+        #[cfg(target_arch = "wasm32")]
+        let lance_stopped = false;
         let task_id = self
             .tabs
             .get_mut(index)
@@ -596,7 +604,7 @@ impl AppView {
             .get(index)
             .is_some_and(|tab| tab.transaction_mode == crate::tabs::TransactionMode::Manual);
         if task_id.is_none() && multi_run.is_none() && !proc_was_running {
-            return notebook_stopped;
+            return notebook_stopped || lance_stopped;
         }
         let services = if index == self.active_tab {
             self.active_profile
@@ -864,6 +872,15 @@ impl AppView {
         origin: ExecuteOrigin,
         cx: &mut Context<Self>,
     ) {
+        if self.tabs.get(tab_idx).is_some_and(|tab| tab.is_lance()) {
+            self.pending.run_statement_offset = None;
+            self.set_status(
+                StatusLevel::Info,
+                crate::engine_form::lance_read_only_breadcrumb(),
+            );
+            cx.notify();
+            return;
+        }
         // Tool tabs (DDL view, Security Simulator, Fabric Studio, the SQL to
         // KQL translator, Extent X-ray) have no SQL to run here: Run and
         // Ctrl+Enter do nothing there.
@@ -2075,6 +2092,14 @@ impl AppView {
         origin: ExecuteOrigin,
         cx: &mut Context<Self>,
     ) {
+        if self.tabs.get(tab_idx).is_some_and(|tab| tab.is_lance()) {
+            self.set_status(
+                StatusLevel::Info,
+                crate::engine_form::lance_read_only_breadcrumb(),
+            );
+            cx.notify();
+            return;
+        }
         // The SQL to KQL translator only translates and Extent X-ray loads
         // through its own buttons: Run and Ctrl+Enter do nothing there.
         if self

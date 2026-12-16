@@ -14,6 +14,9 @@ use sqlly_intel::metadata::{
 use crate::intellisense::procedures::ProcedureParameter;
 use crate::query::{QueryEvent, QueryExecutor, take_spilled_rows};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod lance;
+
 /// One row of the bulk column listing ([`MetadataService::list_all_columns`]):
 /// a column of a table or view, in ordinal order within each object.
 #[derive(Debug, Clone)]
@@ -53,6 +56,15 @@ pub struct PrimaryKeyRow {
     pub table: String,
     pub column: String,
     pub key_ordinal: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatasetVersionNode {
+    pub version: u64,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub metadata: std::collections::BTreeMap<String, String>,
+    pub manifest_size: Option<u64>,
+    pub is_current: bool,
 }
 
 /// A single node in the metadata tree, suitable for UI display.
@@ -230,6 +242,17 @@ pub trait MetadataService: Send + Sync {
         schema: &str,
         table: &str,
     ) -> StudioResult<Vec<MetadataNode>>;
+
+    async fn list_dataset_versions(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<DatasetVersionNode>> {
+        let _ = (profile, database, schema, table);
+        Err(StudioError::NotImplemented("list_dataset_versions"))
+    }
 
     async fn list_triggers(
         &self,
@@ -443,6 +466,10 @@ impl MetadataService for DefaultMetadataService {
         profile: &ConnectionProfile,
         database: &str,
     ) -> StudioResult<Vec<String>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_schemas(profile, database).await;
+        }
         let sql = Self::sql(profile, &MetadataQuery::Schemas)?;
         let rows = self
             .collect_rows(profile_with_db(profile, database), &sql)
@@ -458,6 +485,10 @@ impl MetadataService for DefaultMetadataService {
         profile: &ConnectionProfile,
         database: &str,
     ) -> StudioResult<Vec<(String, Option<u64>)>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_schemas_with_counts(profile, database).await;
+        }
         let sql = Self::sql(profile, &MetadataQuery::SchemaObjectCounts)?;
         let rows = self
             .collect_rows(profile_with_db(profile, database), &sql)
@@ -479,6 +510,10 @@ impl MetadataService for DefaultMetadataService {
         database: &str,
         schema: Option<&str>,
     ) -> StudioResult<Vec<MetadataNode>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_tables(profile, database, schema).await;
+        }
         let sql = Self::sql(
             profile,
             &MetadataQuery::Tables {
@@ -559,6 +594,10 @@ impl MetadataService for DefaultMetadataService {
         schema: &str,
         object: &str,
     ) -> StudioResult<Vec<MetadataNode>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_columns(profile, database, schema, object).await;
+        }
         let sql = Self::sql(
             profile,
             &MetadataQuery::Columns {
@@ -602,6 +641,10 @@ impl MetadataService for DefaultMetadataService {
         profile: &ConnectionProfile,
         database: &str,
     ) -> StudioResult<Vec<BulkColumnRow>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_all_columns(profile, database).await;
+        }
         let sql = Self::sql(profile, &MetadataQuery::AllColumns)?;
         let rows = self
             .collect_rows(profile_with_db(profile, database), &sql)
@@ -718,6 +761,10 @@ impl MetadataService for DefaultMetadataService {
         schema: &str,
         table: &str,
     ) -> StudioResult<Vec<MetadataNode>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_indexes(profile, database, schema, table).await;
+        }
         let sql = Self::sql(
             profile,
             &MetadataQuery::Indexes {
@@ -746,6 +793,20 @@ impl MetadataService for DefaultMetadataService {
                 Some(MetadataNode::new(name, ObjectKind::Index).with_detail(detail))
             })
             .collect())
+    }
+
+    async fn list_dataset_versions(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<DatasetVersionNode>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if profile.database_type.is_lance() {
+            return lance::list_dataset_versions(profile, database, schema, table).await;
+        }
+        Err(StudioError::NotImplemented("list_dataset_versions"))
     }
 
     async fn list_triggers(

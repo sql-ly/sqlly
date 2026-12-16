@@ -903,7 +903,7 @@ fn parse_environment(raw: &str) -> Option<ConnectionEnvironment> {
 }
 
 fn is_file_engine(engine: DatabaseType) -> bool {
-    matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb)
+    matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb) || engine.is_lance()
 }
 
 fn in_memory(secret: &str) -> SecretRef {
@@ -1061,7 +1061,7 @@ fn plan_connection(
         problems.push(format!(
             "{at}: server is required{}",
             if file_engine {
-                " (the database file path)"
+                " (the database file or local directory path)"
             } else {
                 ""
             }
@@ -1089,10 +1089,38 @@ fn plan_connection(
         }),
     };
 
-    let mut profile = ConnectionProfile::sql_login(name, server, "", in_memory(""));
+    let mut profile = if engine.is_lance() && crate::lance_remote::is_lance_remote_uri(server) {
+        // Cloud locations import with the provider's default sign-in; keys,
+        // tokens and API keys are entered in the connection editor.
+        let config = crate::lance_remote::normalize_lance_remote_uri(server)
+            .map(|(provider, _)| crate::lance_remote::LanceRemoteConfig::for_provider(provider));
+        match config
+            .and_then(|config| ConnectionProfile::lance_remote(name, server, engine, config))
+        {
+            Ok(profile) => profile,
+            Err(error) => {
+                problems.push(format!("{at}: {error}"));
+                return None;
+            }
+        }
+    } else if engine.is_lance() {
+        match ConnectionProfile::lance_local(name, server, engine) {
+            Ok(profile) => profile,
+            Err(error) => {
+                problems.push(format!("{at}: {error}"));
+                return None;
+            }
+        }
+    } else {
+        ConnectionProfile::sql_login(name, server, "", in_memory(""))
+    };
     profile.database_type = engine;
     profile.port = port;
-    profile.database = non_empty(&connection.database);
+    profile.database = if engine.is_lance() {
+        Some(non_empty(&connection.database).unwrap_or_else(|| "main".to_string()))
+    } else {
+        non_empty(&connection.database)
+    };
     profile.environment = environment;
     profile.client = non_empty(&connection.client);
     profile.project = non_empty(&connection.project);
@@ -1260,7 +1288,7 @@ fn plan_connection(
     }
     let safety = &connection.safety;
     profile.auto_wrap_rollback = safety.auto_wrap_rollback;
-    profile.block_all_but_select = safety.block_all_but_select;
+    profile.block_all_but_select = engine.is_lance() || safety.block_all_but_select;
     profile.confirm_data_changes = safety.confirm_data_changes;
     profile.allow_unbounded_mutations = safety.allow_unbounded_mutations;
     profile.production_override = safety.production_override;
@@ -1360,6 +1388,20 @@ fn plan_connection(
         include: build_mask_rules(&connection.masking.include, at, problems),
         exclude: build_mask_rules(&connection.masking.exclude, at, problems),
     };
+
+    if engine.is_lance() {
+        if tunnel_profile.is_some() {
+            problems.push(format!(
+                "{at}: Lance local profiles cannot use named tunnels"
+            ));
+        }
+        problems.extend(
+            profile
+                .validate_lance()
+                .into_iter()
+                .map(|error| format!("{at}: {error}")),
+        );
+    }
 
     (problems.len() == before).then_some(PlannedConnection {
         profile,
@@ -1947,6 +1989,83 @@ mod tests {
               "transport": { "ssh": { "host": "b", "username": "u" } } }] }"#;
         let error = parse(json).unwrap_err();
         assert!(error.problems[0].contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn lance_profiles_import_and_export_as_credential_free_local_directories() {
+        let json = r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+            { "name": "raw", "engine": "lance", "server": "/tmp/table.lance",
+              "safety": { "block_all_but_select": false } },
+            { "name": "embedded", "engine": "lancedb", "server": "/tmp/embedded" }
+        ] }"#;
+        let plan = parse(json).unwrap();
+        assert_eq!(plan.connections.len(), 2);
+        for connection in &plan.connections {
+            let profile = &connection.profile;
+            assert_eq!(profile.port, 0);
+            assert_eq!(profile.database.as_deref(), Some("main"));
+            assert!(profile.block_all_but_select);
+            assert!(profile.enforce_read_only);
+            assert!(profile.validate_lance_local().is_empty());
+
+            let mut no_secrets = |_: &SecretRef| None;
+            let exported = export_connection(profile, None, None, &mut no_secrets);
+            assert_eq!(exported.port, None);
+            assert!(matches!(
+                exported.authentication,
+                Some(CredentialAuth::None)
+            ));
+            assert_eq!(exported.database.as_deref(), Some("main"));
+        }
+
+        let mut no_secrets = |_: &SecretRef| None;
+        let file = CredentialFile {
+            format: CREDENTIAL_FILE_FORMAT.to_string(),
+            version: CREDENTIAL_FILE_VERSION,
+            clients: Vec::new(),
+            projects: Vec::new(),
+            environments: Vec::new(),
+            sql_auth_accounts: Vec::new(),
+            tunnel_profiles: Vec::new(),
+            connections: plan
+                .connections
+                .iter()
+                .map(|connection| {
+                    export_connection(&connection.profile, None, None, &mut no_secrets)
+                })
+                .collect(),
+        };
+        let exported_json = serde_json::to_string(&file).unwrap();
+        assert!(!exported_json.contains("password"));
+        let restored = parse(&exported_json).unwrap();
+        assert_eq!(restored.connections.len(), 2);
+        for connection in restored.connections {
+            assert!(connection.profile.validate_lance_local().is_empty());
+            assert!(connection.profile.enforce_read_only);
+        }
+    }
+
+    #[test]
+    fn lance_import_rejects_credentials_startup_sql_and_tunnels() {
+        for json in [
+            r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+                { "name": "raw", "engine": "lance", "server": "/tmp/table.lance",
+                  "authentication": { "type": "sql-login", "username": "u", "password": "secret" } }
+            ] }"#,
+            r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+                { "name": "raw", "engine": "lance", "server": "/tmp/table.lance",
+                  "startup_sql": "SELECT 1" }
+            ] }"#,
+            r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+                { "name": "raw", "engine": "lance", "server": "/tmp/table.lance",
+                  "tunnel_profile": "bastion" }
+            ] }"#,
+        ] {
+            assert!(
+                parse(json).is_err(),
+                "unsafe Lance import must fail: {json}"
+            );
+        }
     }
 
     #[test]

@@ -351,7 +351,7 @@ impl ColorTheme {
         macro_rules! fitted {
             ($build:expr) => {{
                 static P: OnceLock<Palette> = OnceLock::new();
-                P.get_or_init(|| super::with_editor_inks($build))
+                P.get_or_init(|| super::with_fitted_roles(super::with_editor_inks($build)))
             }};
         }
         match self {
@@ -782,9 +782,12 @@ fn cobalt_light() -> Palette {
     select(deepen_light_semantics(p), accent, false)
 }
 
-/// Graphite Dark — chroma-free charcoal with a restrained steel accent.
+/// Graphite Dark — chroma-free charcoal with a steel-blue accent. The
+/// accent is the primary button's fill, so it carries enough chroma to
+/// read as the strongest control: the sixth Lance critique found the
+/// grayer #8AA0B4 under a black label looking disabled.
 fn graphite_dark() -> Palette {
-    let accent = hx("#8AA0B4");
+    let accent = hx("#7AB0E6");
     let mut p = recolor_accent(AMBER_DARK, accent);
     p = paint_surfaces(
         p,

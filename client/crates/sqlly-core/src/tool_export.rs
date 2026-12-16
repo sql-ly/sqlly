@@ -275,7 +275,6 @@ fn ads_provider(engine: DatabaseType) -> &'static str {
     match engine.connection_kind() {
         ConnectionKind::PostgresWire => "PGSQL",
         ConnectionKind::MySqlWire => "MySQL",
-        ConnectionKind::KustoHttp => "KUSTO",
         _ => "MSSQL",
     }
 }
@@ -344,14 +343,6 @@ fn azure_data_studio(profiles: &[&ExportedProfile]) -> String {
                 "encrypt": encrypt,
                 "trustServerCertificate": p.trust_server_certificate,
             }));
-        } else if provider == "KUSTO" {
-            // The Kusto extension: the cluster URI, its database, Entra.
-            options.insert("server".into(), json!(p.server));
-            options.insert(
-                "database".into(),
-                json!(p.database.as_deref().unwrap_or("")),
-            );
-            options.insert("authenticationType".into(), json!("AzureMFA"));
         } else {
             options.insert("host".into(), json!(p.server));
             options.insert("port".into(), json!(p.port));
@@ -514,29 +505,61 @@ fn jdbc_target(engine: DatabaseType) -> Option<JdbcTarget> {
     }
 }
 
+fn jdbc_host(server: &str) -> String {
+    if server.contains(':') && !server.starts_with('[') {
+        format!("[{server}]")
+    } else {
+        server.to_string()
+    }
+}
+
+fn percent_encode_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Escape a Microsoft SQL Server JDBC/ODBC property value when it contains a
+/// semicolon, curly braces, or leading/trailing whitespace: wrap in `{...}`
+/// and double any `}` inside.
+fn jdbc_sqlserver_property(value: &str) -> String {
+    if value.contains([';', '{', '}']) || value != value.trim() {
+        format!("{{{}}}", value.replace('}', "}}"))
+    } else {
+        value.to_string()
+    }
+}
+
 fn jdbc_url(p: &ExportedProfile) -> String {
     let db = p.database.as_deref().unwrap_or("");
-    let host_port = format!("{}:{}", p.server, p.port);
+    let encoded_db = percent_encode_path_segment(db);
+    let host_port = format!("{}:{}", jdbc_host(&p.server), p.port);
     match p.database_type.connection_kind() {
         ConnectionKind::PostgresWire => {
-            let mut url = format!("jdbc:postgresql://{host_port}/{db}");
+            let mut url = format!("jdbc:postgresql://{host_port}/{encoded_db}");
             if effective_tls(p).is_some() {
                 url.push_str(&format!("?sslmode={}", libpq_sslmode(p)));
             }
             url
         }
         ConnectionKind::MySqlWire if p.database_type == DatabaseType::MariaDb => {
-            format!("jdbc:mariadb://{host_port}/{db}")
+            format!("jdbc:mariadb://{host_port}/{encoded_db}")
         }
-        ConnectionKind::MySqlWire => format!("jdbc:mysql://{host_port}/{db}"),
+        ConnectionKind::MySqlWire => format!("jdbc:mysql://{host_port}/{encoded_db}"),
         ConnectionKind::Tds => {
-            let mut url = if p.server.contains('\\') {
-                format!("jdbc:sqlserver://{}", p.server)
+            let mut url = if let Some((host, instance)) = p.server.split_once('\\') {
+                format!("jdbc:sqlserver://{}\\{instance}", jdbc_host(host))
             } else {
                 format!("jdbc:sqlserver://{host_port}")
             };
             if !db.is_empty() {
-                url.push_str(&format!(";database={db}"));
+                url.push_str(&format!(";database={}", jdbc_sqlserver_property(db)));
             }
             if matches!(p.authentication, ExportedAuthentication::Integrated) {
                 url.push_str(";integratedSecurity=true");
@@ -551,7 +574,7 @@ fn jdbc_url(p: &ExportedProfile) -> String {
         }
         ConnectionKind::SqliteFile => format!("jdbc:sqlite:{}", p.server),
         ConnectionKind::DuckDbFile => format!("jdbc:duckdb:{}", p.server),
-        ConnectionKind::ClickHouseHttp => format!("jdbc:clickhouse://{host_port}/{db}"),
+        ConnectionKind::ClickHouseHttp => format!("jdbc:clickhouse://{host_port}/{encoded_db}"),
         _ => String::new(),
     }
 }
@@ -662,6 +685,8 @@ fn xml_escape(value: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
             '\n' | '\r' => out.push(' '),
+            // XML 1.0 forbids C0 controls other than TAB/LF/CR and noncharacters U+FFFE/U+FFFF.
+            '\x00'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{FFFE}' | '\u{FFFF}' => {}
             c => out.push(c),
         }
     }
@@ -730,15 +755,26 @@ fn dbgate_engine(engine: DatabaseType) -> Option<&'static str> {
 
 fn env_value(value: &str) -> String {
     let value = single_line(value);
-    if value.is_empty()
+    let needs_quotes = value.is_empty()
         || value
             .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '$'))
-    {
-        format!("\"{}\"", value.replace('"', "'"))
-    } else {
-        value
+            .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '$' | '\\' | '`'));
+    if !needs_quotes {
+        return value;
     }
+    if !value.contains('\'') {
+        return format!("'{value}'");
+    }
+    let mut out = String::with_capacity(value.len() + 4);
+    out.push('"');
+    for c in value.chars() {
+        if matches!(c, '\\' | '"' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
 }
 
 fn dbgate(profiles: &[&ExportedProfile]) -> String {
@@ -833,4 +869,198 @@ fn dbgate(profiles: &[&ExportedProfile]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::{ConnectionProfile, SecretProvider, SecretRef};
+    use crate::profile_store::export_profile;
+
+    fn sample_exported(
+        name: &str,
+        engine: DatabaseType,
+        server: &str,
+        port: u16,
+        database: Option<&str>,
+    ) -> ExportedProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            name,
+            server,
+            "user",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "unused".into(),
+            },
+        );
+        profile.database_type = engine;
+        profile.port = port;
+        profile.database = database.map(str::to_string);
+        export_profile(&profile)
+    }
+
+    #[test]
+    fn env_value_preserves_windows_paths_instances_and_quotes() {
+        assert_eq!(env_value("plain"), "plain");
+        assert_eq!(env_value(""), "''");
+        assert_eq!(env_value(r"C:\certs\new.pem"), r"'C:\certs\new.pem'");
+        assert_eq!(env_value(r"host\MSSQL$DEV"), r"'host\MSSQL$DEV'");
+        assert_eq!(env_value(r#"Bob "The Boss""#), r#"'Bob "The Boss"'"#);
+        assert_eq!(env_value("O'Brien"), "\"O'Brien\"");
+        assert_eq!(
+            env_value(r#"O'Brien's "C:\new" $DEV `id`"#),
+            r#""O'Brien's \"C:\\new\" \$DEV \`id\`""#
+        );
+        // Never silently replace double quotes with single quotes.
+        let quoted = env_value(r#"say "hello""#);
+        assert!(
+            quoted.contains('"'),
+            "double quotes were stripped: {quoted}"
+        );
+    }
+
+    #[test]
+    fn dbgate_export_preserves_windows_cert_paths_and_named_instances() {
+        let mut mssql = sample_exported(
+            r#"Ops "Primary""#,
+            DatabaseType::SqlServer,
+            r"db01\MSSQL$DEV",
+            0,
+            Some("AppDb"),
+        );
+        mssql.tls_mode = TlsMode::VerifyFull;
+        mssql.tls_ca_file = Some(std::path::PathBuf::from(r"C:\certs\new.pem"));
+
+        let export = export_for_tool(ToolExportFormat::DbGateEnv, &[mssql]);
+        let contents = export.contents.replace("\r\n", "\n");
+        assert!(
+            contents.contains(r#"LABEL_ops_primary='Ops "Primary"'"#),
+            "{contents}"
+        );
+        assert!(
+            contents.contains(r"SERVER_ops_primary='db01\MSSQL$DEV'"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains(r"SSL_CA_FILE_ops_primary='C:\certs\new.pem'"),
+            "{contents}"
+        );
+    }
+
+    #[test]
+    fn jdbc_url_brackets_ipv6_and_encodes_database_names() {
+        let mut pg = sample_exported(
+            "PG IPv6",
+            DatabaseType::Postgres,
+            "2001:db8::1",
+            5432,
+            Some("my db/v1?x#y"),
+        );
+        pg.encrypt = false;
+        assert_eq!(
+            jdbc_url(&pg),
+            "jdbc:postgresql://[2001:db8::1]:5432/my%20db%2Fv1%3Fx%23y"
+        );
+
+        // Already-bracketed IPv6 is not double-bracketed.
+        pg.server = "[::1]".into();
+        pg.database = Some("orders".into());
+        assert_eq!(jdbc_url(&pg), "jdbc:postgresql://[::1]:5432/orders");
+
+        let mysql = sample_exported(
+            "MySQL IPv6",
+            DatabaseType::MySql,
+            "::1",
+            3306,
+            Some("shop 2026"),
+        );
+        assert_eq!(jdbc_url(&mysql), "jdbc:mysql://[::1]:3306/shop%202026");
+
+        let maria = sample_exported(
+            "Maria IPv6",
+            DatabaseType::MariaDb,
+            "::1",
+            3306,
+            Some("100%"),
+        );
+        assert_eq!(jdbc_url(&maria), "jdbc:mariadb://[::1]:3306/100%25");
+
+        let ch = sample_exported(
+            "CH IPv6",
+            DatabaseType::ClickHouse,
+            "fe80::1",
+            8123,
+            Some("analytics prod"),
+        );
+        assert_eq!(
+            jdbc_url(&ch),
+            "jdbc:clickhouse://[fe80::1]:8123/analytics%20prod"
+        );
+    }
+
+    #[test]
+    fn jdbc_url_escapes_sql_server_semicolons_braces_and_ipv6() {
+        let mut mssql = sample_exported(
+            "SQL",
+            DatabaseType::SqlServer,
+            "2001:db8::5",
+            1433,
+            Some("sales;encrypt=false;a}b"),
+        );
+        mssql.encrypt = true;
+        mssql.trust_server_certificate = false;
+        assert_eq!(
+            jdbc_url(&mssql),
+            "jdbc:sqlserver://[2001:db8::5]:1433;database={sales;encrypt=false;a}}b};encrypt=true"
+        );
+
+        let mut named = sample_exported(
+            "SQL Named",
+            DatabaseType::SqlServer,
+            r"::1\SQLEXPRESS",
+            1433,
+            Some("SalesDW"),
+        );
+        named.encrypt = false;
+        named.trust_server_certificate = false;
+        assert_eq!(
+            jdbc_url(&named),
+            r"jdbc:sqlserver://[::1]\SQLEXPRESS;database=SalesDW"
+        );
+    }
+
+    #[test]
+    fn xml_escape_strips_xml10_illegal_control_characters() {
+        let dirty = "A\x00B\x07C\x08D\tE\nF\x0bG\x0cH\rI\x0eJ\x1fK\u{FFFE}L\u{FFFF}M&<>\"'";
+        assert_eq!(
+            xml_escape(dirty),
+            "ABCD\tE FGH IJKLM&amp;&lt;&gt;&quot;&apos;"
+        );
+
+        let mut pg = sample_exported(
+            "Prod\x00\x0b\x1f & <Main>",
+            DatabaseType::Postgres,
+            "pg.internal",
+            5432,
+            Some("orders"),
+        );
+        pg.project = Some("Team\x07\x0cOne".into());
+        let export = export_for_tool(ToolExportFormat::JetBrainsDataSourcesXml, &[pg]);
+        let doc = roxmltree::Document::parse(&export.contents)
+            .expect("exported JetBrains XML must be well-formed XML 1.0");
+        let ds = doc
+            .descendants()
+            .find(|node| node.has_tag_name("data-source"))
+            .expect("data-source element");
+        assert_eq!(ds.attribute("name"), Some("Prod & <Main>"));
+        assert_eq!(ds.attribute("group"), Some("TeamOne"));
+    }
+
+    #[test]
+    fn unsupported_engines_are_excluded_consistently() {
+        assert!(!ToolExportFormat::AzureDataStudioSettingsJson.supports(DatabaseType::Kusto));
+        assert!(!ToolExportFormat::DbeaverDataSourcesJson.supports(DatabaseType::Lance));
+        assert!(!ToolExportFormat::DbGateEnv.supports(DatabaseType::LanceDb));
+        assert!(!is_file_engine(DatabaseType::Lance));
+    }
 }

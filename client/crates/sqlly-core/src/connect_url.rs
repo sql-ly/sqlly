@@ -9,9 +9,9 @@ use crate::connection::ConnectionProfile;
 use crate::connection_url::ParsedConnectionUrl;
 use sqlly_lang::sqlmodel::DatabaseType;
 
-/// URL schemes accepted as a raw connection URL. File engines (`sqlite:`,
-/// `duckdb:`, `file://`) arrive as paths instead, and plain `http(s)://`
-/// is a web address far more often than a libSQL endpoint.
+/// URL schemes accepted as a raw connection URL. SQLite, DuckDB and `file://`
+/// arrive as paths instead, and plain `http(s)://` is a web address far more
+/// often than a libSQL endpoint. Lance schemes name local directories.
 pub const RAW_CONNECTION_SCHEMES: &[&str] = &[
     "postgres",
     "postgresql",
@@ -30,6 +30,8 @@ pub const RAW_CONNECTION_SCHEMES: &[&str] = &[
     "valkeys",
     "valkey+sentinel",
     "valkeys+sentinel",
+    "lance",
+    "lancedb",
 ];
 
 /// Longest raw URL accepted; anything longer is not a connection string.
@@ -43,16 +45,31 @@ const SECRET_PARAMS: &[&str] = &[
     "sentinel_password",
     "authtoken",
     "auth_token",
+    "sig",
+    "sas_token",
+    "api_key",
+    "apikey",
+    "token",
+    "access_token",
+    "x-amz-signature",
+    "x-amz-security-token",
+    "x-amz-credential",
+    "x-goog-signature",
+    "x-goog-credential",
 ];
 
-/// The `scheme://` of `input` (after an optional `jdbc:` prefix) when it is
-/// one of [`RAW_CONNECTION_SCHEMES`].
+/// The scheme of `input` (after an optional `jdbc:` prefix) when it is one of
+/// [`RAW_CONNECTION_SCHEMES`]. Lance local paths may use a single colon.
 fn raw_scheme(input: &str) -> Option<&str> {
     let input = input.trim();
     let body = match input.get(..5) {
         Some(prefix) if prefix.eq_ignore_ascii_case("jdbc:") => &input[5..],
         _ => input,
     };
+    let (scheme, _) = body.split_once(':')?;
+    if scheme.eq_ignore_ascii_case("lance") || scheme.eq_ignore_ascii_case("lancedb") {
+        return Some(scheme);
+    }
     let (scheme, _) = body.split_once("://")?;
     RAW_CONNECTION_SCHEMES
         .iter()
@@ -72,7 +89,18 @@ pub fn is_raw_connection_uri(input: &str) -> bool {
 pub fn redact_connection_uri(input: &str) -> String {
     let input = input.trim();
     let Some(scheme_end) = input.find("://") else {
-        return input.to_string();
+        let local = raw_scheme(input).is_some_and(|scheme| {
+            scheme.eq_ignore_ascii_case("lance") || scheme.eq_ignore_ascii_case("lancedb")
+        });
+        if !local {
+            return input.to_string();
+        }
+        let (path, query) = input
+            .split_once('?')
+            .map_or((input, None), |(path, query)| (path, Some(query)));
+        let mut out = path.to_string();
+        append_redacted_query(&mut out, query);
+        return out;
     };
     let (head, rest) = input.split_at(scheme_end + 3);
     let (query_start, query) = match rest.find('?') {
@@ -91,28 +119,35 @@ pub fn redact_connection_uri(input: &str) -> String {
         None => before_query.to_string(),
     };
     let mut out = format!("{head}{authority}");
-    if let Some(query) = query {
-        let pairs: Vec<String> = query
-            .split('&')
-            .filter(|pair| {
-                let key = pair.split('=').next().unwrap_or_default();
-                !SECRET_PARAMS
-                    .iter()
-                    .any(|secret| secret.eq_ignore_ascii_case(key))
-            })
-            .map(str::to_string)
-            .collect();
-        if !pairs.is_empty() {
-            out.push('?');
-            out.push_str(&pairs.join("&"));
-        }
-    }
+    append_redacted_query(&mut out, query);
     out
+}
+
+fn append_redacted_query(out: &mut String, query: Option<&str>) {
+    let Some(query) = query else {
+        return;
+    };
+    let pairs: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            !SECRET_PARAMS
+                .iter()
+                .any(|secret| secret.eq_ignore_ascii_case(key))
+        })
+        .collect();
+    if !pairs.is_empty() {
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
 }
 
 /// `user@host:port/database` for display and as the unsaved connection's
 /// name; never includes the password.
 pub fn connection_url_label(parsed: &ParsedConnectionUrl) -> String {
+    if parsed.engine.is_lance() {
+        return parsed.server.clone();
+    }
     let mut label = String::new();
     if let Some(user) = parsed.username.as_deref().filter(|u| !u.is_empty()) {
         label.push_str(user);
@@ -163,11 +198,16 @@ pub fn find_matching_profile<'a>(
             profile.port
         };
         let profile_database = profile.database.as_deref().filter(|d| !d.is_empty());
-        same_engine_family(profile.database_type, parsed.engine)
-            && profile
+        let same_server = if parsed.engine.is_lance() {
+            profile.server == parsed.server
+        } else {
+            profile
                 .server
                 .trim()
                 .eq_ignore_ascii_case(parsed.server.trim())
+        };
+        same_engine_family(profile.database_type, parsed.engine)
+            && same_server
             && profile_port == url_port
             && url_user.is_none_or(|user| profile.authentication.username() == Some(user))
             && match (url_database, profile_database) {
@@ -242,6 +282,9 @@ mod tests {
             "rediss+sentinel://s1/mymaster",
             "valkey://h",
             "libsql://db.turso.io",
+            "lance:/tmp/table.lance",
+            "lancedb:///tmp/embedded",
+            "jdbc:lance:/tmp/table.lance",
         ] {
             assert!(is_raw_connection_uri(url), "{url}");
         }
@@ -291,6 +334,48 @@ mod tests {
             redact_connection_uri("mysql://user:p@ss@server/db"),
             "mysql://user@server/db"
         );
+        assert_eq!(
+            redact_connection_uri("lance:/tmp/table.lance?password=s3cret&mode=read"),
+            "lance:/tmp/table.lance?mode=read"
+        );
+        assert_eq!(
+            redact_connection_uri("lancedb:/tmp/embedded?authToken=s3cret"),
+            "lancedb:/tmp/embedded"
+        );
+    }
+
+    #[test]
+    fn redaction_strips_signed_cloud_url_tokens() {
+        assert_eq!(
+            redact_connection_uri(
+                "lance:s3://bucket/table.lance?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F2026&X-Amz-Signature=deadbeef&X-Amz-Security-Token=session123"
+            ),
+            "lance:s3://bucket/table.lance?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        );
+        assert_eq!(
+            redact_connection_uri(
+                "lancedb:az://container/db?sv=2022-11-02&sig=topsecret&sas_token=tok123"
+            ),
+            "lancedb:az://container/db?sv=2022-11-02"
+        );
+        assert_eq!(
+            redact_connection_uri(
+                "lance:gs://bucket/table.lance?X-Goog-Credential=sa%40proj&X-Goog-Signature=gcssecret&access_token=oauth2tok"
+            ),
+            "lance:gs://bucket/table.lance"
+        );
+        assert_eq!(
+            redact_connection_uri(
+                "lancedb:db://prod?api_key=k1&apikey=k2&token=t1&region=us-east-1"
+            ),
+            "lancedb:db://prod?region=us-east-1"
+        );
+        assert_eq!(
+            redact_connection_uri(
+                "lance:s3://AKIA:secretkey@bucket/table.lance?X-Amz-Signature=sigval"
+            ),
+            "lance:s3://AKIA@bucket/table.lance"
+        );
     }
 
     #[test]
@@ -299,6 +384,95 @@ mod tests {
         assert_eq!(connection_url_label(&parsed), "user@server:3306/database");
         let parsed = parse_connection_url("postgres://h").unwrap();
         assert_eq!(connection_url_label(&parsed), "h");
+    }
+
+    #[test]
+    fn lance_cloud_urls_normalize_into_read_only_ambient_profiles() {
+        for (url, engine, location) in [
+            (
+                "lance:S3://bucket//data/vectors.lance/",
+                DatabaseType::Lance,
+                "s3://bucket/data/vectors.lance",
+            ),
+            (
+                "lancedb:gcs://bucket/db",
+                DatabaseType::LanceDb,
+                "gs://bucket/db",
+            ),
+        ] {
+            let parsed = parse_connection_url(url).unwrap();
+            assert_eq!(parsed.server, location);
+            let profile = unsaved_profile(&parsed).unwrap();
+            assert_eq!(profile.database_type, engine);
+            assert!(profile.is_lance_remote());
+            assert!(profile.block_all_but_select);
+            assert!(
+                profile.validate_lance().is_empty(),
+                "{:?}",
+                profile.validate_lance()
+            );
+            assert_eq!(
+                profile.lance_remote.unwrap().credentials,
+                crate::lance_remote::LanceRemoteCredentials::Ambient
+            );
+        }
+        for url in [
+            "lance:s3://bucket/db",
+            "lance:db://prod",
+            "lancedb:s3://key:secret@bucket/db",
+            "lancedb:s3a://bucket/db",
+        ] {
+            assert!(parse_connection_url(url).is_err(), "{url}");
+        }
+        // Managed LanceDB needs a region, which a URL cannot carry.
+        let parsed = parse_connection_url("lancedb:db://prod").unwrap();
+        let error = unsaved_profile(&parsed).unwrap_err();
+        assert!(error.contains("region"), "{error}");
+    }
+
+    #[test]
+    fn lance_urls_build_valid_secret_free_unsaved_profiles() {
+        for (url, engine, path) in [
+            (
+                "lance:/tmp/my%20data.lance",
+                DatabaseType::Lance,
+                "/tmp/my data.lance",
+            ),
+            (
+                "lancedb:C:\\data\\embedded",
+                DatabaseType::LanceDb,
+                "C:\\data\\embedded",
+            ),
+        ] {
+            let parsed = parse_connection_url(url).unwrap();
+            let profile = unsaved_profile(&parsed).unwrap();
+            assert_eq!(profile.database_type, engine);
+            assert_eq!(profile.server, path);
+            assert_eq!(profile.name, path);
+            assert_eq!(profile.port, 0);
+            assert_eq!(profile.database.as_deref(), Some("main"));
+            assert!(profile.block_all_but_select);
+            assert!(profile.enforce_read_only);
+            assert!(profile.validate_lance_local().is_empty());
+            assert!(
+                profile
+                    .authentication
+                    .secret_ref()
+                    .unwrap()
+                    .is_empty_in_memory()
+            );
+        }
+
+        let raw = ConnectionProfile::lance_local("raw", "/tmp/shared.lance", DatabaseType::Lance)
+            .unwrap();
+        let embedded =
+            ConnectionProfile::lance_local("embedded", "/tmp/shared.lance", DatabaseType::LanceDb)
+                .unwrap();
+        let profiles = vec![raw.clone(), embedded.clone()];
+        let parsed = parse_connection_url("lance:/tmp/shared.lance").unwrap();
+        assert_eq!(find_matching_profile(&parsed, &profiles), Some(&raw));
+        let parsed = parse_connection_url("lancedb:/tmp/shared.lance").unwrap();
+        assert_eq!(find_matching_profile(&parsed, &profiles), Some(&embedded));
     }
 
     #[test]

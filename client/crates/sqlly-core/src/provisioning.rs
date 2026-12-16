@@ -595,7 +595,8 @@ fn fill_from_parsed(
     if let Some(database) = &parsed.database {
         set("database", Value::String(database.clone()));
     }
-    let file_engine = matches!(parsed.engine, DatabaseType::Sqlite | DatabaseType::DuckDb);
+    let file_engine = matches!(parsed.engine, DatabaseType::Sqlite | DatabaseType::DuckDb)
+        || parsed.engine.is_lance();
     let authentication = if parsed.integrated_security {
         serde_json::json!({ "type": "integrated" })
     } else if parsed.engine == DatabaseType::LibSql {

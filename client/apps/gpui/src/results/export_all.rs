@@ -165,67 +165,40 @@ pub(crate) fn write_result_files(
     outcome
 }
 
-/// One tab's owned export input handed to the background writer so tabs are
-/// rendered and written one-by-one (peak memory is 1 rendered tab, not N).
+/// Render and atomically write each snapshotted tab one-by-one on a background
+/// thread (peak memory is 1 rendered tab, not N), loading saved conditional
+/// formatting rules once for the batch and syncing the parent folder once at
+/// the end.
 #[cfg(not(target_arch = "wasm32"))]
-enum TabExportJob {
-    Workbook {
-        stem: String,
-        workbook: crate::xlsx_workbook::Workbook,
-    },
-    Table {
-        stem: String,
-        columns: Vec<ResultColumn>,
-        rows: Vec<Vec<CellValue>>,
-    },
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl TabExportJob {
-    fn stem(&self) -> &str {
-        match self {
-            TabExportJob::Workbook { stem, .. } | TabExportJob::Table { stem, .. } => stem,
-        }
-    }
-}
-
-/// Render and atomically write each tab one-by-one on a background thread,
-/// syncing the parent folder once at the end.
-#[cfg(not(target_arch = "wasm32"))]
-fn write_tab_export_jobs(
+fn write_export_all_jobs(
     folder: &Path,
-    jobs: Vec<TabExportJob>,
     format: ExportFormat,
-    db: sqlly_lang::sqlmodel::DatabaseType,
-    opts: &crate::export_options::ExportOptions,
+    jobs: Vec<(String, ExportSnapshotJob)>,
     ext: &str,
 ) -> ExportAllOutcome {
     use std::io::Write as _;
-    let stems: Vec<String> = jobs.iter().map(|j| j.stem().to_string()).collect();
+    let stems: Vec<String> = jobs.iter().map(|(stem, _)| stem.clone()).collect();
     let paths = unique_result_paths(folder, &stems, ext);
+    let saved_rules =
+        (format == ExportFormat::Xlsx).then(crate::conditional_formatting::load_rules);
     let mut outcome = ExportAllOutcome {
         total: jobs.len(),
         ..ExportAllOutcome::default()
     };
-    for (job, path) in jobs.into_iter().zip(paths) {
+    for ((_, job), path) in jobs.into_iter().zip(paths) {
         let write_res = match job {
-            TabExportJob::Workbook { workbook, .. } => write_atomic_no_parent_sync(&path, |f| {
-                let mut writer = std::io::BufWriter::with_capacity(128 * 1024, f);
-                sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)?;
+            ExportSnapshotJob::Excel { snapshot } => write_atomic_no_parent_sync(&path, |f| {
+                let mut writer = std::io::BufWriter::with_capacity(256 * 1024, f);
+                snapshot.write_to_writer_with_saved_rules(
+                    saved_rules.as_deref().unwrap_or(&[]),
+                    &mut writer,
+                )?;
                 writer.flush()
             }),
-            TabExportJob::Table { columns, rows, .. } => {
-                let bytes = if format.is_binary() {
-                    export_bytes_for_format(format, &columns, &rows)
-                } else {
-                    export_text_for_format_with(format, db, &columns, &rows, opts)
-                        .map(String::into_bytes)
-                };
-                match bytes {
-                    Some(bytes) => write_atomic_no_parent_sync(&path, |f| f.write_all(&bytes)),
-                    None => continue,
-                }
-            }
+            other => match other.serialize_with_saved_rules(saved_rules.as_deref()) {
+                Some(bytes) => write_atomic_no_parent_sync(&path, |f| f.write_all(&bytes)),
+                None => continue,
+            },
         };
         match write_res {
             Ok(()) => outcome.written.push(path),
@@ -271,6 +244,24 @@ pub(crate) fn export_all_outcome_message(folder: &Path, outcome: &ExportAllOutco
     }
 }
 
+/// Materializes every snapshotted tab in `jobs`, loading saved conditional
+/// formatting rules once for the whole batch when exporting XLSX.
+#[cfg_attr(not(test), allow(dead_code))]
+fn serialize_export_all_jobs(
+    format: ExportFormat,
+    jobs: Vec<(String, ExportSnapshotJob)>,
+) -> Vec<ResultFile> {
+    let saved_rules =
+        (format == ExportFormat::Xlsx).then(crate::conditional_formatting::load_rules);
+    let mut files = Vec::with_capacity(jobs.len());
+    for (stem, job) in jobs {
+        if let Some(bytes) = job.serialize_with_saved_rules(saved_rules.as_deref()) {
+            files.push(ResultFile { stem, bytes });
+        }
+    }
+    files
+}
+
 impl ResultsView {
     /// Open the Export dropdown in "every result tab" mode: picking a format
     /// there exports all tabs to a folder instead of copying the active one.
@@ -285,6 +276,37 @@ impl ResultsView {
         !self.result_sets.is_empty()
     }
 
+    /// Snapshot every result tab for background serialization, returning the
+    /// per-tab `(stem, job)` pairs and the slots capped at
+    /// [`result_export::EXPORT_MAX_ROWS`].
+    fn snapshot_jobs_for_all_slots(
+        &mut self,
+        format: ExportFormat,
+        cx: &mut Context<Self>,
+    ) -> (Vec<(String, ExportSnapshotJob)>, Vec<usize>) {
+        let count = self.result_sets.len();
+        let opts = adhoc_export_options(format, &self.effective_export_prefs());
+        let mut jobs = Vec::with_capacity(count);
+        let mut truncated_slots = Vec::new();
+        for slot in 0..count {
+            let Some((job, truncated)) = self.snapshot_slot_export_capped(
+                slot,
+                format,
+                result_export::EXPORT_MAX_ROWS,
+                opts.clone(),
+                cx,
+            ) else {
+                continue;
+            };
+            if truncated {
+                truncated_slots.push(slot);
+            }
+            let stem = result_file_stem(slot, count, &self.result_set_label(slot));
+            jobs.push((stem, job));
+        }
+        (jobs, truncated_slots)
+    }
+
     /// Render every result tab in `format`, each exactly as exporting that
     /// tab alone would: its visible (sorted/filtered) rows with export masks,
     /// the user's formula guard for CSV/TSV, the grid-as-shown workbook for
@@ -296,98 +318,15 @@ impl ResultsView {
         format: ExportFormat,
         cx: &mut Context<Self>,
     ) -> (Vec<ResultFile>, Vec<usize>) {
-        let count = self.result_sets.len();
-        let opts = adhoc_export_options(format, &self.effective_export_prefs());
-        let db = self.source_db_type();
-        let mut files = Vec::with_capacity(count);
-        let mut truncated_slots = Vec::new();
-        for slot in 0..count {
-            if format == ExportFormat::Xlsx {
-                self.prepare_excel_export(slot, cx);
-            }
-            let Some(columns) = self.result_sets.get(slot).map(|rs| rs.columns.clone()) else {
-                continue;
-            };
-            let (rows, truncated) =
-                self.visible_rows_for_slot_capped(slot, result_export::EXPORT_MAX_ROWS, cx);
-            if truncated {
-                truncated_slots.push(slot);
-            }
-            let prefs = self.effective_formatting_for_slot(slot);
-            let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &prefs);
-            let bytes = if format == ExportFormat::Xlsx {
-                Some(self.excel_workbook(slot, &columns, &rows, cx))
-            } else if format.is_binary() {
-                export_bytes_for_format(format, &columns, &rows)
-            } else {
-                export_text_for_format_with(format, db, &columns, &rows, &opts)
-                    .map(String::into_bytes)
-            };
-            if let Some(bytes) = bytes {
-                files.push(ResultFile {
-                    stem: result_file_stem(slot, count, &self.result_set_label(slot)),
-                    bytes,
-                });
-            }
-        }
+        let (jobs, truncated_slots) = self.snapshot_jobs_for_all_slots(format, cx);
+        let files = serialize_export_all_jobs(format, jobs);
         (files, truncated_slots)
     }
 
-    /// Gather per-tab export inputs without serializing them on the UI thread,
-    /// so the background worker can render and write each tab one-by-one.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn collect_tab_export_jobs(
-        &mut self,
-        format: ExportFormat,
-        cx: &mut Context<Self>,
-    ) -> (
-        Vec<TabExportJob>,
-        sqlly_lang::sqlmodel::DatabaseType,
-        crate::export_options::ExportOptions,
-    ) {
-        let count = self.result_sets.len();
-        let opts = adhoc_export_options(format, &self.effective_export_prefs());
-        let db = self.source_db_type();
-        let mut jobs = Vec::with_capacity(count);
-        let mut truncated_slots = Vec::new();
-        for slot in 0..count {
-            if format == ExportFormat::Xlsx {
-                self.prepare_excel_export(slot, cx);
-            }
-            let Some(columns) = self.result_sets.get(slot).map(|rs| rs.columns.clone()) else {
-                continue;
-            };
-            let (rows, truncated) =
-                self.visible_rows_for_slot_capped(slot, result_export::EXPORT_MAX_ROWS, cx);
-            if truncated {
-                truncated_slots.push(slot);
-            }
-            let prefs = self.effective_formatting_for_slot(slot);
-            let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &prefs);
-            let stem = result_file_stem(slot, count, &self.result_set_label(slot));
-            if format == ExportFormat::Xlsx {
-                let workbook = self.build_excel_workbook(slot, &columns, &rows, cx);
-                jobs.push(TabExportJob::Workbook { stem, workbook });
-            } else {
-                jobs.push(TabExportJob::Table {
-                    stem,
-                    columns,
-                    rows,
-                });
-            }
-        }
-        for slot in truncated_slots {
-            self.note_truncated_export_for_slot(slot, cx);
-        }
-        for slot in 0..count {
-            self.note_preview_cells_in_export(slot, cx);
-        }
-        (jobs, db, opts)
-    }
-
-    /// Export every result tab in `format`: read any on-disk rows first,
-    /// ask for the folder first (so cancel does zero work), then render and
-    /// write each tab one-by-one off the UI thread and report how many landed.
+    /// Export every result tab in `format`: ask for the destination folder
+    /// first (so cancel does zero work), read any on-disk spill prefixes,
+    /// snapshot minimal inputs on the UI thread, then render and write each
+    /// tab one-by-one off the UI thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_all_to_folder(
         &mut self,
@@ -405,6 +344,35 @@ impl ResultsView {
             cx.notify();
             return;
         }
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::localization::text("results.export_all.folder_prompt").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.export_all_into_folder(format, folder, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_all_into_folder(
+        &mut self,
+        format: ExportFormat,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let wants = self.spill_prefixes_wanted_for_all(result_export::EXPORT_MAX_ROWS);
         if !wants.is_empty() {
             let rows: usize = wants
@@ -417,38 +385,30 @@ impl ResultsView {
             );
             let weak = cx.weak_entity();
             let handle = window.window_handle();
+            let deferred_folder = folder.clone();
             if self.defer_until_spill_prefixes(wants, caption, cx, move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ =
-                        weak.update(cx, |this, cx| this.export_all_to_folder(format, window, cx));
+                    let _ = weak.update(cx, |this, cx| {
+                        this.export_all_into_folder(format, deferred_folder, window, cx)
+                    });
                 });
             }) {
                 return;
             }
         }
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(crate::localization::text("results.export_all.folder_prompt").into()),
-        });
+        let (jobs, truncated_slots) = self.snapshot_jobs_for_all_slots(format, cx);
+        for slot in truncated_slots {
+            self.note_truncated_export_for_slot(slot, cx);
+        }
+        for slot in 0..self.result_sets.len() {
+            self.note_preview_cells_in_export(slot, cx);
+        }
         let ext = format.extension();
+        let target = folder.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(folder) = paths.into_iter().next() else {
-                return;
-            };
-            let Ok((jobs, db, opts)) =
-                this.update(cx, |this, cx| this.collect_tab_export_jobs(format, cx))
-            else {
-                return;
-            };
-            let target = folder.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { write_tab_export_jobs(&target, jobs, format, db, &opts, ext) })
+                .spawn(async move { write_export_all_jobs(&target, format, jobs, ext) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.note_export_all_outcome(&folder, &outcome, window, cx);

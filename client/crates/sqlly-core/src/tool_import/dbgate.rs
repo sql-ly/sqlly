@@ -99,7 +99,8 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
             });
             continue;
         };
-        let file_engine = matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb);
+        let file_engine =
+            matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb) || engine.is_lance();
         // `URL_<id>` (PostgreSQL, CockroachDB, Oracle, …) replaces the
         // host/port/database fields when it is set and readable.
         let from_url =

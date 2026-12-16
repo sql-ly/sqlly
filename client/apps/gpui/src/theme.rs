@@ -193,8 +193,37 @@ pub(crate) struct Palette {
     /// Wash painted over the page behind a modal. A palette role rather than a
     /// literal so the four scrims in the app can't drift apart again.
     scrim: Hsla,
+    /// Border of an interactive control (input, select, checkbox, button,
+    /// switch track). Split from the decorative `border` hairline because a
+    /// control's edge is how you find it (WCAG 1.4.11 asks 3:1 against the
+    /// surface it sits on), while region dividers stay quiet. Fitted per
+    /// palette in [`with_fitted_roles`]; the literals carry a placeholder.
+    control_border: Hsla,
+    /// Edge of a disabled control: quieter than `control_border` so the
+    /// control reads as unavailable, but still 3:1 on the canvas, panel and
+    /// input fill, so a disabled Back or Run button can still be found.
+    /// Fitted in [`with_fitted_roles`].
+    disabled_control_border: Hsla,
+    /// Fill of a disabled button: never lighter than an enabled button's
+    /// fill on a dark palette, so a disabled control reads as sunk rather
+    /// than raised. gpui-component tints it from the control border, which
+    /// on Graphite Dark painted #2F2F2F against the enabled #252525.
+    /// Fitted in [`with_fitted_roles`].
+    disabled_control_fill: Hsla,
+    /// Colours for categories in charts (labels in a scatter plot, series
+    /// in a legend): distinct from each other and at least 3:1 on the canvas
+    /// and panel. Fitted per palette in [`with_fitted_roles`].
+    categorical: [Hsla; CATEGORICAL_LEN],
     syntax: SyntaxColors,
 }
+
+/// How many categorical colours every palette carries.
+pub(crate) const CATEGORICAL_LEN: usize = 10;
+const _: () = assert!(CATEGORICAL_LEN >= 8, "charts need at least 8 categories");
+
+/// Placeholder for the fitted roles in the palette literals; replaced on
+/// first use by [`with_fitted_roles`].
+const UNFITTED: Hsla = h(0.0, 0.0, 0.0, 0.0);
 
 pub(crate) const fn h(h: f32, s: f32, l: f32, a: f32) -> Hsla {
     Hsla { h, s, l, a }
@@ -275,6 +304,10 @@ pub(crate) const AMBER_DARK: Palette = Palette {
     popup_border: h(0.0, 0.0, 0.227, 1.0), // #3a3a3c
     completion_selected: h(0.1047, 0.922, 0.502, 0.20),
     scrim: h(0.0, 0.0, 0.0, 0.5),
+    control_border: UNFITTED,
+    disabled_control_border: UNFITTED,
+    disabled_control_fill: UNFITTED,
+    categorical: [UNFITTED; CATEGORICAL_LEN],
     syntax: SyntaxColors {
         keyword: h(0.1047, 0.85, 0.65, 1.0), // amber keywords
         // Strings are warm red, comments green — the pairing Visual Studio,
@@ -335,6 +368,10 @@ pub(crate) const AMBER_LIGHT: Palette = Palette {
     popup_border: h(0.0, 0.0, 0.898, 1.0),
     completion_selected: h(0.1047, 0.90, 0.45, 0.15),
     scrim: h(0.0, 0.0, 0.0, 0.4),
+    control_border: UNFITTED,
+    disabled_control_border: UNFITTED,
+    disabled_control_fill: UNFITTED,
+    categorical: [UNFITTED; CATEGORICAL_LEN],
     syntax: SyntaxColors {
         keyword: h(0.1047, 0.90, 0.33, 1.0),
         string: h(0.0, 0.77, 0.36, 1.0), // #A31515 — the VS/SSMS string red
@@ -391,6 +428,10 @@ pub(crate) const HIGH_CONTRAST: Palette = Palette {
     popup_border: h(0.0, 0.0, 1.0, 1.0),
     completion_selected: h(0.1047, 1.0, 0.50, 0.5),
     scrim: h(0.0, 0.0, 0.0, 0.6),
+    control_border: UNFITTED,
+    disabled_control_border: UNFITTED,
+    disabled_control_fill: UNFITTED,
+    categorical: [UNFITTED; CATEGORICAL_LEN],
     syntax: SyntaxColors {
         keyword: h(0.1047, 1.0, 0.65, 1.0),
         string: h(0.0139, 1.0, 0.68, 1.0),
@@ -450,6 +491,10 @@ pub(crate) const HIGH_CONTRAST_LIGHT: Palette = Palette {
     popup_border: h(0.0, 0.0, 0.0, 1.0),
     completion_selected: h(0.1047, 1.0, 0.32, 0.28),
     scrim: h(0.0, 0.0, 0.0, 0.45),
+    control_border: UNFITTED,
+    disabled_control_border: UNFITTED,
+    disabled_control_fill: UNFITTED,
+    categorical: [UNFITTED; CATEGORICAL_LEN],
     syntax: SyntaxColors {
         keyword: h(0.1047, 1.0, 0.32, 1.0),
         string: h(0.0, 1.0, 0.33, 1.0),
@@ -583,6 +628,15 @@ pub fn dark_theme() -> ColorTheme {
     ColorTheme::from_u8(DARK_THEME.load(Ordering::Relaxed)).sanitize_dark()
 }
 
+#[cfg(test)]
+impl Palette {
+    /// The success, warning and canvas colours, for tests that derive
+    /// colours from them on every palette.
+    pub(crate) fn trend_inputs(&self) -> (Hsla, Hsla, Hsla) {
+        (self.success, self.warning, self.bg)
+    }
+}
+
 fn palette() -> &'static Palette {
     match resolved_kind() {
         ThemeKind::Light => light_theme().palette(),
@@ -601,7 +655,6 @@ struct DerivedColors {
     source_mark_fill: Hsla,
     source_mark_ink: Hsla,
     grid_selection_alpha: f32,
-    control_border: Hsla,
     segmented_track: Hsla,
     segment_active_fill: Hsla,
 }
@@ -612,7 +665,6 @@ impl DerivedColors {
             source_mark_fill: source_mark_fill_for(p),
             source_mark_ink: source_mark_ink_for(p),
             grid_selection_alpha: grid_selection_alpha(p),
-            control_border: control_border_for(p),
             segmented_track: segmented_track_for(p),
             segment_active_fill: segment_active_fill_for(p),
         }
@@ -866,14 +918,6 @@ impl Theme {
         p.accent.opacity(derived_colors(p).grid_selection_alpha)
     }
 
-    /// Border of text inputs, selects and other form controls: the hairline
-    /// [`Self::border`], lifted toward the text color until it reaches 3:1
-    /// (WCAG 1.4.11) against the canvas, the input fill and the popover a
-    /// dialog paints them on.
-    pub fn control_border() -> Hsla {
-        derived_colors(palette()).control_border
-    }
-
     /// Fill for a selected row while hovered: [`Self::SELECTION_HOVER_TINT`],
     /// or a step over the resting tint where a palette's resting tint was
     /// lifted past it.
@@ -915,8 +959,34 @@ impl Theme {
     pub fn tab_strip_bg() -> Hsla {
         palette().tab_strip_bg
     }
+    /// The quiet 1px hairline between regions. Decorative, so it may sit
+    /// well under 3:1; an interactive control's edge uses
+    /// [`Theme::control_border`] instead.
     pub fn border() -> Hsla {
         palette().border
+    }
+    /// The edge of an interactive control — input, select, checkbox,
+    /// button, switch track — at least 3:1 on the canvas, panel, input and
+    /// popover surfaces (WCAG 1.4.11).
+    pub fn control_border() -> Hsla {
+        palette().control_border
+    }
+    /// The edge of a disabled control: quieter than
+    /// [`Theme::control_border`], still 3:1 on the canvas, panel and input
+    /// fill so the control stays findable.
+    pub fn disabled_control_border() -> Hsla {
+        palette().disabled_control_border
+    }
+    /// The fill of a disabled button: flat and never lighter than an
+    /// enabled button's fill, so the control does not look raised.
+    pub fn disabled_control_fill() -> Hsla {
+        palette().disabled_control_fill
+    }
+    /// Colour for category `index` in a chart, cycling through
+    /// [`CATEGORICAL_LEN`] distinct colours that each clear 3:1 on the
+    /// canvas and the panel.
+    pub fn categorical(index: usize) -> Hsla {
+        palette().categorical[index % CATEGORICAL_LEN]
     }
     /// Brighter (higher-contrast) hairline used on pane-divider hover. Mixes
     /// ink onto the resting border so dark chrome lightens and light chrome
@@ -938,6 +1008,10 @@ impl Theme {
     /// Search-match ring in the execution plan diagram.
     pub fn match_highlight() -> Hsla {
         gpui::rgb(0xF5FF1F).into()
+    }
+    /// Ink drawn on [`Self::match_highlight`]: near-black for contrast.
+    pub fn match_highlight_text() -> Hsla {
+        gpui::rgb(0x111111).into()
     }
     /// Alpha of [`Self::completion_match_fill`] over the popup.
     pub const COMPLETION_MATCH_TINT: f32 = 0.16;
@@ -1004,6 +1078,7 @@ impl Theme {
             ConnectionKind::SqliteFile => 0.66,     // SQLite indigo
             ConnectionKind::HranaHttp => 0.47,      // libSQL / Turso teal
             ConnectionKind::DuckDbFile => 0.13,     // DuckDB gold
+            ConnectionKind::LanceLocal => 0.72,     // Lance violet
             ConnectionKind::ClickHouseHttp => 0.16, // ClickHouse yellow
             ConnectionKind::Resp => 0.97,           // Redis crimson
             ConnectionKind::OracleNet => 0.03,      // Oracle red-orange
@@ -1334,6 +1409,20 @@ pub fn entity_tint_on(entity: Hsla, base: Hsla, text: Hsla) -> Hsla {
 }
 
 /// Composite `fg` over `bg` at `alpha`, in sRGB.
+/// A primary button's fill hovered (`step` 1) or pressed (`step` 2): moved
+/// away from its label's ink, so the feedback never costs the label
+/// contrast. Fading the fill toward the canvas did: down to 3.3:1 pressed
+/// on the light palettes.
+pub(crate) fn primary_state_fill(accent: Hsla, step: u8) -> Hsla {
+    let ink = Theme::ink_on(accent);
+    let away = if ink.l > 0.5 {
+        gpui::hsla(0.0, 0.0, 0.0, 1.0)
+    } else {
+        gpui::hsla(0.0, 0.0, 1.0, 1.0)
+    };
+    mix(away, accent, 0.08 * f32::from(step))
+}
+
 fn mix(fg: Hsla, bg: Hsla, alpha: f32) -> Hsla {
     let f: gpui::Rgba = fg.into();
     let b: gpui::Rgba = bg.into();
@@ -1444,6 +1533,7 @@ pub(crate) fn grid_selection_alpha(p: &Palette) -> f32 {
 }
 
 /// See [`Theme::control_border`].
+#[cfg(test)]
 pub(crate) fn control_border_for(p: &Palette) -> Hsla {
     let surfaces = [p.bg, p.input_bg, p.popover_bg, p.panel_bg];
     let passes = |c: Hsla| surfaces.iter().all(|s| contrast_ratio(c, *s) >= 3.0);
@@ -1755,6 +1845,231 @@ fn fit_editor_inks(mut p: Palette) -> Palette {
     p
 }
 
+/// Minimum contrast of a control border against the surfaces it sits on.
+pub(crate) const CONTROL_BORDER_CONTRAST: f32 = 3.0;
+/// The share of a control border's ink that is assumed to reach the
+/// screen. A 1 px edge is anti-aliased, and at 1x (or a fractional
+/// position) its pixels are only partly covered: Light's #758AA4 border,
+/// fitted at 3.33:1, measured #8498B0 (2.78:1) on the VM. Fitting the
+/// edge as if it painted at this coverage keeps what users see at 3:1.
+pub(crate) const CONTROL_BORDER_COVERAGE: f32 = 0.8;
+/// The coverage of an edge that lands between pixels at a fractional
+/// scale (1440 points on a 1920-pixel display): a 1-point edge spreads
+/// over two pixels at about two-thirds each. The fourth Lance critique
+/// measured such lower-row select and button edges at 2.24:1 (Light) and
+/// 1.98:1 (Graphite Dark) while the same edge one row up passed. The
+/// fitted border aims for 3:1 at this coverage too, as far as it can
+/// without making a hovered outline button's label hard to read.
+pub(crate) const CONTROL_BORDER_SPLIT_COVERAGE: f32 = 0.6;
+/// Minimum contrast of a categorical chart colour on the canvas and panel.
+pub(crate) const CATEGORICAL_CONTRAST: f32 = 3.0;
+/// The floor (OKLab ΔE) between any two categorical colours.
+pub(crate) const CATEGORICAL_SEPARATION: f32 = 0.08;
+
+/// Hues tried for the categorical colours, in order: blue, orange, green,
+/// crimson, purple, teal, magenta, gold, indigo, lime, then the rest of the
+/// wheel when a palette's canvas pushes two of them together.
+const CATEGORICAL_HUES: [f32; CATEGORICAL_LEN] =
+    [0.58, 0.07, 0.38, 0.98, 0.76, 0.49, 0.88, 0.13, 0.67, 0.25];
+
+/// Fill in the roles derived from a palette's authored colours: the control
+/// border and the categorical chart colours.
+pub(crate) fn with_fitted_roles(mut p: Palette) -> Palette {
+    p.control_border = fitted_control_border(&p);
+    p.disabled_control_border = fitted_disabled_control_border(&p);
+    p.disabled_control_fill = fitted_disabled_control_fill(&p);
+    p.categorical = fitted_categorical(&p);
+    p
+}
+
+/// The palette's hairline, pulled toward its ink just far enough to clear
+/// [`CONTROL_BORDER_CONTRAST`] on every surface a control is drawn on, even
+/// when only [`CONTROL_BORDER_COVERAGE`] of the edge's ink is painted. A
+/// palette whose hairline already passes (High Contrast) keeps it.
+fn fitted_control_border(p: &Palette) -> Hsla {
+    let surfaces = control_surfaces(p);
+    let clears = |c: Hsla, coverage: f32| {
+        surfaces.iter().all(|s| {
+            let painted = mix(c, *s, coverage);
+            contrast_ratio(painted, *s) >= CONTROL_BORDER_CONTRAST + 0.02
+        })
+    };
+    // A hovered outline button is filled with the border at half strength;
+    // its label must stay at 4.5:1 on that fill.
+    let hover_readable = |c: Hsla| contrast_ratio(p.text, mix(c, p.bg, 0.5)) >= 4.52;
+    let candidates: Vec<Hsla> = (0..=50)
+        .map(|step| mix(p.text, p.border, step as f32 / 50.0))
+        .collect();
+    let usable: Vec<Hsla> = candidates
+        .iter()
+        .copied()
+        .filter(|c| clears(*c, CONTROL_BORDER_COVERAGE) && hover_readable(*c))
+        .collect();
+    // The lightest edge that also survives a split pixel, else the darkest
+    // the hover label allows, else the first that clears the floor.
+    usable
+        .iter()
+        .copied()
+        .find(|c| clears(*c, CONTROL_BORDER_SPLIT_COVERAGE))
+        .or_else(|| usable.last().copied())
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .find(|c| clears(*c, CONTROL_BORDER_COVERAGE))
+        })
+        .unwrap_or(p.text)
+}
+
+/// The control border eased toward the canvas, at most to half strength,
+/// as far as it can go while
+/// still clearing [`CONTROL_BORDER_CONTRAST`] at [`CONTROL_BORDER_COVERAGE`]
+/// on the canvas, the panel and the input fill. gpui-component draws a
+/// disabled button's edge at half the control border's strength (about
+/// 1.7:1 in Light, 2.1:1 in Graphite Dark), which hides the next step;
+/// the views that disable buttons paint this colour instead. A palette
+/// whose control border has no room to spare keeps it.
+fn fitted_disabled_control_border(p: &Palette) -> Hsla {
+    let surfaces = [p.bg, p.panel_bg, p.input_bg];
+    let clears = |c: Hsla| {
+        surfaces.iter().all(|s| {
+            let painted = mix(c, *s, CONTROL_BORDER_COVERAGE);
+            contrast_ratio(painted, *s) >= CONTROL_BORDER_CONTRAST + 0.02
+        })
+    };
+    // From half strength (what gpui-component would paint) up to the full
+    // control border: never quieter than the stock disabled edge.
+    (25..=50)
+        .map(|step| mix(p.control_border, p.bg, step as f32 / 50.0))
+        .find(|c| clears(*c))
+        .unwrap_or(p.control_border)
+}
+
+/// How strongly gpui-component tints a dark input's fill with
+/// `colors.input` (our control border): `input.mix_oklab(transparent, 0.3)`.
+const COMPONENT_DARK_INPUT_TINT: f32 = 0.3;
+/// Text contrast gpui-component placeholders must reach on an input fill.
+pub(crate) const PLACEHOLDER_CONTRAST: f32 = 4.5;
+
+/// Every fill an input or select can show its placeholder on: each surface
+/// a control sits on, plain (light mode) and tinted with the control border
+/// the way gpui-component fills a dark input (#424242 to #484848 in
+/// Graphite Dark).
+fn placeholder_fills(p: &Palette) -> Vec<Hsla> {
+    [p.bg, p.panel_bg, p.input_bg, p.popover_bg, p.sidebar_bg]
+        .into_iter()
+        .flat_map(|surface| {
+            [
+                surface,
+                mix(p.control_border, surface, COMPONENT_DARK_INPUT_TINT),
+            ]
+        })
+        .collect()
+}
+
+/// The dim ink, eased toward the body ink only as far as needed for
+/// [`PLACEHOLDER_CONTRAST`] on every placeholder fill. gpui-component uses
+/// one muted ink for placeholders and other quiet text, so this is what it
+/// gets; the app's own dim text keeps `text_dim`.
+fn placeholder_ink(p: &Palette) -> Hsla {
+    let fills = placeholder_fills(p);
+    let readable = |c: Hsla| {
+        fills
+            .iter()
+            .all(|fill| contrast_ratio(c, *fill) >= PLACEHOLDER_CONTRAST + 0.05)
+    };
+    (0..=50)
+        .map(|step| mix(p.text, p.text_dim, step as f32 / 50.0))
+        .find(|c| readable(*c))
+        .unwrap_or(p.text)
+}
+
+/// The canvas or the panel, whichever is darker on a dark palette (the
+/// canvas on a light one): an enabled button is filled with the panel, so
+/// a disabled one painted with this never sits above it.
+fn fitted_disabled_control_fill(p: &Palette) -> Hsla {
+    let dark = relative_luminance(p.bg) < 0.5;
+    if dark && relative_luminance(p.panel_bg) < relative_luminance(p.bg) {
+        p.panel_bg
+    } else {
+        p.bg
+    }
+}
+
+/// Every fill a control's edge is drawn against: the canvas, panels and
+/// popovers it sits on, its own input fill, and the secondary fills a
+/// button takes when hovered or pressed and the rows and strips that put
+/// controls on a tinted band.
+fn control_surfaces(p: &Palette) -> [Hsla; 8] {
+    [
+        p.bg,
+        p.panel_bg,
+        p.input_bg,
+        p.popover_bg,
+        p.sidebar_bg,
+        p.row_hover,
+        p.row_alt,
+        p.tab_strip_bg,
+    ]
+}
+
+/// Ten chart colours for the palette's canvas: each tries its hue at a few
+/// lightness steps (all at least [`CATEGORICAL_CONTRAST`] on canvas and
+/// panel) and keeps the first that sits [`CATEGORICAL_SEPARATION`] from the
+/// colours already chosen, else the farthest one available.
+fn fitted_categorical(p: &Palette) -> [Hsla; CATEGORICAL_LEN] {
+    let dark = relative_luminance(p.bg) < 0.2;
+    let high_contrast = contrast_ratio(p.text, p.bg) >= 15.0 && p.accent.s > 0.95;
+    let surfaces = [p.bg, p.panel_bg];
+    let ink = |hue: f32| {
+        fitted_ink(
+            hue,
+            dark,
+            high_contrast,
+            &surfaces,
+            CATEGORICAL_CONTRAST + 0.05,
+        )
+    };
+    // Lightness steps away from the canvas keep contrast and add separation
+    // between neighbouring hues.
+    let variants = |hue: f32| -> Vec<Hsla> {
+        let base = ink(hue);
+        [0.0_f32, 0.12, 0.22]
+            .iter()
+            .map(|step| {
+                let l = if dark {
+                    (base.l + step).min(0.92)
+                } else {
+                    (base.l - step).max(0.12)
+                };
+                h(base.h, base.s, l, 1.0)
+            })
+            .collect()
+    };
+    let nearest = |c: Hsla, taken: &[Hsla]| {
+        taken
+            .iter()
+            .map(|t| color_distance(c, *t))
+            .fold(f32::MAX, f32::min)
+    };
+    let mut taken: Vec<Hsla> = Vec::with_capacity(CATEGORICAL_LEN);
+    for hue in CATEGORICAL_HUES {
+        let chosen = variants(hue)
+            .into_iter()
+            .find(|c| nearest(*c, &taken) >= CATEGORICAL_SEPARATION)
+            .unwrap_or_else(|| {
+                (0..72)
+                    .flat_map(|i| variants(i as f32 / 72.0))
+                    .max_by(|a, b| nearest(*a, &taken).total_cmp(&nearest(*b, &taken)))
+                    .unwrap_or_else(|| ink(hue))
+            });
+        taken.push(chosen);
+    }
+    let mut out = [UNFITTED; CATEGORICAL_LEN];
+    out.copy_from_slice(&taken);
+    out
+}
+
 /// Paint a selectable row's resting and hover background — source-list rows,
 /// segmented-control buttons, anything where "selected" and "hovered" can be
 /// true at once.
@@ -1904,11 +2219,11 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     colors.foreground = Theme::text();
     colors.border = Theme::border();
     // gpui-component uses `colors.input` as the form-control **border** (Select,
-    // Input, Checkbox, Radio), not the fill. Map it to the same hairline as
-    // outline buttons so dropdowns read as controls. Input **fill** is
-    // `colors.background` / `Theme::bg()` inside the widget. The hairline
-    // is lifted to 3:1 where it is fainter (dark dialogs were 1.35:1), so
-    // an empty field is still findable.
+    // Input, Checkbox, Radio) and the default button's border, not the fill.
+    // Map it to the control border (3:1 on every surface, WCAG 1.4.11) so
+    // fields, dropdowns and buttons can be found; region hairlines keep the
+    // quieter `Theme::border()`. Input **fill** is `colors.background` /
+    // `Theme::bg()` inside the widget.
     colors.input = Theme::control_border();
     colors.ring = Theme::accent();
     colors.caret = Theme::cursor();
@@ -1917,8 +2232,8 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     let primary_ink = Theme::ink_on(Theme::accent());
     colors.primary = Theme::accent();
     colors.primary_foreground = primary_ink;
-    colors.primary_hover = Theme::accent().opacity(0.9);
-    colors.primary_active = Theme::accent().opacity(0.8);
+    colors.primary_hover = primary_state_fill(Theme::accent(), 1);
+    colors.primary_active = primary_state_fill(Theme::accent(), 2);
 
     colors.secondary = Theme::panel_bg();
     colors.secondary_foreground = Theme::text();
@@ -1946,7 +2261,9 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     colors.success_active = Theme::success().opacity(0.8);
 
     colors.muted = Theme::panel_bg();
-    colors.muted_foreground = Theme::text_dim();
+    // gpui-component paints input and select placeholders in this ink, on
+    // a fill darker modes lighten (see `placeholder_ink`).
+    colors.muted_foreground = placeholder_ink(palette());
 
     // gpui-component "accent" is the subtle hover surface (shadcn accent), not
     // the brand color — map it to the row-hover wash so menu/list hover reads
@@ -2005,7 +2322,7 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
     colors.slider_bar = Theme::accent();
     colors.slider_thumb = Theme::text();
 
-    colors.switch = Theme::border();
+    colors.switch = Theme::control_border();
     colors.switch_thumb = Theme::bg();
 
     colors.skeleton = Theme::row_alt();
@@ -2028,8 +2345,8 @@ pub fn force_sync_component_theme(cx: &mut gpui::App) {
 
     colors.button_primary = Theme::accent();
     colors.button_primary_foreground = primary_ink;
-    colors.button_primary_hover = Theme::accent().opacity(0.9);
-    colors.button_primary_active = Theme::accent().opacity(0.8);
+    colors.button_primary_hover = primary_state_fill(Theme::accent(), 1);
+    colors.button_primary_active = primary_state_fill(Theme::accent(), 2);
 
     colors.button_secondary = Theme::panel_bg();
     colors.button_secondary_foreground = Theme::text();
@@ -2792,6 +3109,263 @@ mod wcag {
         reqs
     }
 
+    /// WCAG 1.4.11: the edge of an input, select, checkbox, button or
+    /// switch must reach 3:1 against every surface it is drawn on, in every
+    /// family, light and dark. Hovering an outline button fills it with the
+    /// control border at half strength; its label must stay readable.
+    #[test]
+    fn control_borders_reach_non_text_contrast() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            for (surface, what) in [
+                (p.bg, "canvas"),
+                (p.panel_bg, "panel"),
+                (p.input_bg, "input"),
+                (p.popover_bg, "popover"),
+                (p.sidebar_bg, "sidebar"),
+                // Secondary and muted fills: a hovered or pressed outline
+                // button, a striped row, a tab strip.
+                (p.row_hover, "secondary hover"),
+                (p.row_alt, "secondary active / striped row"),
+                (p.tab_strip_bg, "tab strip"),
+            ] {
+                let ratio = contrast(p.control_border, surface);
+                if ratio < super::CONTROL_BORDER_CONTRAST {
+                    failures.push(format!("{name}: control border on {what} — {ratio:.2}"));
+                }
+            }
+            // Only where the control border was fitted: High Contrast keeps
+            // its pure white/black hairline as the control edge, unchanged.
+            let hover = blend(p.control_border, 0.5, p.bg);
+            let ratio = contrast(p.text, hover);
+            if p.control_border != p.border && ratio < 4.5 {
+                failures.push(format!("{name}: label on hovered button — {ratio:.2}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The 2.84:1 light input edge the third Lance critique measured: the
+    /// fitted border cleared 3:1 as a colour, but a 1 px anti-aliased edge
+    /// paints only part of its ink. Every palette's control border must
+    /// still reach 3:1 on every surface at the assumed coverage, and the
+    /// Light palette's must stay above 3:1 at the coverage measured on the
+    /// VM (#758AA4 drawn as #8498B0 on #F4F8FF, about 88%).
+    #[test]
+    fn control_borders_survive_antialiasing() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            for (surface, what) in [
+                (p.bg, "canvas"),
+                (p.panel_bg, "panel"),
+                (p.input_bg, "input"),
+                (p.popover_bg, "popover"),
+                (p.sidebar_bg, "sidebar"),
+                // Secondary and muted fills: a hovered or pressed outline
+                // button, a striped row, a tab strip.
+                (p.row_hover, "secondary hover"),
+                (p.row_alt, "secondary active / striped row"),
+                (p.tab_strip_bg, "tab strip"),
+            ] {
+                let painted = blend(p.control_border, super::CONTROL_BORDER_COVERAGE, surface);
+                let ratio = contrast(painted, surface);
+                if ratio < super::CONTROL_BORDER_CONTRAST {
+                    failures.push(format!(
+                        "{name}: painted control border on {what} — {ratio:.2}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let light = ColorTheme::Light.palette();
+        let measured = blend(light.control_border, 0.88, light.bg);
+        assert!(contrast(measured, light.bg) >= 3.2);
+        // The fourth critique's lower-row edges, which landed between
+        // pixels at 1440 points on 1920 pixels and painted about 65% of
+        // their ink: on the canvas in Light, on the select's own fill in
+        // Graphite Dark.
+        let light_split = blend(light.control_border, 0.65, light.bg);
+        assert!(contrast(light_split, light.bg) >= 3.0);
+        let dark = ColorTheme::GraphiteDark.palette();
+        let dark_split = blend(dark.control_border, 0.65, dark.input_bg);
+        let dark_ratio = contrast(dark_split, dark.input_bg);
+        assert!(
+            dark_ratio >= 2.8,
+            "Graphite Dark split edge {dark_ratio:.2}"
+        );
+        assert!(
+            dark_ratio > 1.98 + 0.5,
+            "Graphite Dark split edge {dark_ratio:.2}"
+        );
+    }
+
+    /// The fifth Lance critique measured disabled button edges at 1.65:1
+    /// (Light) and 2.08:1 (Graphite Dark): gpui-component paints them at
+    /// half the control border. The disabled border the views paint
+    /// instead must reach 3:1 on the canvas, panel and input fill, as
+    /// painted, without ever being louder than an enabled control's edge.
+    #[test]
+    fn disabled_control_borders_stay_findable() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            for (surface, what) in [
+                (p.bg, "canvas"),
+                (p.panel_bg, "panel"),
+                (p.input_bg, "input"),
+            ] {
+                let painted = blend(
+                    p.disabled_control_border,
+                    super::CONTROL_BORDER_COVERAGE,
+                    surface,
+                );
+                let ratio = contrast(painted, surface);
+                if ratio < super::CONTROL_BORDER_CONTRAST
+                    && p.disabled_control_border != p.control_border
+                {
+                    failures.push(format!("{name}: disabled border on {what} — {ratio:.2}"));
+                }
+                if contrast(p.disabled_control_border, surface)
+                    > contrast(p.control_border, surface) + 0.01
+                {
+                    failures.push(format!(
+                        "{name}: disabled border louder than enabled on {what}"
+                    ));
+                }
+            }
+            // What gpui-component would paint: the control border at half
+            // strength. The fitted colour must be the stronger edge.
+            let stock = blend(p.control_border, 0.5, p.bg);
+            if contrast(p.disabled_control_border, p.bg) < contrast(stock, p.bg) {
+                failures.push(format!(
+                    "{name}: disabled border quieter than the stock one"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        for theme in [ColorTheme::Light, ColorTheme::GraphiteDark] {
+            let p = theme.palette();
+            assert!(contrast(p.disabled_control_border, p.bg) >= 3.0);
+            assert!(
+                contrast(p.disabled_control_border, p.bg) < contrast(p.control_border, p.bg),
+                "{}: disabled must stay quieter than enabled",
+                theme.label()
+            );
+        }
+    }
+
+    /// The sixth Lance critique measured Graphite Dark's disabled button
+    /// fill at #2F2F2F against #252525 for an enabled one: gpui-component
+    /// tints it from the control border, so on a dark palette a disabled
+    /// control looked raised. The fill the views paint instead is never
+    /// lighter than an enabled button's fill (the panel) or the canvas.
+    #[test]
+    fn disabled_control_fill_never_looks_raised() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            assert_eq!(p.disabled_control_fill.a, 1.0, "{name}: unfitted");
+            if super::relative_luminance(p.bg) >= 0.5 {
+                continue;
+            }
+            let fill = super::relative_luminance(p.disabled_control_fill);
+            for (surface, what) in [(p.panel_bg, "enabled button fill"), (p.bg, "canvas")] {
+                if fill > super::relative_luminance(surface) + 1e-4 {
+                    failures.push(format!("{name}: disabled fill lighter than the {what}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        // The stock fill this replaces: the control border at 15% on the
+        // canvas, lighter than the enabled fill in Graphite Dark.
+        let p = ColorTheme::GraphiteDark.palette();
+        let stock = blend(p.control_border, 0.15, p.bg);
+        assert!(super::relative_luminance(stock) > super::relative_luminance(p.panel_bg));
+    }
+
+    /// A primary button is the strongest control on a screen: its label
+    /// reads at 4.5:1 resting, hovered and pressed. Hover and press used to
+    /// fade the fill toward the canvas, which dropped light palettes to
+    /// 3.3:1; they now move it away from the label. Graphite Dark's grey
+    /// steel fill read as disabled in the sixth Lance critique, so its
+    /// accent must also carry visible chroma.
+    #[test]
+    fn primary_buttons_read_as_the_strongest_control() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let ink = Theme::ink_on(p.accent);
+            for (step, state) in [(0, "resting"), (1, "hovered"), (2, "pressed")] {
+                let ratio = contrast(ink, super::primary_state_fill(p.accent, step));
+                if ratio < 4.5 {
+                    failures.push(format!("{name}: {state} primary — {ratio:.2}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let accent = super::oklab(ColorTheme::GraphiteDark.palette().accent);
+        let chroma = (accent[1].powi(2) + accent[2].powi(2)).sqrt();
+        assert!(chroma >= 0.08, "Graphite Dark primary chroma {chroma:.3}");
+    }
+
+    /// Region hairlines stay a separate, quieter role: the control border
+    /// never replaces them, and where a palette's hairline was already
+    /// subtle it is still the hairline that dividers paint.
+    #[test]
+    fn hairline_stays_separate_from_control_border() {
+        for (name, p) in all_palettes() {
+            assert!(
+                contrast(p.control_border, p.bg) >= contrast(p.border, p.bg) - 0.01,
+                "{name}: control border must never be quieter than the hairline"
+            );
+        }
+        let brand = ColorTheme::Light.palette();
+        assert!(contrast(brand.border, brand.bg) < super::CONTROL_BORDER_CONTRAST);
+        assert_ne!(brand.border, brand.control_border);
+    }
+
+    /// Chart categories: every colour clears 3:1 on the canvas and the panel
+    /// (the scatter plot paints on the panel) and every pair reads apart.
+    #[test]
+    fn categorical_colours_are_visible_and_distinct() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            for (index, colour) in p.categorical.iter().enumerate() {
+                assert_eq!(colour.a, 1.0, "{name}: category {index} unfitted");
+                for (surface, what) in [(p.bg, "canvas"), (p.panel_bg, "panel")] {
+                    let ratio = contrast(*colour, surface);
+                    if ratio < super::CATEGORICAL_CONTRAST {
+                        failures.push(format!("{name}: category {index} on {what} — {ratio:.2}"));
+                    }
+                }
+                for (other_index, other) in p.categorical.iter().enumerate().skip(index + 1) {
+                    let gap = super::color_distance(*colour, *other);
+                    if gap < super::CATEGORICAL_SEPARATION - 0.005 {
+                        failures.push(format!(
+                            "{name}: categories {index} and {other_index} too close — ΔE {gap:.3}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The ninth Lance critique measured dark input placeholders at
+    /// 3.95–4.39:1 on #424242/#484848 fills. Every palette's placeholder
+    /// ink must reach 4.5:1 on every fill an input can have.
+    #[test]
+    fn placeholders_reach_text_contrast_on_every_input_fill() {
+        let mut failures = Vec::new();
+        for (name, p) in all_palettes() {
+            let ink = super::placeholder_ink(p);
+            for fill in super::placeholder_fills(p) {
+                let ratio = contrast(ink, fill);
+                if ratio < super::PLACEHOLDER_CONTRAST {
+                    failures.push(format!("{name}: placeholder on input fill — {ratio:.2}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     fn all_palettes() -> Vec<(String, &'static Palette)> {
         ColorTheme::ALL
             .iter()
@@ -3006,7 +3580,6 @@ mod wcag {
                     super::grid_selection_alpha(p),
                     "{name}"
                 );
-                assert_eq!(d.control_border, super::control_border_for(p), "{name}");
                 assert_eq!(d.segmented_track, super::segmented_track_for(p), "{name}");
                 assert_eq!(
                     d.segment_active_fill,

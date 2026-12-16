@@ -5,7 +5,6 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::IconName;
 use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,6 +14,7 @@ use sqlly_core::CellValue;
 use crate::cell_detail_model::{
     CellDetail, CellEditGate, DockSide, FocusedCell, PanelEdit, display_text,
 };
+use crate::icon_catalog::AppIcon;
 use crate::structured_data::{self, ContentPreview};
 use crate::structured_data_viewer::{StructuredDataViewer, StructuredDataViewerEvent};
 use crate::theme::Theme;
@@ -630,51 +630,52 @@ impl CellDetailPanel {
                     .child(self.view_tabs(cx))
                     .children(self.header_edit_button(cx))
                     .child(
-                        Button::new("cell-detail-pin")
-                            .small()
-                            .ghost()
-                            .label(crate::localization::text(if pinned {
+                        // The lock glyph stands for "keep this cell": the
+                        // icon set has no pin. Selected while pinned.
+                        header_icon_button(
+                            "cell-detail-pin",
+                            AppIcon::Lock,
+                            if pinned {
                                 "results.cell_details.unpin_button"
                             } else {
                                 "results.cell_details.pin_button"
-                            }))
-                            .when(pinned, |b| b.selected(true))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
+                            },
+                        )
+                        .selected(pinned)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
+                    )
+                    // Dock side, open as a window and close are icon
+                    // buttons (named by tooltip and accessible label), so the
+                    // header reads as panel chrome rather than a text row.
+                    .child(
+                        header_icon_button(
+                            "cell-detail-side",
+                            AppIcon::SidebarRight,
+                            "results.cell_details.switch_dock_side_button",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(CellDetailEvent::ToggleSide);
+                        })),
                     )
                     .child(
-                        Button::new("cell-detail-side")
-                            .small()
-                            .ghost()
-                            .label(crate::localization::text(
-                                "results.cell_details.switch_dock_side_button",
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(CellDetailEvent::ToggleSide);
-                            })),
+                        header_icon_button(
+                            "cell-detail-open",
+                            AppIcon::Frame,
+                            "results.cell_details.open_window_button",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(CellDetailEvent::OpenAsDialog);
+                        })),
                     )
                     .child(
-                        Button::new("cell-detail-open")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ExternalLink)
-                            .tooltip(crate::localization::text(
-                                "results.cell_details.open_window_button",
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(CellDetailEvent::OpenAsDialog);
-                            })),
-                    )
-                    .child(
-                        Button::new("cell-detail-close")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .tooltip(crate::localization::text(
-                                "results.cell_details.close_button",
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(CellDetailEvent::Close);
-                            })),
+                        header_icon_button(
+                            "cell-detail-close",
+                            AppIcon::Close,
+                            "results.cell_details.close_button",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(CellDetailEvent::Close);
+                        })),
                     ),
             )
     }
@@ -954,6 +955,18 @@ pub fn raw_text_for_value(value: &CellValue) -> String {
         CellValue::Bytes(b) => structured_data::hex_dump(b),
         other => display_text(other),
     }
+}
+
+/// A ghost icon button for the panel header, named by `label_key` as its
+/// tooltip and accessible label.
+fn header_icon_button(id: &'static str, icon: AppIcon, label_key: &'static str) -> Button {
+    let label = crate::localization::text(label_key);
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(gpui_component::Icon::empty().path(icon.path()))
+        .accessibility_label(label.clone())
+        .tooltip(label)
 }
 
 #[allow(dead_code)]

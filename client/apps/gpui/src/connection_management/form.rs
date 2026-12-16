@@ -1,3 +1,4 @@
+use super::lance_cloud_model::SecretMode;
 use super::*;
 
 impl ConnectionManagement {
@@ -10,6 +11,8 @@ impl ConnectionManagement {
     ) {
         self.editing_id = Some(profile.id.0);
         self.duplicate_of = None;
+        self.lance_cloud
+            .update(cx, |form, cx| form.load(&profile, window, cx));
         self.environment = profile.environment;
         self.database_type = profile.database_type;
         self.apply_engine_field_placeholders(profile.database_type, window, cx);
@@ -245,6 +248,10 @@ impl ConnectionManagement {
         self.notes_input
             .update(cx, |s, cx| s.set_value(notes, window, cx));
         self.sync_entity_selects(window, cx);
+        if self.database_type.is_lance() {
+            // A saved Lance connection keeps its read-only / writes choice.
+            self.apply_lance_defaults(true, window, cx);
+        }
 
         self.test_result = None;
         self.status_message = crate::localization::format(
@@ -283,6 +290,10 @@ impl ConnectionManagement {
 
         self.name.clear();
         self.server.clear();
+        self.lance_cloud.update(cx, |form, cx| {
+            form.set_location("", cx);
+            form.reset(window, cx);
+        });
         self.port = "1433".to_string();
         self.database_type = DatabaseType::SqlServer;
         self.apply_engine_field_placeholders(DatabaseType::SqlServer, window, cx);
@@ -345,6 +356,30 @@ impl ConnectionManagement {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.sync_entity_selects(window, cx);
         cx.notify();
+    }
+
+    /// Switches the Notes placeholder between the server and Lance wording
+    /// when the engine changes (picked, detected or loaded from a profile).
+    pub(super) fn sync_notes_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A Lance engine's server field is a folder, not a host name.
+        if self.server_placeholder_engine.get() != Some(self.database_type) {
+            self.server_placeholder_engine.set(Some(self.database_type));
+            let server = match self.database_type {
+                DatabaseType::Lance => "/path/to/dataset.lance",
+                DatabaseType::LanceDb => "/path/to/lancedb",
+                _ => "server.example.com",
+            };
+            self.server_input
+                .update(cx, |state, cx| state.set_placeholder(server, window, cx));
+        }
+        let lance = self.database_type.is_lance();
+        if self.notes_placeholder_lance.get() == lance {
+            return;
+        }
+        self.notes_placeholder_lance.set(lance);
+        let value = crate::engine_form::notes_placeholder_text(lance, true);
+        self.notes_input
+            .update(cx, |state, cx| state.set_placeholder(value, window, cx));
     }
 
     pub(super) fn set_environment(&mut self, env: ConnectionEnvironment, cx: &mut Context<Self>) {
@@ -434,7 +469,9 @@ impl ConnectionManagement {
         } else {
             self.port.trim().parse().unwrap_or(0)
         };
-        let database = {
+        let database = if self.database_type.is_lance() {
+            Some("main".to_string())
+        } else {
             let d = self.database.trim().to_string();
             if d.is_empty() { None } else { Some(d) }
         };
@@ -447,8 +484,16 @@ impl ConnectionManagement {
             if p.is_empty() { None } else { Some(p) }
         };
         let timeout: u64 = self.timeout.trim().parse().unwrap_or(0);
-        let username = self.username.trim().to_string();
-        let password = self.password.read(cx).value().to_string();
+        let username = if self.database_type.is_lance() {
+            String::new()
+        } else {
+            self.username.trim().to_string()
+        };
+        let password = if self.database_type.is_lance() {
+            String::new()
+        } else {
+            self.password.read(cx).value().to_string()
+        };
 
         let authentication = match self.auth_mode {
             AuthMode::SqlLogin => AuthenticationType::SqlLogin {
@@ -511,18 +556,19 @@ impl ConnectionManagement {
             client,
             project,
             authentication,
-            encrypt: self.encrypt,
-            trust_server_certificate: self.trust,
+            encrypt: self.encrypt && !self.database_type.is_lance(),
+            trust_server_certificate: self.trust && !self.database_type.is_lance(),
             timeout_seconds: timeout,
             application_name: "SQLLY".to_string(),
-            auto_wrap_rollback: self.rollback,
+            auto_wrap_rollback: self.rollback && !self.database_type.is_lance(),
             block_all_but_select: self.block_select,
             validation_errors: Vec::new(),
         }
     }
 
     pub(super) fn validation_errors(&self, cx: &mut Context<Self>) -> Vec<String> {
-        self.build_form(cx)
+        let mut errors: Vec<String> = self
+            .build_form(cx)
             .validate()
             .into_iter()
             .map(|error| {
@@ -534,12 +580,93 @@ impl ConnectionManagement {
                     _ => return error.message,
                 })
             })
-            .collect()
+            .collect();
+        if self.database_type.is_lance()
+            && !self.name.trim().is_empty()
+            && !self.server.trim().is_empty()
+        {
+            // The cloud section's own, localized messages come first; the
+            // profile-shape check only reports what they do not cover.
+            let cloud = self.lance_cloud.read(cx);
+            let cloud_issues = cloud.issues(false);
+            if !cloud_issues.is_empty() {
+                errors.extend(cloud_issues);
+            } else if let Err(error) = lance_profile_shape(
+                self.name.trim(),
+                self.server.trim(),
+                self.database_type,
+                cloud.remote_config(SecretMode::Save),
+            ) {
+                errors.push(error);
+            }
+        }
+        errors
+    }
+
+    /// The Lance profile the form describes. Cloud settings come from the
+    /// sign-in section: `Save` references secrets by keychain id (written
+    /// by [`Self::store_lance_secrets`] before the profile is stored),
+    /// `Test` carries typed secrets in memory for a throwaway test profile.
+    pub(super) fn build_lance_profile(
+        &self,
+        mode: SecretMode,
+        cx: &mut Context<Self>,
+    ) -> Result<ConnectionProfile, String> {
+        let cloud = self.lance_cloud.read(cx);
+        let mut profile = lance_profile_shape(
+            self.name.trim(),
+            self.server.trim(),
+            self.database_type,
+            cloud.remote_config(mode),
+        )?;
+        cloud.apply_tls(&mut profile);
+        let opt = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        };
+        let timeout = self.timeout.trim().parse::<u64>().unwrap_or(30);
+        profile.environment = self.environment;
+        profile.client = opt(&self.client);
+        profile.project = opt(&self.project);
+        profile.timeout_seconds = if timeout == 0 { 30 } else { timeout };
+        profile.statement_timeout_seconds = self
+            .statement_timeout
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|seconds| *seconds > 0);
+        profile.notes = opt(&self.notes);
+        // Cloud locations are read-only whatever the local toggle says.
+        profile.block_all_but_select = self.block_select || profile.is_lance_remote();
+        // Clearing Select-only is a local profile's explicit write opt-in;
+        // the constructor's runtime read-only request follows that choice.
+        profile.enforce_read_only = profile.block_all_but_select;
+        if let Some(id) = self.editing_id {
+            profile.id.0 = id;
+            if let Some(existing) = ConnectionStore::global().get(id) {
+                carry_unexposed_fields(&mut profile, &existing);
+            }
+        } else if let Some(pending) = &self.duplicate_of {
+            profile.id = pending.copy.profile.id;
+            carry_unexposed_fields(&mut profile, &pending.copy.profile);
+        }
+        let errors = profile.validate_lance();
+        if errors.is_empty() {
+            Ok(profile)
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     /// Build a full connection profile from the form. Caller should ensure
     /// validation has passed first.
-    pub(super) fn build_profile(&self, cx: &mut Context<Self>) -> ConnectionProfile {
+    pub(super) fn build_profile(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<ConnectionProfile, String> {
+        if self.database_type.is_lance() {
+            return self.build_lance_profile(SecretMode::Save, cx);
+        }
         let name = self.name.trim().to_string();
         let server = self.server.trim().to_string();
         let port: u16 = if crate::engine_form::is_file_engine(self.database_type) {
@@ -713,7 +840,7 @@ impl ConnectionManagement {
             profile.id = pending.copy.profile.id;
             carry_unexposed_fields(&mut profile, &pending.copy.profile);
         }
-        profile
+        Ok(profile)
     }
 
     /// Push the canonical TLS values into the select and path inputs.
@@ -734,6 +861,47 @@ impl ConnectionManagement {
             let w = &mut *window;
             input.update(cx, move |s, cx| s.set_value(value, w, cx));
         }
+    }
+
+    /// Normalizes the form for a Lance location; `keep_write_choice` keeps
+    /// the current read-only / writes setting, otherwise it starts read-only.
+    fn apply_lance_defaults(
+        &mut self,
+        keep_write_choice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine_auto_detect = false;
+        self.auth_mode = AuthMode::SqlLogin;
+        self.username.clear();
+        self.connection_sql_account = None;
+        self.entra_account = None;
+        self.username_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+
+        self.database = "main".to_string();
+        self.database_dropdown_open = false;
+        self.database_list = None;
+        self.database_list_error = None;
+        self.database_input
+            .update(cx, |state, cx| state.set_value("main", window, cx));
+
+        self.encrypt = false;
+        self.trust = false;
+        self.tls_mode = TlsMode::Disable;
+        self.tls_ca_file.clear();
+        self.tls_client_cert_file.clear();
+        self.tls_client_key_file.clear();
+        self.sync_tls_inputs(window, cx);
+        if !keep_write_choice {
+            self.block_select = true;
+        }
+        self.rollback = false;
+        self.startup_sql.clear();
+        self.startup_sql_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
     }
 
     /// The Server, Database, secret and Paste fields' example text for
@@ -785,6 +953,11 @@ impl ConnectionManagement {
         self.apply_engine_field_placeholders(engine, window, cx);
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.host_validation = if crate::engine_form::is_file_engine(engine) {
+            if engine.is_lance() {
+                // Lance <-> LanceDB keeps the write choice; arriving from
+                // another engine starts read-only.
+                self.apply_lance_defaults(old.is_lance(), window, cx);
+            }
             HostValidationResult::Valid
         } else {
             crate::connection_editor::validate_server_text(engine, &self.server)
@@ -814,6 +987,33 @@ impl ConnectionManagement {
         if self.test_result.is_some() {
             self.test_result = None;
         }
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_browse_lance_directory(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        if let Err(error) =
+            ConnectionProfile::lance_local(self.name.as_str(), &path, self.database_type)
+        {
+            self.status_message = error;
+            cx.notify();
+            return;
+        }
+        crate::sandbox_access::remember(&path);
+        self.server = path.to_string_lossy().into_owned();
+        self.host_validation = HostValidationResult::Valid;
+        let value = self.server.clone();
+        self.server_input
+            .update(cx, |state, cx| state.set_value(value, window, cx));
+        self.test_result = None;
+        self.mark_dirty();
         cx.notify();
     }
 
@@ -909,7 +1109,7 @@ impl ConnectionManagement {
                 );
             }
             Ok(parsed) => {
-                if !crate::engine_form::SELECTABLE_ENGINES.contains(&parsed.engine) {
+                if !crate::engine_form::connection_engine_supported(parsed.engine) {
                     self.status_message = crate::localization::format(
                         "connections.management.unsupported_engine",
                         &[("engine_name", parsed.engine.display_name())],
@@ -1036,24 +1236,49 @@ impl ConnectionManagement {
     }
 }
 
-/// Copy onto `profile` every setting the management form has no control
-/// for, so saving from this form never silently resets what the modal
-/// connection editor wrote: routing, the confirmation and production
-/// settings, provenance/status/favorite, the transport chain (SSH, proxy,
-/// Kubernetes, named tunnel), masking rules and the application name.
+/// Copy onto `profile` every setting the management form has no control for,
+/// so saving from this form never silently resets what the modal editor wrote.
+/// Lance profiles keep their constructor defaults for routing, transport, and
+/// mutation settings.
+/// A local Lance profile for a directory, or a read-only cloud profile for
+/// an `s3://` / `az://` / `abfss://` / `gs://` / `db://` location. Cloud
+/// settings come from `existing` when its provider still matches, else the
+/// provider's default sign-in (ambient credentials, or an API key to enter
+/// for managed LanceDB).
+pub(super) fn lance_profile_shape(
+    name: &str,
+    server: &str,
+    database_type: sqlly_core::DatabaseType,
+    existing: Option<sqlly_core::lance_remote::LanceRemoteConfig>,
+) -> Result<ConnectionProfile, String> {
+    use sqlly_core::lance_remote::{
+        LanceRemoteConfig, is_lance_remote_uri, normalize_lance_remote_uri,
+    };
+    if !is_lance_remote_uri(server) {
+        return ConnectionProfile::lance_local(name, server, database_type);
+    }
+    let (provider, _) = normalize_lance_remote_uri(server)?;
+    let config = existing
+        .filter(|config| config.provider == provider)
+        .unwrap_or_else(|| LanceRemoteConfig::for_provider(provider));
+    ConnectionProfile::lance_remote(name, server, database_type, config)
+}
+
 pub(super) fn carry_unexposed_fields(profile: &mut ConnectionProfile, source: &ConnectionProfile) {
-    profile.route = source.route.clone();
-    profile.confirm_data_changes = source.confirm_data_changes;
-    profile.allow_unbounded_mutations = source.allow_unbounded_mutations;
-    profile.production_override = source.production_override;
-    profile.rollback_policy_defaulted = source.rollback_policy_defaulted;
+    if !profile.database_type.is_lance() {
+        profile.route = source.route.clone();
+        profile.ssh_tunnel = source.ssh_tunnel.clone();
+        profile.tunnel_profile = source.tunnel_profile;
+        profile.transport = source.transport.clone();
+        profile.confirm_data_changes = source.confirm_data_changes;
+        profile.allow_unbounded_mutations = source.allow_unbounded_mutations;
+        profile.production_override = source.production_override;
+        profile.rollback_policy_defaulted = source.rollback_policy_defaulted;
+    }
     profile.provenance = source.provenance;
     profile.status = source.status.clone();
     profile.favorite = source.favorite;
     profile.application_name = source.application_name.clone();
-    profile.ssh_tunnel = source.ssh_tunnel.clone();
-    profile.tunnel_profile = source.tunnel_profile;
-    profile.transport = source.transport.clone();
     profile.masking = source.masking.clone();
     profile.redis_db_aliases = source.redis_db_aliases.clone();
     profile.redis_visible_databases = source.redis_visible_databases.clone();

@@ -443,7 +443,7 @@ impl ConnectionManagement {
                 .child(div().flex_1().child(input))
                 .child(
                     Button::new(browse_id)
-                        .ghost()
+                        .outline()
                         .small()
                         .label(crate::localization::text(
                             "connections.management.tls_browse_button",

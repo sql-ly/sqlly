@@ -1,5 +1,8 @@
 //! Pure SQL planning for cross-connection data transfer — no I/O.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
 use crate::scripting::{ScriptObject, topological_order};
 use sqlly_lang::sqlmodel::{
     ConnectionKind, DatabaseType, MappingNote, SqlOperation, UpsertPattern, map_column_type,
@@ -86,24 +89,24 @@ fn table_key(table: &TransferTable) -> String {
 pub fn ordered_tables(
     plan: &TransferPlan,
 ) -> (Vec<&TransferTable>, Vec<sqlly_core::DisplayMessage>) {
-    let objects: Vec<ScriptObject> = plan
-        .tables
-        .iter()
-        .map(|table| {
-            ScriptObject::new(
-                table_key(table),
-                table
-                    .depends_on
-                    .iter()
-                    .map(|k| k.to_ascii_lowercase())
-                    .collect(),
-            )
-        })
-        .collect();
+    let mut by_key: HashMap<String, &TransferTable> = HashMap::with_capacity(plan.tables.len());
+    let mut objects = Vec::with_capacity(plan.tables.len());
+    for table in &plan.tables {
+        let key = table_key(table);
+        by_key.entry(key.clone()).or_insert(table);
+        objects.push(ScriptObject::new(
+            key,
+            table
+                .depends_on
+                .iter()
+                .map(|k| k.to_ascii_lowercase())
+                .collect(),
+        ));
+    }
     let order = topological_order(&objects);
-    let mut ordered = Vec::new();
+    let mut ordered = Vec::with_capacity(order.order.len());
     for key in &order.order {
-        if let Some(table) = plan.tables.iter().find(|t| table_key(t) == *key) {
+        if let Some(&table) = by_key.get(key) {
             ordered.push(table);
         }
     }
@@ -318,19 +321,40 @@ pub fn create_table_sql(
 }
 
 fn value_placeholders(target: DatabaseType, rows: usize, columns: usize) -> String {
-    let mut parts = Vec::with_capacity(rows);
+    let kind = target.connection_kind();
+    let per_placeholder = match kind {
+        ConnectionKind::Tds => 6,
+        ConnectionKind::PostgresWire | ConnectionKind::OracleNet => 5,
+        _ => 2,
+    };
+    let mut out = String::with_capacity(rows.saturating_mul(columns * per_placeholder + 3));
     let mut n = 1usize;
-    for _ in 0..rows {
-        let row: Vec<String> = (0..columns)
-            .map(|_| {
-                let ph = placeholder(target, n);
-                n += 1;
-                ph
-            })
-            .collect();
-        parts.push(format!("({})", row.join(",")));
+    for row_idx in 0..rows {
+        if row_idx > 0 {
+            out.push(',');
+        }
+        out.push('(');
+        for col_idx in 0..columns {
+            if col_idx > 0 {
+                out.push(',');
+            }
+            match kind {
+                ConnectionKind::Tds => {
+                    let _ = write!(out, "@P{n}");
+                }
+                ConnectionKind::PostgresWire => {
+                    let _ = write!(out, "${n}");
+                }
+                ConnectionKind::OracleNet => {
+                    let _ = write!(out, ":{n}");
+                }
+                _ => out.push('?'),
+            }
+            n += 1;
+        }
+        out.push(')');
     }
-    parts.join(",")
+    out
 }
 
 fn quoted_columns(plan: &TransferPlan, table: &TransferTable) -> Vec<String> {
@@ -348,14 +372,16 @@ pub fn insert_sql(plan: &TransferPlan, table: &TransferTable, rows: usize) -> St
     let qualified = qualified_target(plan, table);
     let cols = quoted_columns(plan, table);
     let col_count = cols.len().max(1);
-    let values = value_placeholders(plan.target, rows.max(1), col_count);
-    let col_list = cols.join(", ");
+    let effective_rows = rows.max(1);
 
     if plan.target.connection_kind() == ConnectionKind::OracleNet {
-        return oracle_insert_sql(plan, table, &qualified, &cols, rows.max(1));
+        return oracle_insert_sql(plan, table, &qualified, &cols, effective_rows);
     }
 
+    let col_list = cols.join(", ");
+
     if plan.mode != TransferMode::UpsertOnPrimaryKey {
+        let values = value_placeholders(plan.target, effective_rows, col_count);
         return format!("INSERT INTO {qualified} ({col_list}) VALUES {values}");
     }
 
@@ -385,10 +411,11 @@ pub fn insert_sql(plan: &TransferPlan, table: &TransferTable, rows: usize) -> St
             &cols,
             &quoted_pks,
             &non_pk,
-            rows.max(1),
+            effective_rows,
             col_count,
         ),
         UpsertPattern::OnConflict => {
+            let values = value_placeholders(plan.target, effective_rows, col_count);
             let updates: Vec<String> = non_pk
                 .iter()
                 .map(|c| format!("{c} = EXCLUDED.{c}"))
@@ -405,8 +432,14 @@ pub fn insert_sql(plan: &TransferPlan, table: &TransferTable, rows: usize) -> St
             format!("INSERT INTO {qualified} ({col_list}) VALUES {values}{tail}")
         }
         UpsertPattern::OnDuplicateKey => {
-            let assignments = if non_pk.is_empty() {
-                vec![format!("{} = {}", quoted_pks[0], quoted_pks[0])]
+            let values = value_placeholders(plan.target, effective_rows, col_count);
+            let assignments: Vec<String> = if non_pk.is_empty() {
+                match quoted_pks.first() {
+                    Some(pk) => vec![format!("{pk} = {pk}")],
+                    None => {
+                        return format!("INSERT INTO {qualified} ({col_list}) VALUES {values}");
+                    }
+                }
             } else {
                 non_pk
                     .iter()
@@ -419,7 +452,11 @@ pub fn insert_sql(plan: &TransferPlan, table: &TransferTable, rows: usize) -> St
             )
         }
         UpsertPattern::InsertOrUpdate | UpsertPattern::SelectThenInsertOrUpdate => {
+            let values = value_placeholders(plan.target, effective_rows, col_count);
             format!("INSERT INTO {qualified} ({col_list}) VALUES {values}")
+        }
+        UpsertPattern::Unsupported => {
+            unreachable!("unsupported upsert patterns are rejected by statements_for")
         }
     }
 }
@@ -623,6 +660,18 @@ pub fn statements_for(
         return Err(sqlly_core::DisplayMessage::new(
             "services.transfer.errors.clickhouse_upsert",
             format!("{}: ClickHouse has no upsert (rows are appended; duplicates are not merged) — use Append or Truncate then insert", table.name),
+        )
+        .with_arg("table_name", table.name.clone()));
+    }
+    if plan.mode == TransferMode::UpsertOnPrimaryKey
+        && plan.target.upsert_pattern() == UpsertPattern::Unsupported
+    {
+        return Err(sqlly_core::DisplayMessage::new(
+            "services.transfer.errors.unsupported_upsert",
+            format!(
+                "{}: this database engine does not support upsert — use Append or Truncate then insert",
+                table.name
+            ),
         )
         .with_arg("table_name", table.name.clone()));
     }
@@ -1236,5 +1285,22 @@ mod tests {
             tables: vec![table.clone()],
         };
         assert!(statements_for(&plan, &table).is_err());
+    }
+
+    #[test]
+    fn unsupported_engine_upsert_is_rejected_before_sql_generation() {
+        let plan = TransferPlan {
+            source: DatabaseType::Postgres,
+            target: DatabaseType::Lance,
+            target_schema: None,
+            mode: TransferMode::UpsertOnPrimaryKey,
+            casing: NameCasing::AsIs,
+            tables: vec![sample_table()],
+        };
+        let error = statements_for(&plan, &plan.tables[0]).unwrap_err();
+        assert_eq!(
+            error.key(),
+            Some("services.transfer.errors.unsupported_upsert")
+        );
     }
 }

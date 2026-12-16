@@ -61,6 +61,7 @@ impl PreferencesWindow {
         #[cfg(not(target_arch = "wasm32"))]
         let native_tool_prefs = preferences::NativeToolPreferences::load();
         let ai_summary = store.ai_summary();
+        let media_encoder = preferences::MediaSearchEncoderPreferences::load();
         let coding_agent = crate::local_cli_agent_config::load_local_cli_agent_config();
         let coding_agent_env = coding_agent
             .kind
@@ -319,6 +320,58 @@ impl PreferencesWindow {
                         let mut prefs = crate::preferences::AgentPreferences::load();
                         prefs.max_turns = max_turns;
                         prefs.save();
+                    }
+                }),
+            ),
+            (
+                "media_encoder_url",
+                media_encoder.base_url.clone(),
+                "http://127.0.0.1:7997".to_string(),
+                Box::new(|_this, v, _cx| {
+                    preferences::MediaSearchEncoderPreferences::update(|p| {
+                        p.base_url = v.trim().to_owned();
+                    });
+                }),
+            ),
+            (
+                "media_encoder_model",
+                media_encoder.model.clone(),
+                "openai/clip-vit-base-patch32".to_string(),
+                Box::new(|_this, v, _cx| {
+                    preferences::MediaSearchEncoderPreferences::update(|p| {
+                        p.model = v.trim().to_owned();
+                    });
+                }),
+            ),
+            (
+                "media_encoder_space",
+                media_encoder.embedding_space.clone(),
+                String::new(),
+                Box::new(|_this, v, _cx| {
+                    preferences::MediaSearchEncoderPreferences::update(|p| {
+                        p.embedding_space = v.trim().to_owned();
+                    });
+                }),
+            ),
+            (
+                "media_encoder_dims",
+                if media_encoder.dimensions == 0 {
+                    String::new()
+                } else {
+                    media_encoder.dimensions.to_string()
+                },
+                "512".to_string(),
+                Box::new(|_this, v, _cx| {
+                    let trimmed = v.trim();
+                    let dimensions = if trimmed.is_empty() {
+                        Some(0)
+                    } else {
+                        trimmed.parse::<usize>().ok()
+                    };
+                    if let Some(dimensions) = dimensions {
+                        preferences::MediaSearchEncoderPreferences::update(|p| {
+                            p.dimensions = dimensions;
+                        });
                     }
                 }),
             ),
@@ -758,6 +811,7 @@ impl PreferencesWindow {
                     "lib_root" => Some("settings.init.placeholder.library_folder"),
                     "prefs_ext_name" => Some("settings.init.placeholder.external_editor_name"),
                     "ai_summary_model" => Some("settings.init.placeholder.default_model"),
+                    "media_encoder_space" => Some("settings.init.placeholder.same_as_model"),
                     "cli_agent_exe" => Some("settings.init.placeholder.path_to_claude_or_codex"),
                     "ai_profile_name" => Some("settings.init.placeholder.profile_name"),
                     "ai_profile_model" => Some("settings.init.placeholder.model_id"),
@@ -930,6 +984,9 @@ impl PreferencesWindow {
             pane_reveal_pending: std::cell::Cell::new(false),
             pane_match_claimed: std::cell::Cell::new(false),
             section_index: std::cell::Cell::new(0),
+            pending_anchor: Default::default(),
+            anchor_highlight: None,
+            anchor_runway: false,
             sidebar_reveal_pending: std::cell::Cell::new(false),
             select_slots: std::cell::RefCell::new(std::collections::HashMap::new()),
             scheduled_dumps_cache: std::cell::RefCell::new(Default::default()),

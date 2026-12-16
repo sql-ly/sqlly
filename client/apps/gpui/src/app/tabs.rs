@@ -676,6 +676,10 @@ impl AppView {
             return;
         }
         self.teardown_detached_results_for_tab(index, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(view) = &self.tabs[index].lance_view {
+            view.update(cx, |view, _cx| view.shutdown());
+        }
         let closing_id = self.tabs[index].id.clone();
         self.tab_run_status.remove(&closing_id);
         let successor = if index == self.active_tab {
@@ -715,7 +719,7 @@ impl AppView {
         // Flush the closing tab's full record (summaries + connection +
         // resume) to the metadata store before removing it, mirroring the
         // Swift `flushAISummary(for:)` + `flushQueryResumeDocumentMetadata()`.
-        if let Some(tab) = self.tabs.get(index) {
+        if let Some(tab) = self.tabs.get(index).filter(|tab| !tab.is_lance()) {
             let connection = tab
                 .pending_resume_connection
                 .clone()
@@ -1043,6 +1047,9 @@ impl AppView {
 
     pub(super) fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
+            if self.tabs[index].is_lance() && self.split.is_some() {
+                self.close_split(cx);
+            }
             // Selecting the tab shown in the split's unfocused pane focuses
             // that pane instead of duplicating the tab into this one.
             if let Some(split) = &mut self.split {
@@ -1076,6 +1083,15 @@ impl AppView {
             #[cfg(not(target_arch = "wasm32"))]
             self.maybe_queue_disk_prompt_for_tab(index);
             if let Some(tab) = self.tabs.get(index) {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(view) = &tab.lance_view {
+                    view.update(cx, |view, cx| view.request_focus(cx));
+                } else {
+                    tab.editor.update(cx, |e, cx| {
+                        e.request_focus(cx);
+                    });
+                }
+                #[cfg(target_arch = "wasm32")]
                 tab.editor.update(cx, |e, cx| {
                     e.request_focus(cx);
                 });
@@ -1108,7 +1124,7 @@ impl AppView {
     /// Record the current active connection as the focused tab's pinned
     /// target. Called whenever the active connection changes (connect,
     /// database switch) so the tab remembers where it points. DDL viewer
-    /// tabs are session-only surfaces and carry no pin.
+    /// tabs carry no pin; Lance tabs keep the profile captured when opened.
     pub(super) fn stamp_active_tab_connection(&mut self) {
         let target = self
             .active_profile
@@ -1119,6 +1135,7 @@ impl AppView {
             });
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
             && !tab.is_tool_tab()
+            && !tab.is_lance()
         {
             tab.connection_target = target;
             tab.restored_connection_inert = false;
@@ -1132,7 +1149,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        if tab.is_tool_tab() {
+        if tab.is_tool_tab() || tab.is_lance() {
             return;
         }
         if tab.restored_connection_inert {
@@ -1205,7 +1222,7 @@ impl AppView {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.is_tool_tab() || tab.snapshot_only {
+        if tab.is_tool_tab() || tab.snapshot_only || tab.is_lance() {
             return;
         }
         let content = if tab.is_file_backed() && !tab.dirty {

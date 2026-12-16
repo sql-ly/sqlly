@@ -99,6 +99,14 @@ ignore = [
     # own code plus waiting on those crates. Re-evaluate by 2027-02-28.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (status notice, no vulnerability); no replacement upstream across our deps yet. Re-evaluate by 2027-02-28." },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained (status notice, no vulnerability); tz data goes stale over time, revisit with the chrono migration. Re-evaluate by 2027-02-28." },
+    # RUSTSEC-2023-0071 (Marvin Attack, rsa 0.9) is back since 2026-12-04:
+    # Lance Studio's az:// and gs:// object-store support (lance-io 15 →
+    # opendal 0.59 → reqsign-azure-storage / reqsign-google 3.x) pins rsa 0.9,
+    # which has no fixed release. reqsign only uses it locally to sign a
+    # service-account / client-certificate JWT with the user's own key; there
+    # is no RSA decryption oracle a network attacker can time. See ADR 024.
+    # Drop when reqsign moves to rsa 0.10.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via lance-io → opendal → reqsign (Azure/GCS object stores) has no fixed release; used only for local JWT signing, no remote decryption oracle. Drop when reqsign moves to rsa 0.10." },
 ]
 
 [sources]

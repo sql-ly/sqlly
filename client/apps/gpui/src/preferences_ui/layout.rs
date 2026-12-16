@@ -367,7 +367,12 @@ impl Render for PreferencesWindow {
                                 div()
                                     .p(px(Theme::scaled(18.)))
                                     .pr(px(Theme::scaled(18. + scrollbar_w)))
-                                    .child(pane_body),
+                                    .child(pane_body)
+                                    // Room for a deep-linked section near the
+                                    // end of the pane to reach the top.
+                                    .when(self.anchor_runway && viewport_h > 0.0, |body| {
+                                        body.child(div().h(px(viewport_h)))
+                                    }),
                             ),
                     )
                     .child(

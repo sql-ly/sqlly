@@ -115,7 +115,15 @@ impl ConnectionManagement {
             cx.notify();
             return;
         }
-        let profile = match crate::sql_credentials::hydrate_profile(self.build_profile(cx)) {
+        let profile = match self.build_profile(cx) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.database_list_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let profile = match crate::sql_credentials::hydrate_profile(profile) {
             Ok(profile) => profile,
             Err(error) => {
                 self.database_list_error = Some(crate::localization::format(

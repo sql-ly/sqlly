@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-cli"
-version = "1.31.0"
+version = "1.33.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -25,6 +25,7 @@ sqlly-intel = { workspace = true }
 sqlly-engines = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-services = { workspace = true }
+sqlly-retrieval = { workspace = true }
 sqlly-remote = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }

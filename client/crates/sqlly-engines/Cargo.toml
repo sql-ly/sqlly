@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-engines"
-version = "1.45.0"
+version = "1.47.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -74,6 +74,14 @@ russh = { workspace = true }
 dirs = "7"
 tokio-socks = "0.5"
 async-http-proxy = { version = "1.2", features = ["runtime-tokio", "basic-auth"] }
+
+# Lance / LanceDB (ADR 024): native-only like `sqlly-services` gates it, so
+# the large Lance graph can never leak into a wasm32 build even if this crate
+# is ever pulled into one. Lance 15 / LanceDB 0.42 use Arrow 59; DuckDB keeps
+# its separate Arrow 60 types.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sqlly-lance = { workspace = true }
+arrow = { version = "=59.3.3", default-features = false }
 
 # DuckDB (in-process). Everywhere but Windows, `bundled` compiles the C++
 # library into the binary (a long build; needs a C++17 compiler) so users

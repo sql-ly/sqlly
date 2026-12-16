@@ -578,25 +578,51 @@ fn single_line_cell(cell: &CellValue) -> CellValue {
 /// ranks, session ids — with two decimals ("76.00"). Per-column-name
 /// overrides and conditional-formatting rules are keyed to query result
 /// columns, so they stay off here.
-fn tool_grid_config(columns: &[ResultColumn]) -> sqlly_datatable::GridConfig {
-    tool_grid_config_from(
-        crate::preferences::ResultFormattingPreferences::load(),
-        columns,
-    )
-}
-
+#[cfg(test)]
 fn tool_grid_config_from(
-    mut prefs: crate::preferences::ResultFormattingPreferences,
+    prefs: crate::preferences::ResultFormattingPreferences,
     columns: &[ResultColumn],
 ) -> sqlly_datatable::GridConfig {
-    prefs.column_overrides.clear();
+    grid_config_from(prefs, columns, false)
+}
+
+/// `keep_column_overrides` keeps the user's per-column formats (time zone,
+/// date and number formats keyed by column name). Tool dialogs drop them
+/// because their system columns would pick up a user column's format; data
+/// grids over user tables (Lance) keep them.
+fn grid_config_from(
+    mut prefs: crate::preferences::ResultFormattingPreferences,
+    columns: &[ResultColumn],
+    keep_column_overrides: bool,
+) -> sqlly_datatable::GridConfig {
+    if !keep_column_overrides {
+        prefs.column_overrides.clear();
+    }
     let mut config = crate::grid_bridge::build_grid_config(None, &prefs, columns);
     config.conditional_rules.clear();
     config
 }
 
 pub fn build_result_grid(set: &ToolQuerySet, cx: &mut gpui::App) -> Option<Entity<SqllyDataTable>> {
-    build_result_grid_with_column_limit(set, 48, cx)
+    build_result_grid_with_column_limit(set, TOOL_GRID_MAX_CHARS, cx)
+}
+
+/// Like [`build_result_grid`], borrowing columns and rows without cloning into
+/// a [`ToolQuerySet`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_result_grid_from_slices(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    build_grid(
+        columns,
+        rows,
+        None::<NoMenu>,
+        false,
+        TOOL_GRID_MAX_CHARS,
+        cx,
+    )
 }
 
 pub(crate) fn build_result_grid_with_column_limit(
@@ -604,60 +630,179 @@ pub(crate) fn build_result_grid_with_column_limit(
     max_chars: u32,
     cx: &mut gpui::App,
 ) -> Option<Entity<SqllyDataTable>> {
-    if set.columns.is_empty() {
+    build_grid(
+        &set.columns,
+        &set.rows,
+        None::<NoMenu>,
+        false,
+        max_chars,
+        cx,
+    )
+}
+
+/// A result grid over user data: keeps per-column format overrides and
+/// installs `provider` as the right-click menu (cells, rows and headers).
+/// Only the native Lance views use it.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+pub fn build_data_grid(
+    set: &ToolQuerySet,
+    provider: impl sqlly_datatable::ContextMenuProvider,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    build_grid(
+        &set.columns,
+        &set.rows,
+        Some(provider),
+        true,
+        TOOL_GRID_MAX_CHARS,
+        cx,
+    )
+}
+
+/// Like [`build_data_grid`], borrowing columns and rows directly instead of
+/// requiring a cloned [`ToolQuerySet`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_data_grid_from_slices(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    provider: impl sqlly_datatable::ContextMenuProvider,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    build_grid(columns, rows, Some(provider), true, TOOL_GRID_MAX_CHARS, cx)
+}
+
+/// A result grid (no per-column format overrides) with `provider` as its
+/// right-click menu.
+pub fn build_result_grid_with_menu(
+    set: &ToolQuerySet,
+    provider: impl sqlly_datatable::ContextMenuProvider,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    build_grid(
+        &set.columns,
+        &set.rows,
+        Some(provider),
+        false,
+        TOOL_GRID_MAX_CHARS,
+        cx,
+    )
+}
+
+/// Like [`build_result_grid_with_menu`], borrowing columns and rows directly.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_result_grid_with_menu_from_slices(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    provider: impl sqlly_datatable::ContextMenuProvider,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    build_grid(
+        columns,
+        rows,
+        Some(provider),
+        false,
+        TOOL_GRID_MAX_CHARS,
+        cx,
+    )
+}
+
+/// Type placeholder for "no custom menu"; never constructed.
+struct NoMenu;
+
+impl sqlly_datatable::ContextMenuProvider for NoMenu {
+    fn menu_items(
+        &self,
+        _: &sqlly_datatable::ContextMenuRequest,
+    ) -> Vec<sqlly_datatable::ContextMenuItem> {
+        Vec::new()
+    }
+}
+
+/// Widest a tool grid column grows to fit its values, in characters.
+const TOOL_GRID_MAX_CHARS: u32 = 48;
+
+fn build_grid<P: sqlly_datatable::ContextMenuProvider>(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    provider: Option<P>,
+    keep_column_overrides: bool,
+    max_chars: u32,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    if columns.is_empty() {
         return None;
     }
     // The grid paints every cell as a single shaped line, and GPUI's shaper
     // panics ("text argument should not contain newlines") on an embedded
     // newline. Tool-dialog result sets routinely carry multi-line SQL
     // (Query Insights' `query_sql_text`, Extended Events), so collapse newlines
-    // to spaces for display. Callers keep the untouched `set.rows` for their
+    // to spaces for display. Callers keep the untouched `rows` for their
     // "open the reviewed SQL" actions, so the full text is never lost.
-    let display_rows: Vec<Vec<CellValue>> = set
-        .rows
+    let display_rows: Vec<Vec<CellValue>> = rows
         .iter()
         .map(|row| row.iter().map(single_line_cell).collect())
         .collect();
-    let mut data = crate::grid_bridge::build_grid_data(None, &set.columns, &display_rows).ok()?;
-    let config = tool_grid_config(&set.columns);
+    let mut data = crate::grid_bridge::build_grid_data(None, columns, &display_rows).ok()?;
+    let config = grid_config_from(
+        crate::preferences::ResultFormattingPreferences::load(),
+        columns,
+        keep_column_overrides,
+    );
     crate::grid_bridge::size_preview_columns(&mut data, &config, max_chars);
     // Builder-supplied theme keeps the grid host-themed; a post-build
     // `state.theme` write is overwritten by the widget's own palette on the
     // next render.
     let theme = crate::grid_bridge::build_grid_theme();
-    let view = SqllyDataTable::builder(data)
+    let mut builder = SqllyDataTable::builder(data)
         .config(config)
-        .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy)
-        .theme(theme)
-        .build(cx);
-    Some(cx.new(|_cx| view))
+        .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy);
+    if let Some(provider) = provider {
+        builder = builder.context_menu_provider(provider);
+    }
+    let view = builder.theme(theme).build(cx);
+    let grid = cx.new(|_cx| view);
+    cx.default_global::<ToolGridRegistry>().register(&grid);
+    Some(grid)
 }
 
-/// [`build_result_grid`] with a right-click menu provider.
-pub(crate) fn build_result_grid_with_menu(
-    set: &ToolQuerySet,
-    provider: impl sqlly_datatable::ContextMenuProvider + 'static,
-    cx: &mut gpui::App,
-) -> Option<Entity<SqllyDataTable>> {
-    if set.columns.is_empty() {
-        return None;
+/// Every grid built by [`build_grid`]. These grids belong to tool dialogs and
+/// the Lance views rather than to a results view, so the theme switch cannot
+/// reach them through `ResultsView::refresh_grid_themes`; it walks this list
+/// instead (see [`refresh_tool_grid_themes`]). Dropped grids are pruned as
+/// new ones register.
+#[derive(Default)]
+struct ToolGridRegistry(Vec<gpui::WeakEntity<SqllyDataTable>>);
+
+impl gpui::Global for ToolGridRegistry {}
+
+impl ToolGridRegistry {
+    fn register(&mut self, grid: &Entity<SqllyDataTable>) {
+        self.0.retain(|grid| grid.upgrade().is_some());
+        self.0.push(grid.downgrade());
     }
-    let display_rows: Vec<Vec<CellValue>> = set
-        .rows
+}
+
+/// Push the current app theme into every live grid built by
+/// [`build_result_grid`] / `build_data_grid`. The builder bakes the palette
+/// in at creation, so without this they keep the old theme after a switch.
+pub fn refresh_tool_grid_themes(cx: &mut gpui::App) {
+    let Some(registry) = cx.try_global::<ToolGridRegistry>() else {
+        return;
+    };
+    let grids: Vec<Entity<SqllyDataTable>> = registry
+        .0
         .iter()
-        .map(|row| row.iter().map(single_line_cell).collect())
+        .filter_map(|grid| grid.upgrade())
         .collect();
-    let mut data = crate::grid_bridge::build_grid_data(None, &set.columns, &display_rows).ok()?;
-    let config = tool_grid_config(&set.columns);
-    crate::grid_bridge::size_preview_columns(&mut data, &config, 48);
     let theme = crate::grid_bridge::build_grid_theme();
-    let view = SqllyDataTable::builder(data)
-        .config(config)
-        .context_menu_provider(provider)
-        .context_menu_visibility(crate::grid_bridge::grid_menu_tooltip_policy)
-        .theme(theme)
-        .build(cx);
-    Some(cx.new(|_cx| view))
+    for grid in grids {
+        let state = grid.read(cx).state.clone();
+        state.update(cx, |state, cx| {
+            state.theme = theme.clone();
+            cx.notify();
+        });
+    }
 }
 
 /// First DISPLAY row of a grid selection (cell or whole-row selections), if
@@ -805,6 +950,66 @@ pub(crate) fn assert_card_inside_window(
 mod tests {
     use super::*;
 
+    /// Columns widen to fit their values, not only their header, up to the
+    /// cap.
+    #[gpui::test]
+    fn tool_grid_columns_fit_their_values(cx: &mut gpui::TestAppContext) {
+        let long = "ApproximateSearchCapability";
+        let set = ToolQuerySet {
+            columns: vec![sqlly_core::ResultColumn {
+                name: "id".into(),
+                data_type: "Utf8".into(),
+                nullable: false,
+            }],
+            rows: vec![
+                vec![CellValue::String(long.into())],
+                vec![CellValue::String("x".repeat(500))],
+            ],
+        };
+        let grid = cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+            build_result_grid(&set, cx).expect("grid")
+        });
+        let width = cx.update(|cx| grid.read(cx).state.read(cx).data.columns[0].width);
+        assert!(width > crate::grid_bridge::column_width_for_name("id"));
+        assert_eq!(
+            width,
+            crate::grid_bridge::auto_column_width("id", 500, TOOL_GRID_MAX_CHARS)
+        );
+    }
+
+    /// A theme switch must reach grids built here (tool dialogs, Lance
+    /// views), not only the query results grids.
+    #[gpui::test]
+    fn refresh_tool_grid_themes_repaints_live_grids(cx: &mut gpui::TestAppContext) {
+        let set = ToolQuerySet {
+            columns: vec![sqlly_core::ResultColumn {
+                name: "name".into(),
+                data_type: "Utf8".into(),
+                nullable: false,
+            }],
+            rows: vec![vec![CellValue::String("a".into())]],
+        };
+        let grid = cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+            build_result_grid(&set, cx).expect("grid")
+        });
+        let expected = crate::grid_bridge::build_grid_theme();
+        let stale = gpui::black();
+        cx.update(|cx| {
+            let state = grid.read(cx).state.clone();
+            state.update(cx, |state, _| state.theme.bg = stale);
+        });
+        cx.update(refresh_tool_grid_themes);
+        let background = cx.update(|cx| grid.read(cx).state.read(cx).theme.bg);
+        assert_eq!(background, expected.bg);
+        assert_ne!(background, stale);
+    }
+
     /// Every tool pane indexes its own row vector with the selection. After a
     /// header sort the highlighted row is a different source row, so the
     /// lookup must go through the grid's display→source mapping — otherwise
@@ -876,6 +1081,32 @@ mod tests {
             sqlly_datatable::format::format_cell(&sqlly_datatable::CellValue::Integer(76), &format);
         assert_eq!(text, "76");
         assert!(config.conditional_rules.is_empty());
+    }
+
+    #[test]
+    fn data_grids_keep_per_column_overrides_that_tool_grids_drop() {
+        let columns = vec![sqlly_core::ResultColumn {
+            name: "amount".into(),
+            data_type: "integer".into(),
+            nullable: false,
+        }];
+        let mut prefs = crate::preferences::ResultFormattingPreferences::default();
+        prefs.column_overrides.insert(
+            "amount".into(),
+            crate::preferences::ColumnFormat::default_for_kind(
+                crate::preferences::ResultKind::Decimal,
+            ),
+        );
+        let cell = sqlly_datatable::CellValue::Integer(76);
+        let render = |config: sqlly_datatable::GridConfig| {
+            let format = config.resolve(0, sqlly_datatable::ColumnKind::Integer);
+            sqlly_datatable::format::format_cell(&cell, &format).0
+        };
+        assert_eq!(
+            render(grid_config_from(prefs.clone(), &columns, false)),
+            "76"
+        );
+        assert_ne!(render(grid_config_from(prefs, &columns, true)), "76");
     }
 
     #[test]

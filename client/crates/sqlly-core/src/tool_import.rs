@@ -1227,7 +1227,8 @@ fn parse_dbeaver_json(contents: &str) -> Result<ToolImportPreview, String> {
                 .and_then(|url| {
                     parse_connection_url(url).map_err(|error| dbeaver_url_skip_reason(&error))
                 })
-        } else if matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb) {
+        } else if matches!(engine, DatabaseType::Sqlite | DatabaseType::DuckDb) || engine.is_lance()
+        {
             let path = config
                 .get("database")
                 .or_else(|| config.get("path"))
@@ -1410,6 +1411,7 @@ pub fn preview_to_bundle(
             tls_client_key_file: conn.parsed.tls_client_key_file.clone(),
             tls_trust_os_roots: false,
             tls_direct: false,
+            lance_remote: None,
         });
     }
 

@@ -62,7 +62,8 @@ impl Flavor {
             Spanner => Flavor::Spanner,
             Databricks => Flavor::Databricks,
             Teradata | Informix | SapHana => Flavor::Ansi,
-            Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Kusto => {
+            Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Kusto
+            | Lance | LanceDb => {
                 return None;
             }
         })

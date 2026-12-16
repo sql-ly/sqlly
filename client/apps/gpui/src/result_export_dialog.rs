@@ -475,13 +475,14 @@ impl ResultExportDialog {
     }
 
     /// Save the export to a file chosen by the user. Prompts for the path first
-    /// so canceling does zero rendering work, then renders and writes off the
-    /// UI thread.
+    /// so canceling does zero rendering work, then snapshots minimal workbook
+    /// metadata if needed and serializes/writes off the UI thread.
     #[cfg(not(target_arch = "wasm32"))]
     fn save_export(&mut self, format: ExportFormat, cx: &mut App) {
         let ext = format.extension();
         let filename = format!("results.{ext}");
-        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&filename));
+        let default_dir = crate::results::default_export_directory();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
         let (columns, rows) = self.take_active_data();
         let opts = self.options_for(format);
         let db = self.db;
@@ -491,57 +492,54 @@ impl ResultExportDialog {
             let Ok(Ok(Some(path))) = rx.await else {
                 return;
             };
-            let workbook = if format == ExportFormat::Xlsx {
-                results
+            let mut data = Some((columns, rows));
+            let job = if format == ExportFormat::Xlsx {
+                let snapshot = results
                     .update(cx, |view, cx| {
                         view.prepare_excel_export(slot, cx);
-                        view.build_excel_workbook(slot, &columns, &rows, cx)
+                        let (cols, rows) = data.take().expect("dialog data moved once");
+                        view.snapshot_excel_workbook(slot, cols, rows, cx)
                     })
-                    .ok()
+                    .ok();
+                match snapshot {
+                    Some(snapshot) => crate::results::ExportSnapshotJob::Excel {
+                        snapshot: Box::new(snapshot),
+                    },
+                    None => {
+                        let Some((columns, rows)) = data.take() else {
+                            return;
+                        };
+                        crate::results::ExportSnapshotJob::Bytes {
+                            format,
+                            columns,
+                            rows,
+                            mask_prefs: None,
+                        }
+                    }
+                }
             } else {
-                None
+                let (columns, rows) = data.take().expect("dialog data moved once");
+                if format.is_binary() {
+                    crate::results::ExportSnapshotJob::Bytes {
+                        format,
+                        columns,
+                        rows,
+                        mask_prefs: None,
+                    }
+                } else {
+                    crate::results::ExportSnapshotJob::Text {
+                        format,
+                        db,
+                        columns,
+                        rows,
+                        opts,
+                        mask_prefs: None,
+                    }
+                }
             };
-            let outcome: Result<(), sqlly_core::DisplayMessage> = cx
+            let outcome = cx
                 .background_executor()
-                .spawn(async move {
-                    if let Some(workbook) = workbook {
-                        use std::io::Write as _;
-                        let file = std::fs::File::create(&path).map_err(|error| {
-                            crate::localization::deferred(
-                                "results.export.save_failed",
-                                &[
-                                    ("file_path", &path.display().to_string()),
-                                    ("error", &error.to_string()),
-                                ],
-                            )
-                        })?;
-                        let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
-                        sqlly_services::report::xlsx::write_to_writer(&workbook, &mut writer)
-                            .and_then(|()| writer.flush())
-                            .map_err(|error| {
-                                crate::localization::deferred(
-                                    "results.export.save_failed",
-                                    &[
-                                        ("file_path", &path.display().to_string()),
-                                        ("error", &error.to_string()),
-                                    ],
-                                )
-                            })?;
-                        return Ok(());
-                    }
-                    let bytes = if format.is_binary() {
-                        crate::results::export_bytes_for_format(format, &columns, &rows)
-                    } else {
-                        crate::results::export_text_for_format_with(
-                            format, db, &columns, &rows, &opts,
-                        )
-                        .map(String::into_bytes)
-                    };
-                    if let Some(bytes) = bytes {
-                        crate::results::write_export_bytes_deferred(&path, &bytes, false)?;
-                    }
-                    Ok(())
-                })
+                .spawn(async move { job.write_to_path_deferred(&path, false) })
                 .await;
             if let Err(message) = outcome {
                 let text = crate::localization::message(message);

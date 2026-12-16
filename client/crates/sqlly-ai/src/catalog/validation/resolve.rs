@@ -811,6 +811,67 @@ mod tests {
     }
 
     #[test]
+    fn tsql_update_alias_target_resolves_to_from_table() {
+        let store = store_with(&[
+            table("HolidayPolicy", &["HolidayId", "GrantsDay"]),
+            table("Holiday", &["HolidayId", "JurisdictionId", "Name"]),
+        ]);
+        let r = validate_sql(
+            &store,
+            "UPDATE p SET GrantsDay = 1 FROM dbo.HolidayPolicy p \
+             JOIN dbo.Holiday h ON h.HolidayId = p.HolidayId \
+             WHERE h.JurisdictionId = 1 AND h.Name = N'Año Nuevo' AND p.GrantsDay = 0",
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            !r.issues.iter().any(|i| matches!(
+                i.code,
+                SqlIssueCode::UnresolvedTable | SqlIssueCode::UnresolvedColumn
+            )),
+            "{:?}",
+            r.issues
+        );
+    }
+
+    #[test]
+    fn tsql_delete_alias_target_resolves_to_from_table() {
+        let store = store_with(&[table("Orders", &["OrderId", "Status"])]);
+        let r = validate_sql(
+            &store,
+            "DELETE o FROM dbo.Orders o WHERE o.Status = 0",
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            !r.issues
+                .iter()
+                .any(|i| i.code == SqlIssueCode::UnresolvedTable),
+            "{:?}",
+            r.issues
+        );
+    }
+
+    #[test]
+    fn update_target_matching_no_alias_is_still_unknown() {
+        let store = store_with(&[table("Orders", &["OrderId", "Status"])]);
+        let r = validate_sql(
+            &store,
+            "UPDATE x SET Status = 1 FROM dbo.Orders o WHERE o.OrderId = 1",
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| i.code == SqlIssueCode::UnresolvedTable
+                    && i.identifier.as_deref() == Some("x")),
+            "{:?}",
+            r.issues
+        );
+    }
+
+    #[test]
     fn unknown_alias_qualifier_is_skipped_not_errored() {
         // `x` is not a known table/alias (e.g. a CTE); don't false-positive.
         let store = store_with(&[table("Customers", &["CustomerId"])]);

@@ -382,8 +382,8 @@ pub fn resolve_graph_profile(db: DatabaseType, probe: &GraphProbe<'_>) -> GraphE
         | WarehousePg => {
             profile.cte_fallback = true;
         }
-        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Kusto => {
-        }
+        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Kusto
+        | Lance | LanceDb => {}
     }
     profile
 }
@@ -504,6 +504,22 @@ mod tests {
         );
         assert_eq!(falkor.primary(), Some(GraphDialect::FalkorDb));
         assert!(!falkor.supports(GraphFeature::CteRewrite));
+    }
+
+    #[test]
+    fn lance_has_no_graph_or_recursive_cte_fallback() {
+        for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+            let profile = resolve_graph_profile(
+                db,
+                &GraphProbe {
+                    server_version: Some("19.0"),
+                    extensions: &["age", "duckpgq"],
+                },
+            );
+            assert!(!profile.has_native_graph(), "{db:?}");
+            assert!(!profile.cte_fallback, "{db:?}");
+            assert!(profile.features().is_empty(), "{db:?}");
+        }
     }
 
     #[test]

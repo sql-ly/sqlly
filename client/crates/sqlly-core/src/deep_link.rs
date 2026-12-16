@@ -15,6 +15,7 @@ pub const MAX_SQL_BYTES: usize = 64 * 1024;
 pub const MAX_NAME_BYTES: usize = 256;
 pub const SQLITE_EXTENSIONS: [&str; 3] = ["sqlite", "db", "sqlite3"];
 pub const DUCKDB_EXTENSIONS: [&str; 2] = ["duckdb", "ddb"];
+pub const LANCE_EXTENSIONS: [&str; 1] = ["lance"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeepLink {
@@ -38,8 +39,9 @@ pub enum DeepLink {
     /// to an unsaved one built from it. Debug output never shows the
     /// password.
     ConnectUrl { parsed: Box<ParsedConnectionUrl> },
-    /// A local SQLite or DuckDB database file (from argv, drag-drop, or
-    /// Finder "Open With"); `engine` is decided by the file extension.
+    /// A local SQLite/DuckDB file or raw Lance directory (from argv,
+    /// drag-drop, or Finder "Open With"); `engine` is decided by the extension.
+    /// Embedded LanceDB directories require an explicit `lancedb:` URI instead.
     OpenDatabaseFile { path: PathBuf, engine: DatabaseType },
 }
 
@@ -106,9 +108,10 @@ impl DeepLinkError {
 }
 
 /// Parse one process argument or OS-delivered URL. Accepts `sqlly://…`, `file://`
-/// URLs to SQLite/DuckDB files, raw connection URLs (`mysql://…`, see
-/// [`crate::connect_url::RAW_CONNECTION_SCHEMES`]), and bare absolute paths
-/// ending in a SQLite or DuckDB extension; everything else is an error.
+/// URLs to SQLite/DuckDB files or raw Lance directories, raw connection URLs
+/// (`mysql://…`, `lancedb:…`, see [`crate::connect_url::RAW_CONNECTION_SCHEMES`]),
+/// and bare absolute paths ending in a SQLite, DuckDB, or Lance extension;
+/// everything else is an error.
 pub fn parse_deep_link(input: &str) -> Result<DeepLink, DeepLinkError> {
     let input = input.trim();
     if input.starts_with("file://") {
@@ -157,12 +160,20 @@ pub fn is_duckdb_path(path: &Path) -> bool {
     has_extension_in(path, &DUCKDB_EXTENSIONS)
 }
 
-/// The file engine a path's extension names, if any.
+/// `.lance` directories open as raw Lance datasets. Embedded LanceDB is not
+/// auto-detected because a LanceDB root has no distinguishing extension.
+pub fn is_lance_path(path: &Path) -> bool {
+    has_extension_in(path, &LANCE_EXTENSIONS)
+}
+
+/// The local file/directory engine a path's extension names, if any.
 pub fn file_database_engine(path: &Path) -> Option<DatabaseType> {
     if is_sqlite_path(path) {
         Some(DatabaseType::Sqlite)
     } else if is_duckdb_path(path) {
         Some(DatabaseType::DuckDb)
+    } else if is_lance_path(path) {
+        Some(DatabaseType::Lance)
     } else {
         None
     }
@@ -713,6 +724,71 @@ mod tests {
             file_connection_name(Path::new(duckdb), DatabaseType::DuckDb),
             "demo"
         );
+    }
+
+    #[test]
+    fn raw_lance_directories_auto_detect_but_embedded_requires_a_scheme() {
+        assert!(is_lance_path(Path::new("/tmp/table.LANCE")));
+        assert_eq!(
+            file_database_engine(Path::new("/tmp/table.lance")),
+            Some(DatabaseType::Lance)
+        );
+        assert_eq!(file_database_engine(Path::new("/tmp/embedded")), None);
+        assert!(matches!(
+            parse_deep_link("relative.lance"),
+            Err(DeepLinkError::NotDatabaseFile)
+        ));
+        assert!(matches!(
+            parse_deep_link("/tmp/embedded"),
+            Err(DeepLinkError::NotSqllyScheme)
+        ));
+
+        let raw = if cfg!(windows) {
+            r"C:\tmp\table.lance"
+        } else {
+            "/tmp/table.lance"
+        };
+        assert_eq!(
+            parse_deep_link(raw).unwrap(),
+            DeepLink::OpenDatabaseFile {
+                path: PathBuf::from(raw),
+                engine: DatabaseType::Lance,
+            }
+        );
+        assert_eq!(
+            file_connection_name(Path::new(raw), DatabaseType::Lance),
+            "table"
+        );
+
+        let link = parse_deep_link("lancedb:/tmp/embedded").unwrap();
+        let DeepLink::ConnectUrl { parsed } = link else {
+            panic!("embedded LanceDB must use an explicit connection URI");
+        };
+        assert_eq!(parsed.engine, DatabaseType::LanceDb);
+        assert_eq!(parsed.server, "/tmp/embedded");
+    }
+
+    #[test]
+    fn lance_file_urls_percent_decode_and_explicit_raw_schemes_parse() {
+        let (url, expected) = if cfg!(windows) {
+            ("file:///C:/tmp/my%20data.lance", r"C:\tmp\my data.lance")
+        } else {
+            ("file:///tmp/my%20data.lance", "/tmp/my data.lance")
+        };
+        assert_eq!(
+            parse_deep_link(url).unwrap(),
+            DeepLink::OpenDatabaseFile {
+                path: PathBuf::from(expected),
+                engine: DatabaseType::Lance,
+            }
+        );
+
+        let link = parse_deep_link("lance:/tmp/my%20data.lance").unwrap();
+        let DeepLink::ConnectUrl { parsed } = link else {
+            panic!("raw Lance URI must parse as a local connection");
+        };
+        assert_eq!(parsed.engine, DatabaseType::Lance);
+        assert_eq!(parsed.server, "/tmp/my data.lance");
     }
 
     #[test]

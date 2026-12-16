@@ -4173,7 +4173,9 @@ mod tests {
         );
         assert_eq!(
             partitions,
-            [key("public", "orders_2025")].into_iter().collect()
+            [key("public", "orders_2025")]
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
         );
     }
 

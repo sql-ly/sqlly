@@ -22,10 +22,10 @@ impl AppView {
         &self,
         cx: &gpui::App,
     ) -> crate::workspace_session::WorkspaceSession {
-        // DDL viewer tabs are session-only: their content is a point-in-time
+        // DDL and Lance viewer tabs are session-only: their content is a point-in-time
         // fetch, so they are excluded from persistence. The selected index is
         // re-based onto the surviving query tabs.
-        let persistable = |t: &crate::tabs::QueryTab| !t.is_tool_tab();
+        let persistable = |t: &crate::tabs::QueryTab| !t.is_tool_tab() && !t.is_lance();
         let selected_tab = self
             .tabs
             .iter()
@@ -122,8 +122,8 @@ impl AppView {
                 }),
                 diagnostics_height: self.log_height,
                 // The split's unfocused-tab index is re-based onto the
-                // persisted (DDL-tab-free) list, same as `selected_tab`;
-                // a split onto a session-only DDL tab is not persisted. A
+                // persisted (session-view-free) list, same as `selected_tab`;
+                // a split onto a session-only DDL or Lance tab is not persisted. A
                 // same-buffer split carries no index — it re-attaches to the
                 // selected tab on restore.
                 cell_detail_visible: self.cell_detail_visible,
@@ -149,14 +149,14 @@ impl AppView {
                         });
                     };
                     let tab = self.tabs.get(split_other)?;
-                    if tab.is_tool_tab() {
+                    if tab.is_tool_tab() || tab.is_lance() {
                         return None;
                     }
                     let other_tab = self
                         .tabs
                         .iter()
                         .take(split_other)
-                        .filter(|t| !t.is_tool_tab())
+                        .filter(|t| persistable(t))
                         .count();
                     Some(crate::workspace_session::EditorSplit {
                         axis,

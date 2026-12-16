@@ -55,6 +55,7 @@ impl RemoteConnectionManager {
 #[async_trait]
 impl crate::ConnectionManager for RemoteConnectionManager {
     async fn test_connection(&self, profile: &ConnectionProfile) -> StudioResult<()> {
+        reject_local_lance(profile)?;
         // A trivial round trip proves the engine reached the server and ran a
         // statement; any connection failure surfaces as an `Error` event.
         self.collect_rows(profile, "SELECT 1").await.map(|_| ())
@@ -64,6 +65,7 @@ impl crate::ConnectionManager for RemoteConnectionManager {
         &self,
         profile: &ConnectionProfile,
     ) -> StudioResult<Vec<DatabaseSummary>> {
+        reject_local_lance(profile)?;
         // The engine's own catalog: a SQL Server query on PostgreSQL fails
         // the whole connect ("relation sys.databases does not exist").
         let sql = sql_for_engine(&MetadataQuery::Databases, profile.database_type)
@@ -96,6 +98,15 @@ impl crate::ConnectionManager for RemoteConnectionManager {
             })
             .collect())
     }
+}
+
+fn reject_local_lance(profile: &ConnectionProfile) -> StudioResult<()> {
+    if profile.database_type.is_lance() {
+        return Err(StudioError::CapabilityNotSupported(
+            "local Lance datasets are available only through the native desktop adapter".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn cell_to_string(cell: &CellValue) -> String {
@@ -180,5 +191,18 @@ mod tests {
             let sql = queries.sql.lock().unwrap().join("\n");
             assert!(sql.contains(expected), "{engine:?} ran: {sql}");
         }
+    }
+
+    #[tokio::test]
+    async fn local_lance_never_falls_back_to_remote_sql_server_catalogs() {
+        let queries = Arc::new(RecordingQueries::default());
+        let manager = RemoteConnectionManager::new(queries.clone());
+        let profile =
+            ConnectionProfile::lance_local("chunks", "/tmp/chunks.lance", DatabaseType::Lance)
+                .unwrap();
+
+        assert!(manager.test_connection(&profile).await.is_err());
+        assert!(manager.list_databases(&profile).await.is_err());
+        assert!(queries.sql.lock().unwrap().is_empty());
     }
 }

@@ -32,6 +32,19 @@ fn hidden_on(sql: &str, engine: LexEngine, word: &str) -> bool {
 }
 
 #[test]
+fn lance_uses_fail_closed_security_readings_not_postgres_compatibility() {
+    for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+        assert_eq!(LexEngine::for_database(db), None);
+        assert_eq!(LexTarget::for_database(db), LexTarget::AnyEngine);
+        assert!(exposed(
+            "SELECT 1; DELETE FROM dataset",
+            LexTarget::for_database(db),
+            "DELETE"
+        ));
+    }
+}
+
+#[test]
 fn reported_backtick_repro_exposes_the_delete_on_every_backtick_engine() {
     let sql = "SELECT 1 AS `'`; DELETE FROM t; SELECT 1 AS `'`";
     for engine in [LexEngine::MySql, LexEngine::Sqlite, LexEngine::ClickHouse] {

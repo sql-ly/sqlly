@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlly_lang::sqlmodel::{DatabaseType, DbTypeMetadata};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -1195,7 +1195,10 @@ pub struct ConnectionProfile {
     /// `PRAGMA query_only` on SQLite; a rolled-back transaction plus a
     /// statement screen on SQL Server). Set by the AI/agent/MCP query paths
     /// for SQL the model composed itself, on top of — never instead of — the
-    /// SELECT-only parser gate. Never persisted; user editor runs never set it.
+    /// SELECT-only parser gate. Lance constructors also request it, and existing
+    /// Lance adapter open paths enforce read-only independently because this flag
+    /// is never persisted. Only the separately validated writable opening path
+    /// may bypass that boundary after the profile's explicit write opt-in.
     #[serde(skip)]
     pub enforce_read_only: bool,
     /// Where this profile came from.
@@ -1299,6 +1302,12 @@ pub struct ConnectionProfile {
     /// before the field existed and whenever unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_time_zone: Option<DisplayTimeZone>,
+    /// Lance / LanceDB only: object-store or managed LanceDB settings when
+    /// `server` is an `s3://`, `az://`, `abfss://`, `gs://` or `db://`
+    /// location. Secret-free (keyring references only). Absent for local
+    /// directories and on profiles saved before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lance_remote: Option<crate::lance_remote::LanceRemoteConfig>,
 }
 
 /// A connection's own display time zone for result grids (see
@@ -1367,6 +1376,268 @@ impl ConnectionProfile {
             }
             explicit => explicit,
         }
+    }
+
+    /// A credential-free profile for one native Lance or embedded LanceDB
+    /// directory. This performs no filesystem I/O; the adapter validates and
+    /// opens the directory when connecting.
+    pub fn lance_local(
+        name: impl Into<String>,
+        directory: impl AsRef<Path>,
+        database_type: DatabaseType,
+    ) -> Result<Self, String> {
+        if !database_type.is_lance() {
+            return Err("Lance local profiles require DatabaseType::Lance or LanceDb".to_string());
+        }
+        let directory = directory.as_ref().to_str().ok_or_else(|| {
+            "Lance local directory must be representable in the UTF-8 profile model".to_string()
+        })?;
+        if directory.is_empty() {
+            return Err("Lance local directory is required".to_string());
+        }
+        if directory.contains('\0') {
+            return Err("Lance local directory cannot contain a NUL character".to_string());
+        }
+        if database_type == DatabaseType::Lance
+            && !Path::new(directory)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("lance"))
+        {
+            return Err("A raw Lance profile must name one .lance directory".to_string());
+        }
+
+        let mut profile = Self::sql_login(name, directory, "", SecretRef::empty_in_memory());
+        profile.database_type = database_type;
+        profile.port = 0;
+        profile.database = Some("main".to_string());
+        profile.encrypt = false;
+        profile.tls_mode = TlsMode::Disable;
+        profile.block_all_but_select = true;
+        profile.enforce_read_only = true;
+        debug_assert!(profile.validate_lance_local().is_empty());
+        Ok(profile)
+    }
+
+    /// Violations of the read-only Lance local-only, credential-free safety shape.
+    /// `enforce_read_only` is deliberately not checked: serde skips that
+    /// runtime flag, so existing adapter open paths must enforce read-only independently.
+    pub fn validate_lance_local(&self) -> Vec<String> {
+        let mut errors = self.validate_lance_local_shape();
+        if !self.block_all_but_select {
+            errors.push(
+                "Read-only Lance local profiles must block every statement except SELECT".into(),
+            );
+        }
+        errors
+    }
+
+    /// Validate the explicit writable Lance mode. Clearing `block_all_but_select`
+    /// is the per-profile write opt-in; a runtime read-only request still wins.
+    pub fn validate_lance_local_writable(&self) -> Vec<String> {
+        let mut errors = self.validate_lance_local_shape();
+        if self.block_all_but_select {
+            errors.push(
+                "Writable Lance local profiles require Block all but SELECT to be disabled".into(),
+            );
+        }
+        if self.enforce_read_only {
+            errors.push("Writable Lance local profiles cannot enforce runtime read-only".into());
+        }
+        errors
+    }
+
+    fn validate_lance_local_shape(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if !self.database_type.is_lance() {
+            errors.push("Lance local validation requires DatabaseType::Lance or LanceDb".into());
+            return errors;
+        }
+        if self.server.is_empty() {
+            errors.push("Lance local directory is required".into());
+        }
+        if self.server.contains('\0') {
+            errors.push("Lance local directory cannot contain a NUL character".into());
+        }
+        if self.database_type == DatabaseType::Lance
+            && !Path::new(&self.server)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("lance"))
+        {
+            errors.push("A raw Lance profile must name one .lance directory".into());
+        }
+        if self.port != 0 {
+            errors.push("Lance local profiles must use port 0".into());
+        }
+        if self.database.as_deref() != Some("main") {
+            errors.push("Lance local profiles must use the main database".into());
+        }
+        match &self.authentication {
+            AuthenticationType::SqlLogin {
+                username,
+                secret_ref,
+            } if username.is_empty() && secret_ref.is_empty_in_memory() => {}
+            _ => errors.push(
+                "Lance local profiles must use an empty in-memory SQL-login shape without secrets"
+                    .into(),
+            ),
+        }
+        if self.auto_wrap_rollback {
+            errors.push("Lance local profiles cannot use rollback wrapping".into());
+        }
+        if self.startup_sql.is_some() {
+            errors.push("Lance local profiles cannot run startup SQL".into());
+        }
+        if !matches!(self.route, ConnectionRoute::Direct) {
+            errors.push("Lance local profiles must use direct routing".into());
+        }
+        if self.ssh_tunnel.is_some() || self.tunnel_profile.is_some() || !self.transport.is_empty()
+        {
+            errors.push("Lance local profiles cannot use tunnels or proxy transports".into());
+        }
+        if self.encrypt
+            || self.trust_server_certificate
+            || self.effective_tls_mode() != TlsMode::Disable
+            || self.tls_ca_file.is_some()
+            || self.tls_client_cert_file.is_some()
+            || self.tls_client_key_file.is_some()
+            || self.tls_trust_os_roots
+            || self.tls_direct
+        {
+            errors.push("Lance local profiles cannot configure network TLS".into());
+        }
+        if self.entra_account.is_some()
+            || self.runtime_entra_access_token.is_some()
+            || self.runtime_cloud_iam_token.is_some()
+        {
+            errors.push("Lance local profiles cannot carry cloud credentials".into());
+        }
+        if self.lance_remote.is_some() {
+            errors.push("Lance local profiles cannot carry cloud storage settings".into());
+        }
+        errors
+    }
+
+    /// A read-only profile for a Lance dataset or LanceDB database in an
+    /// object store or a managed LanceDB deployment. `location` is
+    /// normalized; `config` must match its provider. No I/O.
+    pub fn lance_remote(
+        name: impl Into<String>,
+        location: &str,
+        database_type: DatabaseType,
+        config: crate::lance_remote::LanceRemoteConfig,
+    ) -> Result<Self, String> {
+        if !database_type.is_lance() {
+            return Err("Lance cloud profiles require DatabaseType::Lance or LanceDb".to_string());
+        }
+        let (_, location) = crate::lance_remote::normalize_lance_remote_uri(location)?;
+        let mut profile = Self::sql_login(name, location, "", SecretRef::empty_in_memory());
+        profile.database_type = database_type;
+        profile.port = 0;
+        profile.database = Some("main".to_string());
+        profile.encrypt = false;
+        profile.tls_mode = TlsMode::Disable;
+        profile.block_all_but_select = true;
+        profile.enforce_read_only = true;
+        profile.lance_remote = Some(config);
+        let errors = profile.validate_lance_remote();
+        if errors.is_empty() {
+            Ok(profile)
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    /// Whether this is a Lance profile for an object store or managed LanceDB.
+    pub fn is_lance_remote(&self) -> bool {
+        self.database_type.is_lance() && self.lance_remote.is_some()
+    }
+
+    /// Safety shape for any saved Lance profile. Cloud profiles are always
+    /// read-only. A local profile is read-only by default; clearing
+    /// `block_all_but_select` is its explicit write opt-in, validated against
+    /// the same local, credential-free shape. `enforce_read_only` is a runtime
+    /// request (never persisted), so it narrows a writable profile to reads
+    /// instead of invalidating it.
+    pub fn validate_lance(&self) -> Vec<String> {
+        if self.lance_remote.is_some() {
+            self.validate_lance_remote()
+        } else if self.block_all_but_select {
+            self.validate_lance_local()
+        } else {
+            self.validate_lance_local_shape()
+        }
+    }
+
+    /// Violations of the read-only cloud Lance shape. Cloud connections are
+    /// always read-only, never tunnelled, carry no SQL-login secret, and
+    /// keep credentials in [`crate::lance_remote::LanceRemoteConfig`]
+    /// keyring references. A CA file / client certificate is accepted only
+    /// for managed LanceDB, the one remote client that can use them;
+    /// trusting invalid certificates is never configurable.
+    pub fn validate_lance_remote(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if !self.database_type.is_lance() {
+            errors.push("Lance cloud validation requires DatabaseType::Lance or LanceDb".into());
+            return errors;
+        }
+        let Some(config) = &self.lance_remote else {
+            errors.push("Lance cloud profiles need cloud storage settings".into());
+            return errors;
+        };
+        errors.extend(config.validate(&self.server, self.database_type));
+        if self.port != 0 {
+            errors.push("Lance cloud profiles must use port 0".into());
+        }
+        if self.database.as_deref() != Some("main") {
+            errors.push("Lance cloud profiles must use the main database".into());
+        }
+        if !self.block_all_but_select {
+            errors.push(
+                "Lance cloud profiles are read-only and must block every statement except SELECT"
+                    .into(),
+            );
+        }
+        match &self.authentication {
+            AuthenticationType::SqlLogin {
+                username,
+                secret_ref,
+            } if username.is_empty() && secret_ref.is_empty_in_memory() => {}
+            _ => errors.push(
+                "Lance cloud profiles keep credentials in their cloud sign-in settings".into(),
+            ),
+        }
+        if self.auto_wrap_rollback || self.startup_sql.is_some() {
+            errors.push("Lance cloud profiles cannot use rollback wrapping or startup SQL".into());
+        }
+        if !matches!(self.route, ConnectionRoute::Direct)
+            || self.ssh_tunnel.is_some()
+            || self.tunnel_profile.is_some()
+            || !self.transport.is_empty()
+        {
+            errors.push("Lance cloud profiles connect directly, without relays or tunnels".into());
+        }
+        if self.trust_server_certificate || self.tls_direct {
+            errors.push("Lance cloud profiles always verify server certificates".into());
+        }
+        if !config.provider.is_managed()
+            && (self.tls_ca_file.is_some()
+                || self.tls_client_cert_file.is_some()
+                || self.tls_client_key_file.is_some())
+        {
+            errors.push(
+                "Object-store connections use the operating system's trusted certificates; custom CA and client certificate files are only available for managed LanceDB"
+                    .into(),
+            );
+        }
+        if self.entra_account.is_some()
+            || self.runtime_entra_access_token.is_some()
+            || self.runtime_cloud_iam_token.is_some()
+        {
+            errors.push("Lance cloud profiles cannot carry database sign-in tokens".into());
+        }
+        errors
     }
 
     /// A libSQL / Turso profile signed in with a bearer token (or none: an
@@ -1452,6 +1723,7 @@ impl ConnectionProfile {
             clickhouse_native_port: None,
             hidden_schemas: Default::default(),
             display_time_zone: None,
+            lance_remote: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1567,6 +1839,7 @@ impl ConnectionProfile {
             clickhouse_native_port: None,
             hidden_schemas: Default::default(),
             display_time_zone: None,
+            lance_remote: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1694,6 +1967,7 @@ impl ConnectionProfile {
             clickhouse_native_port: None,
             hidden_schemas: Default::default(),
             display_time_zone: None,
+            lance_remote: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1747,8 +2021,40 @@ impl ConnectionProfile {
     /// same server/database share a catalog) — see [`pool_identity`] for the
     /// account-aware variant. Also deliberately excludes the password (a key
     /// collision on everything else but the password is not a realistic
-    /// concern and the password is sensitive).
+    /// concern and the password is sensitive). Existing engines retain that
+    /// exact format. Lance uses a separate versioned identity because raw and
+    /// embedded directories, and independent profiles for one directory, must
+    /// never share a catalog.
     pub fn catalog_identity(&self) -> String {
+        if self.database_type.is_lance() {
+            let engine = match self.database_type {
+                DatabaseType::Lance => "lance",
+                DatabaseType::LanceDb => "lancedb",
+                _ => unreachable!(),
+            };
+            let database = self.database.as_deref().unwrap_or("");
+            if self.lance_remote.is_some() {
+                // Cloud locations never share a catalog with a local path
+                // that happens to spell the same text.
+                return format!(
+                    "lance-remote:v1|{engine}|{}|{}:{}|{}:{}",
+                    self.id.0,
+                    self.server.len(),
+                    self.server,
+                    database.len(),
+                    database
+                );
+            }
+            return format!(
+                "lance-local:v1|{engine}|{}|{}|{}:{}|{}:{}",
+                self.id.0,
+                self.port,
+                self.server.len(),
+                self.server,
+                database.len(),
+                database
+            );
+        }
         let auth = match &self.authentication {
             AuthenticationType::SqlLogin { username, .. } => format!("sql:{username}"),
             AuthenticationType::EntraDeviceCode => "entra-device".to_string(),
@@ -2129,6 +2435,12 @@ impl ConnectionProfile {
             provenance: ConnectionProvenance::Manual,
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            // Cloud Lance credentials are never duplicated: the copy keeps
+            // the sign-in choice and asks for its secrets again.
+            lance_remote: self
+                .lance_remote
+                .as_ref()
+                .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
             ..self.clone()
         };
         DuplicatedProfile { profile, secrets }
@@ -2288,6 +2600,7 @@ mod tests {
             clickhouse_native_port: None,
             hidden_schemas: Default::default(),
             display_time_zone: None,
+            lance_remote: None,
             masking: MaskingOverrides {
                 include: vec![MaskRule {
                     pattern: "ssn".into(),
@@ -2633,6 +2946,303 @@ mod tests {
         // The secret value must never appear anywhere in the preview.
         let json = serde_json::to_string(&preview).unwrap();
         assert!(!json.contains("hunter2"));
+    }
+
+    #[test]
+    fn lance_local_constructors_use_safe_credential_free_defaults() {
+        for (engine, path) in [
+            (DatabaseType::Lance, r"C:\data\Unicode 数据\table.lance"),
+            (
+                DatabaseType::LanceDb,
+                r"\\server\share\Unicode 数据\embedded",
+            ),
+        ] {
+            let profile = ConnectionProfile::lance_local("local data", path, engine).unwrap();
+            assert_eq!(profile.database_type, engine);
+            assert_eq!(profile.server, path);
+            assert_eq!(profile.port, 0);
+            assert_eq!(profile.database.as_deref(), Some("main"));
+            assert!(profile.block_all_but_select);
+            assert!(profile.enforce_read_only);
+            assert!(!profile.auto_wrap_rollback);
+            assert!(profile.startup_sql.is_none());
+            assert!(matches!(profile.route, ConnectionRoute::Direct));
+            assert!(profile.ssh_tunnel.is_none());
+            assert!(profile.tunnel_profile.is_none());
+            assert!(profile.transport.is_empty());
+            assert!(!profile.encrypt);
+            assert!(!profile.trust_server_certificate);
+            assert_eq!(profile.tls_mode, TlsMode::Disable);
+            assert_eq!(
+                profile.authentication,
+                AuthenticationType::SqlLogin {
+                    username: String::new(),
+                    secret_ref: SecretRef::empty_in_memory(),
+                }
+            );
+            assert!(profile.validate_lance_local().is_empty());
+        }
+
+        assert!(
+            ConnectionProfile::lance_local("bad", "/tmp/table.lance", DatabaseType::Postgres)
+                .is_err()
+        );
+        assert!(ConnectionProfile::lance_local("bad", "", DatabaseType::Lance).is_err());
+        assert!(
+            ConnectionProfile::lance_local("bad", "/tmp/not-raw", DatabaseType::Lance).is_err()
+        );
+    }
+
+    #[test]
+    fn lance_local_validation_rejects_unsafe_profile_changes() {
+        let valid = ConnectionProfile::lance_local(
+            "raw",
+            "/tmp/Unicode 数据/table.lance",
+            DatabaseType::Lance,
+        )
+        .unwrap();
+        let populated = fully_populated_profile();
+        type ProfileEdit = fn(&mut ConnectionProfile);
+        let cases: Vec<(&str, ProfileEdit)> = vec![
+            ("port", |p| p.port = 1),
+            ("database", |p| p.database = Some("public".into())),
+            ("select gate", |p| p.block_all_but_select = false),
+            ("rollback", |p| p.auto_wrap_rollback = true),
+            ("startup SQL", |p| p.startup_sql = Some("SELECT 1".into())),
+            ("TLS", |p| p.encrypt = true),
+            ("cloud token", |p| {
+                p.runtime_cloud_iam_token = Some("secret".into())
+            }),
+            ("raw suffix", |p| p.server = "/tmp/not-raw".into()),
+            ("secret", |p| {
+                p.authentication = AuthenticationType::SqlLogin {
+                    username: String::new(),
+                    secret_ref: SecretRef {
+                        provider: SecretProvider::InMemory,
+                        key: "secret".into(),
+                    },
+                };
+            }),
+            ("relay", |p| {
+                p.route = ConnectionRoute::ViaRelay {
+                    relay_device_id: "device".into(),
+                    pair_id: "pair".into(),
+                    relay_hint: None,
+                };
+            }),
+            ("named tunnel", |p| p.tunnel_profile = Some(Uuid::new_v4())),
+        ];
+        for (name, mutate) in cases {
+            let mut profile = valid.clone();
+            mutate(&mut profile);
+            assert!(
+                !profile.validate_lance_local().is_empty(),
+                "{name} must be rejected"
+            );
+        }
+
+        let mut profile = valid.clone();
+        profile.ssh_tunnel = populated.ssh_tunnel;
+        assert!(!profile.validate_lance_local().is_empty());
+        let mut profile = valid.clone();
+        profile.transport = populated.transport;
+        assert!(!profile.validate_lance_local().is_empty());
+    }
+
+    #[test]
+    fn lance_writable_validation_uses_the_existing_select_gate_as_opt_in() {
+        let mut profile = ConnectionProfile::lance_local(
+            "raw",
+            "/tmp/Unicode 数据/table.lance",
+            DatabaseType::Lance,
+        )
+        .unwrap();
+        assert!(profile.validate_lance_local().is_empty());
+        assert!(!profile.validate_lance_local_writable().is_empty());
+
+        profile.block_all_but_select = false;
+        profile.enforce_read_only = false;
+        assert!(profile.validate_lance_local_writable().is_empty());
+        assert!(!profile.validate_lance_local().is_empty());
+
+        profile.enforce_read_only = true;
+        assert!(!profile.validate_lance_local_writable().is_empty());
+        profile.enforce_read_only = false;
+        profile.authentication = AuthenticationType::Integrated;
+        assert!(!profile.validate_lance_local_writable().is_empty());
+    }
+
+    #[test]
+    fn saved_lance_validation_accepts_local_write_opt_in_but_not_for_cloud() {
+        let mut local =
+            ConnectionProfile::lance_local("db", "/tmp/lancedb", DatabaseType::LanceDb).unwrap();
+        assert!(local.block_all_but_select, "read-only is the default");
+        assert!(local.validate_lance().is_empty());
+
+        // Explicit write enablement saves and survives a runtime read-only
+        // request, which only narrows the session.
+        local.block_all_but_select = false;
+        assert!(local.validate_lance().is_empty());
+        local.enforce_read_only = false;
+        assert!(local.validate_lance().is_empty());
+
+        // The opt-in never relaxes the local shape.
+        local.port = 1433;
+        assert!(!local.validate_lance().is_empty());
+
+        let mut cloud = ConnectionProfile::lance_remote(
+            "cloud",
+            "s3://bucket/db",
+            DatabaseType::LanceDb,
+            crate::lance_remote::LanceRemoteConfig::for_provider(
+                crate::lance_remote::LanceRemoteProvider::S3,
+            ),
+        )
+        .unwrap();
+        assert!(cloud.validate_lance().is_empty());
+        cloud.block_all_but_select = false;
+        assert!(!cloud.validate_lance().is_empty());
+    }
+
+    #[test]
+    fn lance_serde_is_secret_free_and_runtime_read_only_is_not_persisted() {
+        let profile = ConnectionProfile::lance_local(
+            "embedded",
+            "/tmp/Unicode 数据/embedded",
+            DatabaseType::LanceDb,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(json.contains("\"database_type\":\"LanceDb\""));
+        assert!(json.contains("\"database\":\"main\""));
+        assert!(!json.contains("enforce_read_only"));
+        assert!(!json.contains("runtime_entra_access_token"));
+        assert!(!json.contains("runtime_cloud_iam_token"));
+
+        let restored: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.database_type, DatabaseType::LanceDb);
+        assert_eq!(restored.server, profile.server);
+        assert!(restored.validate_lance_local().is_empty());
+        assert!(!restored.enforce_read_only);
+        assert!(
+            restored
+                .authentication
+                .secret_ref()
+                .unwrap()
+                .is_empty_in_memory()
+        );
+    }
+
+    #[test]
+    fn lance_cloud_profiles_are_read_only_and_duplicate_without_secrets() {
+        use crate::lance_remote::{LanceRemoteConfig, LanceRemoteCredentials, LanceRemoteProvider};
+        let keychain = SecretRef {
+            provider: SecretProvider::MacOsKeychain,
+            key: "b7e2-api-key-account".into(),
+        };
+        let config = LanceRemoteConfig {
+            region: Some("us-east-1".into()),
+            credentials: LanceRemoteCredentials::ApiKey {
+                secret_ref: keychain.clone(),
+            },
+            ..LanceRemoteConfig::for_provider(LanceRemoteProvider::Managed)
+        };
+        let profile = ConnectionProfile::lance_remote(
+            "managed",
+            " DB://prod ",
+            DatabaseType::LanceDb,
+            config,
+        )
+        .unwrap();
+        assert_eq!(profile.server, "db://prod");
+        assert!(profile.is_lance_remote());
+        assert!(profile.block_all_but_select && profile.enforce_read_only);
+        assert!(profile.validate_lance().is_empty());
+        assert!(!profile.validate_lance_local().is_empty());
+        assert!(
+            profile
+                .catalog_identity()
+                .starts_with("lance-remote:v1|lancedb|")
+        );
+
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(json.contains("\"lance_remote\""));
+        assert!(!json.contains("runtime"));
+
+        let copy = profile.duplicate_named("managed (copy)");
+        assert!(copy.secrets.is_empty(), "cloud secrets are never copied");
+        let copied = copy.profile.lance_remote.unwrap();
+        assert!(copied.credentials.needs_secret());
+        assert!(!format!("{copied:?}").contains("b7e2-api-key-account"));
+
+        let mut unsafe_profile = profile.clone();
+        unsafe_profile.block_all_but_select = false;
+        assert!(!unsafe_profile.validate_lance().is_empty());
+        let mut unsafe_profile = profile.clone();
+        unsafe_profile.trust_server_certificate = true;
+        assert!(!unsafe_profile.validate_lance().is_empty());
+
+        let s3 = LanceRemoteConfig::for_provider(LanceRemoteProvider::S3);
+        let mut store =
+            ConnectionProfile::lance_remote("s3", "s3://bucket/db", DatabaseType::LanceDb, s3)
+                .unwrap();
+        assert!(store.validate_lance().is_empty());
+        store.tls_ca_file = Some("/tmp/ca.pem".into());
+        assert!(
+            store
+                .validate_lance()
+                .iter()
+                .any(|error| error.contains("operating system"))
+        );
+        assert!(
+            ConnectionProfile::lance_remote(
+                "bad",
+                "s3://bucket/db?sig=x",
+                DatabaseType::LanceDb,
+                LanceRemoteConfig::for_provider(LanceRemoteProvider::S3),
+            )
+            .is_err()
+        );
+        assert!(
+            ConnectionProfile::lance_remote(
+                "mismatch",
+                "gs://bucket/db",
+                DatabaseType::LanceDb,
+                LanceRemoteConfig::for_provider(LanceRemoteProvider::S3),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn lance_catalog_identities_separate_engine_and_duplicate_profiles() {
+        let raw =
+            ConnectionProfile::lance_local("raw", "/tmp/shared/place.lance", DatabaseType::Lance)
+                .unwrap();
+        let mut embedded = ConnectionProfile::lance_local(
+            "embedded",
+            "/tmp/shared/place.lance",
+            DatabaseType::LanceDb,
+        )
+        .unwrap();
+        embedded.id = raw.id;
+        assert_ne!(raw.catalog_identity(), embedded.catalog_identity());
+        assert!(raw.catalog_identity().contains("lance-local:v1|lance|"));
+        assert!(
+            embedded
+                .catalog_identity()
+                .contains("lance-local:v1|lancedb|")
+        );
+
+        let duplicated = raw.duplicate();
+        assert!(duplicated.secrets.is_empty());
+        assert_ne!(duplicated.profile.id, raw.id);
+        assert_ne!(
+            duplicated.profile.catalog_identity(),
+            raw.catalog_identity()
+        );
+        assert!(duplicated.profile.validate_lance_local().is_empty());
+        assert_eq!(raw.catalog_identity(), raw.clone().catalog_identity());
     }
 
     #[test]
