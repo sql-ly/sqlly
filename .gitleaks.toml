@@ -25,4 +25,13 @@ regexes = [
   '''MHcCAQEEIFDZHUzOG1Pzq\+6F0mjMlOSp1syN9LRPBuHMoCFXTcXhoAoGCCqGSM49''',
   # Fake API key in the Security Simulator conformance tests (2026-12-08).
   '''sk-1234567890abcdefghijklmnop''',
+  # Fake credentials in the LanceDB remote-storage redaction tests (2026-12-16):
+  # AWS's documented example secret key, a fake Google key, a fake SAS
+  # signature and a placeholder PEM body.
+  '''wJalrXUtnFEMI/K7MDENG[/+]bPxRfiCY=?''',
+  '''AIzaSySecretKey123''',
+  '''AbCdEf0123456789''',
+  '''MIIEfileSecretBody''',
+  # Doc-comment prose ("token-hash buckets, L2-normalized.") in ingestion/embed.rs.
+  '''^L2-normalized\.$''',
 ]

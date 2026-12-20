@@ -30,7 +30,7 @@ sqlly-services = { workspace = true }
 sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.39.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.42.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
@@ -41,7 +41,7 @@ sqlly-diagram-model = { path = "../../crates/sqlly-diagram-model", version = "1.
 sqlly-diagram-engine = { path = "../../crates/sqlly-diagram-engine", version = "1.56.0" }
 sqlly-diagram-protocol = { path = "../../crates/sqlly-diagram-protocol", version = "1.56.0" }
 sqlly-diagram-room = { path = "../../crates/sqlly-diagram-room", version = "1.56.0" }
-sqlly-diagram-io = { path = "../../crates/sqlly-diagram-io", version = "1.56.0" }
+sqlly-diagram-io = { path = "../../crates/sqlly-diagram-io", version = "1.57.0" }
 sqlly-diagram-geometry = { path = "../../crates/sqlly-diagram-geometry", version = "1.56.0" }
 sqlly-diagram-scene = { path = "../../crates/sqlly-diagram-scene", version = "1.56.0" }
 sqlly-diagram-transport-local = { path = "../../crates/sqlly-diagram-transport-local", version = "1.56.0" }

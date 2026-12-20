@@ -219,6 +219,22 @@ impl LineageGraph {
     ) -> Vec<LineageRow> {
         let cyclic: BTreeSet<ResourceKey> = self.cycles().into_iter().flatten().collect();
         let directed = self.directed_pairs();
+        let mut adj: BTreeMap<&ResourceKey, Vec<&DependencyEdge>> = BTreeMap::new();
+        let mut pair_kinds: BTreeMap<(&ResourceKey, &ResourceKey), Vec<EdgeKind>> = BTreeMap::new();
+        for edge in &self.edges {
+            if contradicted(edge, &directed) {
+                continue;
+            }
+            let near = match direction {
+                Direction::Downstream => &edge.from,
+                Direction::Upstream => &edge.to,
+            };
+            adj.entry(near).or_default().push(edge);
+            pair_kinds
+                .entry((&edge.from, &edge.to))
+                .or_default()
+                .push(edge.kind);
+        }
         let mut visited: BTreeSet<&ResourceKey> = BTreeSet::from([start]);
         let mut frontier: Vec<&ResourceKey> = vec![start];
         let mut rows = Vec::new();
@@ -226,12 +242,15 @@ impl LineageGraph {
             // Next level: neighbor -> best (parent, edge) by a stable ordering.
             let mut next: BTreeMap<&ResourceKey, &DependencyEdge> = BTreeMap::new();
             for node in &frontier {
-                for edge in &self.edges {
-                    let (near, far) = match direction {
-                        Direction::Downstream => (&edge.from, &edge.to),
-                        Direction::Upstream => (&edge.to, &edge.from),
+                let Some(edges) = adj.get(node) else {
+                    continue;
+                };
+                for &edge in edges {
+                    let far = match direction {
+                        Direction::Downstream => &edge.to,
+                        Direction::Upstream => &edge.from,
                     };
-                    if near != *node || visited.contains(far) || contradicted(edge, &directed) {
+                    if visited.contains(far) {
                         continue;
                     }
                     next.entry(far)
@@ -253,16 +272,12 @@ impl LineageGraph {
             frontier = level.iter().map(|(k, _)| *k).collect();
             for (key, edge) in level {
                 visited.insert(key);
-                let mut also: Vec<EdgeKind> = self
-                    .edges
-                    .iter()
-                    .filter(|e| {
-                        e.from == edge.from
-                            && e.to == edge.to
-                            && e.kind != edge.kind
-                            && !contradicted(e, &directed)
-                    })
-                    .map(|e| e.kind)
+                let mut also: Vec<EdgeKind> = pair_kinds
+                    .get(&(&edge.from, &edge.to))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&k| k != edge.kind)
                     .collect();
                 also.sort_by_key(|k| (k.confidence(), *k));
                 also.dedup();

@@ -272,7 +272,14 @@ async fn run_on_pinned_tds(
     .await
     {
         Ok(outcome) => {
-            if outcome.should_discard_client() {
+            // A script's session follows its `USE`; any other pinned client
+            // that changed database no longer matches its key.
+            let discard = if pinned.follows_use(key) {
+                outcome.database_confirmation_failed || outcome.session_dirty
+            } else {
+                outcome.should_discard_client()
+            };
+            if discard {
                 pinned.mark_lost(key);
             } else {
                 pinned.put_back(key, client);

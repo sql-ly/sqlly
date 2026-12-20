@@ -734,7 +734,7 @@ pub fn diff_paired(
 }
 
 fn md_escape(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::export::md_cell(s)
 }
 
 fn change_label(change: ItemChange) -> &'static str {
@@ -861,7 +861,7 @@ pub fn markdown_report(before: &Snapshot, after: &Snapshot, diff: &SnapshotDiff)
             md,
             "## {}: {} ({})\n",
             change_label(d.change),
-            name,
+            md_escape(&name),
             d.item_type.api_name()
         );
         if d.basis == MatchBasis::NameAndTypeCandidate {

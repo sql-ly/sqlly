@@ -541,6 +541,27 @@ fn database_menu_offers_every_database_tool_once() {
     assert_eq!(found, expected);
 }
 
+/// DACPAC is a SQL Server format: no other engine's menus mention it.
+#[test]
+fn only_sql_server_menus_offer_dacpac() {
+    use super::menus::{ExplorerMenuAction, ExplorerTool};
+    for db in ENGINES {
+        for kind in [
+            NodeKind::Server {
+                id: uuid::Uuid::nil(),
+            },
+            NodeKind::Database("Sales".into()),
+        ] {
+            let entries = menu_entries_for_context(&ctx(kind.clone()), &availability(*db));
+            assert_eq!(
+                has_action(&entries, &ExplorerMenuAction::Tool(ExplorerTool::Dacpac)),
+                db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds,
+                "{db:?} {kind:?}"
+            );
+        }
+    }
+}
+
 fn has_action(entries: &[MenuEntry], want: &super::ExplorerMenuAction) -> bool {
     entries.iter().any(|entry| match entry {
         MenuEntry::Action { action, .. } | MenuEntry::ActionOwned { action, .. } => action == want,

@@ -10,7 +10,7 @@ use crate::delta_log::{
     discover_tables, read_table_log_with,
 };
 use crate::drift::DeltaSchema;
-use crate::export::{csv_field, md_cell};
+use crate::export::{csv_field, csv_notice, md_cell};
 use crate::model::{FactSource, ResourceKey};
 use crate::rest::ApiError;
 
@@ -217,7 +217,12 @@ pub fn assess(table: TablePath, read: Result<TableLog, ApiError>) -> TableHealth
     let last_write = last_op(&log, |op| WRITE_OPERATIONS.contains(&op));
 
     let deletion_vectors = match (&log.metadata, &log.protocol) {
-        (Some(m), _) if m.property("delta.enableDeletionVectors") == Some("true") => Flag::On,
+        (Some(m), _)
+            if m.property("delta.enableDeletionVectors")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")) =>
+        {
+            Flag::On
+        }
         (_, Some(p)) if p.has_feature("deletionVectors") && log.metadata.is_none() => {
             Flag::NotReported
         }
@@ -565,7 +570,7 @@ fn scope_line(h: &LakehouseHealth, lakehouse_name: &str) -> String {
 
 /// CSV (CRLF, formula-guarded) with a leading `#` scope line.
 pub fn to_csv(h: &LakehouseHealth, lakehouse_name: &str) -> String {
-    let mut out = format!("# {}\r\n", scope_line(h, lakehouse_name));
+    let mut out = format!("{}\r\n", csv_notice(&scope_line(h, lakehouse_name)));
     out.push_str(&HEADERS.join(","));
     out.push_str("\r\n");
     for t in &h.tables {
@@ -775,9 +780,10 @@ mod tests {
             f,
             HealthFinding::PartlyRead(LogGap::StateCommitsCapped { .. })
         )));
-        // Refused V2 checkpoint with no base: files not known.
+        // V2 UUID checkpoint is now decoded cleanly even without a retained v0 commit.
         let events = find("events");
-        assert_eq!(events.files(), None);
+        assert!(events.files().is_some());
+        assert!(events.log.as_ref().unwrap().checkpoint.is_some());
         // The restricted folder could not be listed.
         let bronze = all.iter().find(|h| h.lakehouse == key("b")).unwrap();
         assert_eq!(bronze.discovery.failed_schemas.len(), 1);
@@ -812,7 +818,7 @@ mod tests {
         .await
         .unwrap();
         let csv = to_csv(&h, "Gold");
-        assert!(csv.starts_with("# Gold: 2 tables read from Delta log at 2026-12-10 08:00 UTC; only _delta_log was read, never data files; PARTIAL\r\n"));
+        assert!(csv.starts_with("\"# Gold: 2 tables read from Delta log at 2026-12-10 08:00 UTC; only _delta_log was read, never data files; PARTIAL\"\r\n"));
         assert!(csv.contains("\r\nt,1,1,1,2.0 MB,2.0 MB,1 (100%),a,"));
         let md = to_markdown(&h, "Gold");
         assert!(md.contains("| u | Not reported |"), "{md}");

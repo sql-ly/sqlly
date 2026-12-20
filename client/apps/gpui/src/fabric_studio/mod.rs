@@ -214,6 +214,9 @@ pub struct FabricStudioView {
     /// next render, which has the window it needs.
     accounts_dirty: bool,
     filter_input: Entity<InputState>,
+    /// Tenant-wide definition search bar in the Definition section.
+    def_search_input: Entity<InputState>,
+    def_search_query: String,
     /// Item switcher in the Definition and Lineage headers.
     item_picker: Entity<ItemPicker>,
     /// (generation, inventory revision, Definition-only list) the item
@@ -352,6 +355,13 @@ impl FabricStudioView {
                 "fabric_studio.inventory.filter_placeholder",
             ))
         });
+        let def_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "fabric_studio.definition.search_placeholder",
+            ))
+        });
         let item_picker = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
         });
@@ -460,6 +470,16 @@ impl FabricStudioView {
                 },
             ),
             cx.subscribe_in(
+                &def_search_input,
+                window,
+                |this: &mut Self, input, ev: &InputEvent, _w, cx| {
+                    if let InputEvent::Change = ev {
+                        this.def_search_query = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &account_select,
                 window,
                 |this: &mut Self, select, ev: &SelectEvent<Vec<String>>, _w, cx| {
@@ -482,6 +502,8 @@ impl FabricStudioView {
             diff_task: None,
             accounts_dirty: false,
             filter_input,
+            def_search_input,
+            def_search_query: String::new(),
             item_picker,
             item_picker_sig: None,
             item_picker_value: None,
@@ -627,7 +649,7 @@ impl FabricStudioView {
                 }
                 moved
             }
-            Section::Runs => {
+            Section::Runs if self.state.run_view.view == run_view::RunsView::Runs => {
                 let moved = self.state.move_run(delta);
                 if moved {
                     self.scroll_runs_to_cursor();
@@ -693,7 +715,7 @@ impl FabricStudioView {
                 }
                 changed
             }
-            Section::Runs => {
+            Section::Runs if self.state.run_view.view == run_view::RunsView::Runs => {
                 let changed = self.state.toggle_run();
                 if changed {
                     self.scroll_runs_to_cursor();
@@ -738,15 +760,16 @@ impl FabricStudioView {
         }
     }
 
-    /// The find chord: focuses the section's filter field (Workspaces has
-    /// the only free-text one).
+    /// The find chord: focuses the section's filter field (Workspaces or Access).
     fn on_focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.section != Section::Inventory || self.state.inventory.ready().is_none() {
-            cx.propagate();
-            return;
+        match self.state.section {
+            Section::Inventory if self.state.inventory.ready().is_some() => {
+                self.filter_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Section::Access if self.access_ui.focus_filter(window, cx) => {}
+            _ => cx.propagate(),
         }
-        self.filter_input
-            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn on_go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
@@ -761,6 +784,7 @@ impl FabricStudioView {
     fn on_close_row(&mut self, _: &CloseRow, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_handle.is_focused(window)
             && self.state.section == Section::Runs
+            && self.state.run_view.view == run_view::RunsView::Runs
             && self.state.close_run()
         {
             self.scroll_runs_to_cursor();
@@ -787,7 +811,7 @@ impl FabricStudioView {
             return;
         }
         let changed = match self.state.section {
-            Section::Runs => {
+            Section::Runs if self.state.run_view.view == run_view::RunsView::Runs => {
                 let moved = self.state.move_run(-delta);
                 if moved {
                     self.scroll_runs_to_cursor();
@@ -872,6 +896,7 @@ impl FabricStudioView {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
+            && !self.access_ui.is_filter_focused(window, cx)
             && let Some(n) = ks
                 .key
                 .parse::<usize>()

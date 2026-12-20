@@ -689,6 +689,7 @@ impl<T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'_, T, S> {
         admin: bool,
         now: DateTime<Utc>,
     ) -> AccessReport {
+        let mut seen = std::collections::HashSet::new();
         let targets: Vec<(String, String)> = inventory
             .workspaces
             .iter()
@@ -699,6 +700,7 @@ impl<T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'_, T, S> {
                     .iter()
                     .map(|f| (f.id.clone(), f.name.clone())),
             )
+            .filter(|(id, _)| seen.insert(id.clone()))
             .collect();
         let mut throttled = false;
         let mut workspaces = Vec::new();

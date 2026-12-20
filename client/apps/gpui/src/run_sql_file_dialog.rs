@@ -773,6 +773,10 @@ fn format_summary(outcome: &ScriptOutcome) -> String {
             &[("database", database)],
         ));
     }
+    for notice in &outcome.notices {
+        text.push_str(&crate::localization::message(notice));
+        text.push('\n');
+    }
     if !outcome.failures.is_empty() {
         text.push_str(&crate::localization::text(
             "tools.run_sql_file.failures_heading",

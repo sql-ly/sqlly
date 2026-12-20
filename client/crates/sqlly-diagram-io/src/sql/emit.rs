@@ -105,9 +105,20 @@ pub struct DdlEmission {
 /// type table and reports every non-identity mapping in [`DdlEmission::conversion_report`]
 /// — it never guesses destructive mappings.
 pub fn emit_ddl(diagram: &Diagram, dialect: Dialect) -> DdlEmission {
+    // The source engine's implicit default schema (`public`, `dbo`) is not a
+    // name the user chose: on another engine it becomes that engine's
+    // default (no qualifier, no CREATE SCHEMA). Schemas the user named stay.
+    let source_default = default_schema_name(diagram.dialect);
+    let remap_source_default =
+        !source_default.is_empty() && source_default != default_schema_name(dialect);
     let mut schema_names: HashMap<SchemaId, &str> = HashMap::with_capacity(diagram.schemas.len());
     for (&id, s) in &diagram.schemas {
-        schema_names.insert(id, s.name.as_str());
+        let name = if remap_source_default && s.name.eq_ignore_ascii_case(source_default) {
+            ""
+        } else {
+            s.name.as_str()
+        };
+        schema_names.insert(id, name);
     }
 
     let total_cols: usize = diagram.entities.values().map(|e| e.column_data.len()).sum();
@@ -129,6 +140,7 @@ pub fn emit_ddl(diagram: &Diagram, dialect: Dialect) -> DdlEmission {
         schema_names,
         column_names,
         has_ddl_ext,
+        table_notes: Vec::new(),
         key_buf: if has_ddl_ext {
             String::with_capacity(96)
         } else {
@@ -162,6 +174,9 @@ struct Emitter<'a> {
     schema_names: HashMap<SchemaId, &'a str>,
     column_names: HashMap<ColumnId, &'a str>,
     has_ddl_ext: bool,
+    /// `-- ` comment lines explaining what the current `CREATE TABLE` had to
+    /// leave out on this engine; written above the statement.
+    table_notes: Vec<String>,
     key_buf: String,
 }
 
@@ -202,13 +217,9 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_schemas(&mut self) {
-        let mut names: Vec<&str> = self
-            .diagram
-            .schemas
-            .values()
-            .map(|s| s.name.as_str())
-            .collect();
+        let mut names: Vec<&str> = self.schema_names.values().copied().collect();
         names.sort_unstable();
+        names.dedup();
         let default_schema = default_schema_name(self.dialect);
         for name in names {
             if name.is_empty() || name == default_schema {
@@ -221,9 +232,10 @@ impl<'a> Emitter<'a> {
                     self.out.push_str(";\n");
                 }
                 Dialect::SqlServer => {
+                    // CREATE SCHEMA must be alone in its T-SQL batch.
                     self.out.push_str("CREATE SCHEMA ");
                     self.write_ident_to_out(name);
-                    self.out.push_str(";\n");
+                    self.out.push_str(";\nGO\n");
                 }
                 Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite | Dialect::ClickHouse => {
                     self.diagnose(
@@ -234,6 +246,19 @@ impl<'a> Emitter<'a> {
                             self.dialect.display_name()
                         ),
                     );
+                    // A converted script says what the qualifier needs to
+                    // run; same-dialect output stays byte-stable.
+                    if self.diagram.dialect != self.dialect {
+                        self.out.push_str("-- ");
+                        self.out.push_str(name);
+                        self.out.push_str(if self.dialect == Dialect::Sqlite {
+                            " must be an attached database: ATTACH DATABASE '<file>' AS "
+                        } else {
+                            " must exist first: CREATE DATABASE IF NOT EXISTS "
+                        });
+                        self.write_ident_to_out(name);
+                        self.out.push_str(";\n");
+                    }
                 }
             }
         }
@@ -428,18 +453,11 @@ impl<'a> Emitter<'a> {
             Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite
         );
 
+        let stmt_start = self.out.len();
+        self.table_notes.clear();
+        let auto_columns = self.auto_increment_columns(entity);
         let sqlite_identity_pk_column: Option<ColumnId> = if self.dialect == Dialect::Sqlite {
-            entity
-                .constraints
-                .values()
-                .find(|c| c.kind == ConstraintKind::PrimaryKey && c.columns.len() == 1)
-                .map(|c| c.columns[0])
-                .filter(|_| {
-                    entity
-                        .column_data
-                        .values()
-                        .any(|col| col.generation == Some(GenerationKind::Identity))
-                })
+            auto_columns.first().copied()
         } else {
             None
         };
@@ -460,7 +478,12 @@ impl<'a> Emitter<'a> {
                 self.out.push(',');
             }
             self.out.push_str("\n  ");
-            self.emit_column(entity, column, Some(column.id) == sqlite_identity_pk_column);
+            self.emit_column(
+                entity,
+                column,
+                auto_columns.contains(&column.id),
+                Some(column.id) == sqlite_identity_pk_column,
+            );
             item_count += 1;
         }
 
@@ -482,6 +505,20 @@ impl<'a> Emitter<'a> {
                     self.out.push_str("\n  ");
                     self.write_inline_pk(constraint);
                     item_count += 1;
+                }
+                ConstraintKind::Unique if self.dialect == Dialect::ClickHouse => {
+                    let columns = self.column_list_text(&constraint.columns);
+                    self.diagnose(
+                        DiagnosticSeverity::Warning,
+                        "ddl_unsupported_construct",
+                        format!(
+                            "UNIQUE ({columns}) on `{}` was not emitted: ClickHouse has no unique constraints",
+                            entity.name
+                        ),
+                    );
+                    self.table_notes.push(format!(
+                        "UNIQUE ({columns}) omitted: ClickHouse has no unique constraints; enforce it in the application or deduplicate with ReplacingMergeTree"
+                    ));
                 }
                 ConstraintKind::Unique => {
                     if item_count > 0 {
@@ -505,7 +542,21 @@ impl<'a> Emitter<'a> {
                     on_delete,
                     on_update,
                 } => {
-                    if inline_fk && let Some(target) = self.entity(*ref_entity) {
+                    if self.dialect == Dialect::ClickHouse {
+                        let columns = self.column_list_text(&constraint.columns);
+                        let target = self.entity(*ref_entity).map_or("?", |t| t.name.as_str());
+                        self.diagnose(
+                            DiagnosticSeverity::Warning,
+                            "ddl_unsupported_construct",
+                            format!(
+                                "foreign key ({columns}) on `{}` was not emitted: ClickHouse has no foreign keys",
+                                entity.name
+                            ),
+                        );
+                        self.table_notes.push(format!(
+                            "FOREIGN KEY ({columns}) REFERENCES {target} omitted: ClickHouse has no foreign keys"
+                        ));
+                    } else if inline_fk && let Some(target) = self.entity(*ref_entity) {
                         if item_count > 0 {
                             self.out.push(',');
                         }
@@ -520,6 +571,124 @@ impl<'a> Emitter<'a> {
         self.out.push_str("\n)");
         self.push_table_extras(entity);
         self.out.push_str(";\n");
+
+        if !self.table_notes.is_empty() {
+            let mut header = String::new();
+            for note in &self.table_notes {
+                header.push_str("-- ");
+                header.push_str(note);
+                header.push('\n');
+            }
+            self.out.insert_str(stmt_start, &header);
+            self.table_notes.clear();
+        }
+    }
+
+    /// The integer type behind a PostgreSQL `serial` column when this
+    /// emission treats it as auto-increment: always on PostgreSQL/CockroachDB,
+    /// and on any other engine when converting (same-dialect output keeps
+    /// the type as written, e.g. MySQL's own `SERIAL`).
+    fn serial_of(&self, column: &Column) -> Option<&'static str> {
+        if self.diagram.dialect == self.dialect
+            && !matches!(self.dialect, Dialect::Postgres | Dialect::CockroachDb)
+        {
+            return None;
+        }
+        serial_int_type(column)
+    }
+
+    /// Comma-separated column names, for notes and diagnostics.
+    fn column_list_text(&self, columns: &[ColumnId]) -> String {
+        columns
+            .iter()
+            .map(|&c| self.column_name(c).unwrap_or("?"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Columns of `entity` that auto-increment on this engine: identity
+    /// columns plus PostgreSQL `serial` columns. Engines that allow only one
+    /// such column per table (and MySQL, which needs it to lead a key) keep
+    /// the best candidate; every column that loses its auto-increment is
+    /// reported and noted above the statement.
+    fn auto_increment_columns(&mut self, entity: &Entity) -> Vec<ColumnId> {
+        let candidates: Vec<ColumnId> = entity
+            .columns
+            .iter()
+            .copied()
+            .filter(|id| {
+                entity.column_data.get(id).is_some_and(|c| {
+                    c.generation == Some(GenerationKind::Identity) || self.serial_of(c).is_some()
+                })
+            })
+            .collect();
+        if candidates.is_empty() {
+            return candidates;
+        }
+        let pk = entity
+            .constraints
+            .values()
+            .find(|c| c.kind == ConstraintKind::PrimaryKey);
+        let leads_pk = |id: ColumnId| pk.is_some_and(|c| c.columns.first() == Some(&id));
+        let leads_key = |id: ColumnId| {
+            entity.constraints.values().any(|c| {
+                matches!(c.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                    && c.columns.first() == Some(&id)
+            }) || entity
+                .indexes
+                .values()
+                .any(|i| i.keys.first().and_then(|k| k.column) == Some(id))
+        };
+        let pick_one = |eligible: &dyn Fn(ColumnId) -> bool| -> Option<ColumnId> {
+            candidates
+                .iter()
+                .copied()
+                .find(|&id| leads_pk(id))
+                .or_else(|| candidates.iter().copied().find(|&id| eligible(id)))
+        };
+        let (kept, why): (Vec<ColumnId>, &str) = match self.dialect {
+            Dialect::Postgres | Dialect::CockroachDb => return candidates,
+            Dialect::SqlServer => (
+                pick_one(&|_| true).into_iter().collect(),
+                "SQL Server allows one IDENTITY column per table",
+            ),
+            Dialect::MySql | Dialect::MariaDb => (
+                pick_one(&leads_key)
+                    .filter(|&id| leads_key(id))
+                    .into_iter()
+                    .collect(),
+                "MySQL and MariaDB allow one AUTO_INCREMENT column per table and it must lead a key",
+            ),
+            Dialect::Sqlite => (
+                pk.filter(|c| c.columns.len() == 1)
+                    .map(|c| c.columns[0])
+                    .filter(|id| candidates.contains(id))
+                    .into_iter()
+                    .collect(),
+                "SQLite only auto-increments a single-column INTEGER PRIMARY KEY",
+            ),
+            Dialect::ClickHouse => (
+                Vec::new(),
+                "ClickHouse has no auto-increment; assign values on insert",
+            ),
+        };
+        for &id in &candidates {
+            if kept.contains(&id) {
+                continue;
+            }
+            let name = self.column_name(id).unwrap_or("?");
+            self.diagnose(
+                DiagnosticSeverity::Warning,
+                "ddl_dropped_property",
+                format!(
+                    "auto-increment on `{}.{name}` was dropped: {why}",
+                    entity.name
+                ),
+            );
+            self.table_notes
+                .push(format!("`{name}` is a plain integer column here: {why}"));
+        }
+        kept
     }
 
     fn push_table_extras(&mut self, entity: &Entity) {
@@ -581,21 +750,66 @@ impl<'a> Emitter<'a> {
             .and_then(|v| v.as_str())
     }
 
-    fn emit_column(&mut self, entity: &Entity, column: &Column, inline_identity_pk: bool) {
+    fn emit_column(
+        &mut self,
+        entity: &Entity,
+        column: &Column,
+        auto_increment: bool,
+        inline_identity_pk: bool,
+    ) {
         self.write_ident_to_out(&column.name);
         self.out.push(' ');
+        let type_start = self.out.len();
         self.write_column_type(entity, column);
+        let type_end = self.out.len();
+        // PostgreSQL keeps `serial` as the type itself; no identity clause.
+        let serial_type_kept = column.generation.is_none()
+            && self.serial_of(column).is_some()
+            && matches!(self.dialect, Dialect::Postgres | Dialect::CockroachDb);
 
         if inline_identity_pk {
             self.out.push_str(" PRIMARY KEY AUTOINCREMENT");
-        } else if let Some(generation) = column.generation {
+        } else if auto_increment {
+            if !serial_type_kept {
+                self.write_identity_clause();
+            }
+        } else if let Some(generation) = column.generation
+            && generation != GenerationKind::Identity
+        {
             self.emit_generation(column, generation);
         }
         if let Some(default) = &column.default
             && column.generation.is_none()
+            && !(auto_increment && !serial_type_kept)
         {
+            let text = default_text(default);
+            let column_type = self.out[type_start..type_end].to_ascii_lowercase();
+            // Same-dialect output stays byte-stable; only a conversion
+            // rewrites defaults the target engine would reject.
+            let mapped = if self.diagram.dialect == self.dialect {
+                None
+            } else {
+                map_default_for(self.dialect, &column_type, text)
+            };
             self.out.push_str(" DEFAULT ");
-            self.out.push_str(default_text(default));
+            match mapped {
+                Some(mapped) => {
+                    self.out.push_str(&mapped);
+                    if mapped != text {
+                        self.diagnose(
+                            DiagnosticSeverity::Info,
+                            "ddl_cross_dialect_default",
+                            format!(
+                                "default `{text}` on `{}.{}` written as `{mapped}` for {}",
+                                entity.name,
+                                column.name,
+                                self.dialect.display_name()
+                            ),
+                        );
+                    }
+                }
+                None => self.out.push_str(text),
+            }
         }
         if !column.nullable {
             self.out.push_str(" NOT NULL");
@@ -624,37 +838,23 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The engine's auto-increment clause. SQLite's inline
+    /// `PRIMARY KEY AUTOINCREMENT` and ClickHouse (none) are handled by
+    /// [`Self::auto_increment_columns`].
+    fn write_identity_clause(&mut self) {
+        match self.dialect {
+            Dialect::Postgres | Dialect::CockroachDb => {
+                self.out.push_str(" GENERATED ALWAYS AS IDENTITY");
+            }
+            Dialect::SqlServer => self.out.push_str(" IDENTITY(1,1)"),
+            Dialect::MySql | Dialect::MariaDb => self.out.push_str(" AUTO_INCREMENT"),
+            Dialect::Sqlite | Dialect::ClickHouse => {}
+        }
+    }
+
     fn emit_generation(&mut self, column: &Column, generation: GenerationKind) {
         match generation {
-            GenerationKind::Identity => match self.dialect {
-                Dialect::Postgres | Dialect::CockroachDb => {
-                    self.out.push_str(" GENERATED ALWAYS AS IDENTITY");
-                }
-                Dialect::SqlServer => {
-                    self.out.push_str(" IDENTITY(1,1)");
-                }
-                Dialect::MySql | Dialect::MariaDb => {
-                    self.out.push_str(" AUTO_INCREMENT");
-                }
-                Dialect::Sqlite => {
-                    self.diagnose(
-                        DiagnosticSeverity::Warning,
-                        "ddl_dropped_property",
-                        format!(
-                            "identity column `{}` is not an inline INTEGER PRIMARY KEY, so AUTOINCREMENT cannot be emitted; dropped",
-                            column.name
-                        ),
-                    );
-                }
-                Dialect::ClickHouse => self.diagnose(
-                    DiagnosticSeverity::Warning,
-                    "ddl_dropped_property",
-                    format!(
-                        "identity column `{}` has no ClickHouse representation in this codec; dropped",
-                        column.name
-                    ),
-                ),
-            },
+            GenerationKind::Identity => {}
             GenerationKind::Computed { stored } => {
                 let expr = match &column.default {
                     Some(DefaultExpr::Expression(expr)) => Some(expr.as_str()),
@@ -683,7 +883,8 @@ impl<'a> Emitter<'a> {
                     }
                     (Dialect::MySql | Dialect::MariaDb, Some(expr)) => {
                         let _ = write!(self.out, " AS ({expr})");
-                        self.out.push_str(if stored { " STORED" } else { " VIRTUAL" });
+                        self.out
+                            .push_str(if stored { " STORED" } else { " VIRTUAL" });
                     }
                     (Dialect::Sqlite, Some(expr)) => {
                         let _ = write!(self.out, " AS ({expr})");
@@ -705,8 +906,28 @@ impl<'a> Emitter<'a> {
     /// Writes the target column type directly into `self.out`, gating
     /// `ConversionItem` construction strictly behind `cross_dialect`.
     fn write_column_type(&mut self, entity: &Entity, column: &Column) {
-        let normalized = column.normalized_type.as_str();
         let cross_dialect = self.diagram.dialect != self.dialect;
+        let serial = self.serial_of(column);
+        if let Some(int_type) = serial
+            && column.generation.is_none()
+            && matches!(self.dialect, Dialect::Postgres | Dialect::CockroachDb)
+        {
+            // `serial` is PostgreSQL's own spelling: keep it (the normalized
+            // type of `bigserial` is already `bigint`, so use the raw one).
+            if serial_family(&column.raw_type).is_some() {
+                self.out.push_str(&column.raw_type);
+            } else {
+                self.out.push_str(match int_type {
+                    "smallint" => "smallserial",
+                    "bigint" => "bigserial",
+                    _ => "serial",
+                });
+            }
+            return;
+        }
+        // Elsewhere a serial column is its integer type plus the engine's
+        // auto-increment clause.
+        let normalized = serial.unwrap_or(column.normalized_type.as_str());
 
         if self.dialect == Dialect::Sqlite && !cross_dialect && !column.raw_type.is_empty() {
             self.out.push_str(&column.raw_type);
@@ -843,9 +1064,10 @@ impl<'a> Emitter<'a> {
 
     /// Renders the deferred-FK `ALTER TABLE` statements.
     fn emit_foreign_keys(&mut self) {
+        // Inline on MySQL/MariaDB/SQLite; ClickHouse has none (noted per table).
         if matches!(
             self.dialect,
-            Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite
+            Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite | Dialect::ClickHouse
         ) {
             return;
         }
@@ -982,9 +1204,16 @@ impl<'a> Emitter<'a> {
         } else {
             "CREATE INDEX "
         });
-        self.write_ident_to_out(&index.name);
-        self.out.push_str(" ON ");
-        self.write_qualified_to_out(schema, &entity.name);
+        if self.dialect == Dialect::Sqlite {
+            // SQLite qualifies the index, never the table it is on.
+            self.write_qualified_to_out(schema, &index.name);
+            self.out.push_str(" ON ");
+            self.write_ident_to_out(&entity.name);
+        } else {
+            self.write_ident_to_out(&index.name);
+            self.out.push_str(" ON ");
+            self.write_qualified_to_out(schema, &entity.name);
+        }
 
         let method = index.method.as_deref();
         let using_supported = match self.dialect {
@@ -1222,6 +1451,204 @@ fn is_reserved_word(name: &str) -> bool {
         .is_ok()
 }
 
+/// SQL Server's reserved keywords (Microsoft's published list), which T-SQL
+/// rejects as bare identifiers even where other engines accept them (`plan`,
+/// `file`, `percent`, …). Sorted for binary search.
+const TSQL_RESERVED_WORDS: &[&str] = &[
+    "add",
+    "all",
+    "alter",
+    "and",
+    "any",
+    "as",
+    "asc",
+    "authorization",
+    "backup",
+    "begin",
+    "between",
+    "break",
+    "browse",
+    "bulk",
+    "by",
+    "cascade",
+    "case",
+    "check",
+    "checkpoint",
+    "close",
+    "clustered",
+    "coalesce",
+    "collate",
+    "column",
+    "commit",
+    "compute",
+    "constraint",
+    "contains",
+    "containstable",
+    "continue",
+    "convert",
+    "create",
+    "cross",
+    "current",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "cursor",
+    "database",
+    "dbcc",
+    "deallocate",
+    "declare",
+    "default",
+    "delete",
+    "deny",
+    "desc",
+    "disk",
+    "distinct",
+    "distributed",
+    "double",
+    "drop",
+    "dump",
+    "else",
+    "end",
+    "errlvl",
+    "escape",
+    "except",
+    "exec",
+    "execute",
+    "exists",
+    "exit",
+    "external",
+    "fetch",
+    "file",
+    "fillfactor",
+    "for",
+    "foreign",
+    "freetext",
+    "freetexttable",
+    "from",
+    "full",
+    "function",
+    "goto",
+    "grant",
+    "group",
+    "having",
+    "holdlock",
+    "identity",
+    "identity_insert",
+    "identitycol",
+    "if",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "key",
+    "kill",
+    "left",
+    "like",
+    "lineno",
+    "load",
+    "merge",
+    "national",
+    "nocheck",
+    "nonclustered",
+    "not",
+    "null",
+    "nullif",
+    "of",
+    "off",
+    "offsets",
+    "on",
+    "open",
+    "opendatasource",
+    "openquery",
+    "openrowset",
+    "openxml",
+    "option",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "percent",
+    "pivot",
+    "plan",
+    "precision",
+    "primary",
+    "print",
+    "proc",
+    "procedure",
+    "public",
+    "raiserror",
+    "read",
+    "readtext",
+    "reconfigure",
+    "references",
+    "replication",
+    "restore",
+    "restrict",
+    "return",
+    "revert",
+    "revoke",
+    "right",
+    "rollback",
+    "rowcount",
+    "rowguidcol",
+    "rule",
+    "save",
+    "schema",
+    "securityaudit",
+    "select",
+    "semantickeyphrasetable",
+    "semanticsimilaritydetailstable",
+    "semanticsimilaritytable",
+    "session_user",
+    "set",
+    "setuser",
+    "shutdown",
+    "some",
+    "statistics",
+    "system_user",
+    "table",
+    "tablesample",
+    "textsize",
+    "then",
+    "to",
+    "top",
+    "tran",
+    "transaction",
+    "trigger",
+    "truncate",
+    "try_convert",
+    "tsequal",
+    "union",
+    "unique",
+    "unpivot",
+    "update",
+    "updatetext",
+    "use",
+    "user",
+    "values",
+    "varying",
+    "view",
+    "waitfor",
+    "when",
+    "where",
+    "while",
+    "with",
+    "within",
+    "writetext",
+];
+
+#[inline]
+fn is_tsql_reserved_word(name: &str) -> bool {
+    TSQL_RESERVED_WORDS
+        .binary_search_by(|&word| cmp_lower_with_ci(word, name))
+        .is_ok()
+}
+
 /// Writes an identifier per `dialect`'s quoting rules directly into `out`.
 #[inline]
 fn write_ident(out: &mut String, dialect: Dialect, name: &str) {
@@ -1229,6 +1656,7 @@ fn write_ident(out: &mut String, dialect: Dialect, name: &str) {
     let plain = is_plain_identifier(name);
     let needs = !plain
         || is_reserved_word(name)
+        || (dialect == Dialect::SqlServer && is_tsql_reserved_word(name))
         || (policy == IdentifierPolicy::CaseSensitive
             && name.bytes().any(|b| b.is_ascii_uppercase()));
     if !needs {
@@ -1367,6 +1795,209 @@ fn default_text(default: &DefaultExpr) -> &str {
     match default {
         DefaultExpr::Literal(text) | DefaultExpr::Expression(text) => text.as_str(),
     }
+}
+
+/// The integer type behind a PostgreSQL serial spelling (`serial`,
+/// `bigserial`, `serial8`, …), from the normalized or raw type.
+fn serial_int_type(column: &Column) -> Option<&'static str> {
+    serial_family(&column.normalized_type).or_else(|| serial_family(&column.raw_type))
+}
+
+fn serial_family(type_text: &str) -> Option<&'static str> {
+    let base = type_text
+        .trim()
+        .split(|c: char| c == '(' || c.is_ascii_whitespace())
+        .next()
+        .unwrap_or("");
+    [
+        ("serial", "integer"),
+        ("serial4", "integer"),
+        ("smallserial", "smallint"),
+        ("serial2", "smallint"),
+        ("bigserial", "bigint"),
+        ("serial8", "bigint"),
+    ]
+    .into_iter()
+    .find(|(name, _)| base.eq_ignore_ascii_case(name))
+    .map(|(_, int_type)| int_type)
+}
+
+/// What a "current date/time" default asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClockDefault {
+    Timestamp,
+    Date,
+    Time,
+}
+
+/// Recognizes the engines' "now" spellings (`now()`, `GETDATE()`,
+/// `CURRENT_TIMESTAMP`, `datetime('now')`, `CURDATE()`, …), ignoring the outer
+/// parentheses SQL Server stores defaults in.
+fn clock_default(text: &str) -> Option<ClockDefault> {
+    let mut t = text.trim();
+    while t.len() >= 2 && t.starts_with('(') && t.ends_with(')') && parens_wrap_all(t) {
+        t = t[1..t.len() - 1].trim();
+    }
+    let compact: String = t
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match compact.as_str() {
+        "now()"
+        | "current_timestamp"
+        | "current_timestamp()"
+        | "localtimestamp"
+        | "localtimestamp()"
+        | "getdate()"
+        | "sysdatetime()"
+        | "sysdatetimeoffset()"
+        | "datetime('now')"
+        | "transaction_timestamp()"
+        | "statement_timestamp()" => Some(ClockDefault::Timestamp),
+        "current_date" | "current_date()" | "curdate()" | "date('now')" | "today()" => {
+            Some(ClockDefault::Date)
+        }
+        "current_time" | "current_time()" | "curtime()" | "time('now')" => Some(ClockDefault::Time),
+        _ => None,
+    }
+}
+
+/// True when the first `(` of `t` closes at its last byte.
+fn parens_wrap_all(t: &str) -> bool {
+    let mut depth = 0i32;
+    for (i, b) in t.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == t.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Rewrites a default the target engine would reject: "now" spellings become
+/// the target's own, matched to the emitted column type, and SQL Server gets
+/// `1`/`0` for boolean literals. `None` keeps the text as written.
+fn map_default_for(dialect: Dialect, column_type: &str, text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if dialect == Dialect::SqlServer {
+        if trimmed.eq_ignore_ascii_case("true") {
+            return Some("1".to_owned());
+        }
+        if trimmed.eq_ignore_ascii_case("false") {
+            return Some("0".to_owned());
+        }
+    }
+    let kind = clock_default(text)?;
+    let lower: String = trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let mapped = match dialect {
+        Dialect::Postgres | Dialect::CockroachDb => match (kind, lower.as_str()) {
+            (
+                ClockDefault::Timestamp,
+                "now()"
+                | "current_timestamp"
+                | "localtimestamp"
+                | "transaction_timestamp()"
+                | "statement_timestamp()",
+            )
+            | (ClockDefault::Date, "current_date")
+            | (ClockDefault::Time, "current_time") => return None,
+            (ClockDefault::Timestamp, _) => "CURRENT_TIMESTAMP",
+            (ClockDefault::Date, _) => "CURRENT_DATE",
+            (ClockDefault::Time, _) => "CURRENT_TIME",
+        },
+        Dialect::SqlServer => {
+            let by_type = if column_type.starts_with("datetimeoffset") {
+                "SYSDATETIMEOFFSET()"
+            } else if column_type.starts_with("datetime2") {
+                "SYSDATETIME()"
+            } else if column_type.starts_with("datetime")
+                || column_type.starts_with("smalldatetime")
+            {
+                "GETDATE()"
+            } else if column_type.starts_with("date") {
+                "CAST(GETDATE() AS DATE)"
+            } else if column_type.starts_with("time") {
+                "CAST(SYSDATETIME() AS TIME)"
+            } else {
+                "GETDATE()"
+            };
+            match kind {
+                ClockDefault::Timestamp
+                    if matches!(
+                        clock_inner(&lower),
+                        "getdate()" | "sysdatetime()" | "sysdatetimeoffset()" | "current_timestamp"
+                    ) =>
+                {
+                    return None;
+                }
+                ClockDefault::Timestamp => by_type,
+                ClockDefault::Date => "CAST(GETDATE() AS DATE)",
+                ClockDefault::Time => "CAST(SYSDATETIME() AS TIME)",
+            }
+        }
+        Dialect::MySql | Dialect::MariaDb => {
+            let temporal =
+                column_type.starts_with("datetime") || column_type.starts_with("timestamp");
+            match kind {
+                ClockDefault::Timestamp if temporal => {
+                    if matches!(
+                        lower.as_str(),
+                        "now()"
+                            | "current_timestamp"
+                            | "current_timestamp()"
+                            | "localtimestamp"
+                            | "localtimestamp()"
+                    ) {
+                        return None;
+                    }
+                    "CURRENT_TIMESTAMP"
+                }
+                ClockDefault::Timestamp => "(CURRENT_TIMESTAMP)",
+                ClockDefault::Date if lower == "(current_date)" || lower == "(curdate())" => {
+                    return None;
+                }
+                ClockDefault::Date => "(CURRENT_DATE)",
+                ClockDefault::Time if lower == "(current_time)" || lower == "(curtime())" => {
+                    return None;
+                }
+                ClockDefault::Time => "(CURRENT_TIME)",
+            }
+        }
+        Dialect::Sqlite => match (kind, lower.as_str()) {
+            (ClockDefault::Timestamp, "current_timestamp")
+            | (ClockDefault::Date, "current_date")
+            | (ClockDefault::Time, "current_time") => return None,
+            (ClockDefault::Timestamp, _) => "CURRENT_TIMESTAMP",
+            (ClockDefault::Date, _) => "CURRENT_DATE",
+            (ClockDefault::Time, _) => "CURRENT_TIME",
+        },
+        Dialect::ClickHouse => match (kind, lower.as_str()) {
+            (ClockDefault::Timestamp, "now()") | (ClockDefault::Date, "today()") => return None,
+            (ClockDefault::Date, _) => "today()",
+            (ClockDefault::Timestamp | ClockDefault::Time, _) => "now()",
+        },
+    };
+    Some(mapped.to_owned())
+}
+
+/// `lower` without SQL Server's wrapping parentheses.
+fn clock_inner(lower: &str) -> &str {
+    let mut t = lower;
+    while t.len() >= 2 && t.starts_with('(') && t.ends_with(')') && parens_wrap_all(t) {
+        t = &t[1..t.len() - 1];
+    }
+    t
 }
 
 // ---- dialect type tables -------------------------------------------------

@@ -30,6 +30,18 @@ impl JobStatus {
         }
     }
 
+    pub fn api_name(&self) -> &str {
+        match self {
+            Self::NotStarted => "NotStarted",
+            Self::InProgress => "InProgress",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+            Self::Deduped => "Deduped",
+            Self::Unknown(raw) => raw.as_str(),
+        }
+    }
+
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,

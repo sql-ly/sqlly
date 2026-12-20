@@ -761,6 +761,8 @@ impl PreferencesWindow {
                 ));
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        specs.extend(Self::dacpac_input_specs());
         let decision_config = crate::decision_ai::load_decision_ai_config();
         let decision_key_saved =
             crate::cloud_ai::keychain_key_present_ref(&decision_config.api_key_ref);
@@ -1041,6 +1043,12 @@ impl PreferencesWindow {
             keybinding_conflict: None,
             system_fonts,
             monitors: crate::ddl_navigation::detect_monitors(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            dacpac_install: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dacpac_status: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dacpac_message: None,
             sidebar_scroll,
             pane_scroll,
             field_errors: std::collections::HashMap::new(),

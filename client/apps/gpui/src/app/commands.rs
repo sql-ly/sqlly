@@ -145,7 +145,7 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 21] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 22] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
@@ -167,6 +167,7 @@ impl AppView {
             (Designers::name_for_type(), "tools.designers"),
             ("Edit Structure…", "tools.structure_editor"),
             (SchemaCompare::name_for_type(), "tools.schemaCompare"),
+            (DacpacTool::name_for_type(), "tools.dacpac"),
             (SchemaHistory::name_for_type(), "tools.schemaHistory"),
             (
                 SaveSchemaSnapshot::name_for_type(),
@@ -666,6 +667,7 @@ impl AppView {
             ),
             "safety.lockWrites" => self.lock_production_writes(cx),
             "transaction.toggleMode" => self.toggle_transaction_mode(self.active_tab, cx),
+            "query.toggleSqlcmdMode" => self.toggle_sqlcmd_mode(self.active_tab, cx),
             "transaction.commit" => self.commit_transaction(self.active_tab, cx),
             "transaction.rollback" => self.rollback_transaction(self.active_tab, cx),
             "safety.unlockReadOnly1m" => {
@@ -1017,6 +1019,8 @@ impl AppView {
                 self.handle_import_from_clipboard(&ImportFromClipboard, window, cx)
             }
             "tools.schemaCompare" => self.handle_schema_compare(&SchemaCompare, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "tools.dacpac" => self.handle_dacpac(&DacpacTool, window, cx),
             "tools.schemaHistory" => self.handle_schema_history(&SchemaHistory, window, cx),
             "tools.saveSchemaSnapshot" => {
                 self.handle_save_schema_snapshot(&SaveSchemaSnapshot, window, cx)
@@ -1321,6 +1325,7 @@ impl AppView {
         "safety.unlockWrites15m",
         "safety.lockWrites",
         "transaction.toggleMode",
+        "query.toggleSqlcmdMode",
         "transaction.commit",
         "transaction.rollback",
         "safety.unlockReadOnly1m",
@@ -1492,6 +1497,7 @@ impl AppView {
         "tools.importExport",
         "tools.importFromClipboard",
         "tools.schemaCompare",
+        "tools.dacpac",
         "tools.schemaHistory",
         "tools.saveSchemaSnapshot",
         "tools.dataCompare",

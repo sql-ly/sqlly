@@ -41,7 +41,7 @@ fn mentions_use_keyword(sql: &str, dialect: Dialect) -> bool {
 /// the live test). So the lexer scan for a real `USE` keyword is both necessary
 /// and sufficient: dynamic-exec USE deliberately does NOT trigger a confirmation,
 /// because there is nothing to confirm.
-pub(crate) fn may_change_database(sql: &str, dialect: Dialect) -> bool {
+pub fn may_change_database(sql: &str, dialect: Dialect) -> bool {
     mentions_use_keyword(sql, dialect)
 }
 

@@ -95,6 +95,7 @@ impl PreferencesWindow {
             }
             P::Advanced => self.render_advanced(window, cx),
             P::DebugLogging => self.render_debug_logging(window, cx),
+            P::Dacpac => self.render_dacpac(window, cx),
         }
     }
 

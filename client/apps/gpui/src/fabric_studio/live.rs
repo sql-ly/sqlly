@@ -217,6 +217,8 @@ impl FabricStudioView {
         self.finished_tasks.clear();
         self.lineage_task = None;
         self.diff_task = None;
+        self.drift_endpoint.clear();
+        self.drift_refresh.clear();
     }
 
     fn set_progress(&mut self, op: Op, progress: Option<(usize, usize)>) {
@@ -476,7 +478,7 @@ impl FabricStudioView {
     /// Writes the loaded account's live snapshots to disk in the
     /// background. A failed write only loses history, so it is not reported.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_snapshots(&self, cx: &mut Context<Self>) {
+    pub(super) fn save_snapshots(&self, cx: &mut Context<Self>) {
         let Some((binding, _)) = self.live_binding() else {
             return;
         };

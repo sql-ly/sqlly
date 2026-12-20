@@ -6347,6 +6347,8 @@ mod tests {
                 "Security Simulator…",
                 "Connection Health…",
                 "Disk Usage…",
+                #[cfg(not(target_arch = "wasm32"))]
+                "DACPAC…",
             ]
         );
     }

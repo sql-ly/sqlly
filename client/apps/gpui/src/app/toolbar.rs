@@ -488,6 +488,86 @@ impl AppView {
             )
     }
 
+    /// The SQLCMD mode switch, on SQL Server tabs (and on any tab where it is
+    /// still on, so it can be turned off).
+    pub(super) fn render_sqlcmd_toggle(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let tab = self.tabs.get(self.active_tab)?;
+        let on = tab.sqlcmd_mode;
+        let tds = self.active_profile.as_ref().is_some_and(|profile| {
+            profile.database_type.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds
+        });
+        if !tds && !on {
+            return None;
+        }
+        let tip: SharedString = crate::localization::text(if on {
+            "toolbar.sqlcmd.on_tooltip"
+        } else {
+            "toolbar.sqlcmd.off_tooltip"
+        })
+        .into();
+        Some(
+            div()
+                .id("qbar-sqlcmd")
+                .h(px(Theme::control_height()))
+                .px(px(Theme::scaled(6.0)))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(Theme::scaled(6.0)))
+                .cursor_pointer()
+                .text_size(px(Theme::font_size_ratio(0.8)))
+                .when(on, crate::theme::accent_pill_style)
+                .when(!on, |d| d.text_color(Theme::text_dim()))
+                .child(crate::localization::text("toolbar.sqlcmd.label"))
+                .app_tooltip(move |_window, cx| tooltip_view(tip.clone(), cx))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.toggle_sqlcmd_mode(this.active_tab, cx);
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Turns SQLCMD mode on or off for a tab. On needs a SQL Server tab:
+    /// other engines have no SQLCMD.
+    pub(super) fn toggle_sqlcmd_mode(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        let on = !tab.sqlcmd_mode;
+        let tds = self.active_profile.as_ref().is_some_and(|profile| {
+            profile.database_type.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds
+        });
+        if on && !tds {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("shell.sqlcmd.sql_server_only"),
+            );
+            cx.notify();
+            return;
+        }
+        let editor = tab.editor.clone();
+        if let Some(tab) = self.tabs.get_mut(tab_idx) {
+            tab.sqlcmd_mode = on;
+            tab.sqlcmd_run = None;
+        }
+        editor.update(cx, |editor, cx| editor.set_sqlcmd_mode(on, cx));
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text(if on {
+                "shell.sqlcmd.enabled"
+            } else {
+                "shell.sqlcmd.disabled"
+            }),
+        );
+        // The analysers read the script differently now.
+        self.validate_sql_silent(tab_idx, cx);
+        cx.notify();
+    }
+
     pub(super) fn render_transaction_controls(
         &self,
         cx: &mut Context<Self>,

@@ -94,6 +94,14 @@ impl FabricStudioView {
         let wide = self.content_width.get() >= Theme::scaled(LINEAGE_SPLIT_WIDTH);
         let view = cx.entity().downgrade();
         let workspace_id = item.key.workspace_id.clone();
+        let ws_total = inv.items_in(&workspace_id).count();
+        let inspected = self
+            .state
+            .lineage
+            .inspected
+            .iter()
+            .filter(|k| k.workspace_id == workspace_id)
+            .count();
         let header = self
             .section_header(Section::Lineage, cx)
             .child(self.item_scope(item))
@@ -117,14 +125,6 @@ impl FabricStudioView {
             .child({
                 // The coverage line carries the caveat: an info button
                 // beside it opens the note on how lineage is found.
-                let ws_total = inv.items_in(&workspace_id).count();
-                let inspected = self
-                    .state
-                    .lineage
-                    .inspected
-                    .iter()
-                    .filter(|k| k.workspace_id == workspace_id)
-                    .count();
                 div()
                     .flex()
                     .flex_row()
@@ -138,6 +138,36 @@ impl FabricStudioView {
                             ("total", &ws_total.to_string()),
                         ],
                     ))
+                    .child(
+                        Button::new("fabric-lineage-copy-mermaid")
+                            .small()
+                            .outline()
+                            .label(t("fabric_studio.lineage.copy_mermaid"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(inv) = this.state.inventory.ready() {
+                                    let mmd = sqlly_fabric::surface_export::lineage_to_mermaid(
+                                        &this.state.lineage,
+                                        inv,
+                                    );
+                                    this.copy(mmd, "fabric_studio.notices.copied", cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("fabric-lineage-copy-json")
+                            .small()
+                            .outline()
+                            .label(t("fabric_studio.lineage.copy_json"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(inv) = this.state.inventory.ready() {
+                                    let json = sqlly_fabric::surface_export::lineage_to_json(
+                                        &this.state.lineage,
+                                        inv,
+                                    );
+                                    this.copy(json, "fabric_studio.notices.copied", cx);
+                                }
+                            })),
+                    )
                     .child(
                         Button::new("fabric-lineage-about")
                             .xsmall()
@@ -285,7 +315,7 @@ impl FabricStudioView {
             .when_some(note, |d, n| d.child(n))
             .when_some(trail, |d, tr| d.child(tr))
             .child(div().flex_1().min_h_0().child(body))
-            .when(empty, |d| {
+            .when(empty || inspected < ws_total, |d| {
                 d.child(self.render_lineage_gaps(&workspace_id, inv, cx))
             })
             .into_any_element()

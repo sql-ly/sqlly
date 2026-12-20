@@ -3,11 +3,12 @@ use crate::agent::connections::{
 };
 use crate::agent::{CliError, ExitCode};
 use serde_json::{Value, json};
+use sqlly_lang::sqlcmd::{self, SqlcmdOptions};
 use sqlly_lang::sqlmodel::Dialect;
 use sqlly_services::mysql_definer::DefinerMode;
 use sqlly_services::{
-    OnError, ScriptCancel, ScriptOutcome, ScriptProgress, ScriptRunOptions, TransactionMode,
-    open_script_file, run_script,
+    ChunkReader, OnError, ScriptCancel, ScriptOutcome, ScriptProgress, ScriptRunOptions,
+    SqlcmdFiles, TransactionMode, run_script,
 };
 use std::path::PathBuf;
 use std::sync::{
@@ -26,6 +27,12 @@ pub struct RunFileArgs {
     pub transaction: String,
     pub coalesce_inserts: bool,
     pub definer: String,
+    /// Expand SQLCMD commands (`:setvar`, `$(Name)`, `:r`, `GO n`, `:on error`) first.
+    pub sqlcmd: bool,
+    /// `NAME=VALUE` values for `$(NAME)`.
+    pub variables: Vec<String>,
+    /// `NAME=ENV_VAR`: values read from the environment, for secrets.
+    pub variables_from_env: Vec<String>,
 }
 
 pub async fn run(args: RunFileArgs, json: bool) -> ExitCode {
@@ -95,8 +102,45 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
     let definer = parse_definer(&args.definer, dialect)?;
     let session_key = format!("run-file:{}", uuid::Uuid::new_v4());
 
-    let (reader, total_bytes) = open_script_file(&args.file)
-        .map_err(|err| CliError::io(format!("could not open {}: {err}", args.file.display())))?;
+    if !args.sqlcmd && (!args.variables.is_empty() || !args.variables_from_env.is_empty()) {
+        return Err(CliError::usage("--var and --var-from-env need --sqlcmd"));
+    }
+    let sqlcmd = if args.sqlcmd {
+        if dialect != Dialect::SqlServer {
+            return Err(CliError::usage(
+                "--sqlcmd is for SQL Server and Azure SQL connections",
+            ));
+        }
+        Some(expand_sqlcmd(&args, &profile)?)
+    } else {
+        None
+    };
+    let (reader, total_bytes): (ChunkReader<Box<dyn std::io::Read + Send>>, u64) = match &sqlcmd {
+        Some(expanded) => (
+            ChunkReader::new(Box::new(std::io::Cursor::new(
+                expanded.text.clone().into_bytes(),
+            ))),
+            expanded.text.len() as u64,
+        ),
+        None => {
+            let open = |path: &std::path::Path| -> std::io::Result<(std::fs::File, u64)> {
+                let file = std::fs::File::open(path)?;
+                let total = file.metadata()?.len();
+                Ok((file, total))
+            };
+            let (file, total) = open(&args.file).map_err(|err| {
+                CliError::io(format!("could not open {}: {err}", args.file.display()))
+            })?;
+            (
+                ChunkReader::new(Box::new(file) as Box<dyn std::io::Read + Send>),
+                total,
+            )
+        }
+    };
+    // `:on error exit` batches stop the run whatever --on-error says.
+    let stops = sqlcmd
+        .map(|expanded| Arc::new(expanded.stops))
+        .unwrap_or_default();
 
     let services = sqlly_services::Services::new();
     let (progress_tx, mut progress_rx) = mpsc::channel::<ScriptProgress>(32);
@@ -131,9 +175,14 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
         }
     });
 
+    let policy = on_error;
     let options = ScriptRunOptions {
         dialect,
-        on_error,
+        on_error: if stops.is_empty() {
+            on_error
+        } else {
+            OnError::Ask
+        },
         transaction,
         coalesce_inserts: args.coalesce_inserts && dialect != Dialect::SqlServer,
         session_key,
@@ -150,13 +199,136 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
         &options,
         progress_tx,
         cancel,
-        |_| Box::pin(async { sqlly_services::ErrorDecision::Skip }),
+        move |failure| {
+            let decision = decide_sqlcmd(&stops, policy, failure.start_line);
+            Box::pin(async move { decision })
+        },
     )
     .await
     .map_err(CliError::from)?;
 
     progress_task.abort();
     Ok(outcome)
+}
+
+struct ExpandedScript {
+    text: String,
+    /// Per line of `text`: whether a failure there ends the run.
+    stops: Vec<bool>,
+}
+
+/// Expands a SQLCMD-mode script on this computer; the server sees T-SQL only.
+fn expand_sqlcmd(
+    args: &RunFileArgs,
+    profile: &sqlly_core::ConnectionProfile,
+) -> Result<ExpandedScript, CliError> {
+    let bytes = std::fs::read(&args.file)
+        .map_err(|err| CliError::io(format!("could not open {}: {err}", args.file.display())))?;
+    let text = sqlly_services::script_runner::sqlcmd_files::decode(&bytes).ok_or_else(|| {
+        CliError::io(format!(
+            "{} is not UTF-8 or UTF-16 text",
+            args.file.display()
+        ))
+    })?;
+    let mut options = SqlcmdOptions::default();
+    options
+        .variables
+        .insert("SQLCMDSERVER".into(), profile.server.clone());
+    if let Some(database) = profile.database.clone().filter(|d| !d.is_empty()) {
+        options.variables.insert("SQLCMDDBNAME".into(), database);
+    }
+    for (name, value) in pairs(&args.variables, "--var")? {
+        options.variables.insert(name, value);
+    }
+    for (name, variable) in pairs(&args.variables_from_env, "--var-from-env")? {
+        let value = std::env::var(&variable).map_err(|_| {
+            CliError::usage(format!(
+                "--var-from-env {name}: the environment variable {variable} is not set"
+            ))
+        })?;
+        options.variables.insert(name, value);
+    }
+    let main = args
+        .file
+        .canonicalize()
+        .unwrap_or_else(|_| args.file.clone());
+    let mut includes = SqlcmdFiles::new(Some(&main));
+    let script = sqlcmd::expand(
+        &text,
+        Some(&main.display().to_string()),
+        &options,
+        &mut includes,
+    )
+    .map_err(|error| {
+        let file = if error.file.is_empty() {
+            args.file.display().to_string()
+        } else {
+            error.file.clone()
+        };
+        CliError::usage(format!(
+            "{file}, line {}: {}",
+            error.line + 1,
+            crate::agent::dacpac::english(&error.message)
+        ))
+    })?;
+    if script.batches.is_empty() {
+        return Err(CliError::usage(
+            "the script has only SQLCMD commands and no SQL to run",
+        ));
+    }
+    let (text, _) = script.to_sql();
+    Ok(ExpandedScript {
+        stops: stop_lines(&text),
+        text,
+    })
+}
+
+/// Marks every line of a batch that starts with the stop-on-error mark.
+fn stop_lines(text: &str) -> Vec<bool> {
+    let mut stops = Vec::new();
+    let mut stopping = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == sqlcmd::STOP_ON_ERROR_MARK {
+            stopping = true;
+        }
+        if trimmed.eq_ignore_ascii_case("GO") {
+            stopping = false;
+        }
+        stops.push(stopping);
+    }
+    stops
+}
+
+/// `start_line` is 1-based.
+fn decide_sqlcmd(
+    stops: &[bool],
+    policy: OnError,
+    start_line: u32,
+) -> sqlly_services::ErrorDecision {
+    let line = (start_line as usize).saturating_sub(1);
+    let marked = stops.get(line).copied().unwrap_or(false)
+        // The splitter may count the batch from the line after the mark.
+        || line.checked_sub(1).and_then(|l| stops.get(l)).copied().unwrap_or(false);
+    if marked || policy == OnError::Stop {
+        sqlly_services::ErrorDecision::Stop
+    } else {
+        sqlly_services::ErrorDecision::Skip
+    }
+}
+
+fn pairs(values: &[String], flag: &str) -> Result<Vec<(String, String)>, CliError> {
+    values
+        .iter()
+        .map(|pair| match pair.split_once('=') {
+            Some((name, value)) if !name.trim().is_empty() => {
+                Ok((name.trim().to_string(), value.to_string()))
+            }
+            _ => Err(CliError::usage(format!(
+                "{flag} {pair:?}: expected NAME=VALUE"
+            ))),
+        })
+        .collect()
 }
 
 fn parse_on_error(value: &str) -> Result<OnError, CliError> {
@@ -252,6 +424,81 @@ mod tests {
         );
         assert!(parse_definer("strip", Dialect::Postgres).is_err());
         assert!(parse_definer("drop", Dialect::MySql).is_err());
+    }
+
+    #[test]
+    fn sqlcmd_scripts_expand_with_variables_and_includes() {
+        let folder = std::env::temp_dir().join(format!("sqlly-run-file-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("parts")).expect("mkdir");
+        std::fs::write(folder.join("parts/t.sql"), "SELECT '$(Env)'\n").expect("write");
+        let file = folder.join("main.sql");
+        std::fs::write(
+            &file,
+            ":on error exit\n:r parts/t.sql\nGO\n:on error ignore\nSELECT 2\n",
+        )
+        .expect("write");
+        let args = RunFileArgs {
+            connection: "x".into(),
+            database: None,
+            file: file.clone(),
+            on_error: "continue".into(),
+            transaction: "none".into(),
+            coalesce_inserts: false,
+            definer: "keep".into(),
+            sqlcmd: true,
+            variables: vec!["Env=Test".into()],
+            variables_from_env: vec![],
+        };
+        let profile = sqlly_core::ConnectionProfile::sql_login(
+            "t",
+            "localhost",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "unit-test-secret-marker".to_string(),
+            },
+        );
+        let expanded = expand_sqlcmd(&args, &profile).expect("expands");
+        assert!(expanded.text.contains("SELECT 'Test'"), "{}", expanded.text);
+        let first = expanded
+            .text
+            .lines()
+            .position(|l| l == "SELECT 'Test'")
+            .expect("line");
+        let second = expanded
+            .text
+            .lines()
+            .position(|l| l == "SELECT 2")
+            .expect("line");
+        // 1-based lines: the first batch stops, the second follows --on-error.
+        assert_eq!(
+            decide_sqlcmd(&expanded.stops, OnError::Continue, first as u32 + 1),
+            sqlly_services::ErrorDecision::Stop
+        );
+        assert_eq!(
+            decide_sqlcmd(&expanded.stops, OnError::Continue, second as u32 + 1),
+            sqlly_services::ErrorDecision::Skip
+        );
+        assert_eq!(
+            decide_sqlcmd(&expanded.stops, OnError::Stop, second as u32 + 1),
+            sqlly_services::ErrorDecision::Stop
+        );
+
+        let missing = RunFileArgs {
+            variables: vec![],
+            ..args.clone()
+        };
+        let error = expand_sqlcmd(&missing, &profile)
+            .err()
+            .expect("Env has no value");
+        assert_eq!(error.exit, ExitCode::Usage);
+        assert!(
+            error.body.message.contains("line 1"),
+            "{}",
+            error.body.message
+        );
+        assert!(error.body.message.contains("Env"), "{}", error.body.message);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

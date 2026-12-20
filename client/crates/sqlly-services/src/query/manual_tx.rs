@@ -37,6 +37,9 @@ struct Slot {
     client: Option<PinnedClient>,
     statements: u32,
     lost: bool,
+    /// A script's session: a `USE` moves it to another database instead of
+    /// ending it, as in `sqlcmd`.
+    follows_use: bool,
 }
 
 /// Pinned sessions keyed by `WarmPool::pool_key(Some(lane), profile)`. Separate
@@ -113,14 +116,33 @@ impl PinnedSessions {
     }
 
     pub fn open(&self, key: String, client: PinnedClient) {
+        self.insert(key, client, false);
+    }
+
+    /// Pins a script's connection: it keeps its transactions, temporary
+    /// tables and `USE` between batches.
+    pub fn open_script(&self, key: String, client: PinnedClient) {
+        self.insert(key, client, true);
+    }
+
+    fn insert(&self, key: String, client: PinnedClient, follows_use: bool) {
         self.inner.lock().expect("pinned sessions poisoned").insert(
             key,
             Slot {
                 client: Some(client),
                 statements: 0,
                 lost: false,
+                follows_use,
             },
         );
+    }
+
+    pub fn follows_use(&self, key: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("pinned sessions poisoned")
+            .get(key)
+            .is_some_and(|slot| slot.follows_use)
     }
 
     pub fn state(&self, key: &str) -> Option<ManualTxState> {
@@ -185,6 +207,7 @@ mod tests {
                 client: None,
                 statements: 1,
                 lost: false,
+                follows_use: false,
             },
         );
         let err = match pinned.take(&k) {
@@ -204,6 +227,7 @@ mod tests {
                 client: None,
                 statements: 0,
                 lost: false,
+                follows_use: false,
             },
         );
         assert_eq!(
@@ -231,6 +255,7 @@ mod tests {
                 client: None,
                 statements: 2,
                 lost: false,
+                follows_use: false,
             },
         );
         pinned.mark_lost(&k);
@@ -250,6 +275,7 @@ mod tests {
                 client: None,
                 statements: 0,
                 lost: false,
+                follows_use: false,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -258,6 +284,7 @@ mod tests {
                 client: None,
                 statements: 0,
                 lost: false,
+                follows_use: false,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -266,6 +293,7 @@ mod tests {
                 client: None,
                 statements: 0,
                 lost: false,
+                follows_use: false,
             },
         );
         let mut keys = pinned.keys_for_identity("identity-a");

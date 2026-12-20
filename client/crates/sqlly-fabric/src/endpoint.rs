@@ -168,11 +168,12 @@ pub fn parse_endpoint(item: &Item, body: &str) -> Result<EndpointLookup, ApiErro
             Some(item.key.item_id.clone()),
         ),
         ItemType::SqlDatabase => {
+            let conn_str = str_at(&v, &["properties", "connectionString"]);
             let database = str_at(&v, &["properties", "databaseName"])
                 .map(str::to_string)
+                .or_else(|| conn_str.and_then(sql_database))
                 .unwrap_or(name);
-            let server = str_at(&v, &["properties", "serverFqdn"])
-                .or_else(|| str_at(&v, &["properties", "connectionString"]));
+            let server = str_at(&v, &["properties", "serverFqdn"]).or(conn_str);
             sql(server, database, None)
         }
         ItemType::Eventhouse | ItemType::KqlDatabase => {
@@ -186,6 +187,20 @@ pub fn parse_endpoint(item: &Item, body: &str) -> Result<EndpointLookup, ApiErro
             }
         }
         _ => EndpointLookup::Unsupported,
+    })
+}
+
+/// The database name (`Initial Catalog` / `Database`) in an ADO.NET connection string.
+pub fn sql_database(raw: &str) -> Option<String> {
+    if !raw.contains('=') {
+        return None;
+    }
+    raw.split(';').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        let k = k.trim().to_ascii_lowercase();
+        let v = v.trim();
+        (matches!(k.as_str(), "initial catalog" | "database") && !v.is_empty())
+            .then(|| v.to_string())
     })
 }
 

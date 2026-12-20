@@ -325,6 +325,7 @@ actions!(
         ShowQueryHistory,
         ExtendedEvents,
         SchemaCompare,
+        DacpacTool,
         SchemaHistory,
         SaveSchemaSnapshot,
         DataCompare,
@@ -2595,6 +2596,8 @@ impl AppView {
         g!(ShowQueryHistory, handle_show_query_history);
         g!(ExtendedEvents, handle_extended_events);
         g!(SchemaCompare, handle_schema_compare);
+        #[cfg(not(target_arch = "wasm32"))]
+        g!(DacpacTool, handle_dacpac);
         g!(SchemaHistory, handle_schema_history);
         g!(SaveSchemaSnapshot, handle_save_schema_snapshot);
         g!(DataCompare, handle_data_compare);
@@ -5722,6 +5725,11 @@ impl AppView {
                 .data_transfer_pane
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).is_running()),
+        ) + usize::from(
+            self.overlays
+                .dacpac_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.read(cx).is_busy()),
         );
         #[cfg(target_arch = "wasm32")]
         let transfers = 0;
@@ -6608,6 +6616,7 @@ impl AppView {
                     .items_center()
                     .gap(px(Theme::scaled(2.0)))
                     .child(self.render_run_button(cx))
+                    .children(self.render_sqlcmd_toggle(cx))
                     .child(self.render_transaction_controls(cx)),
             ));
 
@@ -8661,6 +8670,8 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         let native_restore_dialog = self.overlays.native_restore_dialog.clone();
         #[cfg(not(target_arch = "wasm32"))]
+        let dacpac_dialog = self.overlays.dacpac_dialog.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let run_sql_file_dialog = self.overlays.run_sql_file_dialog.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let batch_insert_dialog = self.overlays.batch_insert_dialog.clone();
@@ -9559,6 +9570,7 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             stack = stack.on_action(cx.listener(Self::handle_data_transfer));
+            stack = stack.on_action(cx.listener(Self::handle_dacpac));
         }
         tracing::trace!(
             modal = modal.is_some(),
@@ -9586,6 +9598,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(nrd) = native_restore_dialog {
             stack = stack.child(nrd);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dacpac) = dacpac_dialog {
+            stack = stack.child(dacpac);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rsf) = run_sql_file_dialog {

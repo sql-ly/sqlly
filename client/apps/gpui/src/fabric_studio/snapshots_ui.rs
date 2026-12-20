@@ -239,6 +239,24 @@ impl FabricStudioView {
             .child(div().flex_1())
             .child(capture)
             .child(
+                Button::new("fabric-snap-delete")
+                    .small()
+                    .outline()
+                    .disabled(self.state.after.is_none())
+                    .label(t("fabric_studio.snapshots.delete_snapshot"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(ix) = this.state.after
+                            && this.state.remove_snapshot(ix)
+                        {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if matches!(this.state.mode, Mode::Live { .. }) {
+                                this.save_snapshots(cx);
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
                 Button::new("fabric-snap-report")
                     .small()
                     .outline()

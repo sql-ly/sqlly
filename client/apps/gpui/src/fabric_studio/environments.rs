@@ -96,12 +96,13 @@ impl Default for EnvState {
 pub(super) enum EnvEntry {
     /// Everything above the comparison's rows.
     Top,
-    /// Row `0` of the stage comparison.
-    StageRow(usize),
+    /// Row `0` of the stage comparison, plus whether it is expanded so
+    /// [`EntryList::sync`] splices its cached row height on toggle.
+    StageRow(usize, bool),
     /// The deployment history's title and notes.
     HistoryHead,
-    /// Deployment `0` of the history.
-    Operation(usize),
+    /// Deployment `0` of the history, plus whether its item list is expanded.
+    Operation(usize, bool),
     /// The page's bottom padding.
     Foot,
 }
@@ -116,11 +117,18 @@ pub(super) fn env_entries(env: &EnvState) -> Vec<EnvEntry> {
             && EnvState::stage_lists(stages, detail).is_ok()
             && let Some(cmp) = &env.comparison
         {
-            entries.extend((0..cmp.rows.len()).map(EnvEntry::StageRow));
+            entries.extend(
+                (0..cmp.rows.len())
+                    .map(|ix| EnvEntry::StageRow(ix, env.expanded_rows.contains(&ix))),
+            );
         }
         entries.push(EnvEntry::HistoryHead);
         if let Ok(ops) = &detail.operations {
-            entries.extend((0..ops.len()).map(EnvEntry::Operation));
+            entries.extend(
+                ops.iter()
+                    .enumerate()
+                    .map(|(ix, op)| EnvEntry::Operation(ix, env.expanded_ops.contains(&op.id))),
+            );
         }
     }
     entries.push(EnvEntry::Foot);
@@ -838,6 +846,43 @@ impl FabricStudioView {
         self.copy(md, "fabric_studio.environments.markdown_copied", cx);
     }
 
+    pub(super) fn build_preflight_report(
+        &self,
+    ) -> Option<sqlly_fabric::preflight::PreflightReport> {
+        let inv = self.state.inventory.ready()?;
+        let env = &self.state.envs;
+        let dep_inv = env.pipelines.ready()?;
+        let id = env.selected.as_ref()?;
+        let stages = env.stages()?;
+        let p = dep_inv.pipelines.iter().find(|p| &p.pipeline.id == id)?;
+        let source = stages.get(env.source)?;
+        let target = stages.get(env.target)?;
+        let assignments = stage_assignments(dep_inv);
+        let ws_envs = sqlly_fabric::cross_env::workspace_envs(&inv.workspaces, &assignments);
+        let index = sqlly_fabric::cross_env::EnvIndex::new(&inv.items, &inv.workspaces, &ws_envs);
+        let defs: Vec<(ResourceKey, &DecodedDefinition)> = self
+            .state
+            .definitions
+            .iter()
+            .filter_map(|(k, l)| l.ready().map(|d| (k.clone(), d.as_ref())))
+            .collect();
+        let findings = index.scan_definitions(&defs);
+        Some(sqlly_fabric::preflight::run_preflight(
+            sqlly_fabric::preflight::PreflightInput {
+                inventory: inv,
+                pipeline: &p.pipeline,
+                from_stage: source,
+                to_stage: target,
+                comparison: env.comparison.as_ref(),
+                cross_env_findings: &findings,
+                source_git_status: None,
+                target_git_status: None,
+                target_drift_reports: &[],
+                shortcuts: &[],
+            },
+        ))
+    }
+
     // ---- shared pieces used by other sections -----------------------------
 
     /// Inspector row naming the workspace's pipeline stage, when it has one.
@@ -1056,7 +1101,7 @@ impl FabricStudioView {
         let (top, block) = match entry {
             EnvEntry::Top => return self.render_env_top(cx),
             EnvEntry::Foot => return div().h(s(16.0)).into_any_element(),
-            EnvEntry::StageRow(ix) => (
+            EnvEntry::StageRow(ix, _) => (
                 8.0,
                 env.comparison
                     .as_ref()
@@ -1068,7 +1113,7 @@ impl FabricStudioView {
                 14.0 + 8.0,
                 env.detail().map(|detail| self.render_history_head(detail)),
             ),
-            EnvEntry::Operation(ix) => (
+            EnvEntry::Operation(ix, _) => (
                 8.0,
                 env.stages().zip(env.detail()).and_then(|(stages, detail)| {
                     let op = detail.operations.as_ref().ok()?.get(ix)?;
@@ -1421,11 +1466,93 @@ impl FabricStudioView {
                 capturing,
             ))
             .child(
+                Button::new("fabric-env-copy-csv")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.environments.copy_csv"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let env = &this.state.envs;
+                        if let (Some(inv), Some(id), Some(stages), Some(cmp)) = (
+                            env.pipelines.ready(),
+                            env.selected.as_ref(),
+                            env.stages(),
+                            env.comparison.as_ref(),
+                        ) && let (Some(p), Some(source), Some(target)) = (
+                            inv.pipelines.iter().find(|p| &p.pipeline.id == id),
+                            stages.get(env.source),
+                            stages.get(env.target),
+                        ) {
+                            let csv = sqlly_fabric::surface_export::comparison_to_csv(
+                                cmp,
+                                &p.pipeline.display_name,
+                                &source.display_name,
+                                &target.display_name,
+                            );
+                            this.copy(csv, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
+            )
+            .child(
                 Button::new("fabric-env-copy-md")
                     .small()
                     .outline()
                     .label(t("fabric_studio.environments.copy_markdown"))
                     .on_click(cx.listener(|this, _, _, cx| this.copy_stage_markdown(cx))),
+            )
+            .child(
+                Button::new("fabric-env-copy-json")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.environments.copy_json"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let env = &this.state.envs;
+                        if let (Some(inv), Some(id), Some(stages), Some(cmp)) = (
+                            env.pipelines.ready(),
+                            env.selected.as_ref(),
+                            env.stages(),
+                            env.comparison.as_ref(),
+                        ) && let (Some(p), Some(source), Some(target)) = (
+                            inv.pipelines.iter().find(|p| &p.pipeline.id == id),
+                            stages.get(env.source),
+                            stages.get(env.target),
+                        ) {
+                            let json = sqlly_fabric::surface_export::comparison_to_json(
+                                cmp,
+                                &p.pipeline.display_name,
+                                &source.display_name,
+                                &target.display_name,
+                            );
+                            this.copy(json, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("fabric-env-preflight-md")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.environments.copy_preflight_md"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(report) = this.build_preflight_report() {
+                            this.copy(
+                                sqlly_fabric::preflight::preflight_to_markdown(&report),
+                                "fabric_studio.notices.copied",
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .child(
+                Button::new("fabric-env-preflight-json")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.environments.copy_preflight_json"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(report) = this.build_preflight_report()
+                            && let Ok(json) = sqlly_fabric::preflight::preflight_to_json(&report)
+                        {
+                            this.copy(json, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
             );
         let mut counts = div().flex().flex_row().flex_wrap().gap(s(14.0));
         for status in STAGE_STATUS_ORDER {
@@ -1957,15 +2084,15 @@ mod tests {
         assert!(rows > 0 && ops > 0);
         let entries = env_entries(&st.envs);
         assert_eq!(entries.len(), 1 + rows + 1 + ops + 1);
-        assert_eq!(entries[1], EnvEntry::StageRow(0));
+        assert_eq!(entries[1], EnvEntry::StageRow(0, false));
         assert_eq!(entries[1 + rows], EnvEntry::HistoryHead);
-        assert_eq!(entries[1 + rows + ops], EnvEntry::Operation(ops - 1));
+        assert_eq!(entries[1 + rows + ops], EnvEntry::Operation(ops - 1, false));
         assert_eq!(entries.last(), Some(&EnvEntry::Foot));
 
         // The same stage twice has nothing to compare; the history stays.
         st.envs.target = st.envs.source;
         let entries = env_entries(&st.envs);
-        assert!(!entries.contains(&EnvEntry::StageRow(0)));
+        assert!(!entries.contains(&EnvEntry::StageRow(0, false)));
         assert_eq!(entries.len(), 1 + 1 + ops + 1);
     }
 

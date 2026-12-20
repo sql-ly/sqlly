@@ -12951,7 +12951,8 @@ impl ResultsView {
             QueryEvent::Message { text } => {
                 self.record_first_response();
                 self.skip_failed_command(&text);
-                self.messages.push(text);
+                self.messages
+                    .push(crate::sqlcmd_mode::localized_engine_message(text));
             }
             QueryEvent::ServerStatistics { statistics } => {
                 if self.has_clickhouse_results() {

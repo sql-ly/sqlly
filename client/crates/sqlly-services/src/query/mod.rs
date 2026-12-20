@@ -269,6 +269,40 @@ pub trait QueryExecutor: Send + Sync {
         None
     }
 
+    /// Pins one connection for a script run under `session`, so batches share
+    /// its transactions, temporary tables and `USE` (as in `sqlcmd`); with
+    /// `begin`, inside one transaction. `false` when this executor cannot
+    /// pin for the profile's engine: batches then run on pooled connections.
+    async fn open_script_session(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        begin: bool,
+    ) -> StudioResult<bool> {
+        let _ = (profile, session, begin);
+        Ok(false)
+    }
+
+    /// Whether the pinned script session's connection was lost (the server
+    /// then rolled back what it had open).
+    fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
+        let _ = (profile, session);
+        false
+    }
+
+    /// Ends a pinned script session: commits (`Some(true)`) or rolls back
+    /// (`Some(false)`) the transaction `open_script_session` began, then rolls
+    /// back anything the script itself left open. `Ok(true)` when it did.
+    async fn close_script_session(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        commit: Option<bool>,
+    ) -> StudioResult<bool> {
+        let _ = (profile, session, commit);
+        Ok(false)
+    }
+
     async fn cancel(&self, task_id: &str) -> StudioResult<()>;
 }
 
@@ -649,6 +683,83 @@ impl QueryExecutor for DefaultQueryExecutor {
     ) -> Option<ManualTxState> {
         let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
         self.pinned.state(&key)
+    }
+
+    async fn open_script_session(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        begin: bool,
+    ) -> StudioResult<bool> {
+        use sqlly_core::ConnectionKind;
+        // SQL Server only: its pooled path rolls back what a batch leaves
+        // open, which breaks scripts that hold a transaction across batches.
+        if profile.database_type.connection_kind() != ConnectionKind::Tds {
+            return Ok(false);
+        }
+        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let mut client = self
+            .checkout_manual_client(profile, session, ConnectionKind::Tds)
+            .await?;
+        if begin && let manual_tx::PinnedClient::Tds(c) = &mut client {
+            sqlly_engines::tds::execute_batch_on_client(
+                c,
+                manual_tx::begin_sql(ConnectionKind::Tds),
+            )
+            .await?;
+        }
+        self.pinned.open_script(key, client);
+        Ok(true)
+    }
+
+    fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
+        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        !matches!(self.pinned.state(&key), Some(ManualTxState::Open { .. }))
+    }
+
+    async fn close_script_session(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        commit: Option<bool>,
+    ) -> StudioResult<bool> {
+        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let taken = self.pinned.take(&key);
+        self.pinned.close(&key);
+        let Ok(Some(manual_tx::PinnedClient::Tds(mut client))) = taken else {
+            // The connection is gone: the server rolled its transaction back.
+            if commit == Some(true) {
+                return Err(StudioError::QueryExecution(
+                    "The connection was lost, so the script's transaction was rolled back instead of committed.".to_string(),
+                ));
+            }
+            return Ok(false);
+        };
+        if let Some(commit) = commit {
+            let end = if commit {
+                TransactionEnd::Commit
+            } else {
+                TransactionEnd::Rollback
+            };
+            sqlly_engines::tds::execute_batch_on_client(
+                &mut client,
+                manual_tx::end_sql(sqlly_core::ConnectionKind::Tds, end),
+            )
+            .await?;
+        }
+        let open = sqlly_engines::tds::query_rows_on_client(&mut client, "SELECT @@TRANCOUNT", &[])
+            .await?
+            .first()
+            .and_then(|set| set.rows.first())
+            .and_then(|row| row.first())
+            .is_some_and(|cell| !matches!(cell, CellValue::I64(0) | CellValue::Null));
+        if open {
+            sqlly_engines::tds::execute_batch_on_client(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK")
+                .await?;
+        }
+        // Dropped, not pooled: a USE may have moved it off its pool key.
+        drop(client);
+        Ok(open)
     }
 
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {

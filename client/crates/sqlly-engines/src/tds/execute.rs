@@ -170,6 +170,42 @@ pub fn policied_batch(
     }
 }
 
+/// A batch that SQLCMD mode marked with `:on error exit`.
+#[cfg(test)]
+fn stops_on_error(batch: &str) -> bool {
+    unmarked(batch).is_some()
+}
+
+/// Where the batch text starts after SQLCMD mode's `:on error exit` mark
+/// line, which is never sent: SQL Server would keep it inside the stored
+/// text of a procedure, view, function or trigger the batch creates.
+fn unmarked(batch: &str) -> Option<usize> {
+    let lead = batch.len() - batch.trim_start().len();
+    let rest = batch[lead..].strip_prefix(sqlly_lang::sqlcmd::STOP_ON_ERROR_MARK)?;
+    let line_end = rest.find('\n').map_or(rest.len(), |at| at + 1);
+    if !rest[..line_end].trim().is_empty() {
+        return None;
+    }
+    Some(batch.len() - rest.len() + line_end)
+}
+
+/// The batch as sent, its offset in the run text, and whether a failure
+/// ends the run.
+fn sendable(batch: &str) -> (&str, usize, bool) {
+    match unmarked(batch) {
+        Some(at) => (&batch[at..], at, true),
+        None => (batch, 0, false),
+    }
+}
+
+fn publish_stopped(events: &EventBus, session_id: &sqlly_core::SessionId) -> StudioResult<()> {
+    events.publish(EventPayload::Message {
+        session_id: session_id.clone(),
+        text: sqlly_lang::sqlcmd::STOPPED_ON_ERROR_TEXT.to_string(),
+    })?;
+    Ok(())
+}
+
 /// The batches a run of `sql` sends when every one succeeds, as
 /// [`execute_on_client`] words them.
 pub fn planned_batches(profile: &ConnectionProfile, sql: &str) -> Vec<StudioResult<String>> {
@@ -177,8 +213,9 @@ pub fn planned_batches(profile: &ConnectionProfile, sql: &str) -> Vec<StudioResu
     split_batches(sql, Dialect::SqlServer)
         .iter()
         .map(|batch| {
-            let sent = policied_batch(profile, batch.text, showplan);
-            if let Some(on) = sqlly_intel::query::safety::showplan_toggle(batch.text)
+            let (text, _, _) = sendable(batch.text);
+            let sent = policied_batch(profile, text, showplan);
+            if let Some(on) = sqlly_intel::query::safety::showplan_toggle(text)
                 && sent.is_ok()
             {
                 showplan = on;
@@ -231,8 +268,9 @@ async fn execute_on_client_with(
         // Apply the connection policy per batch so a rolled-back-transaction
         // wrap never straddles a `GO`. A client-side refusal (SELECT-only) is
         // reported inline and the run continues to the next batch.
-        let toggle = sqlly_intel::query::safety::showplan_toggle(batch.text);
-        let policied = match policied_batch(profile, batch.text, showplan) {
+        let (text, offset, stops) = sendable(batch.text);
+        let toggle = sqlly_intel::query::safety::showplan_toggle(text);
+        let policied = match policied_batch(profile, text, showplan) {
             Ok(sql) => sql,
             Err(err) => {
                 let text = err.to_string();
@@ -242,12 +280,16 @@ async fn execute_on_client_with(
                     text: text.clone(),
                 })?;
                 first_error.get_or_insert(text);
+                if stops {
+                    publish_stopped(events, &session_id)?;
+                    break 'batches;
+                }
                 continue 'batches;
             }
         };
 
         let line_shift =
-            crate::tds::error::batch_line_shift(sql, batch.span.start, batch.text, &policied);
+            crate::tds::error::batch_line_shift(sql, batch.span.start + offset, text, &policied);
         let progress = run_one_batch(
             client,
             policied.as_str(),
@@ -265,8 +307,14 @@ async fn execute_on_client_with(
         {
             showplan = on;
         }
+        let failed = progress.first_error.is_some();
         if let Some(err) = progress.first_error {
             first_error.get_or_insert(err);
+        }
+        // SQLCMD `:on error exit`: a failed batch ends the run.
+        if failed && stops {
+            publish_stopped(events, &session_id)?;
+            break 'batches;
         }
         if progress.consumer_gone {
             // The row consumer went away (tab closed / torn down); stop before
@@ -840,6 +888,33 @@ mod tests {
         p.block_all_but_select = true;
         p.enforce_read_only = true;
         p
+    }
+
+    #[test]
+    fn the_mark_is_never_sent_and_lines_still_match() {
+        let mark = sqlly_lang::sqlcmd::STOP_ON_ERROR_MARK;
+        let batch = format!("{mark}\nCREATE VIEW v AS SELECT 1");
+        let (text, offset, stops) = sendable(&batch);
+        assert_eq!(text, "CREATE VIEW v AS SELECT 1");
+        assert_eq!(&batch[offset..], text);
+        assert!(stops);
+        let crlf = format!("{mark}\r\nSELECT 1");
+        assert_eq!(sendable(&crlf).0, "SELECT 1");
+        // Server line 1 of the sent text is line 2 of the run text.
+        let script = format!("{batch}\nGO\n");
+        assert_eq!(
+            crate::tds::error::batch_line_shift(&script, offset, text, text),
+            1
+        );
+        assert_eq!(sendable("SELECT 1"), ("SELECT 1", 0, false));
+    }
+
+    #[test]
+    fn only_a_batch_sqlcmd_marked_stops_the_run() {
+        let mark = sqlly_lang::sqlcmd::STOP_ON_ERROR_MARK;
+        assert!(stops_on_error(&format!("\n  {mark}\nSELECT 1")));
+        assert!(!stops_on_error("SELECT 1"));
+        assert!(!stops_on_error(&format!("SELECT 1 {mark}")));
     }
 
     #[test]

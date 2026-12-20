@@ -490,13 +490,20 @@ pub fn parse_job_instances_page(
 /// `queryactivityruns` answers with a bare array; a `value` wrapper is
 /// accepted too. Activities without a name are dropped.
 pub fn parse_activity_runs(body: &str) -> Result<Vec<ActivityRun>, ApiError> {
+    parse_activity_runs_page(body).map(|(runs, _)| runs)
+}
+
+pub(crate) fn parse_activity_runs_page(
+    body: &str,
+) -> Result<(Vec<ActivityRun>, Option<String>), ApiError> {
     let v: serde_json::Value = serde_json::from_str(body)
         .map_err(|e| ApiError::InvalidResponse(format!("activity runs are not JSON: {e}")))?;
     let list = v
         .as_array()
         .or_else(|| v.get("value").and_then(|x| x.as_array()))
         .ok_or_else(|| ApiError::InvalidResponse("activity runs are not a list".into()))?;
-    Ok(list
+    let token = non_empty(json_str(&v, "continuationToken"));
+    let runs = list
         .iter()
         .filter_map(|a| {
             Some(ActivityRun {
@@ -507,7 +514,8 @@ pub fn parse_activity_runs(body: &str) -> Result<Vec<ActivityRun>, ApiError> {
                 output: a.get("output").cloned().unwrap_or_default(),
             })
         })
-        .collect())
+        .collect();
+    Ok((runs, token))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -894,11 +902,21 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
                     let result = self.retry_throttled(|| self.get_ok(&result_url)).await?;
                     return Ok(Some(result.body));
                 }
-                Some("Failed") => {
+                Some("Failed" | "Canceled" | "Cancelled") => {
+                    let status_word = state
+                        .get("status")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("Failed");
                     let message = state
                         .get("error")
                         .and_then(|e| non_empty(json_str(e, "message")))
-                        .unwrap_or_else(|| "The operation failed without details.".into());
+                        .unwrap_or_else(|| {
+                            if status_word.starts_with("Cancel") {
+                                "The operation was canceled.".into()
+                            } else {
+                                "The operation failed without details.".into()
+                            }
+                        });
                     return Err(ApiError::OperationFailed { message });
                 }
                 Some(_) => wait = self.retry_after(&poll),
@@ -968,17 +986,38 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
         let day = chrono::Duration::days(1);
         let start = run.start.or(run.end).unwrap_or_else(chrono::Utc::now);
         let end = run.end.unwrap_or_else(chrono::Utc::now);
-        let body = serde_json::json!({
-            "filters": [],
-            "orderBy": [{ "orderBy": "ActivityRunStart", "order": "DESC" }],
-            "lastUpdatedAfter": (start - day).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            "lastUpdatedBefore": (end + day).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        });
-        let reply = self
-            .send_with(Method::Post, &url, Some(body.to_string()))
-            .await?;
-        classify(&reply)?;
-        parse_activity_runs(&reply.body)
+        let after = (start - day).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let before = (end + day).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut all = Vec::new();
+        let mut continuation: Option<String> = None;
+        for _ in 0..self.limits.max_pages {
+            let mut body = serde_json::json!({
+                "filters": [],
+                "orderBy": [{ "orderBy": "ActivityRunStart", "order": "DESC" }],
+                "lastUpdatedAfter": after,
+                "lastUpdatedBefore": before,
+            });
+            if let Some(tok) = &continuation {
+                body["continuationToken"] = serde_json::Value::String(tok.clone());
+            }
+            let payload = body.to_string();
+            let reply = self
+                .retry_throttled(|| async {
+                    let r = self
+                        .send_with(Method::Post, &url, Some(payload.clone()))
+                        .await?;
+                    classify(&r)?;
+                    Ok(r)
+                })
+                .await?;
+            let (page_runs, next) = parse_activity_runs_page(&reply.body)?;
+            all.extend(page_runs);
+            match next {
+                Some(tok) => continuation = Some(tok),
+                None => break,
+            }
+        }
+        Ok(all)
     }
 
     pub async fn list_job_instances(

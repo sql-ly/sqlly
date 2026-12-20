@@ -107,7 +107,10 @@ pub fn matching_profile(
     profiles
         .iter()
         .find(|p| {
-            p.server.trim().eq_ignore_ascii_case(&spec.host)
+            matches!(
+                p.database_type,
+                sqlly_core::DatabaseType::AzureSqlDatabase | sqlly_core::DatabaseType::SqlServer
+            ) && p.server.trim().eq_ignore_ascii_case(&spec.host)
                 && p.port == spec.port
                 && p.database.as_deref().map(str::trim) == Some(spec.database.as_str())
                 && matches!(

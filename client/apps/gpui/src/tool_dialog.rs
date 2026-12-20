@@ -834,6 +834,31 @@ pub fn selected_source_row(
     state.resident_row_for_display(display)
 }
 
+/// Every SOURCE row behind the grid's selection (whole rows, row ranges, or
+/// the rows of selected cells), in display order without repeats.
+pub fn selected_source_rows(
+    grid: &gpui::Entity<sqlly_datatable::SqllyDataTable>,
+    cx: &gpui::App,
+) -> Vec<usize> {
+    use sqlly_datatable::Selection;
+    let state = grid.read(cx).state.read(cx);
+    let display: Vec<usize> = match &state.selection {
+        Selection::Cell(row, _) | Selection::Row(row) => vec![*row],
+        Selection::CellRange(r1, _, r2, _) | Selection::RowRange(r1, r2) => {
+            ((*r1).min(*r2)..=(*r1).max(*r2)).collect()
+        }
+        Selection::Cells(cells) => cells.iter().map(|(row, _)| *row).collect(),
+        Selection::Rows(rows) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    display
+        .into_iter()
+        .filter_map(|row| state.resident_row_for_display(row))
+        .filter(|row| seen.insert(*row))
+        .collect()
+}
+
 /// Layout check for the tool panes' embedded grids, run after a real draw:
 /// the grid's painted body must have room for at least `min_rows` data rows
 /// below its header. A grid mounted in an auto-height wrapper resolves its

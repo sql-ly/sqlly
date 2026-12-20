@@ -138,6 +138,8 @@ pub(super) struct OverlayHost {
     pub(super) backup_restore_dialog:
         Option<Entity<crate::backup_restore_dialog::BackupRestoreDialog>>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) dacpac_dialog: Option<Entity<crate::dacpac::DacpacDialog>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) native_restore_dialog:
         Option<Entity<crate::native_restore_dialog::NativeRestoreDialog>>,
     #[cfg(not(target_arch = "wasm32"))]

@@ -419,6 +419,42 @@ impl FabricStudioView {
             .on_click(cx.listener(|this, _, _, cx| this.open_drift_sql(cx)));
         picker = picker
             .child(div().flex_1())
+            .child(
+                Button::new("fabric-drift-copy-csv")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.drift.copy_csv"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(tg) = this.current_drift_target() {
+                            let csv = sqlly_fabric::surface_export::drift_to_csv(&tg.report);
+                            this.copy(csv, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("fabric-drift-copy-md")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.drift.copy_md"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(tg) = this.current_drift_target() {
+                            let md = sqlly_fabric::surface_export::drift_to_markdown(&tg.report);
+                            this.copy(md, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("fabric-drift-copy-json")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.drift.copy_json"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(tg) = this.current_drift_target() {
+                            let json = sqlly_fabric::surface_export::drift_to_json(&tg.report);
+                            this.copy(json, "fabric_studio.notices.copied", cx);
+                        }
+                    })),
+            )
             .when_some(sql_off, |d, why| {
                 d.child(
                     div()

@@ -1478,6 +1478,8 @@ The vendored crates in `client/vendor/` keep their upstream license files: `tibe
 | Chinook sample database | browser edition demo | MIT | https://github.com/lerocha/chinook-database |
 | PGlite | browser edition demo | Apache-2.0 OR PostgreSQL License | https://github.com/electric-sql/pglite |
 | DuckDB shared library (Windows) | desktop app | MIT | https://github.com/duckdb/duckdb |
+| Microsoft SQL Server Data-Tier Application Framework (DacFx) and the libraries it depends on | downloaded by the app onto the user's machine after consent (Settings ▸ DACPAC); not shipped | Microsoft Software License Terms and Microsoft license terms per package, accepted by the user | https://www.nuget.org/packages/Microsoft.SqlServer.DacFx |
+| .NET runtime | downloaded by the app after consent when no suitable .NET is installed; not shipped | MIT | https://github.com/dotnet/runtime |
 
 ## Python packages (MLX sidecar)
 

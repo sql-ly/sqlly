@@ -43,6 +43,34 @@ impl HealthState {
     }
 }
 
+fn time_travel_sql_for_table(tbl: &TableHealth) -> String {
+    let commit = sqlly_fabric::time_travel::DeltaCommit {
+        version: tbl.version().unwrap_or(0),
+        timestamp: match tbl.last_write {
+            sqlly_fabric::table_health::LastOp::Found { at: Some(t), .. } => Some(t),
+            _ => Some(Utc::now()),
+        },
+        operation: None,
+        operation_parameters: std::collections::BTreeMap::new(),
+        operation_metrics: std::collections::BTreeMap::new(),
+        user_name: None,
+        engine_info: None,
+        files_added: 0,
+        bytes_added: 0,
+        files_removed: 0,
+        bytes_removed: 0,
+        schema_changed: false,
+        columns: None,
+    };
+    let default_schema = "dbo";
+    let (schema, table) = tbl
+        .table
+        .name
+        .split_once('.')
+        .unwrap_or((default_schema, tbl.table.name.as_str()));
+    sqlly_fabric::time_travel::time_travel_sql(schema, table, &commit)
+}
+
 /// Records a finished read. On live data it also rebuilds this
 /// lakehouse's Schema drift tables from the logs' schemas: the Delta side
 /// is real, the endpoint side is "not read yet" until its columns arrive.
@@ -546,6 +574,30 @@ impl FabricStudioView {
         self.copy(text, "fabric_studio.notices.health_copied", cx);
     }
 
+    pub(super) fn build_direct_lake_report(
+        &self,
+    ) -> Option<sqlly_fabric::direct_lake::DirectLakeReport> {
+        let inv = self.state.inventory.ready()?;
+        let defs: Vec<(ResourceKey, DecodedDefinition)> = self
+            .state
+            .definitions
+            .iter()
+            .filter_map(|(k, l)| l.ready().map(|d| (k.clone(), (**d).clone())))
+            .collect();
+        let mut tables = Vec::new();
+        for read in self.state.health.reads.values() {
+            if let Some(h) = read.ready() {
+                tables.extend(h.tables.iter().cloned());
+            }
+        }
+        Some(sqlly_fabric::direct_lake::audit_direct_lake(
+            inv,
+            &defs,
+            &[],
+            &tables,
+        ))
+    }
+
     /// Schema drift on live data before any Delta log was read: one action
     /// that reads the selected lakehouse's logs.
     pub(super) fn render_drift_live_start(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -637,6 +689,68 @@ impl FabricStudioView {
                         .outline()
                         .label(t("fabric_studio.health.copy_markdown"))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_health(true, cx))),
+                )
+                .child(
+                    Button::new("fabric-health-copy-json")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.table_health.copy_json"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(key) = this.state.selected.clone()
+                                && let Some(h) =
+                                    this.state.health.reads.get(&key).and_then(Load::ready)
+                            {
+                                let name = this.item_name(&key);
+                                let json =
+                                    sqlly_fabric::surface_export::table_health_to_json(h, &name);
+                                this.copy(json, "fabric_studio.notices.copied", cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("fabric-health-direct-lake-md")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.table_health.copy_direct_lake_md"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(report) = this.build_direct_lake_report() {
+                                this.copy(
+                                    sqlly_fabric::direct_lake::direct_lake_to_markdown(&report),
+                                    "fabric_studio.notices.copied",
+                                    cx,
+                                );
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("fabric-health-direct-lake-json")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.table_health.copy_direct_lake_json"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(report) = this.build_direct_lake_report()
+                                && let Ok(json) =
+                                    sqlly_fabric::direct_lake::direct_lake_to_json(&report)
+                            {
+                                this.copy(json, "fabric_studio.notices.copied", cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("fabric-health-time-travel-sql")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.table_health.copy_time_travel_sql"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(key) = this.state.selected.clone()
+                                && let Some(h) =
+                                    this.state.health.reads.get(&key).and_then(Load::ready)
+                                && let Some(tbl) = h.tables.first()
+                            {
+                                let sql = time_travel_sql_for_table(tbl);
+                                this.copy(sql, "fabric_studio.notices.copied", cx);
+                            }
+                        })),
                 )
         });
         let header = self

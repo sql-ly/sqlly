@@ -6,7 +6,7 @@ use std::time::Instant;
 use web_time::Instant;
 
 use serde::Serialize;
-use sqlly_core::{ConnectionProfile, StudioError};
+use sqlly_core::{ConnectionProfile, DisplayMessage, StudioError};
 use sqlly_lang::sqllex::{ScriptUnit, StreamSplitter, strip_leading_comments_in};
 use sqlly_lang::sqlmodel::Dialect;
 use std::sync::{
@@ -93,7 +93,12 @@ pub struct ScriptOutcome {
     pub rows_affected: u64,
     pub elapsed_ms: u128,
     pub failures: Vec<ScriptUnitFailure>,
+    /// What the server printed.
     pub messages: Vec<String>,
+    /// What the runner itself has to say about the run, for the UI to
+    /// translate; JSON carries the English text.
+    #[serde(serialize_with = "english_texts")]
+    pub notices: Vec<DisplayMessage>,
     pub cancelled: bool,
     pub stopped_on_error: bool,
     pub database_changed_to: Option<String>,
@@ -360,6 +365,7 @@ pub async fn run_script<R: Read + Send>(
     let mut rows_affected = 0u64;
     let mut failures = Vec::new();
     let mut messages = Vec::new();
+    let mut notices: Vec<DisplayMessage> = Vec::new();
     let mut database_changed_to = None::<String>;
     let mut cancelled = false;
     let mut stopped_on_error = false;
@@ -367,6 +373,9 @@ pub async fn run_script<R: Read + Send>(
     let mut throttle = ProgressThrottle::new(Duration::from_millis(100));
     let mut in_transaction = false;
     let mut current_line = 1u32;
+    // A `USE` ends the unit's connection (it no longer matches its pool
+    // key), so later units must open theirs at the new database.
+    let mut session_profile = profile.clone();
 
     send_progress(
         &progress,
@@ -385,23 +394,6 @@ pub async fn run_script<R: Read + Send>(
         ),
     )
     .await;
-
-    if options.transaction == TransactionMode::Single {
-        execute_unit(
-            queries,
-            profile,
-            &options.session_key,
-            begin_sql(options.dialect),
-            &cancel,
-            false,
-            &mut rows_affected,
-            &mut messages,
-            &mut database_changed_to,
-        )
-        .await
-        .map_err(StudioError::InvalidInput)?;
-        in_transaction = true;
-    }
 
     if cancel.is_cancelled() {
         cancelled = true;
@@ -452,9 +444,61 @@ pub async fn run_script<R: Read + Send>(
         units.iter().map(|u| u.text.clone()).collect()
     };
 
+    // One connection for the whole script where the executor can pin one:
+    // the script's own transactions, temporary tables and USE then last
+    // across batches, as in sqlcmd. Opened only once the script is read and
+    // split, so a file that cannot be read leaves no connection behind.
+    let pinned = !cancelled
+        && queries
+            .open_script_session(
+                profile,
+                &options.session_key,
+                options.transaction == TransactionMode::Single,
+            )
+            .await?;
+    if pinned {
+        in_transaction = options.transaction == TransactionMode::Single;
+    } else if !cancelled && options.transaction == TransactionMode::Single {
+        execute_unit(
+            queries,
+            profile,
+            &options.session_key,
+            begin_sql(options.dialect),
+            &cancel,
+            false,
+            &mut rows_affected,
+            &mut messages,
+            &mut database_changed_to,
+        )
+        .await
+        .map_err(StudioError::InvalidInput)?;
+        in_transaction = true;
+    }
+
     'units: for (idx, sql) in sql_units.into_iter().enumerate() {
         if cancel.is_cancelled() {
             cancelled = true;
+            break;
+        }
+        if pinned {
+            if queries.script_session_lost(profile, &options.session_key) {
+                stopped_on_error = true;
+                in_transaction = false;
+                notices.push(DisplayMessage::new(
+                    "services.script_runner.connection_lost",
+                    "Stopped: the connection to the server was lost, and the server rolled back the transaction it had open.",
+                ));
+                break;
+            }
+        } else if options.dialect == Dialect::SqlServer
+            && !follow_database(
+                &mut session_profile,
+                database_changed_to.as_deref(),
+                &mut in_transaction,
+                &mut notices,
+            )
+        {
+            stopped_on_error = true;
             break;
         }
         let unit_meta = units.get(idx).or_else(|| units.last());
@@ -462,25 +506,41 @@ pub async fn run_script<R: Read + Send>(
         let start_line = unit_meta.map(|u| u.start_line).unwrap_or(1);
         current_line = unit_meta.map(|u| u.end_line).unwrap_or(current_line);
 
+        // On the pinned session the engine compares the database after a
+        // `USE` with the one the run started in, and says nothing when they
+        // match: a unit that may switch databases and reports no change has
+        // gone back to the starting database.
+        #[cfg(not(target_arch = "wasm32"))]
+        let confirms_database = pinned && sqlly_engines::may_change_database(&sql, options.dialect);
+        #[cfg(target_arch = "wasm32")]
+        let confirms_database = false;
         let mut consecutive_retries = 0u32;
         loop {
             if cancel.is_cancelled() {
                 cancelled = true;
                 break 'units;
             }
-            match execute_unit(
+            let mut unit_database = None;
+            let result = execute_unit(
                 queries,
-                profile,
+                &session_profile,
                 &options.session_key,
                 &sql,
                 &cancel,
                 true,
                 &mut rows_affected,
                 &mut messages,
-                &mut database_changed_to,
+                &mut unit_database,
             )
-            .await
+            .await;
+            if unit_database.is_some() {
+                database_changed_to = unit_database;
+            } else if confirms_database
+                && !queries.script_session_lost(profile, &options.session_key)
             {
+                database_changed_to = None;
+            }
+            match result {
                 Ok(()) => {
                     units_done += 1;
                     send_progress(
@@ -584,6 +644,38 @@ pub async fn run_script<R: Read + Send>(
         }
     }
 
+    if pinned {
+        let commit = in_transaction.then_some(!(cancelled || stopped_on_error));
+        in_transaction = false;
+        match queries
+            .close_script_session(profile, &options.session_key, commit)
+            .await
+        {
+            // Work the script left uncommitted is gone: not a success.
+            Ok(true) => {
+                stopped_on_error = true;
+                notices.push(DisplayMessage::new(
+                    "services.script_runner.left_transaction_open",
+                    "The script left a transaction open, so it was rolled back and nothing in it was kept.",
+                ));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                stopped_on_error = true;
+                notices.push(DisplayMessage::raw(error.to_string()));
+            }
+        }
+    } else if !stopped_on_error
+        && options.dialect == Dialect::SqlServer
+        && !follow_database(
+            &mut session_profile,
+            database_changed_to.as_deref(),
+            &mut in_transaction,
+            &mut notices,
+        )
+    {
+        stopped_on_error = true;
+    }
     if in_transaction {
         let sql = if cancelled || stopped_on_error {
             rollback_sql()
@@ -592,7 +684,7 @@ pub async fn run_script<R: Read + Send>(
         };
         let _ = execute_unit(
             queries,
-            profile,
+            &session_profile,
             &options.session_key,
             sql,
             &cancel,
@@ -637,10 +729,50 @@ pub async fn run_script<R: Read + Send>(
         elapsed_ms: started.elapsed().as_millis(),
         failures,
         messages,
+        notices,
         cancelled,
         stopped_on_error,
         database_changed_to,
     })
+}
+
+fn english_texts<S: serde::Serializer>(
+    notices: &[DisplayMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(notices.iter().map(DisplayMessage::fallback))
+}
+
+/// Moves later units to the database a `USE` switched to. Inside the
+/// single transaction that is impossible: the connection holding it was
+/// closed, which rolled it back, so the run must stop (`false`).
+fn follow_database(
+    session_profile: &mut ConnectionProfile,
+    changed_to: Option<&str>,
+    in_transaction: &mut bool,
+    notices: &mut Vec<DisplayMessage>,
+) -> bool {
+    let Some(name) = changed_to else {
+        return true;
+    };
+    if session_profile.database.as_deref() == Some(name) {
+        return true;
+    }
+    if *in_transaction {
+        *in_transaction = false;
+        notices.push(
+            DisplayMessage::new(
+                "services.script_runner.use_ended_transaction",
+                format!(
+                    "Stopped: USE {name} closed the connection holding the single transaction, so everything before it was rolled back. Run scripts that switch databases without the single-transaction option."
+                ),
+            )
+            .with_arg("database", name),
+        );
+        return false;
+    }
+    session_profile.database = Some(name.to_string());
+    true
 }
 
 // Cohesive step signature; grouping args into a struct adds no clarity here.
@@ -702,6 +834,55 @@ pub fn open_script_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_units_follow_a_use_unless_a_transaction_is_open() {
+        let mut profile = ConnectionProfile::sql_login(
+            "t",
+            "localhost",
+            "sa",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        profile.database = Some("master".into());
+        let mut messages: Vec<DisplayMessage> = Vec::new();
+        let mut in_transaction = false;
+        assert!(follow_database(
+            &mut profile,
+            None,
+            &mut in_transaction,
+            &mut messages
+        ));
+        assert!(follow_database(
+            &mut profile,
+            Some("Shop"),
+            &mut in_transaction,
+            &mut messages
+        ));
+        assert_eq!(profile.database.as_deref(), Some("Shop"));
+        assert!(messages.is_empty());
+
+        let mut in_transaction = true;
+        assert!(follow_database(
+            &mut profile,
+            Some("Shop"),
+            &mut in_transaction,
+            &mut messages
+        ));
+        assert!(in_transaction, "no change, nothing lost");
+        assert!(!follow_database(
+            &mut profile,
+            Some("Other"),
+            &mut in_transaction,
+            &mut messages
+        ));
+        assert!(!in_transaction);
+        assert_eq!(
+            messages[0].key(),
+            Some("services.script_runner.use_ended_transaction")
+        );
+        assert!(messages[0].contains("rolled back"), "{messages:?}");
+        assert_eq!(profile.database.as_deref(), Some("Shop"));
+    }
 
     #[test]
     fn decide_after_error_matrix() {

@@ -3863,6 +3863,8 @@ impl AppView {
             ExplorerTool::Designers => self.handle_designers(&Designers, window, cx),
             ExplorerTool::ImportExport => self.handle_import_export(&ImportExport, window, cx),
             ExplorerTool::SchemaCompare => self.handle_schema_compare(&SchemaCompare, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerTool::Dacpac => self.open_dacpac(scope, window, cx),
             ExplorerTool::DataCompare => self.handle_data_compare(&DataCompare, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
             ExplorerTool::DataTransfer => self.handle_data_transfer(&DataTransfer, window, cx),

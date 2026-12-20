@@ -5,6 +5,7 @@
 
 pub mod connections;
 pub mod context;
+pub mod dacpac;
 pub mod doctor;
 pub mod dump_database;
 pub mod format;
@@ -231,13 +232,16 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 /// Dispatch agent-facing commands. Returns `None` for legacy harness commands.
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
-        Connections, Context, Doctor, DumpDatabase, Notebook, Query, RestoreFile, RunFile, Schema,
-        SecuritySim, Transfer,
+        Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, Notebook, Query,
+        RestoreFile, RunFile, Schema, SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
         SecuritySim { action } => security_sim::dispatch(action, cli.json).await,
         Doctor => doctor::run(cli.json).await,
+        Databases { action } => dacpac::dispatch_databases(action, cli.json).await,
+        Dacpac { action } => dacpac::dispatch_dacpac(action, cli.json).await,
+        Bacpac { action } => dacpac::dispatch_bacpac(action, cli.json).await,
         Connections { action } => match action {
             crate::AgentConnectionsAction::List { format } => {
                 context::list_connections(*format, cli.json).await
@@ -432,6 +436,9 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
             transaction,
             coalesce_inserts,
             definer,
+            sqlcmd,
+            var,
+            var_from_env,
         } => {
             run_file::run(
                 run_file::RunFileArgs {
@@ -442,6 +449,9 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
                     transaction: transaction.clone(),
                     coalesce_inserts: *coalesce_inserts,
                     definer: definer.clone(),
+                    sqlcmd: *sqlcmd,
+                    variables: var.clone(),
+                    variables_from_env: var_from_env.clone(),
                 },
                 cli.json,
             )

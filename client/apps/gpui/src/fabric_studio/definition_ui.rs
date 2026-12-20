@@ -11,9 +11,9 @@ struct PartLine {
 
 /// A definition part prepared for display.
 pub(super) struct PartView {
-    /// (address of the decoded definition, part path): another part, or the
-    /// same item loaded again, is another view.
-    key: (usize, String),
+    /// `(generation, part_path, content_len, theme_key)`: another load,
+    /// part, or theme rebuilds the highlighted lines.
+    key: (u64, String, usize, u32),
     lines: Vec<PartLine>,
     /// Lines in the whole part, shown or not.
     total_lines: usize,
@@ -25,7 +25,7 @@ pub(super) struct PartView {
 }
 
 impl PartView {
-    fn build(key: (usize, String), kind: PartKind, text: &str) -> Self {
+    fn build(key: (u64, String, usize, u32), kind: PartKind, text: &str) -> Self {
         let total_lines = text.lines().count();
         // Colour only what is shown.
         let mut end = text
@@ -285,9 +285,28 @@ impl FabricStudioView {
                 None,
             );
         };
+        let can_refresh = matches!(self.state.mode, Mode::Live { .. })
+            && matches!(
+                self.state.definitions.get(&item.key),
+                Some(Load::Ready(_) | Load::Failed(_))
+            );
+        let refresh_key = item.key.clone();
         let header = self
             .section_header(Section::Definition, cx)
-            .child(self.item_scope(&item));
+            .child(self.item_scope(&item))
+            .when(can_refresh, |d| {
+                d.child(div().flex_1()).child(
+                    Button::new("fabric-def-refresh")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.definition.refresh"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.definitions.remove(&refresh_key);
+                            this.load_definition_if_needed(cx);
+                            cx.notify();
+                        })),
+                )
+            });
         let body: AnyElement =
             match self.state.definitions.get(&item.key) {
                 None => {
@@ -323,13 +342,123 @@ impl FabricStudioView {
                 }
                 Some(Load::Ready(def)) => self.render_definition_parts(def, cx),
             };
+        let search_bar = self.render_definition_search_bar(cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
+            .child(search_bar)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    fn render_definition_search_bar(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.def_search_query.trim();
+        let report = if !query.is_empty()
+            && let Some(inv) = self.state.inventory.ready()
+        {
+            let defs: Vec<(ResourceKey, DecodedDefinition)> = self
+                .state
+                .definitions
+                .iter()
+                .filter_map(|(k, l)| l.ready().map(|d| (k.clone(), (**d).clone())))
+                .collect();
+            sqlly_fabric::search::search_definitions(
+                inv,
+                &defs,
+                &sqlly_fabric::search::SearchQuery::literal(query),
+            )
+            .ok()
+        } else {
+            None
+        };
+        let md_export = report
+            .as_ref()
+            .map(sqlly_fabric::search::search_to_markdown);
+        let mut bar = div()
+            .px(s(16.0))
+            .py(s(6.0))
+            .border_b_1()
+            .border_color(Theme::border())
+            .flex()
+            .flex_col()
+            .gap(s(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(s(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.def_search_input).small().cleanable(true)),
+                    )
+                    .when_some(md_export, |d, md| {
+                        d.child(
+                            Button::new("fabric-def-search-copy-md")
+                                .small()
+                                .outline()
+                                .label(t("fabric_studio.definition.copy_search_md"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy(md.clone(), "fabric_studio.notices.copied", cx);
+                                })),
+                        )
+                    }),
+            );
+        if let Some(rep) = report {
+            let mut results = div()
+                .id("fabric-def-search-results")
+                .max_h(px(180.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(s(2.0));
+            for (i, m) in rep.matches.iter().take(40).enumerate() {
+                let target_key = m.item.clone();
+                let target_part = m.part_path.clone();
+                results = results.child(
+                    div()
+                        .id(("fabric-def-search-hit", i))
+                        .px(s(8.0))
+                        .py(s(3.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(Theme::border().opacity(0.35)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(s(8.0))
+                        .text_size(px(Theme::font_size_ratio(0.84)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.select_item(target_key.clone());
+                            this.state.selected_part = Some(target_part.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Theme::text())
+                                .child(format!("{} / {}", m.workspace_name, m.item_name)),
+                        )
+                        .child(
+                            div()
+                                .text_color(Theme::text_dim())
+                                .child(format!("{}:{}", m.part_path, m.line_number)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_color(Theme::text_dim())
+                                .child(m.line_preview.clone()),
+                        ),
+                );
+            }
+            bar = bar.child(results);
+        }
+        bar
     }
 
     /// The sample has no definition for the selected item: say so and list
@@ -457,12 +586,14 @@ impl FabricStudioView {
     /// another load of this definition) is shown.
     fn part_view(
         &self,
-        def: &DecodedDefinition,
+        _def: &DecodedDefinition,
         part: &sqlly_fabric::definition::DecodedPart,
         kind: PartKind,
         text: &str,
     ) -> Rc<PartView> {
-        let key = (def as *const DecodedDefinition as usize, part.path.clone());
+        let theme_key = Theme::text().to_rgb().r.to_bits()
+            ^ Theme::border().to_rgb().g.to_bits().rotate_left(7);
+        let key = (self.generation, part.path.clone(), text.len(), theme_key);
         if let Some(view) = self.part_view.borrow().as_ref()
             && view.key == key
         {
@@ -842,7 +973,7 @@ mod tests {
     }
 
     fn part(kind: PartKind, text: &str) -> PartView {
-        PartView::build((0, "p".into()), kind, text)
+        PartView::build((0, "p".into(), text.len(), 0), kind, text)
     }
 
     #[test]

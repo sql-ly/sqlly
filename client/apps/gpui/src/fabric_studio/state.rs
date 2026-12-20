@@ -1545,6 +1545,26 @@ impl StudioState {
         self.recompute_diff();
     }
 
+    /// Removes the snapshot at `index`, re-pointing `before` / `after` cleanly
+    /// and recomputing the diff.
+    pub fn remove_snapshot(&mut self, index: usize) -> bool {
+        if index >= self.snapshots.len() {
+            return false;
+        }
+        self.snapshots.remove(index);
+        self.snap_rev += 1;
+        if self.snapshots.is_empty() {
+            self.before = None;
+            self.after = None;
+        } else {
+            let newest = self.snapshots.len() - 1;
+            self.after = Some(newest);
+            self.before = newest.checked_sub(1);
+        }
+        self.recompute_diff();
+        true
+    }
+
     /// Adds several snapshots at once (the ones kept on disk), choosing
     /// the newest two and comparing once rather than once per snapshot.
     pub fn extend_snapshots(&mut self, snapshots: Vec<Snapshot>) {

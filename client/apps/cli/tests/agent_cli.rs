@@ -292,3 +292,174 @@ fn legacy_commands_still_run_but_hidden() {
     assert_eq!(help_status, 0);
     assert!(!help_stdout.contains("templates"));
 }
+
+/// A store with one SQLite connection, for commands that are refused before
+/// they reach a server.
+fn sqlite_store(tag: &str, environment: ConnectionEnvironment) -> (PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("sqlly-agent-{tag}-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("dev.sqlite");
+    seed_sqlite_db(&db);
+    let store = dir.join("connections.json");
+    write_store(&store, &[sqlite_profile("dev", &db, environment)]);
+    let store_path = store.to_string_lossy().to_string();
+    (dir, store_path)
+}
+
+#[test]
+fn dacpac_publish_and_bacpac_import_are_refused_on_production() {
+    let (dir, store) = sqlite_store("dacpac-prod", ConnectionEnvironment::Production);
+    let env = [("SQLLY_CONNECTIONS_FILE", store.as_str())];
+    let package = dir.join("app.dacpac");
+    let package = package.to_string_lossy();
+    for args in [
+        vec![
+            "--json",
+            "dacpac",
+            "publish",
+            &package,
+            "--connection",
+            "dev",
+            "--database",
+            "Shop",
+        ],
+        vec![
+            "--json",
+            "bacpac",
+            "import",
+            &package,
+            "--connection",
+            "dev",
+            "--database",
+            "Shop",
+        ],
+    ] {
+        let (status, stdout, _) = run(&args, &env);
+        assert_eq!(status, 3, "{args:?}: {stdout}");
+        let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(value["error"]["code"], "policy_refused");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dacpac_bad_parameters_are_usage_errors() {
+    let (dir, store) = sqlite_store("dacpac-usage", ConnectionEnvironment::Dev);
+    let env = [("SQLLY_CONNECTIONS_FILE", store.as_str())];
+    // An option DacFx publish profiles do not have.
+    let (status, stdout, _) = run(
+        &[
+            "--json",
+            "dacpac",
+            "publish",
+            "app.dacpac",
+            "--connection",
+            "dev",
+            "--database",
+            "Shop",
+            "--option",
+            "DropEverything=true",
+        ],
+        &env,
+    );
+    assert_eq!(status, 2, "{stdout}");
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DropObjectsNotInSource")
+    );
+    // Compare needs a target.
+    let (status, _, _) = run(&["--json", "dacpac", "compare", "app.dacpac"], &env);
+    assert_eq!(status, 2);
+    // --connection and --target-package exclude each other.
+    let (status, _, _) = run(
+        &[
+            "dacpac",
+            "compare",
+            "a.dacpac",
+            "--connection",
+            "dev",
+            "--target-package",
+            "b.dacpac",
+        ],
+        &env,
+    );
+    assert_eq!(status, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_file_sqlcmd_needs_sql_server_and_variables_need_sqlcmd() {
+    let (dir, store) = sqlite_store("sqlcmd", ConnectionEnvironment::Dev);
+    let env = [("SQLLY_CONNECTIONS_FILE", store.as_str())];
+    let script = dir.join("s.sql");
+    fs::write(&script, ":setvar T t\nSELECT * FROM $(T)\n").unwrap();
+    let script = script.to_string_lossy();
+    let (status, stdout, _) = run(
+        &["--json", "run-file", "dev", "--file", &script, "--sqlcmd"],
+        &env,
+    );
+    assert_eq!(status, 2, "{stdout}");
+    let (status, _, stderr) = run(
+        &["run-file", "dev", "--file", &script, "--var", "T=t"],
+        &env,
+    );
+    assert_eq!(status, 2, "{stderr}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_profiles_round_trip_without_secrets() {
+    let dir = std::env::temp_dir().join(format!("sqlly-agent-profiles-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let folder = dir.to_string_lossy().to_string();
+    let env = [("SQLLY_PUBLISH_PROFILES_DIR", folder.as_str())];
+    let (status, stdout, _) = run(
+        &[
+            "--json",
+            "dacpac",
+            "profiles",
+            "save",
+            "Nightly",
+            "--database",
+            "Shop",
+            "--option",
+            "DropObjectsNotInSource=true",
+            "--var",
+            "Env=Test",
+            "--var",
+            "ApiPassword=hunter2",
+        ],
+        &env,
+    );
+    assert_eq!(status, 0, "{stdout}");
+    let saved: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(saved["data"]["withheldVariables"][0], "ApiPassword");
+    let xml = fs::read_to_string(dir.join("Nightly.publish.xml")).unwrap();
+    assert!(!xml.contains("hunter2"));
+
+    // Saving again needs --replace.
+    let (status, _, _) = run(&["dacpac", "profiles", "save", "Nightly"], &env);
+    assert_eq!(status, 1);
+
+    let (status, stdout, _) = run(&["--json", "dacpac", "profiles", "show", "Nightly"], &env);
+    assert_eq!(status, 0, "{stdout}");
+    let shown: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(shown["data"]["database"], "Shop");
+    assert_eq!(shown["data"]["options"]["DropObjectsNotInSource"], true);
+    assert_eq!(shown["data"]["variables"]["Env"], "Test");
+
+    let (status, stdout, _) = run(&["--json", "dacpac", "profiles", "list"], &env);
+    assert_eq!(status, 0);
+    assert!(stdout.contains("Nightly"));
+
+    // Deleting needs --yes.
+    let (status, _, _) = run(&["dacpac", "profiles", "delete", "Nightly"], &env);
+    assert_eq!(status, 2);
+    let (status, _, _) = run(&["dacpac", "profiles", "delete", "Nightly", "--yes"], &env);
+    assert_eq!(status, 0);
+    assert!(!dir.join("Nightly.publish.xml").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

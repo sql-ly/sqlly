@@ -13,9 +13,9 @@ sqlly-diagram-geometry = { path = "../sqlly-diagram-geometry", version = "1.56.0
 sqlly-diagram-scene = { path = "../sqlly-diagram-scene", version = "1.56.0" }
 sqlly-diagram-client = { path = "../sqlly-diagram-client", version = "1.56.0" }
 sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
-sqlly-i18n = { path = "../sqlly-i18n", version = "1.39.0" }
+sqlly-i18n = { path = "../sqlly-i18n", version = "1.42.0" }
 # Panels deps (panels agent wave).
-sqlly-diagram-io = { path = "../sqlly-diagram-io", version = "1.56.0" }
+sqlly-diagram-io = { path = "../sqlly-diagram-io", version = "1.57.0" }
 # The same gpui line apps/gpui pins (registry `gpui-pre` under the import
 # name `gpui`); versions come from client/apps/gpui/Cargo.toml and the
 # [patch.crates-io] section in the workspace Cargo.toml.
@@ -24,7 +24,7 @@ gpui-component = "0.11.0"
 uuid = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-sqlly-diagram-io = { path = "../sqlly-diagram-io", features = ["png-export"], version = "1.56.0" }
+sqlly-diagram-io = { path = "../sqlly-diagram-io", features = ["png-export"], version = "1.57.0" }
 
 [dev-dependencies]
 # Test-only: the deterministic room harness drives the session in the panels

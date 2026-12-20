@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.59.0"
+version = "1.60.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -62,6 +62,12 @@ tokio-util = { workspace = true }
 bytes = { workspace = true }
 dirs = "7"
 tempfile = "3"
+# Publish profiles (.publish.xml); the same version sqlly-core already uses.
+roxmltree = "0.21"
+# DACPAC components fetched after consent: .nupkg and the Windows .NET archive
+# are zips, the macOS/Linux .NET archive a .tar.gz (both already in Cargo.lock).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+tar = "0.4"
 reqwest = { workspace = true }
 rustls = { workspace = true }
 aws-config = { version = "1.12", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio", "sso", "credentials-process", "credentials-login"] }

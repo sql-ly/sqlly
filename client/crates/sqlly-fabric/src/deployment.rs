@@ -772,8 +772,12 @@ fn map_ids<'t>(text: &'t str, map: &BTreeMap<String, String>) -> Cow<'t, str> {
     let mut copied = 0;
     let mut i = 0;
     while i + ID_LEN <= bytes.len() {
-        let starts_token =
-            bytes[i].is_ascii_hexdigit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+        let starts_token = bytes[i].is_ascii_hexdigit()
+            && bytes[i + 8] == b'-'
+            && bytes[i + 13] == b'-'
+            && bytes[i + 18] == b'-'
+            && bytes[i + 23] == b'-'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
         let ends_token = !bytes
             .get(i + ID_LEN)
             .is_some_and(|b| b.is_ascii_alphanumeric());
@@ -1013,7 +1017,7 @@ pub fn comparison_markdown(
     cmp: &StageComparison,
 ) -> String {
     use std::fmt::Write;
-    let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n'], " ");
+    let esc = crate::export::md_cell;
     let mut md = String::new();
     let _ = writeln!(
         md,

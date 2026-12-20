@@ -332,7 +332,15 @@ async fn cancel_token_stops_and_rolls_back() {
         .iter()
         .map(|(s, _)| s.clone())
         .collect();
-    assert_eq!(executed.last().map(String::as_str), Some("ROLLBACK"));
+    // Cancelled before the first unit: no statement runs, and a transaction
+    // that was begun is rolled back rather than left open.
+    assert!(
+        executed.iter().all(|sql| !sql.contains("select")),
+        "{executed:?}"
+    );
+    if executed.iter().any(|sql| sql.starts_with("BEGIN")) {
+        assert_eq!(executed.last().map(String::as_str), Some("ROLLBACK"));
+    }
 }
 
 #[tokio::test]
@@ -451,4 +459,106 @@ async fn definer_option_rewrites_each_statement_before_it_runs() {
             "{mode:?}: {executed:#?}"
         );
     }
+}
+
+/// A SQL Server executor that keeps the whole run on one session, like the
+/// real one, and reports a database switch only when it differs from the
+/// starting one (`master`).
+#[derive(Clone, Default)]
+struct PinnedQueries;
+
+#[async_trait]
+impl QueryExecutor for PinnedQueries {
+    async fn execute(
+        &self,
+        profile: &ConnectionProfile,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        self.execute_in_session(profile, None, sql, row_buffer)
+            .await
+    }
+
+    async fn execute_in_session(
+        &self,
+        _profile: &ConnectionProfile,
+        _session: Option<&str>,
+        sql: &str,
+        _row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        let (tx, rx) = mpsc::channel(8);
+        if let Some(name) = sql.trim().strip_prefix("USE ")
+            && name != "master"
+        {
+            tx.send(QueryEvent::DatabaseChanged { name: name.into() })
+                .await
+                .ok();
+        }
+        tx.send(QueryEvent::Completed { elapsed_ms: 1 }).await.ok();
+        Ok(QueryHandle {
+            task_id: "t".into(),
+            events: rx,
+        })
+    }
+
+    async fn cancel(&self, _task_id: &str) -> StudioResult<()> {
+        Ok(())
+    }
+
+    async fn open_script_session(
+        &self,
+        _profile: &ConnectionProfile,
+        _session: &str,
+        _begin: bool,
+    ) -> StudioResult<bool> {
+        Ok(true)
+    }
+
+    async fn close_script_session(
+        &self,
+        _profile: &ConnectionProfile,
+        _session: &str,
+        _commit: Option<bool>,
+    ) -> StudioResult<bool> {
+        Ok(false)
+    }
+}
+
+async fn ends_in(sql: &str) -> Option<String> {
+    let mut start = profile();
+    start.database = Some("master".into());
+    let (tx, _rx) = mpsc::channel(64);
+    let reader = ChunkReader::new(std::io::Cursor::new(sql.as_bytes().to_vec()));
+    run_script(
+        &PinnedQueries,
+        &start,
+        reader,
+        sql.len() as u64,
+        &options(Dialect::SqlServer, OnError::Stop),
+        tx,
+        ScriptCancel::new(),
+        |_| Box::pin(async { ErrorDecision::Stop }),
+    )
+    .await
+    .expect("runs")
+    .database_changed_to
+}
+
+#[tokio::test]
+async fn the_summary_names_the_database_the_script_ends_in() {
+    assert_eq!(
+        ends_in("USE Shop\nGO\nSELECT 1\nGO\n").await.as_deref(),
+        Some("Shop")
+    );
+    // Back to where it started: no change to report.
+    assert_eq!(
+        ends_in("USE Shop\nGO\nSELECT 1\nGO\nUSE master\nGO\n").await,
+        None
+    );
+    assert_eq!(
+        ends_in("USE Shop\nGO\nUSE master\nGO\nUSE Sales\nGO\nSELECT 1\nGO\n")
+            .await
+            .as_deref(),
+        Some("Sales")
+    );
 }

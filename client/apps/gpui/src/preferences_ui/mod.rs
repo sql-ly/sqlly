@@ -360,6 +360,14 @@ pub struct PreferencesWindow {
     /// Cached monitor list for the DDL Navigation popup controls. Refreshed
     /// when the pane is selected, not every render.
     monitors: Vec<crate::ddl_navigation::DdlMonitorInfo>,
+    /// Settings ▸ DACPAC: a download in progress, and the last status read
+    /// from disk (cleared whenever something on the pane changes).
+    #[cfg(not(target_arch = "wasm32"))]
+    dacpac_install: Option<crate::dacpac::setup::InstallRun>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dacpac_status: std::cell::RefCell<Option<sqlly_services::dacpac::components::ComponentStatus>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dacpac_message: Option<String>,
     /// Scroll positions of the sidebar and detail pane, tracked so they can be
     /// persisted on close and restored on reopen.
     sidebar_scroll: ScrollHandle,
@@ -622,6 +630,7 @@ mod advanced;
 mod ai;
 mod anchor;
 mod appearance;
+mod dacpac;
 mod data_model;
 mod ddl;
 mod dump_schedules;

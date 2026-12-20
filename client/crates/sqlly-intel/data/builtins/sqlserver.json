@@ -1061,7 +1061,7 @@
       "name": "UNICODE",
       "category": "String",
       "summary": "Returns the Unicode code point of the first character of a string.",
-      "example": "UNICODE(N'Å')",
+      "example": "UNICODE(N'\u00c5')",
       "niladic": false,
       "signatures": [
         {
@@ -3197,7 +3197,7 @@
       "name": "TRY_PARSE",
       "category": "Conversion",
       "summary": "Converts a string to a date/time or number type using a .NET culture, returning NULL when parsing fails.",
-      "example": "TRY_PARSE('€345,98' AS money USING 'de-DE')",
+      "example": "TRY_PARSE('\u20ac345,98' AS money USING 'de-DE')",
       "niladic": false,
       "signatures": [
         {
@@ -7904,6 +7904,41 @@
       "name": "SHUTDOWN",
       "doc": "Stops the SQL Server instance.",
       "syntax": "SHUTDOWN [WITH NOWAIT]"
+    },
+    {
+      "name": "COPY INTO",
+      "doc": "Bulk-loads Parquet, CSV, or Delta files from Azure storage or OneLake into a Microsoft Fabric Warehouse or Synapse table.",
+      "syntax": "COPY INTO [schema.]table FROM 'https://...' WITH (FILE_TYPE = 'PARQUET' | 'CSV')"
+    },
+    {
+      "name": "CLONE OF",
+      "doc": "Creates a zero-copy clone of an existing table in Microsoft Fabric Warehouse, optionally at a historical timestamp.",
+      "syntax": "CREATE TABLE [schema.]new_table AS CLONE OF [schema.]source_table [AT 'yyyy-MM-ddTHH:mm:ss.fff']"
+    },
+    {
+      "name": "FOR TIMESTAMP AS OF",
+      "doc": "Queries a Microsoft Fabric Warehouse table as of an earlier point in time using Delta time travel.",
+      "syntax": "SELECT ... FROM [schema.]table OPTION (FOR TIMESTAMP AS OF 'yyyy-MM-ddTHH:mm:ss.fff')"
+    },
+    {
+      "name": "OPENROWSET",
+      "doc": "Reads Parquet, CSV, JSON, or Delta files directly from OneLake or Azure storage as an ad-hoc rowset.",
+      "syntax": "SELECT * FROM OPENROWSET(BULK 'https://...', FORMAT = 'PARQUET') AS rows"
+    },
+    {
+      "name": "LABEL",
+      "doc": "Tags a T-SQL query in OPTION (LABEL = '...') so it can be filtered in Fabric Warehouse queryinsights.exec_requests_history.",
+      "syntax": "OPTION (LABEL = 'my_pipeline_step')"
+    },
+    {
+      "name": "FILE_TYPE",
+      "doc": "Specifies the source file format ('PARQUET' or 'CSV') in a Fabric Warehouse COPY INTO WITH (...) clause.",
+      "syntax": "FILE_TYPE = 'PARQUET'"
+    },
+    {
+      "name": "CREDENTIAL",
+      "doc": "Supplies storage authentication in a Fabric Warehouse COPY INTO WITH (...) clause.",
+      "syntax": "CREDENTIAL = (IDENTITY = 'Storage Account Key', SECRET = '...')"
     }
   ],
   "types": [

@@ -26,6 +26,7 @@ pub mod graph;
 pub mod kql;
 pub mod message;
 pub mod seclex;
+pub mod sqlcmd;
 pub mod sqlformat;
 pub mod sqllex;
 pub mod sqlmodel;

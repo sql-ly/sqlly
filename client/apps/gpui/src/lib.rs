@@ -90,6 +90,8 @@ mod credential_export_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod credential_import;
 #[cfg(not(target_arch = "wasm32"))]
+mod dacpac;
+#[cfg(not(target_arch = "wasm32"))]
 mod database_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,6 +282,7 @@ mod redis_streams;
 mod schema_documentation;
 pub mod security_simulator;
 pub mod sql_to_kql;
+pub mod sqlcmd_mode;
 mod structure_editor;
 mod tenant_scoping;
 pub mod test_data_generator;

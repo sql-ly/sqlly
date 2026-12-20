@@ -10,6 +10,7 @@ mod agent;
 mod commands;
 mod engine;
 mod engine_error;
+mod fabric_cmd;
 mod fs_atomic;
 mod ingest_cmd;
 pub mod intellisense_cmd;
@@ -65,6 +66,8 @@ enum Commands {
         #[arg(long)]
         allow_writes: bool,
     },
+    /// Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights.
+    Fabric(fabric_cmd::FabricArgs),
     /// Run a Lance ingestion pipeline config (dry run unless --write).
     Ingest {
         /// Pipeline configuration JSON; relative paths resolve against its directory.
@@ -111,6 +114,21 @@ enum Commands {
         #[command(subcommand)]
         action: AgentConnectionsAction,
     },
+    /// List the databases on a saved connection.
+    Databases {
+        #[command(subcommand)]
+        action: agent::dacpac::DatabasesAction,
+    },
+    /// Inspect, extract, compare, script and publish SQL Server DACPAC files; manage publish profiles.
+    Dacpac {
+        #[command(subcommand)]
+        action: agent::dacpac::DacpacAction,
+    },
+    /// Export a SQL Server database with its rows to a BACPAC, or create a database from one.
+    Bacpac {
+        #[command(subcommand)]
+        action: agent::dacpac::BacpacAction,
+    },
     /// Report CLI health: config paths, keyring, drivers, and saved connections.
     Doctor,
     /// Copy table rows (and optionally structure) from one saved connection to another.
@@ -153,6 +171,19 @@ enum Commands {
         /// MySQL/MariaDB DEFINER clauses: keep | strip | current-user (default: keep)
         #[arg(long, default_value = "keep")]
         definer: String,
+        /// SQL Server: expand SQLCMD commands first (:setvar, $(Name), :r, GO n, :on error).
+        #[arg(long)]
+        sqlcmd: bool,
+        /// With --sqlcmd: a value for $(NAME), `NAME=VALUE`. Repeatable.
+        #[arg(long = "var", value_name = "NAME=VALUE", requires = "sqlcmd")]
+        var: Vec<String>,
+        /// With --sqlcmd: a value read from an environment variable, `NAME=ENV_VAR`. Repeatable.
+        #[arg(
+            long = "var-from-env",
+            value_name = "NAME=ENV_VAR",
+            requires = "sqlcmd"
+        )]
+        var_from_env: Vec<String>,
     },
     /// Write a whole database as a SQL dump: the portable built-in dump, or pg_dump/mysqldump with --native.
     DumpDatabase {
@@ -1002,6 +1033,12 @@ async fn main() -> std::process::ExitCode {
 
 async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::process::ExitCode> {
     match command {
+        Commands::Fabric(args) => {
+            let code = fabric_cmd::run(args).await;
+            return Ok(std::process::ExitCode::from(
+                u8::try_from(code).unwrap_or(1),
+            ));
+        }
         Commands::Ingest {
             config,
             write,

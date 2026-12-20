@@ -74,6 +74,14 @@ build-mac:
 build-debug:
     ./build-gpui-debug-app.sh
 
+# DACPAC helper for a debug build of the app — needs the .NET 10 SDK
+build-dacfx-host:
+    ./scripts/build-dacfx-host.sh
+
+# Tests of the DACPAC helper (no SQL Server needed)
+test-dacfx-host:
+    dotnet test client/apps/dacfx-host/tests
+
 # Cross-platform GPUI builds — `./build-all.sh`
 build-all:
     ./build-all.sh

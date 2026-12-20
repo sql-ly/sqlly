@@ -11401,6 +11401,10 @@
         "explain_access": {
           "value": "Explain Query Access…",
           "location": "Command Palette → Commands list → Query category: command name that opens the active query in the Security Simulator Query Authorization Inspector."
+        },
+        "toggle_sqlcmd_mode": {
+          "value": "Query: Toggle SQLCMD Mode",
+          "location": "Command Palette → Commands list → Query category: command that turns SQLCMD mode on or off for the active SQL Server query tab."
         }
       },
       "quick_action": {
@@ -11725,6 +11729,10 @@
         "schema_compare": {
           "location": "Command Palette → Commands list → Tools category: command name that opens the Schema Compare tool, which diffs the schemas of two databases and can generate a migration script.",
           "value": "Schema Compare…"
+        },
+        "dacpac": {
+          "value": "DACPAC…",
+          "location": "Command Palette → Commands list → Tools category: command that opens the DACPAC window (extract, publish, compare, inspect)."
         },
         "schema_history": {
           "location": "Command Palette → Commands list → Tools category: command name that opens the Schema History timeline of saved schema snapshots for the current database, to review and compare drift over time; requires a selected database.",
@@ -20139,6 +20147,10 @@
         "location": "Explorer → Schema Compare capability tooltip: supported engines.",
         "value": "Schema Compare supports SQL Server, Azure SQL, PostgreSQL, MySQL/MariaDB, SQLite, DuckDB, libSQL / Turso, ClickHouse, and Oracle Database"
       },
+      "reason_dacpac_unsupported": {
+        "value": "DACPAC files work only with SQL Server and Azure SQL",
+        "location": "Command Palette → DACPAC…: reason shown when the connection is another engine."
+      },
       "reason_schema_history_redis": {
         "location": "Explorer → Schema History capability tooltip: reason for Redis.",
         "value": "Redis has no schema to snapshot; keys are the whole structure"
@@ -20266,6 +20278,10 @@
       "tool_schema_compare": {
         "location": "Explorer → Tools and command palette: capability-gated command that opens Schema Compare.",
         "value": "Schema Compare"
+      },
+      "tool_dacpac": {
+        "value": "DACPAC",
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the DACPAC window."
       },
       "tool_schema_history": {
         "location": "Explorer → Tools and command palette: capability-gated command that opens Schema History.",
@@ -20412,6 +20428,946 @@
       "title": {
         "location": "Explorer → Connection Health: title of the connection-health dashboard dialog.",
         "value": "Connection Health"
+      }
+    },
+    "dacpac": {
+      "about_compare": {
+        "value": "See how a database, or another DACPAC, differs from a DACPAC. Comparing changes nothing.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Compare is selected."
+      },
+      "about_export_bacpac": {
+        "value": "Save a database's structure and its table rows as a BACPAC file, to move or copy the database to another server.",
+        "location": "Explorer → SQL Server database → DACPAC… window: explanation of exporting a BACPAC."
+      },
+      "about_extract": {
+        "value": "Save the structure of a database (tables, views, procedures, functions, types) as a DACPAC file. Table rows are left out unless you choose some below.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Extract is selected."
+      },
+      "about_import_bacpac": {
+        "value": "Create a new database from a BACPAC file, with its structure and its rows. The database must not exist yet.",
+        "location": "Explorer → SQL Server database → DACPAC… window: explanation of importing a BACPAC."
+      },
+      "about_inspect": {
+        "value": "Check that a file is a valid DACPAC and see what it contains.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Inspect is selected."
+      },
+      "about_publish": {
+        "value": "Create a database from a DACPAC, or update an existing one to match it. You see every change before anything runs.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Publish is selected."
+      },
+      "action_alter": {
+        "value": "Alter",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is altered."
+      },
+      "action_create": {
+        "value": "Create",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is created."
+      },
+      "action_drop": {
+        "value": "Drop",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is dropped."
+      },
+      "action_rebuild": {
+        "value": "Rebuild",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the table is rebuilt and its rows copied."
+      },
+      "action_refresh": {
+        "value": "Refresh",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: a dependent module is refreshed."
+      },
+      "action_rename": {
+        "value": "Rename",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is renamed."
+      },
+      "apply_drop": {
+        "value": "Yes, drops it",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the object will be dropped."
+      },
+      "apply_drops_off": {
+        "value": "No (dropping is off)",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: a deletion that the current options never script."
+      },
+      "apply_left_out": {
+        "value": "Left out",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the user left this change out."
+      },
+      "apply_yes": {
+        "value": "Yes",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the change is in the script."
+      },
+      "back_button": {
+        "value": "Back",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: return to the previous page."
+      },
+      "bacpac_file": {
+        "value": "BACPAC file",
+        "location": "Explorer → SQL Server database → DACPAC… window: import form field: the BACPAC to load."
+      },
+      "cancel_button": {
+        "value": "Cancel",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: stop the running operation."
+      },
+      "cancelling": {
+        "value": "Cancelling…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title after Cancel."
+      },
+      "choose_button": {
+        "value": "Choose…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button beside a file field: opens the system file dialog."
+      },
+      "choose_database": {
+        "value": "Choose a database first.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no database is chosen."
+      },
+      "choose_output": {
+        "value": "Choose where to save the DACPAC.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no output file is given."
+      },
+      "choose_package": {
+        "value": "Choose a DACPAC file first.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no DACPAC is given."
+      },
+      "choose_tables": {
+        "value": "Choose at least one table, or pick another option above the list.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: Chosen tables is selected but no table is ticked."
+      },
+      "choose_target_package": {
+        "value": "Choose the DACPAC to compare with.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the second DACPAC is missing."
+      },
+      "chosen_summary": {
+        "value": "{applied} of {total} changes will be applied. Select rows and press Apply or leave out to change that.",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page: how many changes the script will make."
+      },
+      "column_apply": {
+        "value": "Apply",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list column header: whether the change is applied."
+      },
+      "column_change": {
+        "value": "Change",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: what happens to the object."
+      },
+      "column_details": {
+        "value": "Details",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: parts of the object that differ."
+      },
+      "column_object": {
+        "value": "Object",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: object name."
+      },
+      "column_size": {
+        "value": "Size",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC table list column header: stored size of the rows."
+      },
+      "column_table": {
+        "value": "Table",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC table list column header."
+      },
+      "column_type": {
+        "value": "Type",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: object type."
+      },
+      "compare_button": {
+        "value": "Compare",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: run the comparison."
+      },
+      "compare_with": {
+        "value": "Compare with",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: database or DACPAC."
+      },
+      "confirm_create": {
+        "value": "The database will be created with everything in the DACPAC.",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before creating a database."
+      },
+      "confirm_destructive": {
+        "value": "This publish can destroy the following. It cannot be undone.",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before a destructive publish."
+      },
+      "confirm_replace": {
+        "value": "{file} already exists. Replace it?",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before overwriting a file."
+      },
+      "confirm_type_name": {
+        "value": "Type {database} to confirm",
+        "location": "Explorer → SQL Server database → DACPAC… window: label of the field the user types the database name into."
+      },
+      "confirm_update": {
+        "value": "The changes you reviewed will run on this database now.",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before a publish that destroys nothing."
+      },
+      "conflict_line": {
+        "value": "{change} is needed by {needed_by}",
+        "location": "Explorer → SQL Server database → DACPAC… window: a left-out change another kept change needs."
+      },
+      "conflicts": {
+        "value": "These changes cannot be left out: changes you kept need them. Keep them too, or leave out the changes that need them.",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page: some left-out changes are needed."
+      },
+      "contains_data": {
+        "value": "This DACPAC also contains table rows. Publishing it writes them to the target.",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: warning."
+      },
+      "copy_button": {
+        "value": "Copy script",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan “Copy script”."
+      },
+      "create_script_button": {
+        "value": "Create update script",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the comparison: generate the update script."
+      },
+      "custom_scripts": {
+        "value": "This DACPAC also runs scripts of its own. They are in the script, but their effects are not listed here: read them before you publish.",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning: pre/post-deployment scripts are not analysed."
+      },
+      "database": {
+        "value": "Database",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: database dropdown."
+      },
+      "database_placeholder": {
+        "value": "Choose a database",
+        "location": "Explorer → SQL Server database → DACPAC… window: database dropdown: text when nothing is chosen."
+      },
+      "databases_failed": {
+        "value": "The databases could not be listed: {error}",
+        "location": "Explorer → SQL Server database → DACPAC… window: error under the database dropdown; {error} is the server's message."
+      },
+      "databases_loading": {
+        "value": "Loading databases…",
+        "location": "Explorer → SQL Server database → DACPAC… window: database dropdown: text while the list is read from the server."
+      },
+      "deletions_off": {
+        "value": "Objects that are only in the target are not dropped, because dropping objects that are not in the DACPAC is off.",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page note: deletions are listed but not scripted."
+      },
+      "description": {
+        "value": "Description",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form and package details: description stored in the package."
+      },
+      "difference_add": {
+        "value": "Added",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: only in the source."
+      },
+      "difference_change": {
+        "value": "Modified",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: in both, different."
+      },
+      "difference_delete": {
+        "value": "Deleted",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: only in the target."
+      },
+      "difference_hint": {
+        "value": "Added objects are only in the source DACPAC; deleted ones are only in the target. Select a row to compare both definitions.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text above the comparison grid."
+      },
+      "difference_summary": {
+        "value": "{add} added, {change} modified, {delete} deleted",
+        "location": "Explorer → SQL Server database → DACPAC… window: line above the comparison grid; numbers of objects."
+      },
+      "done_count": {
+        "value": "Changes made: {count}",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page: number of changes."
+      },
+      "done_import": {
+        "value": "{database} was created with the rows of {tables} tables.",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after an import."
+      },
+      "done_new": {
+        "value": "The database was created and published.",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after creating a database."
+      },
+      "done_update": {
+        "value": "The database was updated.",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after updating a database."
+      },
+      "exclude_all_button": {
+        "value": "Leave all out",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button “Leave all out”."
+      },
+      "export_button": {
+        "value": "Export",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: start the BACPAC export."
+      },
+      "export_consistency": {
+        "value": "Rows are read table by table while the database stays online. If someone writes to it meanwhile, the tables may not match each other: export from a copy or a quiet database.",
+        "location": "Explorer → SQL Server database → DACPAC… window: export form warning about writes during the export."
+      },
+      "exported": {
+        "value": "Saved {file} with the rows of {count} tables",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after a BACPAC was written."
+      },
+      "extract_button": {
+        "value": "Extract",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: run the extraction."
+      },
+      "extracted": {
+        "value": "Saved {file} with {count} objects",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after an extraction."
+      },
+      "fact_checksum": {
+        "value": "Checksum verified",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: whether the contents match the file's checksum."
+      },
+      "fact_collation": {
+        "value": "Collation",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details."
+      },
+      "fact_file": {
+        "value": "File",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: path."
+      },
+      "fact_kind": {
+        "value": "Kind",
+        "location": "Explorer → SQL Server database → DACPAC… window: package facts label: DACPAC or BACPAC."
+      },
+      "fact_name": {
+        "value": "Name and version",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: name and version."
+      },
+      "fact_objects": {
+        "value": "Objects",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: object counts by type."
+      },
+      "fact_platform": {
+        "value": "Made for",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: SQL Server version and compatibility level."
+      },
+      "fact_rows": {
+        "value": "Rows",
+        "location": "Explorer → SQL Server database → DACPAC… window: package facts label: rows in a BACPAC."
+      },
+      "fact_scripts": {
+        "value": "Runs its own scripts",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: whether it has pre- or post-deployment scripts."
+      },
+      "ignore": {
+        "value": "Differences to ignore",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading: differences that do not count."
+      },
+      "import_button": {
+        "value": "Import",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: start the BACPAC import."
+      },
+      "import_name_taken": {
+        "value": "This server already has a database named {database}. An import always creates a new database: choose another name.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Import BACPAC form: the new database name already exists on the chosen server."
+      },
+      "import_new_only": {
+        "value": "SQLLY creates this database. If the import fails or is cancelled, SQLLY removes the database it created.",
+        "location": "Explorer → SQL Server database → DACPAC… window: import form hint under the new database name."
+      },
+      "imported": {
+        "value": "Imported {database}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after a BACPAC was imported."
+      },
+      "include_all_button": {
+        "value": "Apply all",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button “Apply all”."
+      },
+      "inspect_button": {
+        "value": "Inspect DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: check the DACPAC and show its contents."
+      },
+      "keep_needed_button": {
+        "value": "Keep what they need",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page button: keep what the kept changes need and plan again."
+      },
+      "kind_bacpac": {
+        "value": "BACPAC (structure and rows)",
+        "location": "Explorer → SQL Server database → DACPAC… window: package kind: structure and rows."
+      },
+      "kind_dacpac": {
+        "value": "DACPAC (structure only)",
+        "location": "Explorer → SQL Server database → DACPAC… window: package kind: structure only."
+      },
+      "mode_compare": {
+        "value": "Compare",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: compare a DACPAC with a database or another DACPAC."
+      },
+      "mode_export_bacpac": {
+        "value": "Export BACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: save a database with its rows as a BACPAC."
+      },
+      "mode_extract": {
+        "value": "Extract",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: save a database as a DACPAC."
+      },
+      "mode_import_bacpac": {
+        "value": "Import BACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: load a BACPAC into a new database."
+      },
+      "mode_inspect": {
+        "value": "Inspect",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: check a DACPAC file and list its contents."
+      },
+      "mode_publish": {
+        "value": "Publish",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: apply a DACPAC to a server."
+      },
+      "more_risks": {
+        "value": "{count} more. The script has all of them.",
+        "location": "Explorer → SQL Server database → DACPAC… window: last line of a long list of warnings."
+      },
+      "new_database": {
+        "value": "New database name",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form label: name of the database to create."
+      },
+      "no": {
+        "value": "No",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: value “No”."
+      },
+      "no_differences": {
+        "value": "No differences were found.",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: nothing differs."
+      },
+      "not_a_bacpac": {
+        "value": "This file is a DACPAC: it has the structure but no rows to import. Publish it to create a database instead.",
+        "location": "Explorer → SQL Server database → DACPAC… window: import refused because the file holds no rows."
+      },
+      "option_backup": {
+        "value": "Back up the database first",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Back up the database first”."
+      },
+      "option_block_data_loss": {
+        "value": "Stop if rows could be lost",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Stop if rows could be lost”."
+      },
+      "option_disable_indexes": {
+        "value": "Disable indexes while rows load (faster for large tables)",
+        "location": "Explorer → SQL Server database → DACPAC… window: import option checkbox."
+      },
+      "option_drop_missing": {
+        "value": "Drop objects that are not in the DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: removes objects the package does not have."
+      },
+      "option_ignore_column_order": {
+        "value": "Column order",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Column order”."
+      },
+      "option_ignore_comments": {
+        "value": "Comments",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Comments”."
+      },
+      "option_ignore_permissions": {
+        "value": "Permissions",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Permissions”."
+      },
+      "option_ignore_properties": {
+        "value": "Extended properties",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Extended properties”."
+      },
+      "option_ignore_roles": {
+        "value": "Role membership",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Role membership”."
+      },
+      "option_ignore_whitespace": {
+        "value": "Whitespace",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Whitespace”."
+      },
+      "option_include_logins": {
+        "value": "Include the logins users map to",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include the logins users map to”."
+      },
+      "option_include_permissions": {
+        "value": "Include permissions",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include permissions”."
+      },
+      "option_include_properties": {
+        "value": "Include extended properties",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include extended properties”."
+      },
+      "option_include_server": {
+        "value": "Include server objects the database uses",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include server objects the database uses”."
+      },
+      "option_incompatible": {
+        "value": "Allow a different SQL Server version",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Allow a different SQL Server version”."
+      },
+      "option_keep_security": {
+        "value": "Never drop users, roles or permissions",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: limits the drop option."
+      },
+      "option_smart_defaults": {
+        "value": "Fill new required columns with a default value",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: lets NOT NULL columns be added to tables with rows."
+      },
+      "option_transaction": {
+        "value": "Run the changes in transactions",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Run the changes in transactions”."
+      },
+      "option_verify": {
+        "value": "Check that every object resolves",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Check that every object resolves”."
+      },
+      "options": {
+        "value": "Options",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading: operation options."
+      },
+      "output_file": {
+        "value": "Save as",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form label: file to write."
+      },
+      "package_file": {
+        "value": "DACPAC file",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: DACPAC file to read."
+      },
+      "partial_plan": {
+        "value": "Only the changes you chose: {count} left out. The DACPAC's own pre- and post-deployment scripts do not run.",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page: the script is for chosen changes only."
+      },
+      "plan_empty": {
+        "value": "The database already matches the DACPAC. There is nothing to publish.",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan with nothing to do."
+      },
+      "plan_empty_new": {
+        "value": "The DACPAC has no objects. Publishing creates an empty database.",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan for a new database from an empty package."
+      },
+      "plan_new": {
+        "value": "Create {database} on {server} from {package}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: new database."
+      },
+      "plan_packages": {
+        "value": "Update a database that matches {target} so it matches {package}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: between two DACPACs."
+      },
+      "plan_update": {
+        "value": "Update {database} on {server} to match {package}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: existing database."
+      },
+      "production_locked": {
+        "value": "Writes to this production connection are locked. Unlock them from the status bar, then publish again.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the connection is production and writes are locked."
+      },
+      "profile": {
+        "value": "Publish profile",
+        "location": "Explorer → SQL Server database → DACPAC… window: form field: the publish profile."
+      },
+      "profile_delete_button": {
+        "value": "Delete profile",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: delete the chosen profile."
+      },
+      "profile_delete_confirm_button": {
+        "value": "Delete for good",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: second press deletes the profile."
+      },
+      "profile_deleted": {
+        "value": "Deleted publish profile {name}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after deleting a profile."
+      },
+      "profile_exists": {
+        "value": "A profile named {name} already exists. Press Replace to overwrite it.",
+        "location": "Explorer → SQL Server database → DACPAC… window: asked before replacing a saved profile."
+      },
+      "profile_for_server": {
+        "value": "{name} (this server)",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: a profile saved for the chosen server."
+      },
+      "profile_name": {
+        "value": "Profile name",
+        "location": "Explorer → SQL Server database → DACPAC… window: form field: name to save the profile under."
+      },
+      "profile_none": {
+        "value": "No profile",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: no profile."
+      },
+      "profile_open_button": {
+        "value": "Open file…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: read a .publish.xml file from disk."
+      },
+      "profile_password_ignored": {
+        "value": "The profile's connection string has a password. It was ignored: the saved connection signs in.",
+        "location": "Explorer → SQL Server database → DACPAC… window: note after reading a profile that carried a password."
+      },
+      "profile_replace_button": {
+        "value": "Replace",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: overwrite the existing profile."
+      },
+      "profile_save_button": {
+        "value": "Save profile",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: save the form as a profile."
+      },
+      "profile_saved": {
+        "value": "Saved publish profile {name}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after saving a profile."
+      },
+      "profile_server_unknown": {
+        "value": "The profile was saved for a server that has no saved connection here; choose the server yourself.",
+        "location": "Explorer → SQL Server database → DACPAC… window: note when a profile names a server with no saved connection."
+      },
+      "profile_unreadable": {
+        "value": "{name} (cannot be read)",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: a profile file that cannot be read."
+      },
+      "profile_unsupported": {
+        "value": "Kept but not applied by SQLLY: {names}",
+        "location": "Explorer → SQL Server database → DACPAC… window: note listing profile properties SQLLY keeps but does not apply."
+      },
+      "profile_withheld": {
+        "value": "Not saved because they look like secrets; enter them each time: {names}",
+        "location": "Explorer → SQL Server database → DACPAC… window: note after saving: variables not saved because they look secret."
+      },
+      "publish_button": {
+        "value": "Publish…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan: go to the confirmation."
+      },
+      "publish_now_button": {
+        "value": "Publish",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the confirmation: run the publish."
+      },
+      "publish_to": {
+        "value": "Publish to",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form label: existing or new database."
+      },
+      "published_new": {
+        "value": "Created {database} from the DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after creating a database."
+      },
+      "published_update": {
+        "value": "Updated {database} from the DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after updating a database."
+      },
+      "read_only_connection": {
+        "value": "This connection is set to allow only SELECT, so nothing can be published to it.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the connection only allows SELECT."
+      },
+      "replace_button": {
+        "value": "Replace",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the overwrite confirmation."
+      },
+      "reveal_button": {
+        "value": "Show file",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button after an extraction: show the file in Finder or Explorer."
+      },
+      "review_button": {
+        "value": "Review changes",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: work out and show the changes."
+      },
+      "risk_data_loss": {
+        "value": "Data can be lost: {subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is an object or the tool's own sentence."
+      },
+      "risk_drop": {
+        "value": "Will be dropped: {subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the dropped object."
+      },
+      "risk_rebuild": {
+        "value": "Will be rebuilt and its rows copied, which can take long: {subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the rebuilt table."
+      },
+      "risk_warning": {
+        "value": "Warning: {subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the tool's own sentence."
+      },
+      "risks_destructive": {
+        "value": "These changes can destroy data or objects. Read them before you publish.",
+        "location": "Explorer → SQL Server database → DACPAC… window: heading of the plan's warnings when something can be lost."
+      },
+      "risks_other": {
+        "value": "Worth knowing before you publish:",
+        "location": "Explorer → SQL Server database → DACPAC… window: heading of the plan's warnings when nothing is lost."
+      },
+      "rows_all": {
+        "value": "Every table",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: table rows choice that keeps the rows of every table."
+      },
+      "rows_bacpac_hint": {
+        "value": "The structure of every object is exported either way; this only decides which tables' rows go in.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Export BACPAC form: hint under the table rows choice."
+      },
+      "rows_chosen": {
+        "value": "Chosen tables",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: table rows choice that keeps only the tables picked in the list."
+      },
+      "rows_dacpac_hint": {
+        "value": "Rows in a DACPAC are meant for small reference tables, such as lookup lists. To copy a whole database with its rows, use Export BACPAC.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: hint under the table rows choice when rows are included in a DACPAC."
+      },
+      "rows_in_tables": {
+        "value": "{rows} rows in {tables} tables",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC rows fact."
+      },
+      "rows_none": {
+        "value": "No rows",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: table rows choice that saves the structure only."
+      },
+      "rows_none_hint": {
+        "value": "Only the structure is saved.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: hint under the table rows choice when No rows is selected."
+      },
+      "running_compare": {
+        "value": "Comparing…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Comparing…”."
+      },
+      "running_export": {
+        "value": "Exporting the database…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title while exporting a BACPAC."
+      },
+      "running_extract": {
+        "value": "Extracting the database…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Extracting the database…”."
+      },
+      "running_import": {
+        "value": "Importing the database…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title while importing a BACPAC."
+      },
+      "running_inspect": {
+        "value": "Reading the DACPAC…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Reading the DACPAC…”."
+      },
+      "running_plan": {
+        "value": "Working out the changes. Nothing is modified yet.",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Working out the changes. Nothing is modified yet”."
+      },
+      "running_publish": {
+        "value": "Publishing…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Publishing…”."
+      },
+      "save_button": {
+        "value": "Save script…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan “Save script…”."
+      },
+      "script_copied": {
+        "value": "Copied the update script",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message."
+      },
+      "script_save_failed": {
+        "value": "The script could not be saved: {error}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message; {error} is the system's reason."
+      },
+      "script_saved": {
+        "value": "Saved the update script to {file}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message; {file} is the path."
+      },
+      "select_differences": {
+        "value": "Select one or more rows first.",
+        "location": "Explorer → SQL Server database → DACPAC… window: asked to leave out changes with no row selected."
+      },
+      "server": {
+        "value": "Server",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: connection dropdown."
+      },
+      "source_package": {
+        "value": "Source DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: the DACPAC that is the reference."
+      },
+      "sqlcmd_note": {
+        "value": "This is a SQLCMD script. To run a saved copy, open it in a query tab with SQLCMD mode on, or use sqlcmd.",
+        "location": "Explorer → SQL Server database → DACPAC… window: text above the script."
+      },
+      "table_rows": {
+        "value": "Table rows",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: heading over the choice of which tables keep their rows."
+      },
+      "table_rows_count": {
+        "value": "{rows} rows",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: number of rows the server counts for one table."
+      },
+      "tables_chosen_summary": {
+        "value": "{chosen} of {total} tables chosen · about {size}",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: how many tables are chosen and their approximate size on the server."
+      },
+      "tables_clear": {
+        "value": "Clear",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: link that clears every chosen table."
+      },
+      "tables_empty": {
+        "value": "This database has no tables.",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown when the chosen database has no user tables."
+      },
+      "tables_failed": {
+        "value": "The tables could not be read: {error}",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: the table list could not be read; error is the server's message."
+      },
+      "tables_filter": {
+        "value": "Filter tables",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: placeholder of the box that filters the table list by name."
+      },
+      "tables_loading": {
+        "value": "Reading the tables…",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown while the database's tables are being read."
+      },
+      "tables_need_database": {
+        "value": "Choose a database to list its tables.",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown instead of the list while no database is chosen."
+      },
+      "tables_no_match": {
+        "value": "No table matches the filter.",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown when no table name matches the filter."
+      },
+      "tables_retry_button": {
+        "value": "Try again",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: button that reads the table list again after a failure."
+      },
+      "tables_select_shown": {
+        "value": "Select shown",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: link that chooses every table the filter shows."
+      },
+      "tables_still_loading": {
+        "value": "The table list is still loading. Try again in a moment.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: Extract or Export pressed before the table list finished loading."
+      },
+      "tables_with_rows": {
+        "value": "Rows of {tables} tables",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC rows fact when the count was not recorded."
+      },
+      "target_existing": {
+        "value": "Existing database",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form choice: update a database that exists."
+      },
+      "target_may_have_changed": {
+        "value": "Some changes may already have been made. Review the changes again to see what is left.",
+        "location": "Explorer → SQL Server database → DACPAC… window: added to an error or cancellation after changes had started."
+      },
+      "target_new": {
+        "value": "New database",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form choice: create a database."
+      },
+      "target_package": {
+        "value": "Target DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: the DACPAC being compared against the source."
+      },
+      "title": {
+        "value": "DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: window title."
+      },
+      "toggle_button": {
+        "value": "Apply or leave out",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button: flip the selected rows."
+      },
+      "use_compare_button": {
+        "value": "Compare…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the package details: open the Compare form with this file."
+      },
+      "use_import_button": {
+        "value": "Import it…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: go to the import form with this BACPAC."
+      },
+      "use_publish_button": {
+        "value": "Publish…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the package details: open the Publish form with this file."
+      },
+      "variables": {
+        "value": "SQLCMD variables",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading and package detail: the package's SQLCMD variables."
+      },
+      "variables_needed": {
+        "value": "This DACPAC uses SQLCMD variables. Enter a value for each one, then continue.",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the package has SQLCMD variables without a value."
+      },
+      "version": {
+        "value": "Version",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form label: version stored in the package."
+      },
+      "view_changes": {
+        "value": "Changes",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan view switcher: list of changes."
+      },
+      "view_script": {
+        "value": "Script",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan view switcher: SQL script."
+      },
+      "with_database": {
+        "value": "Database",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form choice: against a database."
+      },
+      "with_package": {
+        "value": "Another DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form choice: against a second DACPAC."
+      },
+      "yes": {
+        "value": "Yes",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: value “Yes”."
+      },
+      "setup": {
+        "title": {
+          "value": "Before you start: DACPAC needs a few parts from Microsoft",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: heading of the panel shown instead of the form until Microsoft's components are downloaded"
+        },
+        "why": {
+          "value": "SQLLY reads and writes DACPAC and BACPAC files with Microsoft's own DacFx library, running on .NET. Their licences don't let us ship them inside SQLLY, but we can download them onto this computer for you, straight from NuGet and Microsoft, if you click yes.",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: paragraph explaining why SQLLY cannot ship the components but can download them"
+        },
+        "dacfx_missing": {
+          "value": "Microsoft DacFx {version} and {count} supporting packages, from nuget.org (about 45 MB once unpacked)",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item for DacFx still to download; {version} is the DacFx version, {count} the number of supporting packages"
+        },
+        "dacfx_installed": {
+          "value": "Microsoft DacFx {version} is installed ({count} packages)",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when DacFx is already downloaded; {version} is the DacFx version, {count} the number of packages"
+        },
+        "runtime_missing": {
+          "value": "The .NET {major} runtime, from Microsoft (about 85 MB)",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item for the .NET runtime still to download; {major} is the .NET major version"
+        },
+        "runtime_system": {
+          "value": "Using the .NET {version} already on this computer ({path})",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when a .NET already installed on the computer will be used; {version} and {path}"
+        },
+        "runtime_downloaded": {
+          "value": ".NET {version} downloaded by SQLLY ({path})",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when the .NET runtime SQLLY downloaded is used; {version} and {path}"
+        },
+        "runtime_custom": {
+          "value": ".NET {version} from the program chosen in Settings ({path})",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when the dotnet program chosen in Settings is used; {version} and {path}"
+        },
+        "where": {
+          "value": "Saved in {path}. Nothing else on your computer changes.",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: note naming the folder the components are saved in; {path} is the folder"
+        },
+        "terms": {
+          "value": "By clicking \"Yes, install them\" you accept Microsoft's licence terms for these components:",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: sentence above the licence links saying that clicking yes accepts Microsoft's terms"
+        },
+        "dacfx_terms": {
+          "value": "DacFx licence",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: link button that opens the DacFx licence page"
+        },
+        "dotnet_terms": {
+          "value": ".NET licence",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: link button that opens the .NET licence page"
+        },
+        "install_button": {
+          "value": "Yes, install them",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: primary button that records consent and downloads the components"
+        },
+        "loophole": {
+          "value": "Loophole for the win!",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: small italic aside shown right under the \"Yes, install them\" button"
+        },
+        "settings_button": {
+          "value": "Change where and how…",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: secondary button that opens Settings → DACPAC to change folders, runtime or download sources first"
+        },
+        "starting": {
+          "value": "Starting the download…",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line before the first download starts"
+        },
+        "downloading": {
+          "value": "Downloading {name}",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while a component downloads; {name} is the package or runtime"
+        },
+        "unpacking": {
+          "value": "Unpacking {name}",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while a downloaded file is unpacked; {name} is the package or runtime"
+        },
+        "cleaning": {
+          "value": "Removing versions no longer used",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while versions no longer used are deleted"
+        },
+        "count": {
+          "value": "{item} of {items}",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress counter after the item name; {item} of {items}"
+        },
+        "bytes_of": {
+          "value": "{done} of {total} MB",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: downloaded size of the current file; {done} and {total} are megabytes"
+        },
+        "bytes": {
+          "value": "{done} MB",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: downloaded size when the total is unknown; {done} is megabytes"
+        }
       }
     },
     "database_dialog": {
@@ -22722,6 +23678,10 @@
       "tool_schema_compare": {
         "location": "Explorer → Server or database context menu → Tools: command opening Schema Compare.",
         "value": "Schema Compare…"
+      },
+      "tool_dacpac": {
+        "value": "DACPAC…",
+        "location": "Explorer → SQL Server server or database context menu: command opening the DACPAC window."
       },
       "tool_security": {
         "location": "Explorer → Server or database context menu → Tools: command opening the Security editor.",
@@ -40730,6 +41690,164 @@
         }
       }
     },
+    "dacpac": {
+      "authentication_unsupported": {
+        "value": "DACPAC operations need SQL Server or Microsoft Entra sign-in.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection uses another sign-in method."
+      },
+      "cancelled": {
+        "value": "Cancelled",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when an operation was cancelled."
+      },
+      "component_failed": {
+        "value": "The DACPAC component stopped working: {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the helper program ended unexpectedly."
+      },
+      "component_missing": {
+        "value": "This copy of SQLLY does not include the DACPAC component.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the helper program is not installed."
+      },
+      "connection": {
+        "value": "The connection to the server failed. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The connection to the server failed. {detail}”."
+      },
+      "data_loss_blocked": {
+        "value": "Stopped because the change would lose existing rows. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “Stopped because the change would lose existing rows. {detail}”."
+      },
+      "database_exists": {
+        "value": "A database with this name already exists on the server. Choose another name, or update that database instead.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing to a new database whose name is taken."
+      },
+      "database_name_characters": {
+        "value": "A database name cannot contain quotes, brackets, slashes or $.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when name of the new database “A database name cannot contain quotes, brackets, slashes or $”."
+      },
+      "database_name_missing": {
+        "value": "Enter a database name.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when no name for the new database."
+      },
+      "database_name_too_long": {
+        "value": "A database name can have at most 128 characters.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when name of the new database “A database name can have at most 128 characters”."
+      },
+      "database_not_found": {
+        "value": "The database was not found. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The database was not found. {detail}”."
+      },
+      "destructive_not_confirmed": {
+        "value": "The plan has changes that can lose data and they were not confirmed. Nothing was changed.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing a destructive plan without confirmation."
+      },
+      "entra_token_missing": {
+        "value": "Connect to the server first, so SQLLY can use your Microsoft Entra sign-in.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when Microsoft Entra connection that is not signed in."
+      },
+      "file_not_found": {
+        "value": "The file was not found: {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the path “The file was not found: {detail}”."
+      },
+      "incompatible_objects": {
+        "value": "The database has objects that a DACPAC cannot hold. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} names the objects."
+      },
+      "incompatible_platform": {
+        "value": "The DACPAC was made for another version of SQL Server. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} names the versions."
+      },
+      "invalid_package": {
+        "value": "This file cannot be used as a DACPAC. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the file is not a usable DACPAC."
+      },
+      "io": {
+        "value": "The file could not be read or written. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the system's reason."
+      },
+      "login": {
+        "value": "The server refused the sign-in. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The server refused the sign-in. {detail}”."
+      },
+      "output_exists": {
+        "value": "The file already exists and was left as it was: {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the path “The file already exists and was left as it was: {detail}”."
+      },
+      "output_extension": {
+        "value": "Choose a file name that ends in .{extension}.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when extraction file name."
+      },
+      "output_folder_missing": {
+        "value": "The folder for {path} does not exist.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {path} is the extraction file."
+      },
+      "permission": {
+        "value": "This login does not have the permissions needed. {detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “This login does not have the permissions needed. {detail}”."
+      },
+      "plan_changed": {
+        "value": "The database or the DACPAC changed after you reviewed the plan. Nothing was changed; review the changes again.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing a plan that no longer applies."
+      },
+      "profile_invalid": {
+        "value": "This publish profile cannot be used: {reason}.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when a publish profile cannot be read."
+      },
+      "profile_name_invalid": {
+        "value": "Enter a profile name without slashes, colons or other characters file names cannot have.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when a profile name cannot be a file name."
+      },
+      "profile_not_boolean": {
+        "value": "{property} must be True or False, not {value}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: a switch is not True or False."
+      },
+      "profile_not_msbuild": {
+        "value": "it is not an MSBuild publish profile",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: wrong kind of XML."
+      },
+      "profile_not_xml": {
+        "value": "the file is not valid XML ({error})",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: not XML."
+      },
+      "profile_too_large": {
+        "value": "the file is too large to be a publish profile",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: too large."
+      },
+      "relay_unsupported": {
+        "value": "DACPAC operations need a direct connection; this one is reached through a relay.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection goes through a relay."
+      },
+      "selection_new_database": {
+        "value": "A new database takes every object in the DACPAC; choosing changes applies to an existing database.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when choosing changes for a new database."
+      },
+      "sql_server_only": {
+        "value": "DACPAC files work only with SQL Server and Azure SQL connections.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection is another engine."
+      },
+      "table_not_found": {
+        "value": "These tables are not in the database: {tables}. Nothing was written.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: tables named for their rows do not exist in the database (also sqlly-cli)."
+      },
+      "version_invalid": {
+        "value": "Enter a version such as 1.0.0.0.",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when extraction version field."
+      },
+      "components_not_installed": {
+        "value": "DACPAC needs Microsoft's DacFx and the .NET runtime, which SQLLY is not allowed to ship. Install them from the DACPAC window or Settings ▸ DACPAC.",
+        "location": "Explorer → SQL Server database → DACPAC… window and sqlly-cli dacpac: error when Microsoft's DacFx/.NET components have not been downloaded yet"
+      },
+      "runtime_not_found": {
+        "value": "No .NET {major} runtime was found where Settings ▸ DACPAC points. Install .NET {major}, or choose \"Download for me\".",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when no .NET runtime is found where the settings point; {major} is the .NET major version"
+      },
+      "download_tampered": {
+        "value": "The download from {url} is not the file SQLLY expected, so it was thrown away.",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when a downloaded component does not match its expected SHA-512; {url} is where it came from"
+      },
+      "download_failed": {
+        "value": "A component could not be downloaded ({url}): {detail}",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when a component could not be downloaded; {url} is the address, {detail} the network error"
+      }
+    },
     "data_compare": {
       "errors": {
         "duplicate_key_left": {
@@ -55385,6 +56503,98 @@
           }
         }
       }
+    },
+    "sqlcmd": {
+      "go_count": {
+        "value": "GO can repeat a batch 1 to {max} times, not {count}.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when GO has a repeat count out of range."
+      },
+      "include_cycle": {
+        "value": "{path} includes itself, directly or through other files.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a file includes itself."
+      },
+      "include_depth": {
+        "value": "Includes are nested more than {depth} deep.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when includes nest too deep."
+      },
+      "include_failed": {
+        "value": "{path} could not be included: {reason}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file cannot be read."
+      },
+      "include_not_file": {
+        "value": "it is not a file",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included path is a folder."
+      },
+      "include_not_text": {
+        "value": "it is not UTF-8 or UTF-16 text",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file is not text."
+      },
+      "include_path": {
+        "value": ":r needs a file name.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :r has no file name."
+      },
+      "include_too_large": {
+        "value": "it is larger than {megabytes} MB",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file is too big."
+      },
+      "include_unavailable": {
+        "value": "files cannot be included here",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a script includes a file where files cannot be read."
+      },
+      "include_unsaved": {
+        "value": "save the script first, or give the file's full path",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an unsaved script includes a file by a relative path."
+      },
+      "on_error": {
+        "value": ":on error takes exit or ignore, not {mode}.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :on error has an unknown mode."
+      },
+      "shell_refused": {
+        "value": "{command} runs a command on this computer; SQLLY does not run operating system commands from scripts.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when the script runs an operating system command."
+      },
+      "too_large": {
+        "value": "The expanded script is larger than {megabytes} MB.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when the expanded script is too big."
+      },
+      "unknown": {
+        "value": "{command} is not a SQLCMD command.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a line starts with an unknown command."
+      },
+      "unsupported": {
+        "value": "{command} works only in the sqlcmd program and is not supported in SQLCMD mode.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a sqlcmd-program-only command."
+      },
+      "variable_missing": {
+        "value": "The variable {name} has no value. Set it with :setvar {name} \"value\".",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a $(Name) has no value."
+      },
+      "variable_name": {
+        "value": ":setvar needs a variable name made of letters, digits and _, not {name}.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :setvar has a bad variable name."
+      },
+      "variable_spaces": {
+        "value": "Put the value of {name} in double quotes: it contains spaces.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an unquoted :setvar value has spaces."
+      },
+      "variable_value": {
+        "value": "The value of {name} has an unclosed quote.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a quoted :setvar value never closes."
+      }
+    },
+    "script_runner": {
+      "connection_lost": {
+        "value": "Stopped: the connection to the server was lost, and the server rolled back the transaction it had open.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+      },
+      "left_transaction_open": {
+        "value": "The script left a transaction open, so it was rolled back and nothing in it was kept.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the script ended with a BEGIN TRANSACTION that was never committed."
+      },
+      "use_ended_transaction": {
+        "value": "Stopped: USE {database} closed the connection holding the single transaction, so everything before it was rolled back. Run scripts that switch databases without the single-transaction option.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
     }
   },
   "settings": {
@@ -59436,6 +60646,10 @@
           "value": "iCloud Sync",
           "location": "Settings → Sidebar tree → Workspace folder: page name in the settings sidebar for iCloud sync (macOS only), also the breadcrumb segment and the settings-search result label."
         }
+      },
+      "dacpac": {
+        "value": "DACPAC",
+        "location": "Settings → Sidebar tree: page name in the settings sidebar for DACPAC components, paths and download sources; also the breadcrumb and search label"
       }
     },
     "protobuf_schemas": {
@@ -61189,6 +62403,188 @@
             "location": "Main window → Status bar: error shown when writing the scheduled database dump task list to disk fails; {path} is the schedule file's full path and {error} is the system error.",
             "value": "Could not save {path}: {error}"
           }
+        }
+      }
+    },
+    "dacpac": {
+      "intro": {
+        "value": "DACPAC and BACPAC work runs in a small helper built on Microsoft's DacFx. SQLLY is not allowed to ship DacFx or the .NET runtime, so it downloads them onto this computer once you agree. Everything about that, and where DACPAC files and publish profiles go, is set here.",
+        "location": "Settings → DACPAC: introduction paragraph at the top of the page"
+      },
+      "section_header": {
+        "components": {
+          "value": "Microsoft components",
+          "location": "Settings → DACPAC: section header for the status of Microsoft's components"
+        },
+        "runtime": {
+          "value": ".NET runtime",
+          "location": "Settings → DACPAC: section header for choosing which .NET runtime starts the helper"
+        },
+        "locations": {
+          "value": "Locations",
+          "location": "Settings → DACPAC: section header for folders and the helper path"
+        },
+        "sources": {
+          "value": "Download sources",
+          "location": "Settings → DACPAC: section header for the download addresses of NuGet and .NET"
+        },
+        "publishing": {
+          "value": "Publishing",
+          "location": "Settings → DACPAC: section header for publish and import behaviour"
+        }
+      },
+      "message": {
+        "no_helper": {
+          "value": "This copy of SQLLY has no DACPAC helper, so DACPAC and BACPAC are not available.",
+          "location": "Settings → DACPAC → Microsoft components: warning when this copy of SQLLY has no DACPAC helper at all"
+        },
+        "self_contained": {
+          "value": "Using a self-contained helper that needs no download: {path}",
+          "location": "Settings → DACPAC → Microsoft components: note when a self-contained helper build is used that needs no download; {path} is its location"
+        },
+        "folder": {
+          "value": "Components folder: {path}",
+          "location": "Settings → DACPAC → Microsoft components: note naming the components folder; {path}"
+        },
+        "ready": {
+          "value": "Ready: the DACPAC window and sqlly-cli dacpac can be used.",
+          "location": "Settings → DACPAC → Microsoft components: note when everything is installed and DACPAC is ready"
+        },
+        "consented": {
+          "value": "You agreed to download Microsoft's components on {date}.",
+          "location": "Settings → DACPAC → Microsoft components: note with the date the user agreed to download Microsoft's components; {date}"
+        },
+        "installed": {
+          "value": "Installed. DACPAC is ready to use.",
+          "location": "Settings → DACPAC → Microsoft components: message after a successful download"
+        },
+        "removed": {
+          "value": "Removed the downloaded components.",
+          "location": "Settings → DACPAC → Microsoft components: message after the downloaded components were deleted"
+        }
+      },
+      "label": {
+        "remove": {
+          "value": "Remove downloaded components",
+          "location": "Settings → DACPAC → Microsoft components: button that deletes the downloaded packages and runtime"
+        },
+        "open_folder": {
+          "value": "Show folder",
+          "location": "Settings → DACPAC → Microsoft components: button that reveals the components folder in the file manager"
+        },
+        "consent": {
+          "value": "Allow SQLLY to download Microsoft's components",
+          "location": "Settings → DACPAC → Microsoft components: checkbox, ticked once the user agreed; unticking withdraws consent (files stay)"
+        },
+        "runtime": {
+          "value": "Use",
+          "location": "Settings → DACPAC → .NET runtime: label of the dropdown choosing which .NET starts the helper"
+        },
+        "dotnet_path": {
+          "value": "dotnet program",
+          "location": "Settings → DACPAC → .NET runtime: text field for the path of a dotnet program"
+        },
+        "components_folder": {
+          "value": "Components folder",
+          "location": "Settings → DACPAC → Locations: text field for the folder downloaded components go to"
+        },
+        "export_folder": {
+          "value": "New DACPAC/BACPAC files",
+          "location": "Settings → DACPAC → Locations: text field for the folder where Save as starts for new DACPAC and BACPAC files"
+        },
+        "profiles_folder": {
+          "value": "Publish profiles",
+          "location": "Settings → DACPAC → Locations: text field for the folder of saved publish profiles"
+        },
+        "helper": {
+          "value": "Helper (advanced)",
+          "location": "Settings → DACPAC → Locations: text field for another build of the sqlly-dacfx helper"
+        },
+        "package_feed": {
+          "value": "NuGet packages from",
+          "location": "Settings → DACPAC → Download sources: text field for the NuGet flat-container address"
+        },
+        "runtime_feed": {
+          "value": ".NET from",
+          "location": "Settings → DACPAC → Download sources: text field for the .NET download site"
+        },
+        "remove_old_versions": {
+          "value": "Delete versions SQLLY no longer uses after an update",
+          "location": "Settings → DACPAC → Download sources: checkbox to delete package versions no longer used after an update"
+        },
+        "cancel_grace": {
+          "value": "Seconds a cancelled publish or import may take to stop",
+          "location": "Settings → DACPAC → Publishing: label of the stepper for seconds a cancelled publish may take to stop"
+        }
+      },
+      "hint": {
+        "consent": {
+          "value": "Unticking stops future downloads; components already downloaded keep working until you remove them.",
+          "location": "Settings → DACPAC → Microsoft components: hint under the consent checkbox"
+        },
+        "runtime_auto": {
+          "value": "Uses a .NET 10 already installed (for example by Visual Studio or the .NET SDK) and only downloads one when there is none.",
+          "location": "Settings → DACPAC → .NET runtime: hint for the automatic option"
+        },
+        "runtime_system": {
+          "value": "Never downloads .NET. Install .NET 10 yourself (dotnet.microsoft.com) if it is missing.",
+          "location": "Settings → DACPAC → .NET runtime: hint for the installed-only option"
+        },
+        "runtime_downloaded": {
+          "value": "Keeps SQLLY's own copy of .NET in the components folder, whatever else is installed.",
+          "location": "Settings → DACPAC → .NET runtime: hint for the always-download option"
+        },
+        "runtime_custom": {
+          "value": "Uses the dotnet program named below; it needs the .NET 10 runtime beside it.",
+          "location": "Settings → DACPAC → .NET runtime: hint for the custom dotnet program option"
+        },
+        "components_folder": {
+          "value": "Empty uses the default. Changing it means downloading again into the new folder; the old one is left as it is.",
+          "location": "Settings → DACPAC → Locations: hint under the components folder field"
+        },
+        "profiles_folder": {
+          "value": "The DACPAC window and sqlly-cli share this folder. A shared or synced folder lets a team use the same .publish.xml files; passwords are never written to them.",
+          "location": "Settings → DACPAC → Locations: hint under the publish profiles folder field"
+        },
+        "helper": {
+          "value": "Leave empty. For testing another build: a sqlly-dacfx.dll (uses the components above) or a self-contained sqlly-dacfx program.",
+          "location": "Settings → DACPAC → Locations: hint under the helper field"
+        },
+        "sources": {
+          "value": "Empty uses nuget.org and Microsoft. A company mirror works if it serves the very same files: every package is checked against the SHA-512 SQLLY was built with, and .NET against Microsoft's published hash.",
+          "location": "Settings → DACPAC → Download sources: hint under the two address fields"
+        },
+        "cancel_grace": {
+          "value": "After Cancel, the helper gets this long to roll back cleanly (and drop a database it created) before it is stopped. Slow or cloud servers may need more.",
+          "location": "Settings → DACPAC → Publishing: hint under the cancel grace stepper"
+        },
+        "safety": {
+          "value": "The safety checks are not settings: nothing changes before you review the plan, changes that can lose data need the database name typed, and read-only or locked production connections are always refused.",
+          "location": "Settings → DACPAC → Publishing: note that the safety checks cannot be turned off here"
+        }
+      },
+      "runtime": {
+        "auto": {
+          "value": "Installed .NET if it fits, otherwise download for me",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: installed .NET if new enough, else download"
+        },
+        "system": {
+          "value": "Only the .NET installed on this computer",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: only a .NET already installed"
+        },
+        "downloaded": {
+          "value": "Download for me",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: always use the runtime SQLLY downloads"
+        },
+        "custom": {
+          "value": "The dotnet program below",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: the dotnet program at the path below"
+        }
+      },
+      "placeholder": {
+        "helper": {
+          "value": "The one that comes with SQLLY",
+          "location": "Settings → DACPAC → Locations → Helper: placeholder text when the built-in helper is used"
         }
       }
     }
@@ -65253,6 +66649,40 @@
         "value": "No AI provider is configured. Configure one in Settings → AI or copy the prompt into your preferred AI assistant.",
         "location": "Workbench → Status bar: info message shown when the user clicks Run with AI without a configured AI provider."
       }
+    },
+    "sqlcmd": {
+      "enabled": {
+        "value": "SQLCMD mode on",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: info message after turning SQLCMD mode on."
+      },
+      "disabled": {
+        "value": "SQLCMD mode off",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: info message after turning SQLCMD mode off."
+      },
+      "sql_server_only": {
+        "value": "SQLCMD mode is for SQL Server and Azure SQL connections.",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: SQLCMD mode asked for on another engine."
+      },
+      "needs_mode": {
+        "value": "This script has SQLCMD commands (:setvar, :r, :on error…). Turn on SQLCMD mode in the query toolbar to run it.",
+        "location": "Editor → Run → Status bar: a script with SQLCMD commands run with SQLCMD mode off; nothing ran."
+      },
+      "nothing_to_run": {
+        "value": "The script has only SQLCMD commands and no SQL to run.",
+        "location": "Editor → Run in SQLCMD mode → Status bar: the script holds only SQLCMD commands."
+      },
+      "error_line": {
+        "value": "Line {line}: {message}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: a SQLCMD problem in the script itself; nothing ran."
+      },
+      "error_file_line": {
+        "value": "{file}, line {line}: {message}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: a SQLCMD problem in an included file; nothing ran."
+      },
+      "stopped_on_error": {
+        "value": "Stopped after the error: the script sets :on error exit, so the batches after it were not run.",
+        "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
+      }
     }
   },
   "sidebar": {
@@ -66356,6 +67786,20 @@
       "rollback_tooltip": {
         "location": "Workbench → Query toolbar: tooltip on the Rollback button in manual commit mode, which rolls back (discards) the tab's open transaction.",
         "value": "Rollback transaction"
+      }
+    },
+    "sqlcmd": {
+      "label": {
+        "value": "SQLCMD",
+        "location": "Workbench → Query toolbar: the SQLCMD mode switch on SQL Server tabs."
+      },
+      "on_tooltip": {
+        "value": "SQLCMD mode is on: :setvar, $(Name), :r and GO n are expanded before the script runs. Click to turn it off.",
+        "location": "Workbench → Query toolbar: tooltip on the SQLCMD switch while SQLCMD mode is on."
+      },
+      "off_tooltip": {
+        "value": "SQLCMD mode is off. Click to run scripts that use :setvar, $(Name), :r or GO n.",
+        "location": "Workbench → Query toolbar: tooltip on the SQLCMD switch while SQLCMD mode is off."
       }
     }
   },
@@ -87692,6 +89136,18 @@
       "problem_duplicate": {
         "value": "Another part already uses this path.",
         "location": "Fabric Studio tab → Definition section: reason a part was rejected — this entry is the English “Another part already uses this path.”."
+      },
+      "refresh": {
+        "value": "Refresh",
+        "location": "Fabric Studio → Definition → Header toolbar: button that re-fetches the selected item's definition from Microsoft Fabric."
+      },
+      "search_placeholder": {
+        "value": "Search all loaded definitions (table, column, GUID, URL)...",
+        "location": "Fabric Studio → Definition: placeholder in the tenant-wide definition search input box."
+      },
+      "copy_search_md": {
+        "value": "Copy results MD",
+        "location": "Fabric Studio → Definition: button copying the tenant-wide definition search results as Markdown."
       }
     },
     "drift": {
@@ -87930,6 +89386,18 @@
       "live_start_need_lakehouse": {
         "value": "On live data, Schema drift starts from each table's Delta log. Select a lakehouse in Workspaces, then read its Delta logs; only _delta_log folders are read, never data files. Select a lakehouse first.",
         "location": "Fabric Studio tab → Schema drift section: body of the empty state on live data before any Delta log was read, when the selected item is not a lakehouse, ending with what to do first. \"_delta_log\" is a folder name and is not translated."
+      },
+      "copy_csv": {
+        "value": "Copy CSV",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as CSV."
+      },
+      "copy_md": {
+        "value": "Copy Markdown",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as Markdown."
+      },
+      "copy_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as JSON."
       }
     },
     "snapshots": {
@@ -88116,6 +89584,10 @@
       "show_unchanged_lines": {
         "value": "Show {count} unchanged lines",
         "location": "Fabric Studio tab → Snapshots section: button inside a file diff that unfolds a folded run of unchanged lines in place."
+      },
+      "delete_snapshot": {
+        "value": "Delete snapshot",
+        "location": "Fabric Studio → Snapshots → Snapshot toolbar: button that deletes the currently selected saved workspace snapshot."
       }
     },
     "runs": {
@@ -88366,6 +89838,26 @@
       "all_items": {
         "value": "All items",
         "location": "Fabric Studio tab → Job runs section: item filter option that shows the runs of every item."
+      },
+      "view_hotspots": {
+        "value": "Hotspots",
+        "location": "Fabric Studio → Job runs: segmented tab switching to the Capacity & CU Hotspots triage view."
+      },
+      "hotspots_heading": {
+        "value": "Capacity & CU hotspots",
+        "location": "Fabric Studio → Job runs → Hotspots: heading above the capacity and CU hotspot triage findings."
+      },
+      "hotspots_clean": {
+        "value": "No capacity, schedule storm, retry storm, or small-file hotspots detected.",
+        "location": "Fabric Studio → Job runs → Hotspots: empty state shown when no capacity, schedule, retry, or small-file hotspots are detected."
+      },
+      "copy_hotspots_md": {
+        "value": "Copy Markdown",
+        "location": "Fabric Studio → Job runs → Hotspots: toolbar button copying the hotspot report as Markdown."
+      },
+      "copy_hotspots_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Job runs → Hotspots: toolbar button copying the hotspot report as JSON."
       }
     },
     "lineage": {
@@ -88536,6 +90028,14 @@
       "confidence_unknown": {
         "value": "Unknown",
         "location": "Fabric Studio tab → Lineage section: confidence word — this entry is the English “Unknown”."
+      },
+      "copy_mermaid": {
+        "value": "Copy Mermaid",
+        "location": "Fabric Studio → Lineage → Header toolbar: button that copies the selected item's upstream and downstream lineage graph as a Mermaid diagram."
+      },
+      "copy_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Lineage → Header toolbar: button that copies the selected item's upstream and downstream lineage graph as JSON."
       }
     },
     "health": {
@@ -89304,6 +90804,14 @@
       "loading_progress": {
         "value": "Loading runs… {done} of {total} items",
         "location": "Fabric Studio tab → Job runs section: loading title while runs are read; {done} items of {total} are finished."
+      },
+      "copy_csv": {
+        "value": "Copy CSV",
+        "location": "Fabric Studio → Job runs / Scheduled → Header toolbar: button that copies the visible job runs or schedules as CSV."
+      },
+      "copy_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Job runs / Scheduled → Header toolbar: button that copies the visible job runs or schedules as JSON."
       }
     },
     "schedules": {
@@ -90302,6 +91810,22 @@
       "sample_prod_snapshot": {
         "value": "Prod now (sample)",
         "location": "Fabric Studio tab → Snapshots section: name of the sample tenant's snapshot of the Prod workspace, in the Before and After pickers."
+      },
+      "copy_csv": {
+        "value": "Copy CSV",
+        "location": "Fabric Studio → Environments → Stage comparison toolbar: button that copies the stage-to-stage item comparison as CSV."
+      },
+      "copy_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Environments → Stage comparison toolbar: button that copies the stage-to-stage item comparison as JSON."
+      },
+      "copy_preflight_md": {
+        "value": "Copy preflight MD",
+        "location": "Fabric Studio → Environments: button copying the promotion preflight checklist as Markdown."
+      },
+      "copy_preflight_json": {
+        "value": "Copy preflight JSON",
+        "location": "Fabric Studio → Environments: button copying the promotion preflight checklist as JSON."
       }
     },
     "drift_endpoint": {
@@ -90378,6 +91902,24 @@
       "no_endpoint_id": {
         "value": "Fabric did not return this lakehouse's SQL analytics endpoint ID, so its metadata cannot be refreshed.",
         "location": "Fabric Studio → Schema drift (live lakehouse): text when Fabric's lakehouse reply did not include the SQL analytics endpoint's ID."
+      }
+    },
+    "table_health": {
+      "copy_json": {
+        "value": "Copy JSON",
+        "location": "Fabric Studio → Table health → Header toolbar: button that copies the lakehouse Delta table health report as JSON."
+      },
+      "copy_direct_lake_md": {
+        "value": "Direct Lake MD",
+        "location": "Fabric Studio → Table health: toolbar button copying the Direct Lake guardrail and fallback risk audit as Markdown."
+      },
+      "copy_direct_lake_json": {
+        "value": "Direct Lake JSON",
+        "location": "Fabric Studio → Table health: toolbar button copying the Direct Lake guardrail and fallback risk audit as JSON."
+      },
+      "copy_time_travel_sql": {
+        "value": "Copy time-travel SQL",
+        "location": "Fabric Studio → Table health: button copying a Fabric SQL Analytics Endpoint FOR TIMESTAMP AS OF time-travel SELECT query for the selected table."
       }
     }
   },

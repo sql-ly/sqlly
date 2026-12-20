@@ -261,7 +261,8 @@ impl SchemaCompareDeployDialog {
 
     fn finish_run(&mut self, outcome: ScriptOutcome, cx: &mut gpui::Context<Self>) {
         self.failures = outcome.failures.clone();
-        let summary = crate::localization::format(
+        let failed = outcome.units_failed > 0 || outcome.stopped_on_error;
+        let mut summary = crate::localization::format(
             "explorer.schema_deploy.summary",
             &[
                 ("done", &outcome.units_done.to_string()),
@@ -270,15 +271,19 @@ impl SchemaCompareDeployDialog {
                 ("rows", &outcome.rows_affected.to_string()),
             ],
         );
+        for notice in &outcome.notices {
+            summary.push('\n');
+            summary.push_str(&crate::localization::message(notice));
+        }
         self.last_summary = Some(summary.clone());
         self.page = Page::Summary;
         cx.emit(ToolDialogEvent::Status {
-            level: if outcome.units_failed > 0 {
+            level: if failed {
                 StatusLevel::Error
             } else {
                 StatusLevel::Info
             },
-            message: crate::localization::text(if outcome.units_failed > 0 {
+            message: crate::localization::text(if failed {
                 "explorer.schema_deploy.finished_failures"
             } else {
                 "explorer.schema_deploy.completed"

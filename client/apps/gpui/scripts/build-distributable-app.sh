@@ -20,7 +20,7 @@ set -euo pipefail
 #
 # Flow:
 #   1. Resolve the Developer ID Application signing identity from the keychain.
-#   2. codesign the .app (deep).
+#   2. codesign the DACPAC helper, when the .app has one, then the .app (deep).
 #   3. Notarize the .app via notarytool (submit zip → wait → staple).
 #   4. Build the DMG from the signed + stapled .app.
 #   5. Notarize the DMG via notarytool (submit → wait → staple).
@@ -77,10 +77,18 @@ fi
 echo "Using signing identity: $SIGN_IDENTITY"
 
 # ── 1. Sign the .app ──────────────────────────────────────────────────
+# The DACPAC helper in Resources/dacfx is only SQLLY's own sqlly-dacfx.dll
+# and two JSON files (no Mach-O), sealed by the app's signature below.
+# Microsoft's DacFx and .NET are downloaded by the app after the user agrees.
+DACFX_DIR="$APP_BUNDLE/Contents/Resources/dacfx"
 step "Signing $APP_BUNDLE with identity $SIGN_IDENTITY"
 codesign --force --deep --options runtime --timestamp --verbose \
   --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 codesign --verify --strict --verbose=2 "$APP_BUNDLE" 2>&1
+if [ -d "$DACFX_DIR" ] && command -v dotnet >/dev/null 2>&1; then
+  # Starts the shipped helper with this machine's .NET and NuGet cache.
+  "$PACKAGE_ROOT/../../../scripts/check-dacfx-host.sh" "$DACFX_DIR"
+fi
 
 # ── 2. Notarize the .app ──────────────────────────────────────────────
 ZIP_PATH="$DIST_DIR/${APP_NAME}-notarize.zip"

@@ -4069,6 +4069,10 @@ pub enum PreferencesPane {
     WorkspaceICloudSync,
     DebugLogging,
     Advanced,
+    /// DACPAC components (downloaded on demand), paths and sources. Listed
+    /// only where SQLLY may start other programs (not the Mac App Store
+    /// edition, not the browser).
+    Dacpac,
 }
 
 impl PreferencesPane {
@@ -4078,7 +4082,7 @@ impl PreferencesPane {
     /// Test-only today; kept `pub` (rather than `#[cfg(test)]`) because it is
     /// the natural place to add a pane, and the reachability test is the point.
     #[allow(dead_code)]
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::Themes,
         Self::Display,
         Self::Language,
@@ -4118,6 +4122,7 @@ impl PreferencesPane {
         Self::WorkspaceICloudSync,
         Self::DebugLogging,
         Self::Advanced,
+        Self::Dacpac,
     ];
 
     pub fn display_title(&self) -> String {
@@ -4165,6 +4170,7 @@ impl PreferencesPane {
             PreferencesPane::WorkspaceICloudSync => "settings.navigation.workspace.icloud_sync",
             PreferencesPane::DebugLogging => "settings.navigation.debug.logging",
             PreferencesPane::Advanced => "settings.navigation.workspace.advanced",
+            PreferencesPane::Dacpac => "settings.navigation.dacpac",
         };
         crate::localization::text(key)
     }
@@ -4211,6 +4217,7 @@ impl PreferencesPane {
             PreferencesPane::WorkspaceICloudSync => "iCloud",
             PreferencesPane::DebugLogging => "Log",
             PreferencesPane::Advanced => "Adv",
+            PreferencesPane::Dacpac => "Dac",
         }
     }
 }
@@ -4351,16 +4358,26 @@ pub fn build_preferences_tree() -> Vec<PreferencesTreeNode> {
         vec![leaf(PreferencesPane::DebugLogging)],
     );
 
-    vec![
+    let mut tree = vec![
         appearance,
         editor,
         ai,
         results,
         data_model,
         intellisense_cache,
-        workspace,
-        debug,
-    ]
+    ];
+    if dacpac_pane_listed() {
+        tree.push(leaf(PreferencesPane::Dacpac));
+    }
+    tree.push(workspace);
+    tree.push(debug);
+    tree
+}
+
+/// DACPAC runs a helper program and downloads Microsoft's runtime, which the
+/// Mac App Store edition and the browser build cannot do.
+pub fn dacpac_pane_listed() -> bool {
+    !cfg!(target_arch = "wasm32") && crate::distribution::can_launch_user_programs()
 }
 
 /// iCloud sync exists on macOS only, so its pane is listed only there (in
@@ -5630,7 +5647,9 @@ mod tests {
     fn preferences_tree_builds() {
         let tree = build_preferences_tree();
         // Performance and Gestures live under Results now.
-        assert_eq!(tree.len(), 8); // Appearance, Editor, AI, Results, Data Model, IntelliSense Cache, Workspace, Debug
+        // Appearance, Editor, AI, Results, Data Model, IntelliSense Cache,
+        // DACPAC (where SQLLY may run other programs), Workspace, Debug.
+        assert_eq!(tree.len(), 8 + usize::from(dacpac_pane_listed()));
     }
 
     #[test]
@@ -6725,12 +6744,13 @@ mod tests {
         let mut expanded = std::collections::HashSet::new();
         // Nothing expanded -> just top-level nodes
         let flat = flatten_tree(&tree, &expanded);
-        assert_eq!(flat.len(), 8); // 8 top-level nodes
+        let top = 8 + usize::from(dacpac_pane_listed());
+        assert_eq!(flat.len(), top); // just the top-level nodes
 
         // Expand Editor
         expanded.insert("Editor".to_string());
         let flat = flatten_tree(&tree, &expanded);
-        assert_eq!(flat.len(), 16); // 8 top-level + 8 editor children
+        assert_eq!(flat.len(), top + 8); // top-level + 8 editor children
         // Find the General row (first Editor child)
         let general_row = flat.iter().find(|r| r.2 == "General").unwrap();
         assert_eq!(general_row.0, 1); // depth 1

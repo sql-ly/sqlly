@@ -68,6 +68,7 @@ impl FabricStudioView {
                         RunsView::Scheduled,
                         t("fabric_studio.history.view_scheduled"),
                     ),
+                    (RunsView::Hotspots, t("fabric_studio.runs.view_hotspots")),
                 ],
                 rv.view,
                 move |v, _w, cx| {
@@ -357,10 +358,49 @@ impl FabricStudioView {
 
     pub(super) fn render_scheduled(&self, cx: &mut Context<Self>) -> AnyElement {
         let live = matches!(self.state.mode, Mode::Live { .. });
+        let has_schedules = self.state.run_view.schedules.ready().is_some();
         let header = self
             .section_header(Section::Runs, cx)
             .child(workspace_scope(&self.scheduled_workspaces()))
             .child(div().flex_1())
+            .when(has_schedules, |d| {
+                d.child(
+                    Button::new("fabric-sched-copy-csv")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.history.copy_csv"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let (Some(inv), Some(sched)) = (
+                                this.state.inventory.ready(),
+                                this.state.run_view.schedules.ready(),
+                            ) {
+                                let csv = sqlly_fabric::surface_export::schedules_to_csv(
+                                    &sched.schedules,
+                                    inv,
+                                );
+                                this.copy(csv, "fabric_studio.notices.copied", cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("fabric-sched-copy-json")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.history.copy_json"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let (Some(inv), Some(sched)) = (
+                                this.state.inventory.ready(),
+                                this.state.run_view.schedules.ready(),
+                            ) {
+                                let json = sqlly_fabric::surface_export::schedules_to_json(
+                                    &sched.schedules,
+                                    inv,
+                                );
+                                this.copy(json, "fabric_studio.notices.copied", cx);
+                            }
+                        })),
+                )
+            })
             .when(live, |d| d.child(self.render_scoped_load(cx)));
         let body: AnyElement = match &self.state.run_view.schedules {
             Load::NotLoaded => self.render_center_state(
@@ -1089,12 +1129,164 @@ fn run_timeline_legend(quiet: bool, overlap: bool, indent: Option<f32>) -> Div {
 }
 
 impl FabricStudioView {
+    fn render_hotspots(&self, cx: &mut Context<Self>) -> AnyElement {
+        let now = Utc::now();
+        let Some(inv) = self.state.inventory.ready() else {
+            return self.render_not_loaded(cx);
+        };
+        let schedules: &[sqlly_fabric::schedules::ItemSchedule] = self
+            .state
+            .run_view
+            .schedules
+            .ready()
+            .map(|s| s.schedules.as_slice())
+            .unwrap_or(&[]);
+        let mut tables = Vec::new();
+        for read in self.state.health.reads.values() {
+            if let Some(h) = read.ready() {
+                tables.extend(h.tables.iter().cloned());
+            }
+        }
+        let report =
+            sqlly_fabric::hotspots::analyze_hotspots(sqlly_fabric::hotspots::HotspotInput {
+                inventory: inv,
+                capacities: &[],
+                runs: &self.state.run_view.history.runs,
+                schedules,
+                table_health: &tables,
+                now,
+            });
+        let md_text = sqlly_fabric::hotspots::hotspots_to_markdown(&report);
+        let json_text = sqlly_fabric::hotspots::hotspots_to_json(&report).unwrap_or_default();
+        let header = self
+            .section_header(Section::Runs, cx)
+            .child(div().flex_1())
+            .child(
+                Button::new("fabric-hotspots-copy-md")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.runs.copy_hotspots_md"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy(md_text.clone(), "fabric_studio.notices.copied", cx);
+                    })),
+            )
+            .child(
+                Button::new("fabric-hotspots-copy-json")
+                    .small()
+                    .outline()
+                    .label(t("fabric_studio.runs.copy_hotspots_json"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy(json_text.clone(), "fabric_studio.notices.copied", cx);
+                    })),
+            );
+        let bar = self.render_runs_controls(cx);
+        let mut body = div()
+            .id("fabric-hotspots-body")
+            .flex_1()
+            .overflow_y_scroll()
+            .p(s(16.0))
+            .flex()
+            .flex_col()
+            .gap(s(10.0))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(1.0)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text())
+                    .child(t("fabric_studio.runs.hotspots_heading")),
+            );
+        if report.findings.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.92)))
+                    .text_color(Theme::text_dim())
+                    .child(t("fabric_studio.runs.hotspots_clean")),
+            );
+        } else {
+            for (i, f) in report.findings.iter().enumerate() {
+                let tone = match f.severity {
+                    sqlly_fabric::hotspots::HotspotSeverity::Critical => Theme::error(),
+                    sqlly_fabric::hotspots::HotspotSeverity::Warning => Theme::warning(),
+                    sqlly_fabric::hotspots::HotspotSeverity::Info => Theme::text_dim(),
+                };
+                body = body.child(
+                    div()
+                        .id(("fabric-hotspot-row", i))
+                        .p(s(10.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(Theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap(s(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(s(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.82)))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tone)
+                                        .child(f.severity.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.82)))
+                                        .text_color(Theme::text_dim())
+                                        .child(f.kind.label()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(Theme::font_size_ratio(0.94)))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Theme::text())
+                                        .child(f.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.84)))
+                                        .text_color(Theme::text_dim())
+                                        .child(f.metric.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.86)))
+                                .text_color(Theme::text_dim())
+                                .child(f.detail.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.84)))
+                                .text_color(Theme::text())
+                                .child(f.remediation.clone()),
+                        ),
+                );
+            }
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(bar)
+            .child(body)
+            .into_any_element()
+    }
+
     pub(super) fn render_runs(&self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.state.mode, Mode::Idle) {
             return self.render_not_loaded(cx);
         }
         if self.state.run_view.view == run_view::RunsView::Scheduled {
             return self.render_scheduled(cx);
+        }
+        if self.state.run_view.view == run_view::RunsView::Hotspots {
+            return self.render_hotspots(cx);
         }
         let live = matches!(self.state.mode, Mode::Live { .. });
         let view = cx.entity().downgrade();
@@ -1138,6 +1330,85 @@ impl FabricStudioView {
                 },
             )
             .child(div().flex_1());
+        if self.state.runs.ready().is_some() {
+            header = header
+                .child(
+                    Button::new("fabric-runs-copy-csv")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.history.copy_csv"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let now = Utc::now();
+                            let inv = this.state.inventory.ready();
+                            let rows: Vec<sqlly_fabric::run_history::StoredRun> = this
+                                .state
+                                .visible_runs()
+                                .into_iter()
+                                .map(|j| sqlly_fabric::run_history::StoredRun {
+                                    id: j.id.clone(),
+                                    item: j.item.clone(),
+                                    item_name: inv.and_then(|i| {
+                                        i.item(&j.item).map(|it| it.display_name.clone())
+                                    }),
+                                    workspace_name: inv.and_then(|i| {
+                                        i.workspace(&j.item.workspace_id)
+                                            .map(|w| w.display_name.clone())
+                                    }),
+                                    job_type: j.job_type.clone(),
+                                    invoke_type: j.invoke_type.clone(),
+                                    status: j.status.api_name().to_string(),
+                                    failure_code: j.failure_code.clone(),
+                                    failure_message: j.failure_message.clone(),
+                                    root_activity_id: j.root_activity_id.clone(),
+                                    start: j.start,
+                                    end: j.end,
+                                    first_seen: now,
+                                    last_seen: now,
+                                })
+                                .collect();
+                            let csv = sqlly_fabric::surface_export::runs_to_csv(&rows);
+                            this.copy(csv, "fabric_studio.notices.copied", cx);
+                        })),
+                )
+                .child(
+                    Button::new("fabric-runs-copy-json")
+                        .small()
+                        .outline()
+                        .label(t("fabric_studio.history.copy_json"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let now = Utc::now();
+                            let inv = this.state.inventory.ready();
+                            let rows: Vec<sqlly_fabric::run_history::StoredRun> = this
+                                .state
+                                .visible_runs()
+                                .into_iter()
+                                .map(|j| sqlly_fabric::run_history::StoredRun {
+                                    id: j.id.clone(),
+                                    item: j.item.clone(),
+                                    item_name: inv.and_then(|i| {
+                                        i.item(&j.item).map(|it| it.display_name.clone())
+                                    }),
+                                    workspace_name: inv.and_then(|i| {
+                                        i.workspace(&j.item.workspace_id)
+                                            .map(|w| w.display_name.clone())
+                                    }),
+                                    job_type: j.job_type.clone(),
+                                    invoke_type: j.invoke_type.clone(),
+                                    status: j.status.api_name().to_string(),
+                                    failure_code: j.failure_code.clone(),
+                                    failure_message: j.failure_message.clone(),
+                                    root_activity_id: j.root_activity_id.clone(),
+                                    start: j.start,
+                                    end: j.end,
+                                    first_seen: now,
+                                    last_seen: now,
+                                })
+                                .collect();
+                            let json = sqlly_fabric::surface_export::runs_to_json(&rows);
+                            this.copy(json, "fabric_studio.notices.copied", cx);
+                        })),
+                );
+        }
         if live {
             header = header.child(self.render_scoped_load(cx));
         }

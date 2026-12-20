@@ -6,6 +6,7 @@ Connect :: Connect :: false
 Connect to Current Query :: ConnectToCurrentQuery :: true
 Connection Health… :: Tool(ConnectionHealth) :: true
 Copy Name :: CopyName :: true
+DACPAC… :: Tool(Dacpac) :: true
 Delete Connection… :: DeleteConnection :: true
 Disconnect :: Disconnect :: true
 Disk Usage… :: Tool(DiskUsage) :: true
@@ -26,6 +27,7 @@ Connect :: Connect :: true
 Connect to Current Query :: ConnectToCurrentQuery :: false
 Connection Health… :: Tool(ConnectionHealth) :: false
 Copy Name :: CopyName :: true
+DACPAC… :: Tool(Dacpac) :: false
 Delete Connection… :: DeleteConnection :: true
 Disconnect :: Disconnect :: false
 Disk Usage… :: Tool(DiskUsage) :: false
@@ -46,6 +48,7 @@ Backup / Restore… :: Tool(BackupRestore) :: true
 Browse Objects… :: BrowseObjects :: true
 C# record :: GenerateModelsForAll { language: CSharp } :: true
 Copy Name :: CopyName :: true
+DACPAC… :: Tool(Dacpac) :: true
 Data Compare… :: Tool(DataCompare) :: true
 Data Transfer… :: Tool(DataTransfer) :: true
 Designers… :: Tool(Designers) :: true
@@ -104,6 +107,7 @@ Backup / Restore… :: Tool(BackupRestore) :: false
 Browse Objects… :: BrowseObjects :: false
 C# record :: GenerateModelsForAll { language: CSharp } :: false
 Copy Name :: CopyName :: true
+DACPAC… :: Tool(Dacpac) :: false
 Data Compare… :: Tool(DataCompare) :: false
 Data Transfer… :: Tool(DataTransfer) :: false
 Designers… :: Tool(Designers) :: false

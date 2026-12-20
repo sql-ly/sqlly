@@ -493,6 +493,11 @@ pub(super) fn database_change_retargets(current: Option<&str>, name: &str) -> bo
     current != Some(name)
 }
 
+/// The 0-based line of a byte offset.
+fn run_sql_line(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].matches('\n').count()
+}
+
 /// Clear the procedure-mode running flag; returns whether it was set.
 pub(super) fn take_proc_mode_running(running: &mut bool) -> bool {
     let was = *running;
@@ -756,6 +761,52 @@ impl AppView {
         if user_sql.trim().is_empty() {
             return None;
         }
+        // SQLCMD commands are expanded here, on the client: the run gate and
+        // the server see only the T-SQL they produce.
+        let typed_run = matches!(origin, ExecuteOrigin::UserRun | ExecuteOrigin::AiRun);
+        let tds = database_type.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds;
+        let sqlcmd_on = tds && self.tabs.get(tab_idx).is_some_and(|tab| tab.sqlcmd_mode);
+        if typed_run && let Some(tab) = self.tabs.get_mut(tab_idx) {
+            tab.sqlcmd_run = None;
+        }
+        if typed_run && sqlcmd_on && !proc_mode_active {
+            let file = self.tabs.get(tab_idx).and_then(|tab| tab.file_path.clone());
+            let (server, database) = self
+                .active_profile
+                .as_ref()
+                .map(|profile| (profile.server.clone(), profile.database.clone()))
+                .unwrap_or_default();
+            return match crate::sqlcmd_mode::expand_for_run(
+                &user_sql,
+                file.as_deref(),
+                &server,
+                database.as_deref(),
+            ) {
+                Ok(run) => {
+                    let expanded = run.expanded.clone();
+                    if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                        tab.sqlcmd_run = Some(run);
+                    }
+                    Some((expanded, region_start))
+                }
+                Err(message) => {
+                    self.set_status(StatusLevel::Error, message);
+                    cx.notify();
+                    None
+                }
+            };
+        }
+        // Sent as T-SQL these lines fail on the server, after the batches
+        // before them already ran.
+        if typed_run && tds && !proc_mode_active && sqlly_lang::sqlcmd::looks_like_sqlcmd(&user_sql)
+        {
+            self.set_status(
+                StatusLevel::Error,
+                crate::localization::text("shell.sqlcmd.needs_mode"),
+            );
+            cx.notify();
+            return None;
+        }
         let full_buffer = editor_entity.read(cx).text().to_string();
         let param_values = self
             .tabs
@@ -828,6 +879,29 @@ impl AppView {
                 (full.clone(), full, 0)
             }
         };
+        // SQLCMD mode: the plan is for the T-SQL the script expands to.
+        if tab.sqlcmd_mode && db_type.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds
+        {
+            let file = tab.file_path.clone();
+            let (server, database) = self
+                .active_profile
+                .as_ref()
+                .map(|profile| (profile.server.clone(), profile.database.clone()))
+                .unwrap_or_default();
+            return match crate::sqlcmd_mode::expand_for_run(
+                &target_sql,
+                file.as_deref(),
+                &server,
+                database.as_deref(),
+            ) {
+                Ok(run) => Some(run.expanded),
+                Err(message) => {
+                    self.set_status(StatusLevel::Error, message);
+                    cx.notify();
+                    None
+                }
+            };
+        }
         let values = tab.query_params.values();
         let region = ParamRegion {
             start: region_start,
@@ -1377,6 +1451,22 @@ impl AppView {
         };
         let Some(tab) = self.tabs.get(tab_idx) else {
             return false;
+        };
+        // A SQLCMD run's offsets are in the expanded text.
+        let location = match tab
+            .sqlcmd_run
+            .as_ref()
+            .filter(|run| run.expanded == run_sql)
+        {
+            Some(run) => match run.source_span(location.start, location.end) {
+                Some((start, end)) => crate::execution_error::ErrorLocation {
+                    start,
+                    end,
+                    line: run_sql_line(&run.source, start),
+                },
+                None => return false,
+            },
+            None => location,
         };
         let editor = tab.editor.clone();
         let results = tab.results.clone();

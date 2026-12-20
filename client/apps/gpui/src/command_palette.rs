@@ -1118,6 +1118,12 @@ impl CommandRegistry {
             keywords: vec!["production", "unlock", "write", "read-only", "lock"],
         });
         reg.register(ShellCommand {
+            id: "query.toggleSqlcmdMode".to_string(),
+            title: "Query: Toggle SQLCMD Mode".to_string(),
+            category: CommandCategory::Query,
+            keywords: vec!["sqlcmd", "setvar", "variables", "include", ":r", "go"],
+        });
+        reg.register(ShellCommand {
             id: "transaction.toggleMode".to_string(),
             title: "Transaction: Toggle Manual Commit Mode".to_string(),
             category: CommandCategory::Query,
@@ -1983,6 +1989,15 @@ impl CommandRegistry {
                 "Schema Compare…",
                 CommandCategory::Tools,
                 &["schema", "compare", "diff", "migration"],
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            (
+                "tools.dacpac",
+                "DACPAC…",
+                CommandCategory::Tools,
+                &[
+                    "dacpac", "extract", "publish", "deploy", "package", "compare", "schema",
+                ],
             ),
             (
                 "tools.schemaHistory",

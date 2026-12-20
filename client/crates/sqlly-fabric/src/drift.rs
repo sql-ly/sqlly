@@ -601,10 +601,10 @@ pub fn sql_columns_query(schema: &str, table: &str) -> String {
          \x20              THEN c.DATA_TYPE + '(' + CAST(c.DATETIME_PRECISION AS varchar(10)) + ')'\n\
          \x20          ELSE c.DATA_TYPE\n\
          \x20      END AS data_type,\n\
-         \x20      (SELECT CONVERT(varchar(30), t.modify_date, 126) FROM sys.tables AS t\n\
-         \x20       WHERE t.object_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + N'.' + QUOTENAME(c.TABLE_NAME)))\n\
-         \x20          AS table_modified_at\n\
+         \x20      CONVERT(varchar(30), t.modify_date, 126) AS table_modified_at\n\
          FROM INFORMATION_SCHEMA.COLUMNS AS c\n\
+         LEFT JOIN sys.tables AS t\n\
+         \x20      ON t.object_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + N'.' + QUOTENAME(c.TABLE_NAME))\n\
          WHERE c.TABLE_SCHEMA = {} AND c.TABLE_NAME = {}\n\
          ORDER BY c.ORDINAL_POSITION;",
         lit(schema),

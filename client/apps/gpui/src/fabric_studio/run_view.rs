@@ -54,6 +54,7 @@ impl RunPeriod {
 pub enum RunsView {
     Runs,
     Scheduled,
+    Hotspots,
 }
 
 /// Schedules read in one load, with how each workspace went.

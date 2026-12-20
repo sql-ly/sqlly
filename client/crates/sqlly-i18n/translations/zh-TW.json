@@ -11401,6 +11401,10 @@
         "explain_access": {
           "value": "解釋查詢存取權限…",
           "location": "Command Palette → Commands list → Query category: command name that opens the active query in the Security Simulator Query Authorization Inspector."
+        },
+        "toggle_sqlcmd_mode": {
+          "value": "查詢：切換 SQLCMD 模式",
+          "location": "Command Palette → Commands list → Query category: command that turns SQLCMD mode on or off for the active SQL Server query tab."
         }
       },
       "quick_action": {
@@ -11725,6 +11729,10 @@
         "schema_compare": {
           "value": "Schema 比較…",
           "location": "Command Palette → Commands list → Tools category: command name that opens the Schema Compare tool, which diffs the schemas of two databases and can generate a migration script."
+        },
+        "dacpac": {
+          "value": "DACPAC…",
+          "location": "Command Palette → Commands list → Tools category: command that opens the DACPAC window (extract, publish, compare, inspect)."
         },
         "schema_history": {
           "value": "Schema 歷史…",
@@ -20139,6 +20147,10 @@
         "value": "結構描述比較支援 SQL Server、Azure SQL、PostgreSQL、MySQL/MariaDB、SQLite、DuckDB、libSQL / Turso、ClickHouse 和 Oracle Database",
         "location": "Explorer → Schema Compare capability tooltip: supported engines."
       },
+      "reason_dacpac_unsupported": {
+        "value": "DACPAC 檔案僅適用於 SQL Server 和 Azure SQL",
+        "location": "Command Palette → DACPAC…: reason shown when the connection is another engine."
+      },
       "reason_schema_history_redis": {
         "value": "Redis 沒有可建立快照的結構描述；鍵就是整個結構",
         "location": "Explorer → Schema History capability tooltip: reason for Redis."
@@ -20266,6 +20278,10 @@
       "tool_schema_compare": {
         "value": "結構描述比較",
         "location": "Explorer → Tools and command palette: capability-gated command that opens Schema Compare."
+      },
+      "tool_dacpac": {
+        "value": "DACPAC",
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the DACPAC window."
       },
       "tool_schema_history": {
         "value": "結構描述歷史",
@@ -20412,6 +20428,946 @@
       "title": {
         "value": "連線健康狀態",
         "location": "Explorer → Connection Health: title of the connection-health dashboard dialog."
+      }
+    },
+    "dacpac": {
+      "about_compare": {
+        "value": "查看資料庫或另一個 DACPAC 與某個 DACPAC 的差異。比較不會變更任何內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Compare is selected."
+      },
+      "about_export_bacpac": {
+        "value": "將資料庫的結構及其資料表的資料列儲存為 BACPAC 檔案，以便將資料庫移動或複製到另一部伺服器。",
+        "location": "Explorer → SQL Server database → DACPAC… window: explanation of exporting a BACPAC."
+      },
+      "about_extract": {
+        "value": "將資料庫的結構（資料表、檢視、程序、函式、類型）儲存為 DACPAC 檔案。除非在下方選擇，否則不包含資料表的資料列。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Extract is selected."
+      },
+      "about_import_bacpac": {
+        "value": "從 BACPAC 檔案建立新的資料庫，包含其結構和資料列。該資料庫必須尚不存在。",
+        "location": "Explorer → SQL Server database → DACPAC… window: explanation of importing a BACPAC."
+      },
+      "about_inspect": {
+        "value": "檢查檔案是否為有效的 DACPAC，並查看其內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Inspect is selected."
+      },
+      "about_publish": {
+        "value": "從 DACPAC 建立資料庫，或更新現有資料庫使其一致。執行任何動作之前，您會看到每一項變更。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text under the switcher when Publish is selected."
+      },
+      "action_alter": {
+        "value": "變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is altered."
+      },
+      "action_create": {
+        "value": "建立",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is created."
+      },
+      "action_drop": {
+        "value": "刪除",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is dropped."
+      },
+      "action_rebuild": {
+        "value": "重建",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the table is rebuilt and its rows copied."
+      },
+      "action_refresh": {
+        "value": "重新整理",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: a dependent module is refreshed."
+      },
+      "action_rename": {
+        "value": "重新命名",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan grid: the object is renamed."
+      },
+      "apply_drop": {
+        "value": "是，將刪除",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the object will be dropped."
+      },
+      "apply_drops_off": {
+        "value": "否（未開啟刪除）",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: a deletion that the current options never script."
+      },
+      "apply_left_out": {
+        "value": "已排除",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the user left this change out."
+      },
+      "apply_yes": {
+        "value": "是",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list, apply column: the change is in the script."
+      },
+      "back_button": {
+        "value": "返回",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: return to the previous page."
+      },
+      "bacpac_file": {
+        "value": "BACPAC 檔案",
+        "location": "Explorer → SQL Server database → DACPAC… window: import form field: the BACPAC to load."
+      },
+      "cancel_button": {
+        "value": "取消",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: stop the running operation."
+      },
+      "cancelling": {
+        "value": "正在取消…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title after Cancel."
+      },
+      "choose_button": {
+        "value": "選擇…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button beside a file field: opens the system file dialog."
+      },
+      "choose_database": {
+        "value": "請先選擇資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no database is chosen."
+      },
+      "choose_output": {
+        "value": "請選擇 DACPAC 的儲存位置。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no output file is given."
+      },
+      "choose_package": {
+        "value": "請先選擇 DACPAC 檔案。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when no DACPAC is given."
+      },
+      "choose_tables": {
+        "value": "請至少選取一個資料表，或在清單上方選擇其他選項。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: Chosen tables is selected but no table is ticked."
+      },
+      "choose_target_package": {
+        "value": "請選擇要比較的 DACPAC。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the second DACPAC is missing."
+      },
+      "chosen_summary": {
+        "value": "將套用 {total} 項變更中的 {applied} 項。選取資料列並按「套用或排除」即可變更。",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page: how many changes the script will make."
+      },
+      "column_apply": {
+        "value": "套用",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences list column header: whether the change is applied."
+      },
+      "column_change": {
+        "value": "變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: what happens to the object."
+      },
+      "column_details": {
+        "value": "詳細資料",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: parts of the object that differ."
+      },
+      "column_object": {
+        "value": "物件",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: object name."
+      },
+      "column_size": {
+        "value": "大小",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC table list column header: stored size of the rows."
+      },
+      "column_table": {
+        "value": "資料表",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC table list column header."
+      },
+      "column_type": {
+        "value": "類型",
+        "location": "Explorer → SQL Server database → DACPAC… window: grid column: object type."
+      },
+      "compare_button": {
+        "value": "比較",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: run the comparison."
+      },
+      "compare_with": {
+        "value": "比較對象",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: database or DACPAC."
+      },
+      "confirm_create": {
+        "value": "將使用 DACPAC 中的所有內容建立資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before creating a database."
+      },
+      "confirm_destructive": {
+        "value": "此次發行可能會破壞以下內容，且無法復原。",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before a destructive publish."
+      },
+      "confirm_replace": {
+        "value": "{file} 已存在。要取代它嗎？",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before overwriting a file."
+      },
+      "confirm_type_name": {
+        "value": "輸入 {database} 以確認",
+        "location": "Explorer → SQL Server database → DACPAC… window: label of the field the user types the database name into."
+      },
+      "confirm_update": {
+        "value": "您檢閱的變更將立即在此資料庫上執行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: confirmation before a publish that destroys nothing."
+      },
+      "conflict_line": {
+        "value": "{needed_by} 需要 {change}",
+        "location": "Explorer → SQL Server database → DACPAC… window: a left-out change another kept change needs."
+      },
+      "conflicts": {
+        "value": "無法排除這些變更：你保留的變更需要它們。請一併保留，或排除需要它們的變更。",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page: some left-out changes are needed."
+      },
+      "contains_data": {
+        "value": "此 DACPAC 也包含資料表資料列。發行時會將其寫入目標。",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: warning."
+      },
+      "copy_button": {
+        "value": "複製指令碼",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan “Copy script”."
+      },
+      "create_script_button": {
+        "value": "建立更新指令碼",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the comparison: generate the update script."
+      },
+      "custom_scripts": {
+        "value": "此 DACPAC 也會執行自帶的指令碼。它們包含在指令碼中，但其影響未在此列出：請在發行前閱讀。",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning: pre/post-deployment scripts are not analysed."
+      },
+      "database": {
+        "value": "資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: database dropdown."
+      },
+      "database_placeholder": {
+        "value": "選擇資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: database dropdown: text when nothing is chosen."
+      },
+      "databases_failed": {
+        "value": "無法列出資料庫：{error}",
+        "location": "Explorer → SQL Server database → DACPAC… window: error under the database dropdown; {error} is the server's message."
+      },
+      "databases_loading": {
+        "value": "正在載入資料庫…",
+        "location": "Explorer → SQL Server database → DACPAC… window: database dropdown: text while the list is read from the server."
+      },
+      "deletions_off": {
+        "value": "僅存在於目標中的物件不會被刪除，因為刪除不在 DACPAC 中的物件已關閉。",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page note: deletions are listed but not scripted."
+      },
+      "description": {
+        "value": "描述",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form and package details: description stored in the package."
+      },
+      "difference_add": {
+        "value": "已新增",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: only in the source."
+      },
+      "difference_change": {
+        "value": "已修改",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: in both, different."
+      },
+      "difference_delete": {
+        "value": "已刪除",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: only in the target."
+      },
+      "difference_hint": {
+        "value": "已新增的物件僅存在於來源 DACPAC；已刪除的物件僅存在於目標。選取一列以比較兩個定義。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text above the comparison grid."
+      },
+      "difference_summary": {
+        "value": "{add} 個已新增，{change} 個已修改，{delete} 個已刪除",
+        "location": "Explorer → SQL Server database → DACPAC… window: line above the comparison grid; numbers of objects."
+      },
+      "done_count": {
+        "value": "已執行的變更：{count}",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page: number of changes."
+      },
+      "done_import": {
+        "value": "已建立 {database}，包含 {tables} 個資料表的資料列。",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after an import."
+      },
+      "done_new": {
+        "value": "資料庫已建立並發行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after creating a database."
+      },
+      "done_update": {
+        "value": "資料庫已更新。",
+        "location": "Explorer → SQL Server database → DACPAC… window: result page after updating a database."
+      },
+      "exclude_all_button": {
+        "value": "全部排除",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button “Leave all out”."
+      },
+      "export_button": {
+        "value": "匯出",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: start the BACPAC export."
+      },
+      "export_consistency": {
+        "value": "在資料庫維持上線時，會逐一資料表讀取資料列。若期間有人寫入，各資料表之間可能不一致：請從複本或閒置的資料庫匯出。",
+        "location": "Explorer → SQL Server database → DACPAC… window: export form warning about writes during the export."
+      },
+      "exported": {
+        "value": "已儲存 {file}，包含 {count} 個資料表的資料列",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after a BACPAC was written."
+      },
+      "extract_button": {
+        "value": "擷取",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: run the extraction."
+      },
+      "extracted": {
+        "value": "已儲存 {file}，包含 {count} 個物件",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after an extraction."
+      },
+      "fact_checksum": {
+        "value": "總和檢查碼已驗證",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: whether the contents match the file's checksum."
+      },
+      "fact_collation": {
+        "value": "定序",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details."
+      },
+      "fact_file": {
+        "value": "檔案",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: path."
+      },
+      "fact_kind": {
+        "value": "類型",
+        "location": "Explorer → SQL Server database → DACPAC… window: package facts label: DACPAC or BACPAC."
+      },
+      "fact_name": {
+        "value": "名稱和版本",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: name and version."
+      },
+      "fact_objects": {
+        "value": "物件",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: object counts by type."
+      },
+      "fact_platform": {
+        "value": "適用於",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: SQL Server version and compatibility level."
+      },
+      "fact_rows": {
+        "value": "資料列",
+        "location": "Explorer → SQL Server database → DACPAC… window: package facts label: rows in a BACPAC."
+      },
+      "fact_scripts": {
+        "value": "執行自帶指令碼",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: whether it has pre- or post-deployment scripts."
+      },
+      "ignore": {
+        "value": "忽略的差異",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading: differences that do not count."
+      },
+      "import_button": {
+        "value": "匯入",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: start the BACPAC import."
+      },
+      "import_name_taken": {
+        "value": "此伺服器上已有名為 {database} 的資料庫。匯入一律會建立新資料庫：請選擇其他名稱。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Import BACPAC form: the new database name already exists on the chosen server."
+      },
+      "import_new_only": {
+        "value": "SQLLY 會建立此資料庫。如果匯入失敗或被取消，SQLLY 會移除它建立的資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window: import form hint under the new database name."
+      },
+      "imported": {
+        "value": "已匯入 {database}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after a BACPAC was imported."
+      },
+      "include_all_button": {
+        "value": "全部套用",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button “Apply all”."
+      },
+      "inspect_button": {
+        "value": "檢查 DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: check the DACPAC and show its contents."
+      },
+      "keep_needed_button": {
+        "value": "保留所需變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page button: keep what the kept changes need and plan again."
+      },
+      "kind_bacpac": {
+        "value": "BACPAC（結構和資料列）",
+        "location": "Explorer → SQL Server database → DACPAC… window: package kind: structure and rows."
+      },
+      "kind_dacpac": {
+        "value": "DACPAC（僅結構）",
+        "location": "Explorer → SQL Server database → DACPAC… window: package kind: structure only."
+      },
+      "mode_compare": {
+        "value": "比較",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: compare a DACPAC with a database or another DACPAC."
+      },
+      "mode_export_bacpac": {
+        "value": "匯出 BACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: save a database with its rows as a BACPAC."
+      },
+      "mode_extract": {
+        "value": "擷取",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: save a database as a DACPAC."
+      },
+      "mode_import_bacpac": {
+        "value": "匯入 BACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: load a BACPAC into a new database."
+      },
+      "mode_inspect": {
+        "value": "檢查",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: check a DACPAC file and list its contents."
+      },
+      "mode_publish": {
+        "value": "發行",
+        "location": "Explorer → SQL Server database → DACPAC… window: operation switcher: apply a DACPAC to a server."
+      },
+      "more_risks": {
+        "value": "還有 {count} 項。指令碼中包含全部內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window: last line of a long list of warnings."
+      },
+      "new_database": {
+        "value": "新資料庫名稱",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form label: name of the database to create."
+      },
+      "no": {
+        "value": "否",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: value “No”."
+      },
+      "no_differences": {
+        "value": "找不到差異。",
+        "location": "Explorer → SQL Server database → DACPAC… window: comparison result: nothing differs."
+      },
+      "not_a_bacpac": {
+        "value": "此檔案是 DACPAC：它有結構，但沒有可匯入的資料列。請改為發行它以建立資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window: import refused because the file holds no rows."
+      },
+      "option_backup": {
+        "value": "先備份資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Back up the database first”."
+      },
+      "option_block_data_loss": {
+        "value": "若可能遺失資料列則停止",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Stop if rows could be lost”."
+      },
+      "option_disable_indexes": {
+        "value": "載入資料列時停用索引（大型資料表較快）",
+        "location": "Explorer → SQL Server database → DACPAC… window: import option checkbox."
+      },
+      "option_drop_missing": {
+        "value": "刪除 DACPAC 中不存在的物件",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: removes objects the package does not have."
+      },
+      "option_ignore_column_order": {
+        "value": "資料行順序",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Column order”."
+      },
+      "option_ignore_comments": {
+        "value": "註解",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Comments”."
+      },
+      "option_ignore_permissions": {
+        "value": "權限",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Permissions”."
+      },
+      "option_ignore_properties": {
+        "value": "擴充屬性",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Extended properties”."
+      },
+      "option_ignore_roles": {
+        "value": "角色成員資格",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Role membership”."
+      },
+      "option_ignore_whitespace": {
+        "value": "空白字元",
+        "location": "Explorer → SQL Server database → DACPAC… window: Ignore option “Whitespace”."
+      },
+      "option_include_logins": {
+        "value": "包含使用者對應的登入",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include the logins users map to”."
+      },
+      "option_include_permissions": {
+        "value": "包含權限",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include permissions”."
+      },
+      "option_include_properties": {
+        "value": "包含擴充屬性",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include extended properties”."
+      },
+      "option_include_server": {
+        "value": "包含資料庫使用的伺服器物件",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Include server objects the database uses”."
+      },
+      "option_incompatible": {
+        "value": "允許不同的 SQL Server 版本",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Allow a different SQL Server version”."
+      },
+      "option_keep_security": {
+        "value": "絕不刪除使用者、角色或權限",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: limits the drop option."
+      },
+      "option_smart_defaults": {
+        "value": "以預設值填入新的必要資料行",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option: lets NOT NULL columns be added to tables with rows."
+      },
+      "option_transaction": {
+        "value": "在交易中執行變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish option “Run the changes in transactions”."
+      },
+      "option_verify": {
+        "value": "檢查所有物件是否可解析",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract option “Check that every object resolves”."
+      },
+      "options": {
+        "value": "選項",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading: operation options."
+      },
+      "output_file": {
+        "value": "另存為",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form label: file to write."
+      },
+      "package_file": {
+        "value": "DACPAC 檔案",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: DACPAC file to read."
+      },
+      "partial_plan": {
+        "value": "僅包含你選擇的變更：已排除 {count} 項。DACPAC 本身的部署前與部署後指令碼不會執行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan page: the script is for chosen changes only."
+      },
+      "plan_empty": {
+        "value": "資料庫已與 DACPAC 一致，無需發行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan with nothing to do."
+      },
+      "plan_empty_new": {
+        "value": "DACPAC 中沒有物件。發行將建立一個空資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan for a new database from an empty package."
+      },
+      "plan_new": {
+        "value": "從 {package} 在 {server} 上建立 {database}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: new database."
+      },
+      "plan_packages": {
+        "value": "將與 {target} 一致的資料庫更新為與 {package} 一致",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: between two DACPACs."
+      },
+      "plan_update": {
+        "value": "更新 {server} 上的 {database} 以符合 {package}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan heading: existing database."
+      },
+      "production_locked": {
+        "value": "此生產連線的寫入已鎖定。請從狀態列解鎖，然後重新發行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the connection is production and writes are locked."
+      },
+      "profile": {
+        "value": "發行設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window: form field: the publish profile."
+      },
+      "profile_delete_button": {
+        "value": "刪除設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: delete the chosen profile."
+      },
+      "profile_delete_confirm_button": {
+        "value": "永久刪除",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: second press deletes the profile."
+      },
+      "profile_deleted": {
+        "value": "已刪除發行設定檔 {name}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after deleting a profile."
+      },
+      "profile_exists": {
+        "value": "已存在名為 {name} 的設定檔。按「取代」可覆寫它。",
+        "location": "Explorer → SQL Server database → DACPAC… window: asked before replacing a saved profile."
+      },
+      "profile_for_server": {
+        "value": "{name}（此伺服器）",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: a profile saved for the chosen server."
+      },
+      "profile_name": {
+        "value": "設定檔名稱",
+        "location": "Explorer → SQL Server database → DACPAC… window: form field: name to save the profile under."
+      },
+      "profile_none": {
+        "value": "無設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: no profile."
+      },
+      "profile_open_button": {
+        "value": "開啟檔案…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: read a .publish.xml file from disk."
+      },
+      "profile_password_ignored": {
+        "value": "設定檔的連線字串含有密碼，已被忽略：將使用已儲存的連線登入。",
+        "location": "Explorer → SQL Server database → DACPAC… window: note after reading a profile that carried a password."
+      },
+      "profile_replace_button": {
+        "value": "取代",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: overwrite the existing profile."
+      },
+      "profile_save_button": {
+        "value": "儲存設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: save the form as a profile."
+      },
+      "profile_saved": {
+        "value": "已儲存發行設定檔 {name}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status after saving a profile."
+      },
+      "profile_server_unknown": {
+        "value": "此設定檔是為此處沒有已儲存連線的伺服器所儲存；請自行選擇伺服器。",
+        "location": "Explorer → SQL Server database → DACPAC… window: note when a profile names a server with no saved connection."
+      },
+      "profile_unreadable": {
+        "value": "{name}（無法讀取）",
+        "location": "Explorer → SQL Server database → DACPAC… window: publish profile list: a profile file that cannot be read."
+      },
+      "profile_unsupported": {
+        "value": "會保留但 SQLLY 不會套用：{names}",
+        "location": "Explorer → SQL Server database → DACPAC… window: note listing profile properties SQLLY keeps but does not apply."
+      },
+      "profile_withheld": {
+        "value": "看起來像機密，因此未儲存；請每次輸入：{names}",
+        "location": "Explorer → SQL Server database → DACPAC… window: note after saving: variables not saved because they look secret."
+      },
+      "publish_button": {
+        "value": "發行…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan: go to the confirmation."
+      },
+      "publish_now_button": {
+        "value": "發行",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the confirmation: run the publish."
+      },
+      "publish_to": {
+        "value": "發行至",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form label: existing or new database."
+      },
+      "published_new": {
+        "value": "已從 DACPAC 建立 {database}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after creating a database."
+      },
+      "published_update": {
+        "value": "已根據 DACPAC 更新 {database}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message after updating a database."
+      },
+      "read_only_connection": {
+        "value": "此連線設定為僅允許 SELECT，因此無法向其發行。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the connection only allows SELECT."
+      },
+      "replace_button": {
+        "value": "取代",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the overwrite confirmation."
+      },
+      "reveal_button": {
+        "value": "顯示檔案",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button after an extraction: show the file in Finder or Explorer."
+      },
+      "review_button": {
+        "value": "檢閱變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button: work out and show the changes."
+      },
+      "risk_data_loss": {
+        "value": "可能遺失資料：{subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is an object or the tool's own sentence."
+      },
+      "risk_drop": {
+        "value": "將被刪除：{subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the dropped object."
+      },
+      "risk_rebuild": {
+        "value": "將被重建並複製其資料列，可能需要較長時間：{subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the rebuilt table."
+      },
+      "risk_warning": {
+        "value": "警告：{subject}",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan warning; {subject} is the tool's own sentence."
+      },
+      "risks_destructive": {
+        "value": "這些變更可能會破壞資料或物件。請在發行前閱讀。",
+        "location": "Explorer → SQL Server database → DACPAC… window: heading of the plan's warnings when something can be lost."
+      },
+      "risks_other": {
+        "value": "發行前請注意：",
+        "location": "Explorer → SQL Server database → DACPAC… window: heading of the plan's warnings when nothing is lost."
+      },
+      "rows_all": {
+        "value": "所有資料表",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: table rows choice that keeps the rows of every table."
+      },
+      "rows_bacpac_hint": {
+        "value": "無論如何都會匯出所有物件的結構；這裡只決定要包含哪些資料表的資料列。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Export BACPAC form: hint under the table rows choice."
+      },
+      "rows_chosen": {
+        "value": "所選資料表",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: table rows choice that keeps only the tables picked in the list."
+      },
+      "rows_dacpac_hint": {
+        "value": "DACPAC 中的資料列適用於小型參考資料表，例如查閱清單。若要複製包含所有資料列的整個資料庫，請使用「匯出 BACPAC」。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: hint under the table rows choice when rows are included in a DACPAC."
+      },
+      "rows_in_tables": {
+        "value": "{tables} 個資料表中共 {rows} 列",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC rows fact."
+      },
+      "rows_none": {
+        "value": "不含列",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: table rows choice that saves the structure only."
+      },
+      "rows_none_hint": {
+        "value": "只儲存結構。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract form: hint under the table rows choice when No rows is selected."
+      },
+      "running_compare": {
+        "value": "正在比較…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Comparing…”."
+      },
+      "running_export": {
+        "value": "正在匯出資料庫…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title while exporting a BACPAC."
+      },
+      "running_extract": {
+        "value": "正在擷取資料庫…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Extracting the database…”."
+      },
+      "running_import": {
+        "value": "正在匯入資料庫…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title while importing a BACPAC."
+      },
+      "running_inspect": {
+        "value": "正在讀取 DACPAC…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Reading the DACPAC…”."
+      },
+      "running_plan": {
+        "value": "正在計算變更。尚未修改任何內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Working out the changes. Nothing is modified yet”."
+      },
+      "running_publish": {
+        "value": "正在發行…",
+        "location": "Explorer → SQL Server database → DACPAC… window: progress title “Publishing…”."
+      },
+      "save_button": {
+        "value": "儲存指令碼…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the plan “Save script…”."
+      },
+      "script_copied": {
+        "value": "已複製更新指令碼",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message."
+      },
+      "script_save_failed": {
+        "value": "無法儲存指令碼：{error}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message; {error} is the system's reason."
+      },
+      "script_saved": {
+        "value": "更新指令碼已儲存到 {file}",
+        "location": "Explorer → SQL Server database → DACPAC… window: status message; {file} is the path."
+      },
+      "select_differences": {
+        "value": "請先選取一或多列。",
+        "location": "Explorer → SQL Server database → DACPAC… window: asked to leave out changes with no row selected."
+      },
+      "server": {
+        "value": "伺服器",
+        "location": "Explorer → SQL Server database → DACPAC… window: form label: connection dropdown."
+      },
+      "source_package": {
+        "value": "來源 DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: the DACPAC that is the reference."
+      },
+      "sqlcmd_note": {
+        "value": "這是一個 SQLCMD 指令碼。若要執行已儲存的副本，請在開啟 SQLCMD 模式的查詢索引標籤中開啟它，或使用 sqlcmd。",
+        "location": "Explorer → SQL Server database → DACPAC… window: text above the script."
+      },
+      "table_rows": {
+        "value": "資料表列",
+        "location": "Explorer → SQL Server database → DACPAC… window → Extract and Export BACPAC forms: heading over the choice of which tables keep their rows."
+      },
+      "table_rows_count": {
+        "value": "{rows} 列",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: number of rows the server counts for one table."
+      },
+      "tables_chosen_summary": {
+        "value": "已選取 {chosen}/{total} 個資料表 · 約 {size}",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: how many tables are chosen and their approximate size on the server."
+      },
+      "tables_clear": {
+        "value": "清除",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: link that clears every chosen table."
+      },
+      "tables_empty": {
+        "value": "此資料庫沒有資料表。",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown when the chosen database has no user tables."
+      },
+      "tables_failed": {
+        "value": "無法讀取資料表：{error}",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: the table list could not be read; error is the server's message."
+      },
+      "tables_filter": {
+        "value": "篩選資料表",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: placeholder of the box that filters the table list by name."
+      },
+      "tables_loading": {
+        "value": "正在讀取資料表…",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown while the database's tables are being read."
+      },
+      "tables_need_database": {
+        "value": "選擇資料庫以列出其資料表。",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown instead of the list while no database is chosen."
+      },
+      "tables_no_match": {
+        "value": "沒有符合篩選條件的資料表。",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: shown when no table name matches the filter."
+      },
+      "tables_retry_button": {
+        "value": "重試",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: button that reads the table list again after a failure."
+      },
+      "tables_select_shown": {
+        "value": "選取顯示的資料表",
+        "location": "Explorer → SQL Server database → DACPAC… window → table picker: link that chooses every table the filter shows."
+      },
+      "tables_still_loading": {
+        "value": "資料表清單仍在載入。請稍後再試。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: Extract or Export pressed before the table list finished loading."
+      },
+      "tables_with_rows": {
+        "value": "{tables} 個資料表的資料列",
+        "location": "Explorer → SQL Server database → DACPAC… window: BACPAC rows fact when the count was not recorded."
+      },
+      "target_existing": {
+        "value": "現有資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form choice: update a database that exists."
+      },
+      "target_may_have_changed": {
+        "value": "部分變更可能已經生效。請重新檢閱變更以查看剩餘內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window: added to an error or cancellation after changes had started."
+      },
+      "target_new": {
+        "value": "新資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: Publish form choice: create a database."
+      },
+      "target_package": {
+        "value": "目標 DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form label: the DACPAC being compared against the source."
+      },
+      "title": {
+        "value": "DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: window title."
+      },
+      "toggle_button": {
+        "value": "套用或排除",
+        "location": "Explorer → SQL Server database → DACPAC… window: differences page button: flip the selected rows."
+      },
+      "use_compare_button": {
+        "value": "比較…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the package details: open the Compare form with this file."
+      },
+      "use_import_button": {
+        "value": "匯入它…",
+        "location": "Explorer → SQL Server database → DACPAC… window: button: go to the import form with this BACPAC."
+      },
+      "use_publish_button": {
+        "value": "發行…",
+        "location": "Explorer → SQL Server database → DACPAC… window: footer button on the package details: open the Publish form with this file."
+      },
+      "variables": {
+        "value": "SQLCMD 變數",
+        "location": "Explorer → SQL Server database → DACPAC… window: form section heading and package detail: the package's SQLCMD variables."
+      },
+      "variables_needed": {
+        "value": "此 DACPAC 使用 SQLCMD 變數。請為每個變數輸入值，然後繼續。",
+        "location": "Explorer → SQL Server database → DACPAC… window: message when the package has SQLCMD variables without a value."
+      },
+      "version": {
+        "value": "版本",
+        "location": "Explorer → SQL Server database → DACPAC… window: Extract form label: version stored in the package."
+      },
+      "view_changes": {
+        "value": "變更",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan view switcher: list of changes."
+      },
+      "view_script": {
+        "value": "指令碼",
+        "location": "Explorer → SQL Server database → DACPAC… window: plan view switcher: SQL script."
+      },
+      "with_database": {
+        "value": "資料庫",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form choice: against a database."
+      },
+      "with_package": {
+        "value": "另一個 DACPAC",
+        "location": "Explorer → SQL Server database → DACPAC… window: Compare form choice: against a second DACPAC."
+      },
+      "yes": {
+        "value": "是",
+        "location": "Explorer → SQL Server database → DACPAC… window: package details: value “Yes”."
+      },
+      "setup": {
+        "title": {
+          "value": "開始之前：DACPAC 需要 Microsoft 的幾個元件",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: heading of the panel shown instead of the form until Microsoft's components are downloaded"
+        },
+        "why": {
+          "value": "SQLLY 使用 Microsoft 自己的 DacFx 程式庫（在 .NET 上執行）讀寫 DACPAC 與 BACPAC 檔案。授權不允許我們隨 SQLLY 散布，但只要你按「是」，我們就直接從 NuGet 與 Microsoft 下載到這台電腦。",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: paragraph explaining why SQLLY cannot ship the components but can download them"
+        },
+        "dacfx_missing": {
+          "value": "Microsoft DacFx {version} 及 {count} 個相依套件，來自 nuget.org（解壓後約 45 MB）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item for DacFx still to download; {version} is the DacFx version, {count} the number of supporting packages"
+        },
+        "dacfx_installed": {
+          "value": "Microsoft DacFx {version} 已安裝（{count} 個套件）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when DacFx is already downloaded; {version} is the DacFx version, {count} the number of packages"
+        },
+        "runtime_missing": {
+          "value": ".NET {major} 執行階段，來自 Microsoft（約 85 MB）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item for the .NET runtime still to download; {major} is the .NET major version"
+        },
+        "runtime_system": {
+          "value": "使用這台電腦上已有的 .NET {version}（{path}）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when a .NET already installed on the computer will be used; {version} and {path}"
+        },
+        "runtime_downloaded": {
+          "value": "SQLLY 下載的 .NET {version}（{path}）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when the .NET runtime SQLLY downloaded is used; {version} and {path}"
+        },
+        "runtime_custom": {
+          "value": "設定中所選程式的 .NET {version}（{path}）",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: list item when the dotnet program chosen in Settings is used; {version} and {path}"
+        },
+        "where": {
+          "value": "儲存在 {path}。電腦上的其他內容不會改變。",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: note naming the folder the components are saved in; {path} is the folder"
+        },
+        "terms": {
+          "value": "按下「是，安裝」即表示你接受 Microsoft 對這些元件的授權條款：",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: sentence above the licence links saying that clicking yes accepts Microsoft's terms"
+        },
+        "dacfx_terms": {
+          "value": "DacFx 授權",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: link button that opens the DacFx licence page"
+        },
+        "dotnet_terms": {
+          "value": ".NET 授權",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: link button that opens the .NET licence page"
+        },
+        "install_button": {
+          "value": "是，安裝",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: primary button that records consent and downloads the components"
+        },
+        "loophole": {
+          "value": "鑽個漏洞，贏了！",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: small italic aside shown right under the \"Yes, install them\" button"
+        },
+        "settings_button": {
+          "value": "變更位置與方式…",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt: secondary button that opens Settings → DACPAC to change folders, runtime or download sources first"
+        },
+        "starting": {
+          "value": "正在開始下載…",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line before the first download starts"
+        },
+        "downloading": {
+          "value": "正在下載 {name}",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while a component downloads; {name} is the package or runtime"
+        },
+        "unpacking": {
+          "value": "正在解壓 {name}",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while a downloaded file is unpacked; {name} is the package or runtime"
+        },
+        "cleaning": {
+          "value": "正在刪除不再使用的版本",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress line while versions no longer used are deleted"
+        },
+        "count": {
+          "value": "第 {item} 個，共 {items} 個",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: progress counter after the item name; {item} of {items}"
+        },
+        "bytes_of": {
+          "value": "{done} / {total} MB",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: downloaded size of the current file; {done} and {total} are megabytes"
+        },
+        "bytes": {
+          "value": "{done} MB",
+          "location": "Explorer → SQL Server database → DACPAC… window → first-run prompt and Settings → DACPAC: downloaded size when the total is unknown; {done} is megabytes"
+        }
       }
     },
     "database_dialog": {
@@ -22722,6 +23678,10 @@
       "tool_schema_compare": {
         "value": "結構描述比較…",
         "location": "Explorer → Server or database context menu → Tools: command opening Schema Compare."
+      },
+      "tool_dacpac": {
+        "value": "DACPAC…",
+        "location": "Explorer → SQL Server server or database context menu: command opening the DACPAC window."
       },
       "tool_security": {
         "value": "安全性…",
@@ -40730,6 +41690,164 @@
         }
       }
     },
+    "dacpac": {
+      "authentication_unsupported": {
+        "value": "DACPAC 作業需要 SQL Server 或 Microsoft Entra 登入。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection uses another sign-in method."
+      },
+      "cancelled": {
+        "value": "已取消",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when an operation was cancelled."
+      },
+      "component_failed": {
+        "value": "DACPAC 元件已停止運作：{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the helper program ended unexpectedly."
+      },
+      "component_missing": {
+        "value": "此版本的 SQLLY 不包含 DACPAC 元件。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the helper program is not installed."
+      },
+      "connection": {
+        "value": "與伺服器的連線失敗。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The connection to the server failed. {detail}”."
+      },
+      "data_loss_blocked": {
+        "value": "已停止，因為該變更會遺失現有資料列。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “Stopped because the change would lose existing rows. {detail}”."
+      },
+      "database_exists": {
+        "value": "伺服器上已存在同名資料庫。請選擇其他名稱，或改為更新該資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing to a new database whose name is taken."
+      },
+      "database_name_characters": {
+        "value": "資料庫名稱不能包含引號、方括號、斜線或 $。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when name of the new database “A database name cannot contain quotes, brackets, slashes or $”."
+      },
+      "database_name_missing": {
+        "value": "請輸入資料庫名稱。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when no name for the new database."
+      },
+      "database_name_too_long": {
+        "value": "資料庫名稱最多 128 個字元。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when name of the new database “A database name can have at most 128 characters”."
+      },
+      "database_not_found": {
+        "value": "找不到資料庫。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The database was not found. {detail}”."
+      },
+      "destructive_not_confirmed": {
+        "value": "計畫包含可能遺失資料的變更，但未經確認。未做任何變更。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing a destructive plan without confirmation."
+      },
+      "entra_token_missing": {
+        "value": "請先連線到伺服器，以便 SQLLY 使用您的 Microsoft Entra 登入。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when Microsoft Entra connection that is not signed in."
+      },
+      "file_not_found": {
+        "value": "找不到檔案：{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the path “The file was not found: {detail}”."
+      },
+      "incompatible_objects": {
+        "value": "資料庫包含 DACPAC 無法容納的物件。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} names the objects."
+      },
+      "incompatible_platform": {
+        "value": "此 DACPAC 是為其他版本的 SQL Server 建立的。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} names the versions."
+      },
+      "invalid_package": {
+        "value": "此檔案不能用作 DACPAC。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the file is not a usable DACPAC."
+      },
+      "io": {
+        "value": "無法讀取或寫入檔案。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the system's reason."
+      },
+      "login": {
+        "value": "伺服器拒絕了登入。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “The server refused the sign-in. {detail}”."
+      },
+      "output_exists": {
+        "value": "檔案已存在，保持原樣：{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the path “The file already exists and was left as it was: {detail}”."
+      },
+      "output_extension": {
+        "value": "請選擇以 .{extension} 結尾的檔案名稱。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when extraction file name."
+      },
+      "output_folder_missing": {
+        "value": "{path} 所在的資料夾不存在。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {path} is the extraction file."
+      },
+      "permission": {
+        "value": "此登入沒有所需的權限。{detail}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {detail} is the server's reason “This login does not have the permissions needed. {detail}”."
+      },
+      "plan_changed": {
+        "value": "您檢閱計畫後，資料庫或 DACPAC 發生了變化。未做任何變更；請重新檢閱變更。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when publishing a plan that no longer applies."
+      },
+      "profile_invalid": {
+        "value": "無法使用此發行設定檔：{reason}。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when a publish profile cannot be read."
+      },
+      "profile_name_invalid": {
+        "value": "請輸入不含斜線、冒號或其他檔案名稱不允許字元的設定檔名稱。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when a profile name cannot be a file name."
+      },
+      "profile_not_boolean": {
+        "value": "{property} 必須為 True 或 False，而不是 {value}",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: a switch is not True or False."
+      },
+      "profile_not_msbuild": {
+        "value": "它不是 MSBuild 發行設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: wrong kind of XML."
+      },
+      "profile_not_xml": {
+        "value": "該檔案不是有效的 XML（{error}）",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: not XML."
+      },
+      "profile_too_large": {
+        "value": "該檔案太大，不可能是發行設定檔",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: {reason} of an unusable profile: too large."
+      },
+      "relay_unsupported": {
+        "value": "DACPAC 作業需要直接連線；此連線透過轉送存取。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection goes through a relay."
+      },
+      "selection_new_database": {
+        "value": "新資料庫會取得 DACPAC 中的所有物件；選擇變更僅適用於現有資料庫。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when choosing changes for a new database."
+      },
+      "sql_server_only": {
+        "value": "DACPAC 檔案僅適用於 SQL Server 和 Azure SQL 連線。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when the connection is another engine."
+      },
+      "table_not_found": {
+        "value": "資料庫中沒有這些資料表：{tables}。未寫入任何內容。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: tables named for their rows do not exist in the database (also sqlly-cli)."
+      },
+      "version_invalid": {
+        "value": "請輸入類似 1.0.0.0 的版本。",
+        "location": "Explorer → SQL Server database → DACPAC… window → Message area: message when extraction version field."
+      },
+      "components_not_installed": {
+        "value": "DACPAC 需要 Microsoft 的 DacFx 與 .NET 執行階段，SQLLY 不能隨附它們。請在 DACPAC 視窗或 設定 ▸ DACPAC 中安裝。",
+        "location": "Explorer → SQL Server database → DACPAC… window and sqlly-cli dacpac: error when Microsoft's DacFx/.NET components have not been downloaded yet"
+      },
+      "runtime_not_found": {
+        "value": "在 設定 ▸ DACPAC 指定的位置找不到 .NET {major} 執行階段。請安裝 .NET {major}，或選擇「替我下載」。",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when no .NET runtime is found where the settings point; {major} is the .NET major version"
+      },
+      "download_tampered": {
+        "value": "從 {url} 下載的檔案不是 SQLLY 預期的檔案，已捨棄。",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when a downloaded component does not match its expected SHA-512; {url} is where it came from"
+      },
+      "download_failed": {
+        "value": "無法下載元件（{url}）：{detail}",
+        "location": "Explorer → DACPAC… window and Settings → DACPAC: error when a component could not be downloaded; {url} is the address, {detail} the network error"
+      }
+    },
     "data_compare": {
       "errors": {
         "duplicate_key_left": {
@@ -55385,6 +56503,98 @@
           }
         }
       }
+    },
+    "sqlcmd": {
+      "go_count": {
+        "value": "GO 可將批次重複 1 到 {max} 次，而不是 {count} 次。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when GO has a repeat count out of range."
+      },
+      "include_cycle": {
+        "value": "{path} 直接或透過其他檔案包含了自身。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a file includes itself."
+      },
+      "include_depth": {
+        "value": "包含檔案的巢狀超過 {depth} 層。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when includes nest too deep."
+      },
+      "include_failed": {
+        "value": "無法包含 {path}：{reason}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file cannot be read."
+      },
+      "include_not_file": {
+        "value": "它不是檔案",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included path is a folder."
+      },
+      "include_not_text": {
+        "value": "它不是 UTF-8 或 UTF-16 文字",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file is not text."
+      },
+      "include_path": {
+        "value": ":r 需要檔案名稱。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :r has no file name."
+      },
+      "include_too_large": {
+        "value": "它大於 {megabytes} MB",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an included file is too big."
+      },
+      "include_unavailable": {
+        "value": "此處無法包含檔案",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a script includes a file where files cannot be read."
+      },
+      "include_unsaved": {
+        "value": "請先儲存指令碼，或提供檔案的完整路徑",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an unsaved script includes a file by a relative path."
+      },
+      "on_error": {
+        "value": ":on error 只接受 exit 或 ignore，而不是 {mode}。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :on error has an unknown mode."
+      },
+      "shell_refused": {
+        "value": "{command} 會在此電腦上執行命令；SQLLY 不會從指令碼執行作業系統命令。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when the script runs an operating system command."
+      },
+      "too_large": {
+        "value": "展開後的指令碼超過 {megabytes} MB。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when the expanded script is too big."
+      },
+      "unknown": {
+        "value": "{command} 不是 SQLCMD 命令。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a line starts with an unknown command."
+      },
+      "unsupported": {
+        "value": "{command} 僅在 sqlcmd 程式中可用，SQLCMD 模式不支援。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a sqlcmd-program-only command."
+      },
+      "variable_missing": {
+        "value": "變數 {name} 沒有值。請使用 :setvar {name} \"value\" 設定。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a $(Name) has no value."
+      },
+      "variable_name": {
+        "value": ":setvar 需要由字母、數字和 _ 組成的變數名稱，而不是 {name}。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when :setvar has a bad variable name."
+      },
+      "variable_spaces": {
+        "value": "請將 {name} 的值放在雙引號中：它包含空格。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when an unquoted :setvar value has spaces."
+      },
+      "variable_value": {
+        "value": "{name} 的值有未閉合的引號。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: error message (also shown by sqlly-cli run-file --sqlcmd) when a quoted :setvar value never closes."
+      }
+    },
+    "script_runner": {
+      "connection_lost": {
+        "value": "已停止：與伺服器的連線已中斷，伺服器已回復其開啟的交易。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+      },
+      "left_transaction_open": {
+        "value": "指令碼留下了一個未認可的交易，因此已將其回復，其中的變更均未保留。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the script ended with a BEGIN TRANSACTION that was never committed."
+      },
+      "use_ended_transaction": {
+        "value": "已停止：USE {database} 關閉了持有單一交易的連線，因此之前的所有操作均已回復。切換資料庫的指令碼請不要使用單一交易選項執行。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
     }
   },
   "settings": {
@@ -59436,6 +60646,10 @@
           "value": "iCloud 同步",
           "location": "Settings → Sidebar tree → Workspace folder: page name in the settings sidebar for iCloud sync (macOS only), also the breadcrumb segment and the settings-search result label."
         }
+      },
+      "dacpac": {
+        "value": "DACPAC",
+        "location": "Settings → Sidebar tree: page name in the settings sidebar for DACPAC components, paths and download sources; also the breadcrumb and search label"
       }
     },
     "protobuf_schemas": {
@@ -61189,6 +62403,188 @@
             "value": "無法儲存 {path}：{error}",
             "location": "Main window → Status bar: error shown when writing the scheduled database dump task list to disk fails; {path} is the schedule file's full path and {error} is the system error."
           }
+        }
+      }
+    },
+    "dacpac": {
+      "intro": {
+        "value": "DACPAC 與 BACPAC 的工作由一個以 Microsoft DacFx 為基礎的小型輔助程式完成。SQLLY 不能隨附 DacFx 或 .NET 執行階段，因此在你同意後會下載到這台電腦。相關設定以及 DACPAC 檔案與發行設定檔的位置都在這裡。",
+        "location": "Settings → DACPAC: introduction paragraph at the top of the page"
+      },
+      "section_header": {
+        "components": {
+          "value": "Microsoft 元件",
+          "location": "Settings → DACPAC: section header for the status of Microsoft's components"
+        },
+        "runtime": {
+          "value": ".NET 執行階段",
+          "location": "Settings → DACPAC: section header for choosing which .NET runtime starts the helper"
+        },
+        "locations": {
+          "value": "位置",
+          "location": "Settings → DACPAC: section header for folders and the helper path"
+        },
+        "sources": {
+          "value": "下載來源",
+          "location": "Settings → DACPAC: section header for the download addresses of NuGet and .NET"
+        },
+        "publishing": {
+          "value": "發行",
+          "location": "Settings → DACPAC: section header for publish and import behaviour"
+        }
+      },
+      "message": {
+        "no_helper": {
+          "value": "此 SQLLY 副本沒有 DACPAC 輔助程式，因此無法使用 DACPAC 與 BACPAC。",
+          "location": "Settings → DACPAC → Microsoft components: warning when this copy of SQLLY has no DACPAC helper at all"
+        },
+        "self_contained": {
+          "value": "正在使用無需下載的獨立輔助程式：{path}",
+          "location": "Settings → DACPAC → Microsoft components: note when a self-contained helper build is used that needs no download; {path} is its location"
+        },
+        "folder": {
+          "value": "元件資料夾：{path}",
+          "location": "Settings → DACPAC → Microsoft components: note naming the components folder; {path}"
+        },
+        "ready": {
+          "value": "就緒：可以使用 DACPAC 視窗與 sqlly-cli dacpac。",
+          "location": "Settings → DACPAC → Microsoft components: note when everything is installed and DACPAC is ready"
+        },
+        "consented": {
+          "value": "你已於 {date} 同意下載 Microsoft 元件。",
+          "location": "Settings → DACPAC → Microsoft components: note with the date the user agreed to download Microsoft's components; {date}"
+        },
+        "installed": {
+          "value": "已安裝。DACPAC 可以使用了。",
+          "location": "Settings → DACPAC → Microsoft components: message after a successful download"
+        },
+        "removed": {
+          "value": "已刪除下載的元件。",
+          "location": "Settings → DACPAC → Microsoft components: message after the downloaded components were deleted"
+        }
+      },
+      "label": {
+        "remove": {
+          "value": "刪除下載的元件",
+          "location": "Settings → DACPAC → Microsoft components: button that deletes the downloaded packages and runtime"
+        },
+        "open_folder": {
+          "value": "顯示資料夾",
+          "location": "Settings → DACPAC → Microsoft components: button that reveals the components folder in the file manager"
+        },
+        "consent": {
+          "value": "允許 SQLLY 下載 Microsoft 元件",
+          "location": "Settings → DACPAC → Microsoft components: checkbox, ticked once the user agreed; unticking withdraws consent (files stay)"
+        },
+        "runtime": {
+          "value": "使用",
+          "location": "Settings → DACPAC → .NET runtime: label of the dropdown choosing which .NET starts the helper"
+        },
+        "dotnet_path": {
+          "value": "dotnet 程式",
+          "location": "Settings → DACPAC → .NET runtime: text field for the path of a dotnet program"
+        },
+        "components_folder": {
+          "value": "元件資料夾",
+          "location": "Settings → DACPAC → Locations: text field for the folder downloaded components go to"
+        },
+        "export_folder": {
+          "value": "新的 DACPAC/BACPAC 檔案",
+          "location": "Settings → DACPAC → Locations: text field for the folder where Save as starts for new DACPAC and BACPAC files"
+        },
+        "profiles_folder": {
+          "value": "發行設定檔",
+          "location": "Settings → DACPAC → Locations: text field for the folder of saved publish profiles"
+        },
+        "helper": {
+          "value": "輔助程式（進階）",
+          "location": "Settings → DACPAC → Locations: text field for another build of the sqlly-dacfx helper"
+        },
+        "package_feed": {
+          "value": "NuGet 套件來源",
+          "location": "Settings → DACPAC → Download sources: text field for the NuGet flat-container address"
+        },
+        "runtime_feed": {
+          "value": ".NET 來源",
+          "location": "Settings → DACPAC → Download sources: text field for the .NET download site"
+        },
+        "remove_old_versions": {
+          "value": "更新後刪除 SQLLY 不再使用的版本",
+          "location": "Settings → DACPAC → Download sources: checkbox to delete package versions no longer used after an update"
+        },
+        "cancel_grace": {
+          "value": "取消的發行或匯入停止前可用的秒數",
+          "location": "Settings → DACPAC → Publishing: label of the stepper for seconds a cancelled publish may take to stop"
+        }
+      },
+      "hint": {
+        "consent": {
+          "value": "取消勾選後不再下載；已下載的元件在刪除前仍可使用。",
+          "location": "Settings → DACPAC → Microsoft components: hint under the consent checkbox"
+        },
+        "runtime_auto": {
+          "value": "使用已安裝的 .NET 10（例如 Visual Studio 或 .NET SDK 安裝的），沒有時才下載。",
+          "location": "Settings → DACPAC → .NET runtime: hint for the automatic option"
+        },
+        "runtime_system": {
+          "value": "從不下載 .NET。如果缺少，請自行安裝 .NET 10（dotnet.microsoft.com）。",
+          "location": "Settings → DACPAC → .NET runtime: hint for the installed-only option"
+        },
+        "runtime_downloaded": {
+          "value": "無論系統中裝了什麼，都在元件資料夾中保留 SQLLY 自己的 .NET。",
+          "location": "Settings → DACPAC → .NET runtime: hint for the always-download option"
+        },
+        "runtime_custom": {
+          "value": "使用下方指定的 dotnet 程式；它旁邊需要有 .NET 10 執行階段。",
+          "location": "Settings → DACPAC → .NET runtime: hint for the custom dotnet program option"
+        },
+        "components_folder": {
+          "value": "留空則使用預設位置。變更後會重新下載到新資料夾，舊資料夾保持不變。",
+          "location": "Settings → DACPAC → Locations: hint under the components folder field"
+        },
+        "profiles_folder": {
+          "value": "DACPAC 視窗與 sqlly-cli 共用此資料夾。使用共用或同步資料夾，團隊可以使用相同的 .publish.xml 檔案；其中從不寫入密碼。",
+          "location": "Settings → DACPAC → Locations: hint under the publish profiles folder field"
+        },
+        "helper": {
+          "value": "請留空。測試其他組建時：填入 sqlly-dacfx.dll（使用上方的元件）或獨立的 sqlly-dacfx 程式。",
+          "location": "Settings → DACPAC → Locations: hint under the helper field"
+        },
+        "sources": {
+          "value": "留空則使用 nuget.org 與 Microsoft。公司鏡像只要提供完全相同的檔案即可：每個套件都會與組建 SQLLY 時的 SHA-512 比對，.NET 則與 Microsoft 公布的雜湊比對。",
+          "location": "Settings → DACPAC → Download sources: hint under the two address fields"
+        },
+        "cancel_grace": {
+          "value": "按「取消」後，輔助程式有這麼長的時間乾淨地復原（並刪除它建立的資料庫），之後會被強制停止。慢速或雲端伺服器可能需要更長時間。",
+          "location": "Settings → DACPAC → Publishing: hint under the cancel grace stepper"
+        },
+        "safety": {
+          "value": "安全檢查不是設定項：在你檢閱計畫前不會做任何變更，可能遺失資料的變更需要輸入資料庫名稱，唯讀或已鎖定的正式環境連線一律拒絕。",
+          "location": "Settings → DACPAC → Publishing: note that the safety checks cannot be turned off here"
+        }
+      },
+      "runtime": {
+        "auto": {
+          "value": "合適就用已安裝的 .NET，否則替我下載",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: installed .NET if new enough, else download"
+        },
+        "system": {
+          "value": "只用這台電腦上安裝的 .NET",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: only a .NET already installed"
+        },
+        "downloaded": {
+          "value": "替我下載",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: always use the runtime SQLLY downloads"
+        },
+        "custom": {
+          "value": "下方指定的 dotnet 程式",
+          "location": "Settings → DACPAC → .NET runtime: dropdown option: the dotnet program at the path below"
+        }
+      },
+      "placeholder": {
+        "helper": {
+          "value": "SQLLY 內建的",
+          "location": "Settings → DACPAC → Locations → Helper: placeholder text when the built-in helper is used"
         }
       }
     }
@@ -65253,6 +66649,40 @@
         "value": "尚未設定 AI 提供者。請在「設定 → AI」中設定，或將提示詞複製到您慣用的 AI 助理。",
         "location": "Workbench → Status bar: info message shown when the user clicks Run with AI without a configured AI provider."
       }
+    },
+    "sqlcmd": {
+      "enabled": {
+        "value": "SQLCMD 模式已開啟",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: info message after turning SQLCMD mode on."
+      },
+      "disabled": {
+        "value": "SQLCMD 模式已關閉",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: info message after turning SQLCMD mode off."
+      },
+      "sql_server_only": {
+        "value": "SQLCMD 模式適用於 SQL Server 和 Azure SQL 連線。",
+        "location": "Editor toolbar → SQLCMD switch → Status bar: SQLCMD mode asked for on another engine."
+      },
+      "needs_mode": {
+        "value": "此指令碼包含 SQLCMD 命令（:setvar、:r、:on error…）。請在查詢工具列中開啟 SQLCMD 模式後再執行。",
+        "location": "Editor → Run → Status bar: a script with SQLCMD commands run with SQLCMD mode off; nothing ran."
+      },
+      "nothing_to_run": {
+        "value": "此指令碼只有 SQLCMD 命令，沒有可執行的 SQL。",
+        "location": "Editor → Run in SQLCMD mode → Status bar: the script holds only SQLCMD commands."
+      },
+      "error_line": {
+        "value": "第 {line} 行：{message}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: a SQLCMD problem in the script itself; nothing ran."
+      },
+      "error_file_line": {
+        "value": "{file}，第 {line} 行：{message}",
+        "location": "Editor → Run in SQLCMD mode → Status bar: a SQLCMD problem in an included file; nothing ran."
+      },
+      "stopped_on_error": {
+        "value": "發生錯誤後已停止：指令碼設定了 :on error exit，因此其後的批次未執行。",
+        "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
+      }
     }
   },
   "sidebar": {
@@ -66356,6 +67786,20 @@
       "rollback_tooltip": {
         "value": "回復交易",
         "location": "Workbench → Query toolbar: tooltip on the Rollback button in manual commit mode, which rolls back (discards) the tab's open transaction."
+      }
+    },
+    "sqlcmd": {
+      "label": {
+        "value": "SQLCMD",
+        "location": "Workbench → Query toolbar: the SQLCMD mode switch on SQL Server tabs."
+      },
+      "on_tooltip": {
+        "value": "SQLCMD 模式已開啟：指令碼執行前會展開 :setvar、$(Name)、:r 和 GO n。按一下即可關閉。",
+        "location": "Workbench → Query toolbar: tooltip on the SQLCMD switch while SQLCMD mode is on."
+      },
+      "off_tooltip": {
+        "value": "SQLCMD 模式已關閉。按一下即可執行使用 :setvar、$(Name)、:r 或 GO n 的指令碼。",
+        "location": "Workbench → Query toolbar: tooltip on the SQLCMD switch while SQLCMD mode is off."
       }
     }
   },
@@ -87692,6 +89136,18 @@
       "problem_duplicate": {
         "value": "另一個部分已使用此路徑。",
         "location": "Fabric Studio tab → Definition section: reason a part was rejected — this entry is the English “Another part already uses this path.”."
+      },
+      "refresh": {
+        "value": "重新整理",
+        "location": "Fabric Studio → Definition → Header toolbar: button that re-fetches the selected item's definition from Microsoft Fabric."
+      },
+      "search_placeholder": {
+        "value": "搜尋所有已載入的定義（資料表、欄、GUID、URL）...",
+        "location": "Fabric Studio → Definition: placeholder in the tenant-wide definition search input box."
+      },
+      "copy_search_md": {
+        "value": "複製結果 MD",
+        "location": "Fabric Studio → Definition: button copying the tenant-wide definition search results as Markdown."
       }
     },
     "drift": {
@@ -87930,6 +89386,18 @@
       "live_start_need_lakehouse": {
         "value": "對於即時資料，結構描述偏移從每個資料表的 Delta 記錄開始。請在「工作區」中選取一個 Lakehouse，然後讀取其 Delta 記錄；只會讀取 _delta_log 資料夾，絕不讀取資料檔案。請先選取一個 Lakehouse。",
         "location": "Fabric Studio tab → Schema drift section: body of the empty state on live data before any Delta log was read, when the selected item is not a lakehouse, ending with what to do first. \"_delta_log\" is a folder name and is not translated."
+      },
+      "copy_csv": {
+        "value": "複製 CSV",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as CSV."
+      },
+      "copy_md": {
+        "value": "複製 Markdown",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as Markdown."
+      },
+      "copy_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Schema drift → Header toolbar: button that copies the Delta vs. SQL analytics endpoint schema drift report as JSON."
       }
     },
     "snapshots": {
@@ -88116,6 +89584,10 @@
       "show_unchanged_lines": {
         "value": "顯示 {count} 行未變更內容",
         "location": "Fabric Studio tab → Snapshots section: button inside a file diff that unfolds a folded run of unchanged lines in place."
+      },
+      "delete_snapshot": {
+        "value": "刪除快照",
+        "location": "Fabric Studio → Snapshots → Snapshot toolbar: button that deletes the currently selected saved workspace snapshot."
       }
     },
     "runs": {
@@ -88366,6 +89838,26 @@
       "all_items": {
         "value": "所有項目",
         "location": "Fabric Studio tab → Job runs section: item filter option that shows the runs of every item."
+      },
+      "view_hotspots": {
+        "value": "熱點",
+        "location": "Fabric Studio → Job runs: segmented tab switching to the Capacity & CU Hotspots triage view."
+      },
+      "hotspots_heading": {
+        "value": "容量與 CU 熱點",
+        "location": "Fabric Studio → Job runs → Hotspots: heading above the capacity and CU hotspot triage findings."
+      },
+      "hotspots_clean": {
+        "value": "未偵測到容量、排程風暴、重試風暴或小檔案熱點。",
+        "location": "Fabric Studio → Job runs → Hotspots: empty state shown when no capacity, schedule, retry, or small-file hotspots are detected."
+      },
+      "copy_hotspots_md": {
+        "value": "複製 Markdown",
+        "location": "Fabric Studio → Job runs → Hotspots: toolbar button copying the hotspot report as Markdown."
+      },
+      "copy_hotspots_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Job runs → Hotspots: toolbar button copying the hotspot report as JSON."
       }
     },
     "lineage": {
@@ -88536,6 +90028,14 @@
       "confidence_unknown": {
         "value": "未知",
         "location": "Fabric Studio tab → Lineage section: confidence word — this entry is the English “Unknown”."
+      },
+      "copy_mermaid": {
+        "value": "複製 Mermaid",
+        "location": "Fabric Studio → Lineage → Header toolbar: button that copies the selected item's upstream and downstream lineage graph as a Mermaid diagram."
+      },
+      "copy_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Lineage → Header toolbar: button that copies the selected item's upstream and downstream lineage graph as JSON."
       }
     },
     "health": {
@@ -89304,6 +90804,14 @@
       "loading_progress": {
         "value": "正在載入執行… {total} 個項目中的 {done} 個",
         "location": "Fabric Studio tab → Job runs section: loading title while runs are read; {done} items of {total} are finished."
+      },
+      "copy_csv": {
+        "value": "複製 CSV",
+        "location": "Fabric Studio → Job runs / Scheduled → Header toolbar: button that copies the visible job runs or schedules as CSV."
+      },
+      "copy_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Job runs / Scheduled → Header toolbar: button that copies the visible job runs or schedules as JSON."
       }
     },
     "schedules": {
@@ -90302,6 +91810,22 @@
       "sample_prod_snapshot": {
         "value": "Prod 目前（範例）",
         "location": "Fabric Studio tab → Snapshots section: name of the sample tenant's snapshot of the Prod workspace, in the Before and After pickers."
+      },
+      "copy_csv": {
+        "value": "複製 CSV",
+        "location": "Fabric Studio → Environments → Stage comparison toolbar: button that copies the stage-to-stage item comparison as CSV."
+      },
+      "copy_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Environments → Stage comparison toolbar: button that copies the stage-to-stage item comparison as JSON."
+      },
+      "copy_preflight_md": {
+        "value": "複製預檢 MD",
+        "location": "Fabric Studio → Environments: button copying the promotion preflight checklist as Markdown."
+      },
+      "copy_preflight_json": {
+        "value": "複製預檢 JSON",
+        "location": "Fabric Studio → Environments: button copying the promotion preflight checklist as JSON."
       }
     },
     "drift_endpoint": {
@@ -90378,6 +91902,24 @@
       "no_endpoint_id": {
         "value": "Fabric 未傳回此湖倉的 SQL 分析端點識別碼，因此無法重新整理其中繼資料。",
         "location": "Fabric Studio → Schema drift (live lakehouse): text when Fabric's lakehouse reply did not include the SQL analytics endpoint's ID."
+      }
+    },
+    "table_health": {
+      "copy_json": {
+        "value": "複製 JSON",
+        "location": "Fabric Studio → Table health → Header toolbar: button that copies the lakehouse Delta table health report as JSON."
+      },
+      "copy_direct_lake_md": {
+        "value": "Direct Lake MD",
+        "location": "Fabric Studio → Table health: toolbar button copying the Direct Lake guardrail and fallback risk audit as Markdown."
+      },
+      "copy_direct_lake_json": {
+        "value": "Direct Lake JSON",
+        "location": "Fabric Studio → Table health: toolbar button copying the Direct Lake guardrail and fallback risk audit as JSON."
+      },
+      "copy_time_travel_sql": {
+        "value": "複製時間旅行 SQL",
+        "location": "Fabric Studio → Table health: button copying a Fabric SQL Analytics Endpoint FOR TIMESTAMP AS OF time-travel SELECT query for the selected table."
       }
     }
   },

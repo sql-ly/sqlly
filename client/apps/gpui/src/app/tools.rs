@@ -168,6 +168,84 @@ impl AppView {
         cx.notify();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_dacpac(
+        &mut self,
+        _action: &DacpacTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dacpac(crate::tool_dialog::ToolScope::Database, window, cx);
+    }
+
+    /// Opens the DACPAC window: on Extract for a database, on Publish for a
+    /// server, where there may be no database yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_dacpac(
+        &mut self,
+        scope: crate::tool_dialog::ToolScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.require_admin_tool(crate::capabilities::AdminTool::Dacpac, cx)
+        else {
+            return;
+        };
+        if self.overlays.dacpac_dialog.is_none() {
+            let context = crate::tool_dialog::ToolDialogContext::new(
+                profile.clone(),
+                self.services_for_profile(&profile),
+            );
+            let router = self.service_router.clone();
+            let mode = match scope {
+                crate::tool_dialog::ToolScope::Database => crate::dacpac::Mode::Extract,
+                crate::tool_dialog::ToolScope::Server => crate::dacpac::Mode::Publish,
+            };
+            let app = cx.weak_entity();
+            let write_refusal: crate::dacpac::WriteRefusal =
+                std::rc::Rc::new(move |profile, cx| {
+                    // Without the app there is no lock to read: refuse.
+                    let locked = app
+                        .upgrade()
+                        .is_none_or(|app| app.read(cx).production_writes_locked(profile));
+                    let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
+                        profile,
+                        crate::connection::ConnectionStore::global(),
+                    );
+                    if safety.only_allow_select {
+                        return Some(crate::localization::text(
+                            "explorer.dacpac.read_only_connection",
+                        ));
+                    }
+                    locked.then(|| crate::localization::text("explorer.dacpac.production_locked"))
+                });
+            let dialog = cx.new(|cx| {
+                crate::dacpac::DacpacDialog::new(context, router, mode, write_refusal, window, cx)
+            });
+            cx.subscribe(&dialog, Self::handle_dacpac_event).detach();
+            self.overlays.dacpac_dialog = Some(dialog);
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_dacpac_event(
+        &mut self,
+        view: Entity<crate::dacpac::DacpacDialog>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if view.update(cx, |dialog, _| dialog.take_explorer_stale()) {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.refresh_connections(cx));
+        }
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.dacpac_dialog = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn handle_schema_compare_event(
         &mut self,
         view: Entity<crate::schema_compare::SchemaComparePane>,

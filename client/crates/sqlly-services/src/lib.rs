@@ -37,6 +37,8 @@ pub mod analytics;
 pub mod catalog;
 pub mod cloud_auth;
 pub mod connection;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dacpac;
 pub mod database_search;
 pub mod datacompare;
 pub mod datamodel_cache;
@@ -335,6 +337,8 @@ pub use script_runner::run::{
     ScriptRunOptions, ScriptUnitFailure, TransactionMode, begin_sql, coalesce_inserts, commit_sql,
     decide_after_error, rollback_sql, run_script,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use script_runner::sqlcmd_files::SqlcmdFiles;
 pub use script_set::{
     ScriptSetObject, ScriptSetReport, comment_safe, definition_dependencies, order_for_create,
     order_for_create_live, order_for_create_with_deps, order_for_drop, order_for_drop_with_deps,

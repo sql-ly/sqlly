@@ -383,6 +383,8 @@ pub enum ExplorerTool {
     Designers,
     ImportExport,
     SchemaCompare,
+    #[cfg(not(target_arch = "wasm32"))]
+    Dacpac,
     DataCompare,
     #[cfg(not(target_arch = "wasm32"))]
     DataTransfer,
@@ -418,6 +420,8 @@ impl ExplorerTool {
             Self::Designers => "explorer.menus.tool_designers",
             Self::ImportExport => "explorer.menus.tool_import_export",
             Self::SchemaCompare => "explorer.menus.tool_schema_compare",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Dacpac => "explorer.menus.tool_dacpac",
             Self::DataCompare => "explorer.menus.tool_data_compare",
             #[cfg(not(target_arch = "wasm32"))]
             Self::DataTransfer => "explorer.menus.tool_data_transfer",
@@ -450,6 +454,22 @@ pub const SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::DiskUsage,
 ];
 
+/// [`SERVER_TOOLS`] plus DACPAC, which can create a database on the server.
+pub const SQL_SERVER_TOOLS: &[ExplorerTool] = &[
+    ExplorerTool::ServerDashboard,
+    ExplorerTool::SqlAgent,
+    ExplorerTool::Security,
+    ExplorerTool::SecuritySimulator,
+    ExplorerTool::ConnectionHealth,
+    ExplorerTool::DiskUsage,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::Dacpac,
+];
+
+fn is_sql_server(availability: &MenuAvailability) -> bool {
+    availability.db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds
+}
+
 /// The tools a database node offers. Security appears here as well as on the
 /// server: users and roles are database-scoped too. The database menu sorts
 /// them into its Data, Schema and Tools groups; a test checks it still offers
@@ -463,6 +483,8 @@ pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::Designers,
     ExplorerTool::ImportExport,
     ExplorerTool::SchemaCompare,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::Dacpac,
     ExplorerTool::DataCompare,
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::DataTransfer,
@@ -1625,7 +1647,14 @@ pub(crate) fn server_menu_entries(
                 ),
             ],
         ),
-        tools_submenu(SERVER_TOOLS, availability),
+        tools_submenu(
+            if is_sql_server(availability) {
+                SQL_SERVER_TOOLS
+            } else {
+                SERVER_TOOLS
+            },
+            availability,
+        ),
         M::Separator,
         copy_name(),
         properties(),
@@ -1745,6 +1774,20 @@ pub(crate) fn database_menu_entries(
         M::Separator,
         generate_all_models_submenu(availability),
     ];
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_sql_server(availability)
+        && let Some(index) = schema.iter().position(|entry| {
+            matches!(
+                entry,
+                M::ActionOwned {
+                    action: A::Tool(T::SchemaCompare),
+                    ..
+                }
+            )
+        })
+    {
+        schema.insert(index + 1, tool(T::Dacpac));
+    }
     // Property graph entries sit right after the relationship diagram.
     schema.splice(
         3..3,

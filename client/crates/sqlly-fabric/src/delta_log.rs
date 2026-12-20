@@ -2,12 +2,12 @@
 //!
 //! Follows the Delta transaction protocol
 //! (<https://github.com/delta-io/delta/blob/master/PROTOCOL.md>): the newest
-//! readable checkpoint (classic single-file `n.checkpoint.parquet` or
-//! multi-part `n.checkpoint.o.p.parquet`) gives the live `add` files,
-//! `metaData` and `protocol`; the JSON commits after it are replayed on top.
-//! UUID-named V2 checkpoints and checkpoints that point at sidecar files are
-//! refused with a reason, and replay then falls back to the JSON commits
-//! when the whole log from version 0 is still retained.
+//! readable checkpoint — classic single-file `n.checkpoint.parquet`,
+//! multi-part `n.checkpoint.o.p.parquet`, or V2 UUID-named
+//! `n.checkpoint.<uuid>.{json,parquet}` including `_sidecars/*.parquet` —
+//! gives the live `add` files, `metaData` and `protocol`; the JSON commits
+//! after it are replayed on top. When no checkpoint is usable, replay falls
+//! back to the JSON commits if version 0 is still retained.
 //!
 //! Only `_delta_log` is ever read, never a data file. Every read is capped
 //! ([`LogLimits`]); anything the caps cut short is reported in
@@ -451,7 +451,7 @@ enum LogFile {
     Commit(u64),
     Checkpoint(u64),
     CheckpointPart { version: u64, part: u32, parts: u32 },
-    UuidCheckpoint(u64),
+    UuidCheckpoint { version: u64, is_json: bool },
     LastCheckpoint,
     Other,
 }
@@ -497,7 +497,14 @@ fn classify_name(name: &str) -> LogFile {
             }
             _ => LogFile::Other,
         },
-        [_uuid, "json" | "parquet"] => LogFile::UuidCheckpoint(version),
+        [_uuid, "json"] => LogFile::UuidCheckpoint {
+            version,
+            is_json: true,
+        },
+        [_uuid, "parquet"] => LogFile::UuidCheckpoint {
+            version,
+            is_json: false,
+        },
         _ => LogFile::Other,
     }
 }
@@ -641,7 +648,11 @@ fn json_strings(v: Option<&serde_json::Value>) -> Vec<String> {
 fn dv_key(dv: Option<&serde_json::Value>) -> String {
     match dv.filter(|d| d.is_object()) {
         Some(d) => {
-            let part = |k: &str| d.get(k).map(|v| v.to_string()).unwrap_or_default();
+            let part = |k: &str| match d.get(k) {
+                None | Some(serde_json::Value::Null) => String::new(),
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+            };
             format!(
                 "{}|{}|{}",
                 part("storageType"),
@@ -793,7 +804,7 @@ struct CheckpointActions {
     files: HashMap<FileKey, LiveFile>,
     metadata: Option<Metadata>,
     protocol: Option<Protocol>,
-    sidecars: bool,
+    sidecar_paths: Vec<String>,
 }
 
 mod checkpoint {
@@ -893,9 +904,9 @@ mod checkpoint {
         match dv {
             Some(Field::Group(g)) => {
                 let part = |k: &str| match get(g, k) {
-                    Some(Field::Str(s)) => format!("\"{s}\""),
+                    Some(Field::Str(s)) => s.clone(),
+                    Some(Field::Null) | None => String::new(),
                     Some(other) => other.to_string(),
-                    None => String::new(),
                 };
                 format!(
                     "{}|{}|{}",
@@ -944,8 +955,12 @@ mod checkpoint {
                     reader_features: strings(get(p, "readerFeatures")),
                     writer_features: strings(get(p, "writerFeatures")),
                 });
+            } else if let Some(Field::Group(sc)) = get(&row, "sidecar") {
+                if let Some(path) = text(get(sc, "path")) {
+                    out.sidecar_paths.push(path);
+                }
             } else if get(&row, "sidecar").is_some() {
-                out.sidecars = true;
+                out.sidecar_paths.push(String::new());
             }
         }
         Ok(())
@@ -960,6 +975,68 @@ fn read_checkpoint_parts(parts: Vec<Vec<u8>>) -> Result<CheckpointActions, Strin
         checkpoint::read(bytes, &mut out)?;
     }
     Ok(out)
+}
+
+/// Reads a V2 JSON checkpoint (line-delimited JSON with `add`, `metaData`,
+/// `protocol`, and `sidecar` actions).
+fn read_checkpoint_json(parts: Vec<Vec<u8>>) -> Result<CheckpointActions, String> {
+    let mut out = CheckpointActions::default();
+    for bytes in parts {
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| format!("checkpoint is not UTF-8: {e}"))?;
+        for (i, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let action: serde_json::Value = serde_json::from_str(trimmed)
+                .map_err(|e| format!("checkpoint line {}: {e}", i + 1))?;
+            if let Some(add) = action.get("add") {
+                if let Some(path) = add.get("path").and_then(|s| s.as_str()) {
+                    let dv = add.get("deletionVector").filter(|d| !d.is_null());
+                    let size = add.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+                    out.files.insert(
+                        (path.to_string(), dv_key(dv)),
+                        LiveFile {
+                            size,
+                            has_dv: dv.is_some(),
+                        },
+                    );
+                }
+            } else if let Some(meta) = action.get("metaData") {
+                out.metadata = Some(Metadata::from_parts(
+                    meta.get("schemaString")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    json_strings(meta.get("partitionColumns")),
+                    json_string_map(meta.get("configuration")),
+                ));
+            } else if let Some(p) = action.get("protocol") {
+                out.protocol = Some(Protocol {
+                    min_reader_version: p.get("minReaderVersion").and_then(|v| v.as_i64()),
+                    min_writer_version: p.get("minWriterVersion").and_then(|v| v.as_i64()),
+                    reader_features: json_strings(p.get("readerFeatures")),
+                    writer_features: json_strings(p.get("writerFeatures")),
+                });
+            } else if let Some(sc) = action.get("sidecar")
+                && let Some(path) = sc.get("path").and_then(|s| s.as_str())
+            {
+                out.sidecar_paths.push(path.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Validates a file name from `_last_checkpoint` or a `sidecar` action so a
+/// untrusted log entry cannot traverse outside `_delta_log` / `_sidecars`.
+fn safe_log_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.starts_with('.')
 }
 
 // ---- replay -----------------------------------------------------------------
@@ -980,6 +1057,7 @@ struct CheckpointCandidate {
     version: u64,
     paths: Vec<String>,
     bytes: Option<u64>,
+    is_json: bool,
 }
 
 /// Reads one table's Delta log within `limits`. A missing log folder or a
@@ -1017,7 +1095,7 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
     let mut commits: BTreeMap<u64, &LogEntry> = BTreeMap::new();
     let mut single: BTreeMap<u64, &LogEntry> = BTreeMap::new();
     let mut multi: BTreeMap<u64, BTreeMap<u32, (&LogEntry, u32)>> = BTreeMap::new();
-    let mut uuid: BTreeSet<u64> = BTreeSet::new();
+    let mut uuid: Vec<(u64, &LogEntry, bool)> = Vec::new();
     for e in listing.entries.iter().filter(|e| !e.is_dir) {
         match classify_name(e.file_name()) {
             LogFile::Commit(v) => {
@@ -1033,8 +1111,8 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
             } => {
                 multi.entry(version).or_default().insert(part, (e, parts));
             }
-            LogFile::UuidCheckpoint(v) => {
-                uuid.insert(v);
+            LogFile::UuidCheckpoint { version, is_json } => {
+                uuid.push((version, e, is_json));
             }
             LogFile::LastCheckpoint | LogFile::Other => {}
         }
@@ -1046,6 +1124,7 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
             version: *v,
             paths: vec![e.path.clone()],
             bytes: Some(e.size),
+            is_json: false,
         });
     }
     for (v, parts) in &multi {
@@ -1058,16 +1137,40 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
                 version: *v,
                 paths: parts.values().map(|(e, _)| e.path.clone()).collect(),
                 bytes: Some(parts.values().map(|(e, _)| e.size).sum()),
+                is_json: false,
             });
         }
+    }
+    for (v, e, is_json) in &uuid {
+        candidates.push(CheckpointCandidate {
+            version: *v,
+            paths: vec![e.path.clone()],
+            bytes: Some(e.size),
+            is_json: *is_json,
+        });
     }
     // A listing cut short misses the newest files: ask _last_checkpoint.
     if !listing.complete
         && let Some(hint) = read_last_checkpoint(store, &log_dir, &mut budget).await
     {
         match hint {
-            LastCheckpoint::V2 { version } => {
-                uuid.insert(version);
+            LastCheckpoint::V2 {
+                version,
+                path,
+                bytes,
+            } => {
+                if let Some(name) = path
+                    && safe_log_filename(&name)
+                    && !candidates.iter().any(|c| c.version == version)
+                {
+                    let is_json = name.ends_with(".json");
+                    candidates.push(CheckpointCandidate {
+                        version,
+                        paths: vec![format!("{log_dir}/{name}")],
+                        bytes,
+                        is_json,
+                    });
+                }
             }
             LastCheckpoint::Classic {
                 version,
@@ -1107,6 +1210,7 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
                                 version,
                                 paths,
                                 bytes,
+                                is_json: false,
                             });
                         }
                     }
@@ -1117,24 +1221,12 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
     candidates.sort_by_key(|c| std::cmp::Reverse(c.version));
 
     let newest_listed = commits.keys().next_back().copied();
-    let newest_checkpoint = candidates
-        .first()
-        .map(|c| c.version)
-        .max(uuid.iter().next_back().copied());
+    let newest_checkpoint = candidates.first().map(|c| c.version);
     if newest_listed.is_none() && newest_checkpoint.is_none() {
         out.gaps.push(LogGap::NoLog);
         return Ok(out);
     }
     out.oldest_retained_version = commits.keys().next().copied();
-
-    // The newest V2 checkpoint is refused, but an older classic one is
-    // still a valid base.
-    if let Some(&v) = uuid.iter().next_back() {
-        out.gaps.push(LogGap::CheckpointRefused {
-            version: v,
-            reason: CheckpointRefusal::UuidNamed,
-        });
-    }
 
     let mut state = State::default();
     let mut base: Option<u64> = None; // version the state is valid at
@@ -1146,7 +1238,7 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
                 bytes: total,
                 budget: limits.max_checkpoint_bytes.min(budget.limit),
             });
-            break;
+            continue;
         }
         // What this checkpoint may still take: its own cap and what is left
         // of the table's budget. The listed sizes are checked above, but a
@@ -1186,27 +1278,103 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
                     limits.max_checkpoint_bytes
                 },
             });
-            break;
+            continue;
         }
         let parsed = match failed {
             Some(message) => Err(message),
+            None if cand.is_json => offload.run(move || read_checkpoint_json(parts)).await,
             None => offload.run(move || read_checkpoint_parts(parts)).await,
         };
         match parsed {
-            Ok(cp) if cp.sidecars => {
-                out.gaps.push(LogGap::CheckpointRefused {
-                    version: cand.version,
-                    reason: CheckpointRefusal::Sidecars,
-                });
-            }
-            Ok(cp) => {
+            Ok(mut cp) => {
+                // V2 checkpoints can reference Parquet sidecar files under
+                // `_delta_log/_sidecars/<path>` containing `add` rows.
+                let mut sidecar_ok = true;
+                let mut total_parts = cand.paths.len() as u32;
+                if !cp.sidecar_paths.is_empty() {
+                    if cp.sidecar_paths.len() > MAX_HINTED_CHECKPOINT_PARTS as usize {
+                        out.gaps.push(LogGap::CheckpointUnreadable {
+                            version: cand.version,
+                            message: format!(
+                                "checkpoint names {} sidecars; at most {MAX_HINTED_CHECKPOINT_PARTS} are read",
+                                cp.sidecar_paths.len()
+                            ),
+                        });
+                        sidecar_ok = false;
+                    } else if cp.sidecar_paths.iter().any(|p| !safe_log_filename(p)) {
+                        out.gaps.push(LogGap::CheckpointUnreadable {
+                            version: cand.version,
+                            message: "checkpoint names an invalid sidecar path".into(),
+                        });
+                        sidecar_ok = false;
+                    } else {
+                        let mut sc_bytes_list = Vec::with_capacity(cp.sidecar_paths.len());
+                        let mut sc_err = None;
+                        for sc_name in &cp.sidecar_paths {
+                            let sc_path = format!("{log_dir}/_sidecars/{sc_name}");
+                            let cap = allowed.saturating_sub(read_bytes).saturating_add(1);
+                            match store.read(&sc_path, Some(cap)).await {
+                                Ok(bytes) => {
+                                    budget.used = budget.used.saturating_add(bytes.len() as u64);
+                                    read_bytes = read_bytes.saturating_add(bytes.len() as u64);
+                                    sc_bytes_list.push(bytes);
+                                    if read_bytes > allowed {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    sc_err = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        if sc_err.is_none() && read_bytes > allowed {
+                            out.gaps.push(LogGap::CheckpointTooLarge {
+                                version: cand.version,
+                                bytes: read_bytes,
+                                budget: if allowed < limits.max_checkpoint_bytes {
+                                    budget.limit
+                                } else {
+                                    limits.max_checkpoint_bytes
+                                },
+                            });
+                            sidecar_ok = false;
+                        } else if let Some(message) = sc_err {
+                            out.gaps.push(LogGap::CheckpointUnreadable {
+                                version: cand.version,
+                                message,
+                            });
+                            sidecar_ok = false;
+                        } else {
+                            total_parts = total_parts.saturating_add(sc_bytes_list.len() as u32);
+                            match offload
+                                .run(move || read_checkpoint_parts(sc_bytes_list))
+                                .await
+                            {
+                                Ok(sc) => {
+                                    cp.files.extend(sc.files);
+                                }
+                                Err(message) => {
+                                    out.gaps.push(LogGap::CheckpointUnreadable {
+                                        version: cand.version,
+                                        message,
+                                    });
+                                    sidecar_ok = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !sidecar_ok {
+                    continue;
+                }
                 state.files = cp.files;
                 state.metadata = cp.metadata;
                 state.protocol = cp.protocol;
                 base = Some(cand.version);
                 out.checkpoint = Some(CheckpointUsed {
                     version: cand.version,
-                    parts: cand.paths.len() as u32,
+                    parts: total_parts,
                     bytes: read_bytes,
                 });
                 break;
@@ -1277,8 +1445,14 @@ pub async fn read_table_log_with<S: LogStore + ?Sized, O: Offload + ?Sized>(
                 .await
             {
                 Ok(b) => b,
-                // Past the listing (it was cut short): the log ends here.
-                Err(ApiError::NotFound { .. }) if entry.is_none() => break,
+                // Past the listing (it was cut short): only the end of the log
+                // if no higher commit version was listed; otherwise it is a mid-log gap.
+                Err(ApiError::NotFound { .. })
+                    if entry.is_none()
+                        && commits.keys().next_back().is_none_or(|&max_v| v > max_v) =>
+                {
+                    break;
+                }
                 Err(e) => {
                     out.gaps.push(LogGap::CommitUnreadable {
                         version: v,
@@ -1401,6 +1575,8 @@ enum LastCheckpoint {
     },
     V2 {
         version: u64,
+        path: Option<String>,
+        bytes: Option<u64>,
     },
 }
 
@@ -1416,8 +1592,17 @@ async fn read_last_checkpoint<S: LogStore + ?Sized>(
     budget.used += bytes.len() as u64;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let version = v.get("version")?.as_u64()?;
-    if v.get("v2Checkpoint").is_some_and(|c| !c.is_null()) {
-        return Some(LastCheckpoint::V2 { version });
+    if let Some(v2) = v.get("v2Checkpoint").filter(|c| !c.is_null()) {
+        let path = v2.get("path").and_then(|p| p.as_str()).map(str::to_string);
+        let bytes = v2
+            .get("sizeInBytes")
+            .or_else(|| v.get("sizeInBytes"))
+            .and_then(|s| s.as_u64());
+        return Some(LastCheckpoint::V2 {
+            version,
+            path,
+            bytes,
+        });
     }
     Some(LastCheckpoint::Classic {
         version,
@@ -1510,7 +1695,10 @@ mod tests {
             classify_name(
                 "00000000000000000010.checkpoint.80a083e8-7026-4e79-81be-64bd76c43a11.json"
             ),
-            LogFile::UuidCheckpoint(10)
+            LogFile::UuidCheckpoint {
+                version: 10,
+                is_json: true
+            }
         );
         assert_eq!(classify_name("_last_checkpoint"), LogFile::LastCheckpoint);
         for other in [
@@ -1632,7 +1820,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_v2_checkpoint_is_refused_and_json_replay_takes_over() {
+    async fn a_v2_json_checkpoint_and_sidecar_parquet_are_replayed() {
+        // Build a Parquet sidecar file using the existing classic checkpoint
+        // helper (which writes Parquet rows with `add` columns).
+        let mut sc_builder = LogBuilder::new("Tables/tmp", t0());
+        sc_builder.create(&[("OrderId", "long")], &[], &[], (3, 7, &[], &[]));
+        sc_builder.write(
+            "WRITE",
+            &[("part-001.parquet", 4096), ("part-002.parquet", 8192)],
+            &[],
+        );
+        sc_builder.checkpoint(CheckpointFile::Single);
+        let sc_store = sc_builder.store();
+        let sidecar_parquet = sc_store
+            .read(
+                "Tables/tmp/_delta_log/00000000000000000001.checkpoint.parquet",
+                None,
+            )
+            .await
+            .unwrap();
+
         let mut b = LogBuilder::new("Tables/orders", t0());
         b.create(
             &[("OrderId", "long")],
@@ -1640,19 +1847,59 @@ mod tests {
             &[],
             (3, 7, &["v2Checkpoint"], &["v2Checkpoint"]),
         );
-        b.write("WRITE", &[("a.parquet", 5)], &[]);
+        b.write(
+            "WRITE",
+            &[("part-001.parquet", 4096), ("part-002.parquet", 8192)],
+            &[],
+        );
+        // Remove v0 so replay MUST rely on the V2 checkpoint + sidecar.
+        b.remove_raw("00000000000000000000.json");
+        let v2_json = concat!(
+            "{\"protocol\":{\"minReaderVersion\":3,\"minWriterVersion\":7,\"readerFeatures\":[\"v2Checkpoint\"],\"writerFeatures\":[\"v2Checkpoint\"]}}\n",
+            "{\"metaData\":{\"schemaString\":\"{\\\"type\\\":\\\"struct\\\",\\\"fields\\\":[{\\\"name\\\":\\\"OrderId\\\",\\\"type\\\":\\\"long\\\",\\\"nullable\\\":true,\\\"metadata\\\":{}}]}\",\"partitionColumns\":[],\"configuration\":{\"delta.parquet.vorder.enabled\":\"true\"}}}\n",
+            "{\"sidecar\":{\"path\":\"sc-0001.parquet\",\"sizeInBytes\":1024,\"modificationTime\":1700000000000}}\n"
+        );
         b.put_raw(
             "00000000000000000001.checkpoint.80a083e8-7026-4e79-81be-64bd76c43a11.json",
-            b"{}",
+            v2_json.as_bytes(),
+        );
+        b.put_raw("_sidecars/sc-0001.parquet", &sidecar_parquet);
+        // Commit v2 adds one more file on top of the V2 checkpoint.
+        b.write("WRITE", &[("part-003.parquet", 2048)], &[]);
+        let store = b.store();
+        let log = read_table_log(&store, &table(), &LogLimits::default())
+            .await
+            .unwrap();
+        assert!(log.gaps.is_empty(), "unexpected gaps: {:?}", log.gaps);
+        let cp = log.checkpoint.expect("V2 checkpoint should be used");
+        assert_eq!(cp.version, 1);
+        assert_eq!(cp.parts, 2); // 1 V2 checkpoint + 1 sidecar
+        assert_eq!(log.state_version, Some(2));
+        let files = log.files.expect("live files should be computed");
+        assert_eq!(files.count, 3);
+        assert_eq!(files.total_bytes, 4096 + 8192 + 2048);
+    }
+
+    #[tokio::test]
+    async fn v2_checkpoint_rejects_traversal_sidecar_path() {
+        let mut b = LogBuilder::new("Tables/orders", t0());
+        b.create(&[("OrderId", "long")], &[], &[], (3, 7, &[], &[]));
+        b.write("WRITE", &[("a.parquet", 5)], &[]);
+        let bad = "{\"sidecar\":{\"path\":\"../secret.parquet\",\"sizeInBytes\":10}}\n";
+        b.put_raw(
+            "00000000000000000001.checkpoint.80a083e8-7026-4e79-81be-64bd76c43a11.json",
+            bad.as_bytes(),
         );
         let store = b.store();
         let log = read_table_log(&store, &table(), &LogLimits::default())
             .await
             .unwrap();
-        assert!(log.gaps.contains(&LogGap::CheckpointRefused {
-            version: 1,
-            reason: CheckpointRefusal::UuidNamed
-        }));
+        assert!(
+            log.gaps
+                .iter()
+                .any(|g| matches!(g, LogGap::CheckpointUnreadable { version: 1, .. }))
+        );
+        // Falls back to v0 JSON replay cleanly.
         assert_eq!(log.files.unwrap().count, 1);
     }
 

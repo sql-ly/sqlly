@@ -255,7 +255,7 @@ pub fn collect_objects_sql(database_type: DatabaseType, database: &str) -> Resul
     }
 }
 
-fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
+pub(crate) fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
     match database_type.connection_kind() {
         ConnectionKind::Tds => {
             Some("SELECT name FROM sys.databases WHERE state = 0 AND database_id > 4 ORDER BY name")
@@ -362,7 +362,7 @@ fn diff_grid_rows(target_def: &str, source_def: &str) -> Vec<(String, String, St
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_definition_diff_grid(
+pub(crate) fn build_definition_diff_grid(
     target_def: &str,
     source_def: &str,
     cx: &mut gpui::App,
@@ -499,7 +499,7 @@ pub struct SchemaComparePane {
     _subscriptions: Vec<Subscription>,
 }
 
-fn profile_label(profile: &ConnectionProfile) -> String {
+pub(crate) fn profile_label(profile: &ConnectionProfile) -> String {
     let id = profile.id.0.to_string();
     format!(
         "{} · {} · {}:{} · {}",

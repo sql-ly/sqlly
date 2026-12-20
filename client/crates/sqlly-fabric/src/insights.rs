@@ -47,6 +47,83 @@ ORDER BY median_total_elapsed_time_ms DESC;
     )
 }
 
+/// Most frequently run query shapes over `queryinsights.frequently_run_queries`.
+pub fn frequently_run_queries_sql(limit: u32) -> String {
+    let limit = clamp_limit(limit);
+    format!(
+        "-- Query Insights: most frequently run query shapes (top {limit}).
+-- Query Insights data arrives with a delay and only covers what this identity may see.
+SELECT TOP ({limit})
+    query_hash,
+    number_of_runs,
+    min_run_total_elapsed_time_ms,
+    max_run_total_elapsed_time_ms,
+    last_run_start_time,
+    LEFT(last_run_command, 4000) AS last_run_command
+FROM queryinsights.frequently_run_queries
+ORDER BY number_of_runs DESC;
+"
+    )
+}
+
+/// Currently running sessions and requests on a Fabric Warehouse or SQL analytics endpoint.
+pub fn active_requests_sql(limit: u32) -> String {
+    let limit = clamp_limit(limit);
+    format!(
+        "-- Active requests on this Fabric SQL endpoint (top {limit}, longest running first).
+SELECT TOP ({limit})
+    r.session_id,
+    r.status,
+    r.command,
+    r.start_time,
+    r.total_elapsed_time AS elapsed_ms,
+    s.login_name,
+    r.wait_type,
+    r.blocking_session_id,
+    LEFT(t.text, 4000) AS query_text
+FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s
+    ON r.session_id = s.session_id
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+WHERE r.session_id <> @@SPID
+ORDER BY r.total_elapsed_time DESC;
+"
+    )
+}
+
+/// Recent KQL queries on an Eventhouse / KQL database.
+pub fn kql_recent_queries(limit: u32) -> String {
+    let limit = clamp_limit(limit);
+    format!(
+        "// Recent KQL queries on this Eventhouse / KQL database (top {limit}).\n\
+         .show queries\n\
+         | sort by StartedOn desc\n\
+         | take {limit}\n\
+         | project StartedOn, Duration, State, User, Database, Text = substring(Text, 0, 4000)\n"
+    )
+}
+
+/// Recent ingestion failures on an Eventhouse / KQL database.
+pub fn kql_ingestion_failures(limit: u32) -> String {
+    let limit = clamp_limit(limit);
+    format!(
+        "// Recent ingestion failures on this Eventhouse / KQL database (top {limit}).\n\
+         .show ingestion failures\n\
+         | sort by FailedOn desc\n\
+         | take {limit}\n\
+         | project FailedOn, Table, FailureKind, ErrorCode, Details, OriginatesFromUpdatePolicy\n"
+    )
+}
+
+/// Table storage and extent details on an Eventhouse / KQL database.
+pub fn kql_table_details() -> String {
+    "// Table storage, row counts, and extent details on this KQL database.\n\
+     .show tables details\n\
+     | project TableName, Folder, TotalRowCount, TotalOriginalSize, TotalExtentSize, TotalExtents, HotExtentSize, RetentionPolicy, CachingPolicy\n\
+     | sort by TotalExtentSize desc\n"
+        .to_string()
+}
+
 fn clamp_limit(limit: u32) -> u32 {
     limit.clamp(1, 1000)
 }

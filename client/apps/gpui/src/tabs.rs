@@ -934,6 +934,12 @@ pub struct QueryTab {
     pub history_seal_token: u64,
     /// Auto or manual commit mode for this tab.
     pub transaction_mode: TransactionMode,
+    /// SQLCMD mode: the script is expanded (`:setvar`, `$(Name)`, `:r`) on
+    /// the client before it runs. SQL Server tabs only; session-only.
+    pub sqlcmd_mode: bool,
+    /// How the last SQLCMD run's lines map back to the editor, for placing
+    /// the server's error underline.
+    pub sqlcmd_run: Option<crate::sqlcmd_mode::SqlcmdRun>,
     /// Open manual transaction bookkeeping; `None` until the first run in Manual mode.
     pub manual_tx: Option<ManualTxTabState>,
     /// The version currently loaded in the editor via a history restore (the
@@ -1046,6 +1052,8 @@ impl QueryTab {
             kql_debugger_width: crate::kql_debugger::DEFAULT_PANEL_WIDTH,
             history_seal_token: 0,
             transaction_mode: TransactionMode::default(),
+            sqlcmd_mode: false,
+            sqlcmd_run: None,
             manual_tx: None,
             history_cursor: None,
             pending_run_version_id: None,

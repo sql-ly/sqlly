@@ -418,7 +418,7 @@ fn is_azure_sql_db_gateway(host: &str) -> bool {
 ///   * the login already contains an `@` whose trailing segment is not already
 ///     the correct short server name (avoids double-suffixing and leaves
 ///     plain, working logins untouched).
-fn azure_sql_login(server: &str, username: &str) -> String {
+pub fn azure_sql_login(server: &str, username: &str) -> String {
     if !is_azure_sql_db_gateway(server) {
         return username.to_string();
     }

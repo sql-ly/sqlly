@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dfb9ca8882f91e85054fa388224605338736316a4387bbdb2016dea81244c426 # shrinks to spec = ModelSpec { tables: [TableSpec { name: "tbl0", columns: [ColumnSpec { name: "id", normalized: "integer", length: None, precision: None, scale: None, nullable: false, default: None, generation: None }, ColumnSpec { name: "c0", normalized: "integer", length: None, precision: None, scale: None, nullable: false, default: Some(Expression("now()")), generation: None }], fk_column: None }], check: None, index: None, unique: Some((0, 1)) }
+cc c649d9c94c1fc00501a489b37ed5d26d39fd786c7e3481405bd7e3c766b4bb70 # shrinks to spec = ModelSpec { tables: [TableSpec { name: "tbl0", columns: [ColumnSpec { name: "id", normalized: "integer", length: None, precision: None, scale: None, nullable: false, default: None, generation: None }, ColumnSpec { name: "c0", normalized: "integer", length: None, precision: None, scale: None, nullable: false, default: Some(Expression("now()")), generation: None }], fk_column: None }], check: None, index: None, unique: Some((0, 1)) }

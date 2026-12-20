@@ -65,6 +65,8 @@ pub enum AdminTool {
     Designers,
     StructureEditor,
     SchemaCompare,
+    /// Extract, publish, compare and inspect SQL Server DACPAC files.
+    Dacpac,
     /// Schema snapshots and the history timeline reuse Schema Compare's
     /// per-engine collector, so they share its engine matrix.
     SchemaHistory,
@@ -111,6 +113,7 @@ impl AdminTool {
             "tools.designers" => Some(Self::Designers),
             "tools.structure_editor" => Some(Self::StructureEditor),
             "tools.schemaCompare" => Some(Self::SchemaCompare),
+            "tools.dacpac" => Some(Self::Dacpac),
             "tools.schemaHistory" | "tools.saveSchemaSnapshot" => Some(Self::SchemaHistory),
             "tools.dataCompare" => Some(Self::DataCompare),
             "tools.queryStore" => Some(Self::QueryInsights),
@@ -142,6 +145,7 @@ impl AdminTool {
             Self::Designers => "explorer.capabilities.tool_designers",
             Self::StructureEditor => "explorer.capabilities.tool_structure_editor",
             Self::SchemaCompare => "explorer.capabilities.tool_schema_compare",
+            Self::Dacpac => "explorer.capabilities.tool_dacpac",
             Self::SchemaHistory => "explorer.capabilities.tool_schema_history",
             Self::DataCompare => "explorer.capabilities.tool_data_compare",
             Self::QueryInsights => "explorer.capabilities.tool_query_insights",
@@ -705,6 +709,10 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             }
             _ => Capability::Unavailable("explorer.capabilities.reason_schema_compare_unsupported"),
         },
+        Dacpac => match db.connection_kind() {
+            ConnectionKind::Tds => Capability::Available,
+            _ => Capability::Unavailable("explorer.capabilities.reason_dacpac_unsupported"),
+        },
         SchemaHistory => match db.connection_kind() {
             ConnectionKind::Tds
             | ConnectionKind::PostgresWire
@@ -1000,6 +1008,7 @@ mod tests {
             Designers,
             StructureEditor,
             SchemaCompare,
+            Dacpac,
             SchemaHistory,
             DataCompare,
             QueryInsights,

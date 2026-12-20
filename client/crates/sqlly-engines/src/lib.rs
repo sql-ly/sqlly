@@ -21,6 +21,9 @@ pub mod oracle;
 pub mod pg;
 pub mod redis;
 pub(crate) mod sql_text;
+/// Whether running `sql` may switch the session to another database, so the
+/// engine confirms it with `DB_NAME()` afterwards.
+pub use sql_text::may_change_database;
 pub mod sqlite;
 pub mod ssh;
 pub mod tcp_keepalive;

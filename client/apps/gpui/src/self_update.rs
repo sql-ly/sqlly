@@ -656,7 +656,8 @@ pub struct PreparedUpdate {
 enum InstallTarget {
     /// `/Applications/SQLLY.app`, replaced as a whole bundle.
     MacBundle(PathBuf),
-    /// The folder holding `SQLLY.exe` and `duckdb.dll`.
+    /// The folder holding `SQLLY.exe`, `duckdb.dll` and the DACPAC helper's
+    /// `dacfx` folder.
     WindowsDir { dir: PathBuf, exe: PathBuf },
     /// The `SQLLY` binary, inside an unpacked tarball or on its own.
     LinuxExe(PathBuf),
@@ -2853,6 +2854,63 @@ mod tests {
                 .unwrap()
                 .contains("kept the version")
         );
+    }
+
+    /// The DACPAC helper is a folder of its own in the tarball: an update
+    /// replaces it whole, so no file of the old .NET runtime stays behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_linux_update_replaces_the_dacpac_helper() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let build = |folder: &Path, text: &str| {
+            std::fs::create_dir_all(folder.join("dacfx")).unwrap();
+            std::fs::write(folder.join("SQLLY"), "#!/bin/sh\n").unwrap();
+            std::fs::write(folder.join(LINUX_DESKTOP_FILE), text).unwrap();
+            let helper = folder.join("dacfx/sqlly-dacfx");
+            std::fs::write(&helper, text).unwrap();
+            let executable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&helper, executable).unwrap();
+        };
+        let installed = root.join("installed");
+        build(&installed, "old");
+        std::fs::write(installed.join("dacfx/retired.dll"), "old").unwrap();
+        build(&root.join("linux"), "new");
+        let tarball = root.join("new.tar.gz");
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&root)
+            .arg("linux")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+
+        let prepared = prepare_linux(&tarball, &installed.join("SQLLY")).unwrap();
+        // A pid that has already exited.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let script = root.join("install.sh");
+        let text = unix_script(&prepared, pid, &root.join("log"), &root.join("fail"), false);
+        std::fs::write(&script, text).unwrap();
+        let swapped = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(swapped.success());
+
+        let helper = installed.join("dacfx/sqlly-dacfx");
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), "new");
+        assert_eq!(
+            helper.metadata().unwrap().permissions().mode() & 0o111,
+            0o111
+        );
+        assert!(!installed.join("dacfx/retired.dll").exists());
+        assert!(!installed.join("dacfx.sqlly-old").exists());
     }
 
     #[test]

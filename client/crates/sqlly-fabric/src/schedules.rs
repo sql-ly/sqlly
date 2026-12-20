@@ -80,6 +80,7 @@ pub fn schedule_job_types(item_type: &ItemType) -> &'static [&'static str] {
         ItemType::SparkJobDefinition => &["sparkjob"],
         ItemType::Lakehouse => &["TableMaintenance"],
         ItemType::Dataflow => &["Execute"],
+        ItemType::CopyJob => &["CopyJob"],
         _ => &[],
     }
 }
@@ -97,11 +98,19 @@ fn parse_times(v: &serde_json::Value) -> Option<Vec<NaiveTime>> {
     let list = v.get("times")?.as_array()?;
     let mut times: Vec<NaiveTime> = list
         .iter()
-        .filter_map(|t| NaiveTime::parse_from_str(t.as_str()?.trim(), "%H:%M").ok())
+        .filter_map(|t| {
+            let s = t.as_str()?.trim();
+            NaiveTime::parse_from_str(s, "%H:%M")
+                .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M:%S"))
+                .ok()
+        })
         .collect();
+    if times.is_empty() || times.len() != list.len() {
+        return None;
+    }
     times.sort();
     times.dedup();
-    (!times.is_empty() && times.len() == list.len()).then_some(times)
+    Some(times)
 }
 
 fn parse_weekday(raw: &str) -> Option<Weekday> {
@@ -382,12 +391,22 @@ pub fn next_runs(s: &ItemSchedule, now: DateTime<Utc>, count: usize) -> NextRuns
             let mut t = if anchor > now {
                 anchor
             } else {
-                let steps = (now - anchor).num_seconds() / step.num_seconds() + 1;
-                anchor + step * steps as i32
+                let step_secs = step.num_seconds();
+                let steps = (now - anchor).num_seconds() / step_secs + 1;
+                let Some(offset_secs) = steps.checked_mul(step_secs) else {
+                    return NextRuns::NotComputed;
+                };
+                let Some(next) = anchor.checked_add_signed(Duration::seconds(offset_secs)) else {
+                    return NextRuns::NotComputed;
+                };
+                next
             };
             while out.len() < count && !past_end(t) {
                 out.push(t);
-                t += step;
+                let Some(next) = t.checked_add_signed(step) else {
+                    break;
+                };
+                t = next;
             }
         }
         ScheduleConfig::Daily { times }
@@ -396,9 +415,9 @@ pub fn next_runs(s: &ItemSchedule, now: DateTime<Utc>, count: usize) -> NextRuns
             let today = now.with_timezone(&tz).date_naive();
             let first = s.start.map_or(today, |st| st.date().max(today));
             // Long enough for a monthly schedule every 12 months on a fifth
-            // weekday to come round.
+            // weekday or Feb 29 to come round across leap-year gaps.
             let mut day = first - Duration::days(1);
-            for _ in 0..(366 * 4) {
+            for _ in 0..(366 * 8) {
                 if out.len() >= count {
                     break;
                 }
@@ -424,7 +443,11 @@ pub fn next_runs(s: &ItemSchedule, now: DateTime<Utc>, count: usize) -> NextRuns
         ScheduleConfig::Other { .. } => unreachable!("handled above"),
     }
     if out.is_empty() {
-        NextRuns::Ended
+        if end.is_some() {
+            NextRuns::Ended
+        } else {
+            NextRuns::NotComputed
+        }
     } else {
         NextRuns::At(out)
     }

@@ -86,6 +86,20 @@ pub fn declared_edges(
                 && let Ok(v) = serde_json::from_str::<Value>(text)
             {
                 shortcuts(&v, &mut found);
+            } else if path == "copyjob-content.json"
+                && let Ok(v) = serde_json::from_str::<Value>(text)
+            {
+                copyjob_refs(&v, &mut found);
+            } else if name.eq_ignore_ascii_case("mashup.pq") || name.ends_with(".pq") {
+                dataflow_sources(path, text, &mut found);
+            } else if path == "SparkJobDefinitionV1.json"
+                && let Ok(v) = serde_json::from_str::<Value>(text)
+            {
+                spark_job_refs(path, &v, &mut found);
+            } else if (path == "RealTimeQueryset.json" || path == "RealTimeDashboard.json")
+                && let Ok(v) = serde_json::from_str::<Value>(text)
+            {
+                kql_item_refs(path, &v, &mut found);
             }
         }
     }
@@ -217,6 +231,99 @@ fn model_sources(path: &str, text: &str, found: &mut Found) {
             found.feeds_owner(item, EdgeKind::Declared, format!("{path} OneLake source"));
         }
     }
+}
+
+/// Power Query M (`mashup.pq` in Dataflow Gen2): extracts `Sql.Database`,
+/// `Fabric.Warehouse`, `Lakehouse.Contents`, `AzureStorage.DataLake`, and
+/// OneLake URLs.
+fn dataflow_sources(path: &str, text: &str, found: &mut Found) {
+    model_sources(path, text, found);
+    for fn_name in [
+        "Fabric.Warehouse(",
+        "Lakehouse.Contents(",
+        "AzureStorage.DataLake(",
+    ] {
+        for args in calls(text, fn_name) {
+            for arg in args {
+                found.feeds_owner(
+                    arg,
+                    EdgeKind::Declared,
+                    format!("{path} {} source", fn_name.trim_end_matches('(')),
+                );
+            }
+        }
+    }
+}
+
+/// `copyjob-content.json`: source feeds the copy job; copy job feeds destination.
+fn copyjob_refs(v: &Value, found: &mut Found) {
+    let walk = |node: Option<&Value>, label: &str, writes: bool, found: &mut Found| {
+        let Some(node) = node else { return };
+        for (_, id) in crate::cross_env::guids_in(&node.to_string()) {
+            if writes {
+                found.fed_by_owner(
+                    &id,
+                    EdgeKind::Declared,
+                    format!("copyjob-content.json {label}"),
+                );
+            } else {
+                found.feeds_owner(
+                    &id,
+                    EdgeKind::Declared,
+                    format!("copyjob-content.json {label}"),
+                );
+            }
+        }
+    };
+    if let Some(props) = v.get("properties") {
+        walk(props.get("source"), "source", false, found);
+        walk(props.get("destination"), "destination", true, found);
+    }
+    if let Some(activities) = v.get("activities").and_then(Value::as_array) {
+        for act in activities {
+            walk(act.get("source"), "activity source", false, found);
+            walk(act.get("destination"), "activity destination", true, found);
+        }
+    }
+}
+
+/// `SparkJobDefinitionV1.json`: defaultLakehouseArtifactId / environmentArtifactId.
+fn spark_job_refs(path: &str, v: &Value, found: &mut Found) {
+    for key in ["defaultLakehouseArtifactId", "environmentArtifactId"] {
+        if let Some(id) = v.get(key).and_then(Value::as_str) {
+            found.feeds_owner(id, EdgeKind::Declared, format!("{path} {key}"));
+        }
+    }
+}
+
+/// `RealTimeQueryset.json` / `RealTimeDashboard.json`: dataSources[].databaseItemId / clusterUri.
+fn kql_item_refs(path: &str, v: &Value, found: &mut Found) {
+    fn visit(node: &Value, path: &str, found: &mut Found) {
+        match node {
+            Value::Object(map) => {
+                for key in [
+                    "databaseItemId",
+                    "dataSourceId",
+                    "eventhouseId",
+                    "kqlDatabaseId",
+                ] {
+                    if let Some(id) = map.get(key).and_then(Value::as_str) {
+                        found.feeds_owner(id, EdgeKind::Declared, format!("{path} {key}"));
+                    }
+                }
+                for val in map.values() {
+                    visit(val, path, found);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    visit(val, path, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(v, path, found);
 }
 
 /// The string arguments of each `name(...)` call in `text`, in order.

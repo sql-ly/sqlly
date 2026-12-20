@@ -505,6 +505,9 @@ pub struct SqlEditor {
     /// analyzers then read a same-length plain-SQL view of the Jinja, and
     /// `ref('…')` / `source('…')` arguments complete from the project.
     dbt: Option<std::sync::Arc<crate::dbt_support::DbtEditorContext>>,
+    /// SQLCMD mode: `:setvar` lines and `$(Name)` are client commands, so the
+    /// analysers read a same-length masked copy instead of the text.
+    sqlcmd_mode: bool,
     /// Active connection engine for literal rendering (paste-as-IN-list).
     database_type: sqlly_lang::sqlmodel::DatabaseType,
     /// Whether `database_type` came from a connection rather than the
@@ -868,6 +871,7 @@ impl SqlEditor {
             editor_prefs,
             ddl_nav_prefs: DdlNavigationPreferences::default(),
             dbt: None,
+            sqlcmd_mode: false,
             database_type: sqlly_lang::sqlmodel::DatabaseType::SqlServer,
             database_type_known: false,
             fim_suggestion: None,
@@ -1648,6 +1652,9 @@ impl SqlEditor {
     /// the buffer itself, or for a dbt model the same-length plain-SQL view
     /// of it, so offsets in their findings map straight back.
     pub fn analysis_text(&self) -> SharedString {
+        if self.sqlcmd_mode {
+            return sqlly_lang::sqlcmd::mask_for_analysis(&self.content).into();
+        }
         match &self.dbt {
             Some(dbt) => match dbt.analysis_text(&self.content) {
                 std::borrow::Cow::Borrowed(_) => self.content.clone(),
@@ -1675,6 +1682,17 @@ impl SqlEditor {
 
     pub fn database_type(&self) -> sqlly_lang::sqlmodel::DatabaseType {
         self.database_type
+    }
+
+    pub fn sqlcmd_mode(&self) -> bool {
+        self.sqlcmd_mode
+    }
+
+    pub fn set_sqlcmd_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.sqlcmd_mode != on {
+            self.sqlcmd_mode = on;
+            cx.notify();
+        }
     }
 
     /// The saved SQL formatting settings, with a dialect left on Auto Detect

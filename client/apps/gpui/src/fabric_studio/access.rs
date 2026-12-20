@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Styled, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -54,6 +54,22 @@ pub struct AccessUi {
     /// the text of every loaded definition.
     uses: Option<(Vec<ConnectionUse>, UsageCoverage)>,
     subscriptions: Vec<Subscription>,
+}
+
+impl AccessUi {
+    pub(super) fn is_filter_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.filter
+            .as_ref()
+            .is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    pub(super) fn focus_filter(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        let Some(f) = &self.filter else {
+            return false;
+        };
+        f.update(cx, |input, cx| input.focus(window, cx));
+        true
+    }
 }
 
 /// Everything the section's grids are built from: the view's load
@@ -943,7 +959,7 @@ impl FabricStudioView {
                     .px(s(16.0))
                     .pb(s(8.0))
                     .w(s(360.0))
-                    .child(Input::new(filter).small()),
+                    .child(Input::new(filter).small().cleanable(true)),
             );
         }
         col = match self.render_grid("matrix") {

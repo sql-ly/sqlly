@@ -18,6 +18,7 @@ set -euo pipefail
 #   CONFIGURATION=debug ./scripts/build-app.sh
 #   CODESIGN_APP=1 ./scripts/build-app.sh   # ad-hoc sign (macOS only)
 #   BUILD_DMG=0 ./scripts/build-app.sh      # skip DMG (macOS only, default: 1)
+#   BUNDLE_DACFX=1 ./scripts/build-app.sh   # include SQLLY's DACPAC helper (needs the .NET 10 SDK to build; ships no Microsoft files)
 #   APP_NAME="SQLLY Beta" ./scripts/build-app.sh
 #   CARGO_FEATURES=app-store ./scripts/build-app.sh   # extra cargo features
 #   TARGET=x86_64-unknown-linux-gnu ./scripts/build-app.sh  # cross-compile
@@ -114,6 +115,11 @@ if [ ! -f "$BUILT_BIN" ]; then
 fi
 
 mkdir -p "$DIST_DIR"
+
+# Outside a macOS bundle the DACPAC helper sits beside the executable.
+if [ "${BUNDLE_DACFX:-0}" = "1" ] && [ "$(uname -s)" != "Darwin" ]; then
+  "$REPO_ROOT/scripts/build-dacfx-host.sh" "$DIST_DIR/dacfx"
+fi
 
 # ── Platform-specific packaging ─────────────────────────────────────────────
 OS_TAG="$(uname -s)"
@@ -235,6 +241,14 @@ PLIST
     echo "       expected exactly: $EXPECTED_BINS" >&2
     echo "       found: $ACTUAL_BINS" >&2
     exit 1
+  fi
+
+  # ── Optional: the DACPAC helper ───────────────────────────────────────────
+  # Only SQLLY's own sqlly-dacfx.dll and its JSON files: no Mach-O, so it
+  # lives in Resources and is sealed by the app's signature. DacFx and .NET
+  # are downloaded by the app after the user agrees (ADR 026).
+  if [ "${BUNDLE_DACFX:-0}" = "1" ]; then
+    "$REPO_ROOT/scripts/build-dacfx-host.sh" "$APP_BUNDLE/Contents/Resources/dacfx"
   fi
 
   # ── Optional: ad-hoc code signing ─────────────────────────────────────────

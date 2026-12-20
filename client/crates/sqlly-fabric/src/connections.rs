@@ -182,32 +182,49 @@ pub fn connection_usage(
     connections: &[Connection],
     definitions: &[(ResourceKey, &DecodedDefinition)],
 ) -> Vec<ConnectionUse> {
+    let mut by_guid: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut searched: Vec<(usize, String)> = Vec::new();
+    for (ix, c) in connections.iter().enumerate() {
+        let needle = c.id.trim().to_ascii_lowercase();
+        if needle.len() < 8 {
+            continue;
+        }
+        if crate::cross_env::is_guid(&needle) {
+            by_guid.entry(needle).or_default().push(ix);
+        } else {
+            searched.push((ix, needle));
+        }
+    }
+
     let mut out = Vec::new();
     for (owner, definition) in definitions {
-        let texts: Vec<(&str, String)> = definition
-            .parts
-            .iter()
-            .filter_map(|p| {
-                p.text
-                    .as_ref()
-                    .map(|t| (p.path.as_str(), t.to_ascii_lowercase()))
-            })
-            .collect();
-        for c in connections {
-            let needle = c.id.trim().to_ascii_lowercase();
-            if needle.len() < 8 {
+        let mut first_part: std::collections::BTreeMap<usize, &str> =
+            std::collections::BTreeMap::new();
+        for part in &definition.parts {
+            let Some(text) = part.text.as_deref() else {
                 continue;
+            };
+            for (_, id) in crate::cross_env::guids_in(text) {
+                for &ix in by_guid.get(&id).map_or(&[][..], Vec::as_slice) {
+                    first_part.entry(ix).or_insert(&part.path);
+                }
             }
-            if let Some((path, _)) = texts
-                .iter()
-                .find(|(_, t)| crate::lineage::contains_id(t, &needle))
-            {
-                out.push(ConnectionUse {
-                    connection_id: c.id.clone(),
-                    item: owner.clone(),
-                    part_path: (*path).to_string(),
-                });
+            if !searched.is_empty() {
+                let lower = text.to_ascii_lowercase();
+                for (ix, needle) in &searched {
+                    if !first_part.contains_key(ix) && crate::lineage::contains_id(&lower, needle) {
+                        first_part.insert(*ix, &part.path);
+                    }
+                }
             }
+        }
+        for (ix, path) in first_part {
+            out.push(ConnectionUse {
+                connection_id: connections[ix].id.clone(),
+                item: owner.clone(),
+                part_path: path.to_string(),
+            });
         }
     }
     out.sort_by(|a, b| {
