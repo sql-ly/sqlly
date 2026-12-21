@@ -170,10 +170,13 @@ pub enum AuthMode {
     PgOAuth,
     /// PostgreSQL 18 OAuth with a bearer token the user pastes.
     PgOAuthToken,
+    /// Snowflake, BigQuery, Databricks and Redshift: every sign-in they have
+    /// is chosen inside [`crate::connection_editor_warehouse`].
+    Warehouse,
 }
 
 impl AuthMode {
-    pub const ALL: [AuthMode; 8] = [
+    pub const ALL: [AuthMode; 9] = [
         AuthMode::SqlLogin,
         AuthMode::Integrated,
         AuthMode::EntraBrowser,
@@ -182,6 +185,7 @@ impl AuthMode {
         AuthMode::AuthToken,
         AuthMode::PgOAuth,
         AuthMode::PgOAuthToken,
+        AuthMode::Warehouse,
     ];
 
     pub fn label(self) -> String {
@@ -194,6 +198,7 @@ impl AuthMode {
             AuthMode::AuthToken => "connections.auth.token",
             AuthMode::PgOAuth => "connections.auth.pg_oauth",
             AuthMode::PgOAuthToken => "connections.auth.pg_oauth_token",
+            AuthMode::Warehouse => "connections.auth.warehouse",
         })
     }
 
@@ -203,6 +208,8 @@ impl AuthMode {
         // token is the fallback.
         if engine.is_kql() {
             AuthMode::EntraBrowser
+        } else if crate::engine_form::is_warehouse(engine) {
+            AuthMode::Warehouse
         } else if crate::engine_form::uses_auth_token(engine) {
             AuthMode::AuthToken
         } else {
@@ -242,7 +249,9 @@ impl AuthMode {
             AuthMode::SqlLogin => {
                 !crate::engine_form::is_file_engine(engine)
                     && !crate::engine_form::uses_auth_token(engine)
+                    && !crate::engine_form::is_warehouse(engine)
             }
+            AuthMode::Warehouse => crate::engine_form::is_warehouse(engine),
             AuthMode::AuthToken => crate::engine_form::uses_auth_token(engine),
             // Self-managed PostgreSQL 18+ with an OAuth validator installed;
             // the browser build has no PostgreSQL OAuth sign-in.
@@ -320,6 +329,8 @@ pub enum ConnectionManagementEvent {
     /// Saving a new connection hit the free tier's saved-connection limit;
     /// the host opens the unlock window.
     UnlockRequested,
+    /// Open the interactive Discover Local Cloud Profiles review modal.
+    DiscoverCloudProfilesRequested,
 }
 
 impl EventEmitter<ConnectionManagementEvent> for ConnectionManagement {}
@@ -466,6 +477,9 @@ pub struct ConnectionManagement {
     /// Sign-in section for Lance locations in object stores or managed
     /// LanceDB (shown only for those locations).
     lance_cloud: Entity<lance_cloud_form::LanceCloudForm>,
+    /// Settings and sign-in for the cloud warehouses (empty for every other
+    /// engine).
+    warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
     _subscriptions: Vec<Subscription>,
     environment: ConnectionEnvironment,
     auth_mode: AuthMode,
@@ -812,9 +826,28 @@ mod tests {
                 "Google IAM",
                 "Auth token",
                 "OAuth (PostgreSQL 18+)",
-                "OAuth token"
+                "OAuth token",
+                "Warehouse sign-in"
             ]
         );
+    }
+
+    #[test]
+    fn warehouses_offer_only_their_own_sign_in_section() {
+        for engine in [
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            let offered: Vec<_> = AuthMode::ALL
+                .into_iter()
+                .filter(|mode| mode.supported_for(engine))
+                .collect();
+            assert_eq!(offered, [AuthMode::Warehouse], "{engine:?}");
+            assert_eq!(AuthMode::default_for(engine), AuthMode::Warehouse);
+        }
+        assert!(!AuthMode::Warehouse.supported_for(DatabaseType::Postgres));
     }
 
     /// AWS IAM covers RDS/Aurora and ElastiCache / MemoryDB (Redis); Google

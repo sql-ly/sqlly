@@ -384,6 +384,7 @@ fn spill(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
                 .ev("disk", mem_kb(disk))
                 .ev_opt("memory", node.peak_memory_kb.map(mem_kb))
         }
+        PlanDialect::Snowflake | PlanDialect::BigQuery => return,
         _ => {
             if !big {
                 return;

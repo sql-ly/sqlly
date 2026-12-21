@@ -32,6 +32,10 @@ regexes = [
   '''AIzaSySecretKey123''',
   '''AbCdEf0123456789''',
   '''MIIEfileSecretBody''',
+  # Fake JWT shape in the Snowflake token-type test and AWS's documented
+  # sample Redshift GetClusterCredentials password (2026-12-21).
+  '''eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJ1c2VyIn0\.sig_123-abc''',
+  '''AMAFUyyuros/QjxPTtgz==''',
   # Doc-comment prose ("token-hash buckets, L2-normalized.") in ingestion/embed.rs.
   '''^L2-normalized\.$''',
 ]

@@ -45,6 +45,14 @@ pub enum MetadataDialect {
     /// Azure Data Explorer / Fabric KQL: `.show` management commands and
     /// `getschema` (see [`crate::metadata::kusto_dialect`]).
     Kusto,
+    /// Snowflake `SHOW` requests the driver answers.
+    Snowflake,
+    /// BigQuery REST catalog requests the driver answers.
+    BigQuery,
+    /// Unity Catalog REST requests the driver answers.
+    Databricks,
+    /// Amazon Redshift's `SVV_*` views.
+    Redshift,
 }
 
 impl MetadataDialect {
@@ -63,6 +71,10 @@ impl MetadataDialect {
             ConnectionKind::ClickHouseHttp => Some(MetadataDialect::ClickHouse),
             ConnectionKind::OracleNet => Some(MetadataDialect::Oracle),
             ConnectionKind::KustoHttp => Some(MetadataDialect::Kusto),
+            ConnectionKind::SnowflakeHttp => Some(MetadataDialect::Snowflake),
+            ConnectionKind::BigQueryHttp => Some(MetadataDialect::BigQuery),
+            ConnectionKind::DatabricksHttp => Some(MetadataDialect::Databricks),
+            ConnectionKind::RedshiftWire => Some(MetadataDialect::Redshift),
             _ => None,
         }
     }
@@ -89,6 +101,10 @@ impl std::fmt::Display for MetadataUnsupported {
                 MetadataDialect::ClickHouse => "ClickHouse",
                 MetadataDialect::Oracle => "Oracle",
                 MetadataDialect::Kusto => "Azure Data Explorer",
+                MetadataDialect::Snowflake => "Snowflake",
+                MetadataDialect::BigQuery => "BigQuery",
+                MetadataDialect::Databricks => "Databricks SQL",
+                MetadataDialect::Redshift => "Amazon Redshift",
             },
             self.query
         )
@@ -115,6 +131,12 @@ pub fn sql_for_dialect(
         MetadataDialect::ClickHouse => Ok(clickhouse_sql(query)),
         MetadataDialect::Oracle => Ok(oracle_sql(query)),
         MetadataDialect::Kusto => Ok(crate::metadata::kusto_dialect::kusto_sql(query)),
+        MetadataDialect::Snowflake => Ok(crate::metadata::snowflake_dialect::snowflake_sql(query)),
+        MetadataDialect::BigQuery => Ok(crate::metadata::bigquery_dialect::bigquery_sql(query)),
+        MetadataDialect::Databricks => {
+            Ok(crate::metadata::databricks_dialect::databricks_sql(query))
+        }
+        MetadataDialect::Redshift => Ok(crate::metadata::redshift_dialect::redshift_sql(query)),
     }
 }
 

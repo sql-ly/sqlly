@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.60.0"
+version = "1.62.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -75,6 +75,9 @@ aws-credential-types = "1"
 aws-sigv4 = "1"
 aws-types = "1"
 aws-runtime = "1"
+# Snowflake key-pair sign-in: reads (encrypted) PKCS#8 keys and signs RS256.
+# Already in Cargo.lock through the MySQL wire tests.
+rsa = { version = "0.10", features = ["pkcs1v15", "pkcs5"] }
 gcp_auth = { version = "0.13", default-features = false, features = ["webpki-roots"] }
 # RDS IAM tokens must be signed for the real *.rds.amazonaws.com endpoint, so a
 # CNAME the user typed is followed one hop at a time (the system resolver only

@@ -76,6 +76,17 @@ pub fn contains_filter_clause(db: DatabaseType, column_expr: &str, partial: &str
     }
     pattern.push('%');
     let literal = db.string_literal(&pattern);
+    match db {
+        // No ESCAPE clause and no ILIKE; a backslash always escapes.
+        DatabaseType::BigQuery => {
+            return format!(" AND UPPER({column_expr}) LIKE UPPER({literal})");
+        }
+        // These decode `\\` to one backslash inside a string literal.
+        DatabaseType::Snowflake | DatabaseType::Databricks | DatabaseType::Redshift => {
+            return format!(" AND {column_expr} ILIKE {literal} ESCAPE '\\\\'");
+        }
+        _ => {}
+    }
     match db.family() {
         Dialect::Postgres => format!(" AND {column_expr} ILIKE {literal} ESCAPE '\\'"),
         Dialect::Oracle => {
@@ -489,6 +500,25 @@ mod tests {
             distinct_values_sql_matching(DatabaseType::SqlServer, &ctx, "", 100),
             distinct_values_sql(DatabaseType::SqlServer, &ctx, 100)
         );
+    }
+
+    #[test]
+    fn warehouse_filters_spell_the_escape_the_engine_reads() {
+        assert_eq!(
+            contains_filter_clause(DatabaseType::BigQuery, "`c`", "a_b"),
+            r" AND UPPER(`c`) LIKE UPPER('%a\\_b%')"
+        );
+        for db in [
+            DatabaseType::Snowflake,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            assert_eq!(
+                contains_filter_clause(db, "c", "a_b"),
+                r" AND c ILIKE '%a\\_b%' ESCAPE '\\'",
+                "{db:?}"
+            );
+        }
     }
 
     #[test]

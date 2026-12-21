@@ -264,9 +264,9 @@ impl ConnectionManagementTree {
                 server_label.clone(),
                 ConnectionManagementNodeKind::SqlServer,
             );
-            // A Kusto cluster has no `master`; a profile without a default
-            // database files under its cluster host instead.
-            let default_database = if is_kusto {
+            // A Kusto cluster and a cloud warehouse have no `master`; a profile
+            // without a default database files under its host instead.
+            let default_database = if is_kusto || profile.database_type.is_cloud_warehouse() {
                 profile.server.as_str()
             } else {
                 "master"

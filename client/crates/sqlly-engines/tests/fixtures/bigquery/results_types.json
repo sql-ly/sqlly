@@ -1,0 +1,14 @@
+{"kind":"bigquery#getQueryResultsResponse","schema":{"fields":[
+{"name":"id","type":"INTEGER","mode":"REQUIRED"},
+{"name":"big","type":"BIGNUMERIC","mode":"NULLABLE"},
+{"name":"price","type":"NUMERIC","mode":"NULLABLE","precision":"10","scale":"2"},
+{"name":"ok","type":"BOOLEAN","mode":"NULLABLE"},
+{"name":"ratio","type":"FLOAT","mode":"NULLABLE"},
+{"name":"at","type":"TIMESTAMP","mode":"NULLABLE"},
+{"name":"raw","type":"BYTES","mode":"NULLABLE"},
+{"name":"tags","type":"STRING","mode":"REPEATED"},
+{"name":"addr","type":"RECORD","mode":"NULLABLE","fields":[{"name":"city","type":"STRING","mode":"NULLABLE"},{"name":"zip","type":"STRING","mode":"NULLABLE"}]}
+]},"jobReference":{"projectId":"bill","jobId":"job_x","location":"EU"},"totalRows":"2","jobComplete":true,"cacheHit":false,"rows":[
+{"f":[{"v":"9223372036854775807"},{"v":"0.12345678901234567890123456789012345678"},{"v":"1.5"},{"v":"true"},{"v":"3.25"},{"v":"2024-05-01T12:30:00.123456000000Z"},{"v":"AP8="},{"v":[{"v":"a"},{"v":"b"}]},{"v":{"f":[{"v":null},{"v":"0150"}]}}]},
+{"f":[{"v":"2"},{"v":null},{"v":null},{"v":null},{"v":"NaN"},{"v":null},{"v":null},{"v":[]},{"v":null}]}
+]}

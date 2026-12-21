@@ -364,7 +364,8 @@ fn ident_fold(db: DatabaseType) -> IdentFold {
         | Supabase
         | WarehousePg
         | CockroachDb
-        | YugabyteDb => IdentFold::Lower,
+        | YugabyteDb
+        | Redshift => IdentFold::Lower,
         Oracle | Db2 | Snowflake => IdentFold::Upper,
         ClickHouse => IdentFold::Exact,
         _ => IdentFold::Insensitive,

@@ -946,6 +946,9 @@ pub fn format_document_for_server(
         prefs.dialect = match server {
             DatabaseType::ClickHouse => SqlDialect::ClickHouse,
             DatabaseType::Snowflake => SqlDialect::Snowflake,
+            DatabaseType::BigQuery => SqlDialect::Bigquery,
+            DatabaseType::Redshift => SqlDialect::Redshift,
+            DatabaseType::Databricks => SqlDialect::Databricks,
             other => match other.family() {
                 Dialect::SqlServer => SqlDialect::Tsql,
                 Dialect::Postgres => SqlDialect::Postgresql,
@@ -1128,5 +1131,20 @@ mod tests {
         let tok_types: Vec<u32> = data.chunks(5).map(|c| c[3]).collect();
         assert!(tok_types.contains(&type_idx), "{tok_types:?}");
         assert!(tok_types.contains(&param_idx), "{tok_types:?}");
+    }
+
+    #[test]
+    fn databricks_lsp_formatting_preserves_backticks_and_qualify() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        let sql = "select `order_id`, count(*) over (partition by `customer_id`) from `main`.`sales`.`orders` qualify row_number() over (partition by `customer_id` order by `order_id`) = 1";
+        let edits = format_document_for_server(
+            sql,
+            Some(DatabaseType::Databricks),
+            &FormattingOptions::default(),
+        );
+        assert_eq!(edits.len(), 1);
+        let formatted = &edits[0].new_text;
+        assert!(formatted.contains("`order_id`"), "{formatted}");
+        assert!(formatted.contains("QUALIFY"), "{formatted}");
     }
 }

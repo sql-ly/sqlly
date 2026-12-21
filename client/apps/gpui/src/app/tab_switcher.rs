@@ -15,9 +15,12 @@ fn engine_icon(kind: ConnectionKind) -> crate::icon_catalog::AppIcon {
     use crate::icon_catalog::AppIcon;
     match kind {
         ConnectionKind::SqliteFile | ConnectionKind::DuckDbFile => AppIcon::Database,
-        ConnectionKind::HttpApi | ConnectionKind::ClickHouseHttp | ConnectionKind::HranaHttp => {
-            AppIcon::Globe
-        }
+        ConnectionKind::HttpApi
+        | ConnectionKind::ClickHouseHttp
+        | ConnectionKind::HranaHttp
+        | ConnectionKind::SnowflakeHttp
+        | ConnectionKind::BigQueryHttp
+        | ConnectionKind::DatabricksHttp => AppIcon::Globe,
         ConnectionKind::Resp => AppIcon::Inbox,
         _ => AppIcon::Server,
     }

@@ -1,0 +1,44 @@
+{
+  "resultSetMetaData": {
+    "numRows": 1,
+    "format": "jsonv2",
+    "rowType": [
+      {
+        "name": "number of rows inserted",
+        "type": "fixed",
+        "length": 0,
+        "precision": 19,
+        "scale": 0,
+        "nullable": true,
+        "database": "",
+        "schema": "",
+        "table": "",
+        "byteLength": null,
+        "collation": null
+      }
+    ],
+    "partitionInfo": [
+      {
+        "rowCount": 1,
+        "uncompressedSize": 100
+      }
+    ]
+  },
+  "data": [
+    [
+      "3"
+    ]
+  ],
+  "code": "090001",
+  "statementHandle": "019c-dml",
+  "statementStatusUrl": "/api/v2/statements/019c-dml",
+  "sqlState": "00000",
+  "message": "Statement executed successfully.",
+  "createdOn": 1620151584132,
+  "stats": {
+    "numRowsInserted": 3,
+    "numRowsUpdated": 0,
+    "numRowsDeleted": 0,
+    "numDuplicateRowsUpdated": 0
+  }
+}

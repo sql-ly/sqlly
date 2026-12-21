@@ -264,6 +264,157 @@ fn a_filter_on_a_row_number_is_not_a_statistics_problem() {
 }
 
 #[test]
+fn snowflake_finops_findings_report_unpruned_scans_and_disk_spills() {
+    // 1. Estimated EXPLAIN USING JSON unpruned full scan (>100 partitions).
+    let explain = r#"{
+        "GlobalStats": { "partitionsTotal": 500, "partitionsAssigned": 500, "bytesAssigned": 10737418240 },
+        "Operations": [[
+            { "id": 0, "operation": "Result", "parentOperators": [] },
+            { "id": 1, "operation": "TableScan", "parentOperators": [0], "objects": ["PROD.PUBLIC.ORDERS"], "partitionsAssigned": 500, "partitionsTotal": 500, "bytesAssigned": 10737418240 }
+        ]]
+    }"#;
+    let plan = text_plan(explain);
+    let findings = findings_for_plan(&plan);
+    let pruning = get(&findings, K::PartitionPruning);
+    assert_eq!(variant(pruning), "snowflake_unpruned_scan");
+    assert_eq!(pruning.severity, S::Warning);
+
+    // 2. Actual GET_QUERY_OPERATOR_STATS with remote spill, local spill, and low pruning.
+    let stats = r#"[
+        { "OPERATOR_ID": 0, "PARENT_OPERATORS": [], "OPERATOR_TYPE": "Result", "OPERATOR_STATISTICS": { "output_rows": 100 } },
+        {
+            "OPERATOR_ID": 1,
+            "PARENT_OPERATORS": [0],
+            "OPERATOR_TYPE": "Sort",
+            "EXECUTION_TIME_BREAKDOWN": { "overall_percentage": 0.5 },
+            "OPERATOR_STATISTICS": {
+                "output_rows": 100,
+                "spilling": { "bytes_spilled_remote_storage": 1073741824 }
+            }
+        },
+        {
+            "OPERATOR_ID": 2,
+            "PARENT_OPERATORS": [1],
+            "OPERATOR_TYPE": "Aggregate",
+            "EXECUTION_TIME_BREAKDOWN": { "overall_percentage": 0.3 },
+            "OPERATOR_STATISTICS": {
+                "output_rows": 50000,
+                "spilling": { "bytes_spilled_local_storage": 268435456 }
+            }
+        },
+        {
+            "OPERATOR_ID": 3,
+            "PARENT_OPERATORS": [2],
+            "OPERATOR_TYPE": "TableScan",
+            "OPERATOR_ATTRIBUTES": { "table_name": "PROD.PUBLIC.EVENTS" },
+            "EXECUTION_TIME_BREAKDOWN": { "overall_percentage": 0.2 },
+            "OPERATOR_STATISTICS": {
+                "output_rows": 500000,
+                "pruning": { "partitions_scanned": 490, "partitions_total": 500 }
+            }
+        }
+    ]"#;
+    let plan = text_plan(stats);
+    let findings = findings_for_plan(&plan);
+    let spills: Vec<&PlanFinding> = findings.iter().filter(|f| f.kind == K::Spill).collect();
+    assert_eq!(spills.len(), 2, "{}", render(&findings));
+    assert!(
+        spills
+            .iter()
+            .any(|f| variant(f) == "snowflake_remote_spill" && f.severity == S::Critical)
+    );
+    assert!(
+        spills
+            .iter()
+            .any(|f| variant(f) == "snowflake_local_spill" && f.severity == S::Warning)
+    );
+    let pruning = get(&findings, K::PartitionPruning);
+    assert_eq!(variant(pruning), "snowflake_unpruned_scan");
+}
+
+#[test]
+fn bigquery_finops_findings_report_shuffle_spill_skew_and_cartesian_join() {
+    let bq = r#"{
+        "queryPlan": [
+            {
+                "id": "0",
+                "name": "S00: Input",
+                "recordsRead": "10000",
+                "recordsWritten": "10000",
+                "slotMs": "500"
+            },
+            {
+                "id": "1",
+                "name": "S01: Join+",
+                "inputStages": ["0"],
+                "recordsRead": "10000",
+                "recordsWritten": "5000000",
+                "slotMs": "45000",
+                "parallelInputs": "100",
+                "completedParallelInputs": "100",
+                "shuffleOutputBytes": "2147483648",
+                "shuffleOutputBytesSpilled": "536870912",
+                "computeRatioAvg": 0.1,
+                "computeRatioMax": 0.95,
+                "steps": [
+                    { "kind": "JOIN", "substeps": ["CROSS JOIN EACH WITH ALL"] }
+                ]
+            }
+        ]
+    }"#;
+    let plan = text_plan(bq);
+    let findings = findings_for_plan(&plan);
+    let spill = get(&findings, K::Spill);
+    assert_eq!(variant(spill), "bigquery_shuffle_spill");
+    let skew = get(&findings, K::ParallelSkew);
+    assert_eq!(variant(skew), "bigquery_worker_skew");
+    let fanout = get(&findings, K::JoinFanout);
+    assert_eq!(variant(fanout), "bigquery_cartesian_join");
+}
+
+#[test]
+fn redshift_finops_findings_report_bcast_dist_both_and_dist_all_none() {
+    let rs = "\
+XN Hash Left Join DS_BCAST_INNER  (cost=10.00..250.00 rows=5000 width=48)
+  Hash Cond: (\"outer\".cid = \"inner\".id)
+  ->  XN Merge Join DS_DIST_BOTH  (cost=5.00..120.00 rows=4000 width=32)
+        Merge Cond: (\"outer\".oid = \"inner\".oid)
+        ->  XN Seq Scan on orders  (cost=0.00..50.00 rows=10000 width=16)
+        ->  XN Nested Loop DS_DIST_ALL_NONE  (cost=0.00..40.00 rows=2000 width=16)
+              ->  XN Seq Scan on dim_region  (cost=0.00..10.00 rows=50 width=8)
+              ->  XN Hash Join DS_DIST_NONE  (cost=0.00..20.00 rows=2000 width=8)
+                    Hash Cond: (\"outer\".pid = \"inner\".id)
+                    ->  XN Seq Scan on items  (cost=0.00..10.00 rows=2000 width=4)
+                    ->  XN Hash  (cost=5.00..5.00 rows=1000 width=4)
+                          ->  XN Seq Scan on products  (cost=0.00..5.00 rows=1000 width=4)
+  ->  XN Hash  (cost=8.00..8.00 rows=800 width=16)
+        ->  XN Seq Scan on customers  (cost=0.00..8.00 rows=800 width=16)
+";
+    let plan = text_plan(rs);
+    let findings = findings_for_plan(&plan);
+    let dist_findings: Vec<&PlanFinding> = findings
+        .iter()
+        .filter(|f| f.kind == K::JoinFanout)
+        .collect();
+    assert_eq!(dist_findings.len(), 3, "{}", render(&findings));
+    assert!(
+        dist_findings
+            .iter()
+            .any(|f| variant(f) == "redshift_bcast_inner")
+    );
+    assert!(
+        dist_findings
+            .iter()
+            .any(|f| variant(f) == "redshift_dist_both")
+    );
+    assert!(
+        dist_findings
+            .iter()
+            .any(|f| variant(f) == "redshift_dist_all_none")
+    );
+}
+
+#[test]
 fn a_sql_server_bitmap_test_is_not_shown_as_the_querys_filter() {
     let plan = sample("sqlserver-actual.xml").remove(0);
     let analysis = crate::plans::analyze_plan(&plan);

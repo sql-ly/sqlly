@@ -570,7 +570,8 @@ pub fn write_float_sql_literal(
         | CloudSqlPostgres
         | Neon
         | Supabase
-        | WarehousePg => {
+        | WarehousePg
+        | Redshift => {
             out.push('\'');
             out.push_str(text);
             out.push_str("'::float8");
@@ -580,13 +581,13 @@ pub fn write_float_sql_literal(
             out.push_str(text);
             out.push_str("' AS DOUBLE)");
         }
-        // Snowflake and Spanner spell the special values `inf` / `-inf` / `nan`.
+        // Snowflake, BigQuery and Spanner spell the special values `inf` / `-inf` / `nan`.
         Snowflake => {
             out.push_str("CAST('");
             out.push_str(short_non_finite(v));
             out.push_str("' AS FLOAT)");
         }
-        Spanner => {
+        BigQuery | Spanner => {
             out.push_str("CAST('");
             out.push_str(short_non_finite(v));
             out.push_str("' AS FLOAT64)");

@@ -123,7 +123,7 @@ pub enum TypeFamily {
     ClickHouse,
     /// Azure Data Explorer (Kusto): `long`, `real`, `dynamic`, `timespan`…
     Kusto,
-    /// Everything else (Snowflake, Spanner, Databricks, Db2, Redis, …):
+    /// Everything else (Snowflake, BigQuery, Spanner, Databricks, Db2, Redis, …):
     /// the common SQL names.
     Generic,
 }
@@ -142,7 +142,8 @@ impl TypeFamily {
             | CloudSqlPostgres
             | Neon
             | Supabase
-            | WarehousePg => TypeFamily::Postgres,
+            | WarehousePg
+            | Redshift => TypeFamily::Postgres,
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
             | PlanetScale | TiDb => TypeFamily::MySql,
             Sqlite | LibSql => TypeFamily::Sqlite,
@@ -150,8 +151,8 @@ impl TypeFamily {
             DuckDb => TypeFamily::DuckDb,
             ClickHouse => TypeFamily::ClickHouse,
             Kusto => TypeFamily::Kusto,
-            Db2 | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Redis
-            | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance
+            Db2 | Snowflake | BigQuery | Spanner | Teradata | Informix | Databricks | SapHana
+            | Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance
             | LanceDb => TypeFamily::Generic,
         }
     }
@@ -865,6 +866,18 @@ mod tests {
                 ("STRING", L::Varchar),
                 ("TIMESTAMP", L::Timestamp),
             ],
+        );
+        check(
+            D::BigQuery,
+            &[
+                ("INT64", L::BigInt),
+                ("STRING", L::Varchar),
+                ("TIMESTAMP", L::Timestamp),
+            ],
+        );
+        check(
+            D::Redshift,
+            &[("integer", L::Integer), ("varchar(65535)", L::Varchar)],
         );
         check(D::Redis, &[("string", L::Varchar), ("integer", L::Integer)]);
     }

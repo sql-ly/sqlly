@@ -306,6 +306,9 @@ impl AppView {
                     cx.notify();
                 }
             }
+            ConnectionEditorEvent::DiscoverCloudProfilesRequested => {
+                self.open_cloud_profile_discovery_modal(cx);
+            }
         }
     }
 
@@ -459,6 +462,9 @@ impl AppView {
                 let reason = crate::license::saved_connection_limit_now()
                     .map(crate::license::connection_limit_reason);
                 self.open_unlock_dialog(reason, cx);
+            }
+            ConnectionManagementEvent::DiscoverCloudProfilesRequested => {
+                self.open_cloud_profile_discovery_modal(cx);
             }
         }
     }

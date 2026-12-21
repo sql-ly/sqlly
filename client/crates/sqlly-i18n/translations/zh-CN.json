@@ -10979,6 +10979,10 @@
         "tunnel_profiles": {
           "value": "管理隧道配置文件…",
           "location": "Command Palette → Tools commands: command title that opens the dialog for managing reusable tunnel profiles (proxy and/or SSH bastion hops) that connections can reference."
+        },
+        "discover_cloud_profiles": {
+          "value": "发现本地云端配置文件…",
+          "location": "Command Palette → Tools commands: command title that scans local CLI and tool configs and opens the Discover Local Cloud Profiles review dialog."
         }
       },
       "dbt": {
@@ -12530,6 +12534,10 @@
       "pg_oauth_token": {
         "location": "Connection editor → Authentication: segment for PostgreSQL 18 OAuth with a bearer token the user pastes.",
         "value": "OAuth 令牌"
+      },
+      "warehouse": {
+        "value": "数据仓库登录",
+        "location": "Connection form → Authentication: choice name for Snowflake, BigQuery, Databricks and Redshift connections."
       }
     },
     "azure": {
@@ -41615,6 +41623,58 @@
         "gcp_token": {
           "value": "Google 令牌请求失败：{detail}",
           "location": "Cloud IAM connection → Google token error: message shown when the access-token request fails; preserve the provider detail."
+        },
+        "bigquery_sign_in_needed": {
+          "value": "请在浏览器中登录 Google 以使用此连接。",
+          "location": "Connection error → BigQuery browser sign-in: no sign-in is stored, or Google no longer accepts it."
+        },
+        "bigquery_client_id": {
+          "value": "浏览器登录需要您的 Google Cloud 项目中的 OAuth 客户端 ID。请在连接中输入，或使用应用默认凭据。",
+          "location": "Connection error → BigQuery browser sign-in: the OAuth client id field is empty."
+        },
+        "bigquery_reauth": {
+          "value": "Google 要求您重新登录。请运行 `gcloud auth application-default login`，然后重试。",
+          "location": "Connection error → BigQuery credentials file: Google no longer accepts the stored sign-in. Keep the command as it is."
+        },
+        "bigquery_admin_policy": {
+          "value": "您的 Google Workspace 管理员阻止了此登录。请联系管理员允许该 OAuth 客户端，或使用应用默认凭据。",
+          "location": "Connection error → BigQuery: the user's Google Workspace administrator blocks the sign-in."
+        },
+        "bigquery_credentials_file": {
+          "value": "无法使用 Google 凭据文件 {path}：{detail}",
+          "location": "Connection error → BigQuery: a Google credentials file cannot be read or is of a kind SQLLY does not support. {path} is the file, {detail} the reason."
+        },
+        "bigquery_refused": {
+          "value": "Google 未向 SQLLY 提供令牌：{detail}",
+          "location": "Connection error → BigQuery: Google's sign-in service refused or could not be reached. {detail} is the reason it gave."
+        },
+        "bigquery_sign_in_timeout": {
+          "value": "浏览器登录未在规定时间内完成。",
+          "location": "Connection error → BigQuery browser sign-in: the user did not finish within five minutes."
+        },
+        "databricks_sign_in_needed": {
+          "value": "请在浏览器中登录 Databricks 以使用此连接。",
+          "location": "Connection error → Databricks: no browser sign-in is stored, or it has run out."
+        },
+        "databricks_client_id": {
+          "value": "浏览器登录需要 Databricks 账户控制台中 OAuth 应用的客户端 ID。请在连接中输入，或使用访问令牌。",
+          "location": "Connection error → Databricks browser or service principal sign-in: the client id field is empty."
+        },
+        "databricks_not_a_workspace": {
+          "value": "“{server}”不是 Databricks 工作区地址，因此 SQLLY 未向其发送登录信息。",
+          "location": "Connection error → Databricks sign-in: the server address is not a Databricks host, so no credential was sent."
+        },
+        "databricks_port_in_use": {
+          "value": "端口 {port} 已被占用，浏览器无法返回结果：{detail}",
+          "location": "Connection error → Databricks browser sign-in: the local port for the browser's answer cannot be opened. {detail} is the system's own text."
+        },
+        "databricks_refused": {
+          "value": "Databricks 未向 SQLLY 提供令牌：{detail}",
+          "location": "Connection error → Databricks sign-in: the token request failed. {detail} is the server's own text."
+        },
+        "databricks_sign_in_timeout": {
+          "value": "未能及时完成浏览器登录。",
+          "location": "Connection error → Databricks browser sign-in: the user did not finish in the browser within five minutes."
         }
       },
       "iam_token_missing": {
@@ -42302,6 +42362,34 @@
       "unsupported_capability": {
         "value": "不支持的功能：{capability}",
         "location": "Feature actions → Capability error: message shown when the requested capability is not implemented, naming the capability."
+      },
+      "bigquery_over_byte_cap": {
+        "value": "{detail} 未产生费用。要运行它，请在连接设置中提高字节上限。",
+        "location": "Query results → Messages: BigQuery refused a query because it would bill more bytes than the connection allows. {detail} is Google's own sentence."
+      },
+      "bigquery_host": {
+        "value": "{host} 不是 BigQuery API。SQLLY 只会将 Google 登录信息发送到 {expected}。",
+        "location": "Connection error → BigQuery: the server field holds an address that is not Google's API. {host} is the typed address, {expected} the right one."
+      },
+      "bigquery_not_signed_in": {
+        "value": "此连接尚未登录 Google。请打开该连接，选择登录方式，然后重新连接。",
+        "location": "Connection error → BigQuery: the connection has no Google token."
+      },
+      "bigquery_no_billing_project": {
+        "value": "请在连接设置中选择运行查询并支付费用的项目，然后重新运行。",
+        "location": "Query results → Messages for BigQuery: the connection does not say which Google Cloud project pays."
+      },
+      "bigquery_job_unknown": {
+        "value": "SQLLY 与 BigQuery 作业 {job} 失去联系，并已请求 BigQuery 取消它。该作业仍可能完成并计费，请先检查再重新运行。（{detail}）",
+        "location": "Query results → Messages: the connection to Google broke while a BigQuery job was running. {job} is the job id, {detail} the technical reason."
+      },
+      "bigquery_not_a_read": {
+        "value": "BigQuery 将此语句归类为 {kind} 而不是 SELECT，因此只读连接不会运行它。",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a statement after Google classified it. {kind} is Google's statement type, such as CREATE_TABLE."
+      },
+      "bigquery_routine_not_allowed": {
+        "value": "该查询使用了 {routine}，它可能在 BigQuery 之外运行代码或无法检查，因此只读连接不会运行该查询。",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a query because of a function it uses. {routine} is the function's full name."
       }
     },
     "libsql": {
@@ -49997,6 +50085,522 @@
               "value": "优化器无法看到用户函数的内部，因此筛选器和列裁剪都无法穿过它，而且把行转换成对象要消耗 CPU 并带来垃圾回收。使用 DataFrame 表达式可以避免这些问题。"
             }
           }
+        },
+        "snowflake": {
+          "result": {
+            "description": {
+              "value": "将查询的最终结果集输出到客户端或结果缓存。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Result` does."
+            },
+            "performance": {
+              "value": "自身开销极低；主要工作由下方的算子完成。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Result` is fine and when it is a problem."
+            }
+          },
+          "table_scan": {
+            "description": {
+              "value": "从 Snowflake 表的微分区读取列，并裁剪掉最小/最大元数据与查询谓词不匹配的分区。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `TableScan` does."
+            },
+            "performance": {
+              "value": "对比 partitionsAssigned 与 partitionsTotal：如果几乎扫描了全部微分区，请在聚簇键上添加选择性谓词或为表定义聚簇键。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `TableScan` is fine and when it is a problem."
+            }
+          },
+          "external_scan": {
+            "description": {
+              "value": "从云对象存储中的外部 Stage 或外部表读取文件。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ExternalScan` does."
+            },
+            "performance": {
+              "value": "在路径派生列上进行分区裁剪可避免列举并读取 Stage 中的所有文件。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ExternalScan` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "对输入行评估谓词并丢弃不匹配的行。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Filter` does."
+            },
+            "performance": {
+              "value": "位于未裁剪 TableScan 之上的过滤器意味着 Snowflake 无法仅凭该谓词跳过微分区。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "inner_join": {
+            "description": {
+              "value": "在连接条件匹配时合并两个输入的行，通常采用分布式哈希连接。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `InnerJoin` does."
+            },
+            "performance": {
+              "value": "较大的构建端输入或倾斜的连接键可能溢出到本地 SSD 或远程存储；请在连接前过滤两个输入。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `InnerJoin` is fine and when it is a problem."
+            }
+          },
+          "left_outer_join": {
+            "description": {
+              "value": "哈希连接，保留左输入的所有行，并将右输入中未匹配的列填充为 NULL。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `LeftOuterJoin` does."
+            },
+            "performance": {
+              "value": "保持右侧（构建端）较小并经过过滤，以避免内存溢出。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `LeftOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "right_outer_join": {
+            "description": {
+              "value": "哈希连接，保留右输入的所有行，并将左输入中未匹配的列填充为 NULL。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `RightOuterJoin` does."
+            },
+            "performance": {
+              "value": "保持构建端较小并经过过滤，以避免内存溢出。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `RightOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "full_outer_join": {
+            "description": {
+              "value": "哈希连接，保留两个输入的所有行，在无匹配处输出 NULL。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `FullOuterJoin` does."
+            },
+            "performance": {
+              "value": "需要缓冲构建端并跟踪匹配的行；输入较大时注意溢出。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `FullOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "semi_join": {
+            "description": {
+              "value": "返回左输入中在右输入中至少有一个匹配项的行（EXISTS 或 IN）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SemiJoin` does."
+            },
+            "performance": {
+              "value": "避免复制左侧行并在首次匹配后即可停止，比内连接后执行 DISTINCT 更经济。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SemiJoin` is fine and when it is a problem."
+            }
+          },
+          "anti_join": {
+            "description": {
+              "value": "返回左输入中在右输入中没有匹配行的行（NOT EXISTS 或 NOT IN）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `AntiJoin` does."
+            },
+            "performance": {
+              "value": "注意 NOT IN 谓词中的 NULL 值，并在右输入较大时检查溢出情况。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `AntiJoin` is fine and when it is a problem."
+            }
+          },
+          "cartesian_join": {
+            "description": {
+              "value": "将一个输入的每一行与另一个输入的每一行配对（笛卡尔积）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `CartesianJoin` does."
+            },
+            "performance": {
+              "value": "行数会按两个输入的乘积增长；请检查是否遗漏了连接条件，或非等值谓词导致了笛卡尔积。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `CartesianJoin` is fine and when it is a problem."
+            }
+          },
+          "join_filter": {
+            "description": {
+              "value": "从连接的构建端下推的运行时布隆过滤器或最小/最大过滤器，用于在探测端尽早裁剪行。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `JoinFilter` does."
+            },
+            "performance": {
+              "value": "一种加速优化，可减少探测端读取的行数和微分区数。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `JoinFilter` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "按键列对行进行分组，并计算 SUM、COUNT 或 AVG 等聚合函数。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "高基数 GROUP BY 键如果使哈希表超过仓库节点内存，可能会溢出到本地或远程存储。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "按排序键对所有输入行进行排序。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Sort` does."
+            },
+            "performance": {
+              "value": "对大而宽的结果集排序十分消耗内存，常触发本地或远程磁盘溢出；请移除子查询中不必要的 ORDER BY 子句。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "sort_with_limit": {
+            "description": {
+              "value": "按排序顺序查找前 N 行，而无需对整个输入进行排序。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SortWithLimit` does."
+            },
+            "performance": {
+              "value": "比完整 Sort 后再加限制便宜得多，且占用内存少得多。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SortWithLimit` is fine and when it is a problem."
+            }
+          },
+          "window_function": {
+            "description": {
+              "value": "对输入行评估分区并排序的 OVER (...) 分析函数。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WindowFunction` does."
+            },
+            "performance": {
+              "value": "大分区或宽行可能在窗口排序期间溢出；请在窗口操作前减少投影列。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WindowFunction` is fine and when it is a problem."
+            }
+          },
+          "with_clause": {
+            "description": {
+              "value": "定义公用表表达式 (CTE)，可物化一次并供多个引用读取。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithClause` does."
+            },
+            "performance": {
+              "value": "物化大型 CTE 可能导致溢出；请检查每个 WithReference 是否确实需要所有列。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithClause` is fine and when it is a problem."
+            }
+          },
+          "with_reference": {
+            "description": {
+              "value": "读取由 WithClause 公用表表达式生成的行。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithReference` does."
+            },
+            "performance": {
+              "value": "CTE 较小时开销很低；如果 CTE 较大且未裁剪，请考虑更早过滤。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithReference` is fine and when it is a problem."
+            }
+          },
+          "union_all": {
+            "description": {
+              "value": "将两个或多个输入的行拼接在一起而不去重。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `UnionAll` does."
+            },
+            "performance": {
+              "value": "流式传输行，无需哈希或排序；比 UNION 便宜得多。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `UnionAll` is fine and when it is a problem."
+            }
+          },
+          "flatten": {
+            "description": {
+              "value": "将半结构化 VARIANT、OBJECT 或 ARRAY 值展开为多条关系行。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Flatten` does."
+            },
+            "performance": {
+              "value": "可能使行数急剧倍增；尽可能在展开前进行过滤。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Flatten` is fine and when it is a problem."
+            }
+          },
+          "generator": {
+            "description": {
+              "value": "使用 TABLE(GENERATOR(...)) 合成行，而不读取表。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Generator` does."
+            },
+            "performance": {
+              "value": "对小序列很快；请检查 ROWCOUNT 上限，避免为大型交叉连接提供输入。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Generator` is fine and when it is a problem."
+            }
+          },
+          "values_clause": {
+            "description": {
+              "value": "根据 VALUES 子句生成内联常量行。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ValuesClause` does."
+            },
+            "performance": {
+              "value": "对于小型字面量列表几乎没有开销。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ValuesClause` is fine and when it is a problem."
+            }
+          },
+          "insert": {
+            "description": {
+              "value": "在目标 Snowflake 表中写入、更新或删除微分区。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Insert` does."
+            },
+            "performance": {
+              "value": "DML 会重写包含已修改行的整个微分区；按 DML 过滤键进行聚簇可减少写放大。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Insert` is fine and when it is a problem."
+            }
+          }
+        },
+        "bigquery": {
+          "input": {
+            "description": {
+              "value": "从 BigQuery Capacitor 存储读取列，应用分区与聚簇裁剪及下推过滤器。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Input` does."
+            },
+            "performance": {
+              "value": "检查计费字节数与 recordsRead：避免使用 SELECT *，并在分区列和聚簇列上过滤以尽量减少扫描数据量。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Input` is fine and when it is a problem."
+            }
+          },
+          "join": {
+            "description": {
+              "value": "通过分布式 shuffle 工作节点合并来自两个上游阶段的行。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Join` does."
+            },
+            "performance": {
+              "value": "关注 shuffleOutputBytesSpilled、工作节点 computeRatio 倾斜，以及 recordsWritten 远超 recordsRead 的交叉连接行爆炸。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Join` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "在分布式槽位上对行进行分组并计算聚合函数。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "高基数分组键会增加 shuffle 流量并可能溢出；请在聚合前过滤行并避免倾斜键。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "按 ORDER BY 键对行排序，通常提供给 LIMIT 或分析窗口。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Sort` does."
+            },
+            "performance": {
+              "value": "不带 LIMIT 的全局 ORDER BY 会在末尾迫使所有行经过单个工作节点；请添加 LIMIT 或移除不必要的排序。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "repartition": {
+            "description": {
+              "value": "在 shuffle 工作节点之间重新分发数据以实现负载均衡，或为下游连接与聚合对齐哈希键。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Repartition` does."
+            },
+            "performance": {
+              "value": "较高的 shuffleOutputBytes 或溢出的 shuffle 字节数表示存在大量中间数据移动。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Repartition` is fine and when it is a problem."
+            }
+          },
+          "coalesce": {
+            "description": {
+              "value": "将上游工作节点的较小输出分区合并为更少的分片。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Coalesce` does."
+            },
+            "performance": {
+              "value": "通常开销很低；较高的 waitRatioMax 可能表示存在落后的上游工作节点。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Coalesce` is fine and when it is a problem."
+            }
+          },
+          "compute": {
+            "description": {
+              "value": "对来自上游阶段的行计算表达式、投影、过滤器或分析函数。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Compute` does."
+            },
+            "performance": {
+              "value": "computeRatioMax 相对 computeRatioAvg 过高表明存在工作节点倾斜或昂贵的 UDF/正则计算。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Compute` is fine and when it is a problem."
+            }
+          },
+          "output": {
+            "description": {
+              "value": "将最终查询结果写入临时表或目标表，供客户端获取。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Output` does."
+            },
+            "performance": {
+              "value": "单工作节点的大型输出阶段可能在 writeRatioMax 处形成瓶颈。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Output` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "一旦生成请求的行数即停止读取。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Limit` does."
+            },
+            "performance": {
+              "value": "将 LIMIT 下推可减少下游的 shuffle 和排序工作量。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Limit` is fine and when it is a problem."
+            }
+          },
+          "analytic": {
+            "description": {
+              "value": "在分区流上计算窗口函数（OVER PARTITION BY ... ORDER BY ...）。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Analytic` does."
+            },
+            "performance": {
+              "value": "不含 PARTITION BY 或分区键严重倾斜的窗口会在单个槽位上成为瓶颈并可能溢出。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Analytic` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "过滤在存储扫描或连接之后评估谓词时未匹配的行。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Filter` does."
+            },
+            "performance": {
+              "value": "确保选择性谓词可以下推到 Input 阶段，避免读取和 shuffle 最终会被丢弃的行。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "union": {
+            "description": {
+              "value": "合并来自多个上游分支的行（UNION ALL 或 UNION DISTINCT）。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Union` does."
+            },
+            "performance": {
+              "value": "不需要去重时优先使用 UNION ALL 而非 UNION DISTINCT。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Union` is fine and when it is a problem."
+            }
+          }
+        },
+        "redshift": {
+          "seq_scan": {
+            "description": {
+              "value": "跨切片扫描 Redshift 表的列式数据块，跳过 zone map 排除过滤范围的数据块。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Seq Scan` does."
+            },
+            "performance": {
+              "value": "仅当表的 SORTKEY 与过滤列匹配且通过 VACUUM 保持排序状态时，zone map 才能有效裁剪。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Seq Scan` is fine and when it is a problem."
+            }
+          },
+          "hash_join": {
+            "description": {
+              "value": "从内部输入构建哈希表，并在 Redshift 切片上用外部输入进行探测。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash Join` does."
+            },
+            "performance": {
+              "value": "检查分发标记：DS_DIST_NONE 最理想（同节点本地连接）；DS_BCAST_INNER 会将内部表广播到每个切片，DS_DIST_BOTH 会通过网络重分布两张表。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash Join` is fine and when it is a problem."
+            }
+          },
+          "merge_join": {
+            "description": {
+              "value": "连接两个已按连接键排序的输入。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge Join` does."
+            },
+            "performance": {
+              "value": "当两张表共享相同的 DISTKEY 和 SORTKEY（DS_DIST_NONE）并保持 VACUUM 时，这是 Redshift 中最快的连接。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge Join` is fine and when it is a problem."
+            }
+          },
+          "nested_loop": {
+            "description": {
+              "value": "对外部输入的每一行评估一次内部输入，通常用于非等值连接或笛卡尔积。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Nested Loop` does."
+            },
+            "performance": {
+              "value": "在大表上可能极慢；请检查是否缺少连接谓词或存在 DS_BCAST_INNER 广播开销。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Nested Loop` is fine and when it is a problem."
+            }
+          },
+          "hash": {
+            "description": {
+              "value": "为父级 Hash Join 在内存中构建哈希表。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash` does."
+            },
+            "performance": {
+              "value": "如果哈希表超出 WLM 槽位内存，会溢出到磁盘并显著拖慢连接速度。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash` is fine and when it is a problem."
+            }
+          },
+          "hash_aggregate": {
+            "description": {
+              "value": "使用哈希表对行分组以计算 GROUP BY 或 DISTINCT 聚合。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN HashAggregate` does."
+            },
+            "performance": {
+              "value": "高基数分组键可能超出 WLM 内存并溢出到磁盘。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN HashAggregate` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "对输入行计算标量聚合或已排序流聚合。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Aggregate` does."
+            },
+            "performance": {
+              "value": "当输入已按分组键排序时开销很低。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "按指定的键列对行进行排序。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Sort` does."
+            },
+            "performance": {
+              "value": "大型排序若超出 WLM 槽位内存会溢出到磁盘；对齐表的 SORTKEY 可避免显式排序。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Sort` is fine and when it is a problem."
+            }
+          },
+          "merge": {
+            "description": {
+              "value": "将计算切片上的预排序流按最终 ORDER BY 顺序归并到主节点。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge` does."
+            },
+            "performance": {
+              "value": "在主节点运行；返回大型排序结果时请添加 LIMIT。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge` is fine and when it is a problem."
+            }
+          },
+          "network": {
+            "description": {
+              "value": "在计算切片之间或向主节点传输行。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Network` does."
+            },
+            "performance": {
+              "value": "大量网络传输通常表明 DISTKEY 未对齐，或向主节点发送了大量未排序结果。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Network` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "达到 LIMIT 行数后即停止返回行。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Limit` does."
+            },
+            "performance": {
+              "value": "下推到 Merge 下方时可减少主节点归并和网络传输。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Limit` is fine and when it is a problem."
+            }
+          },
+          "subquery_scan": {
+            "description": {
+              "value": "读取由子查询或派生表生成的行。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Subquery Scan` does."
+            },
+            "performance": {
+              "value": "通常开销较低，除非阻止了谓词下推到底层表扫描。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Subquery Scan` is fine and when it is a problem."
+            }
+          },
+          "window": {
+            "description": {
+              "value": "对分区并排序的行计算分析窗口函数。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Window` does."
+            },
+            "performance": {
+              "value": "需要按 PARTITION BY 和 ORDER BY 键排序；在大分区上可能溢出。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Window` is fine and when it is a problem."
+            }
+          },
+          "append": {
+            "description": {
+              "value": "拼接来自多个子计划的行（UNION ALL）。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Append` does."
+            },
+            "performance": {
+              "value": "流式传输行，无去重开销。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Append` is fine and when it is a problem."
+            }
+          },
+          "unique": {
+            "description": {
+              "value": "从已排序的输入流中移除重复行。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Unique` does."
+            },
+            "performance": {
+              "value": "需要上游 Sort；当不可能存在重复项时优先使用 UNION ALL。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Unique` is fine and when it is a problem."
+            }
+          },
+          "s3_query_scan": {
+            "description": {
+              "value": "直接从 Amazon S3 读取 Redshift Spectrum 外部表。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN S3 Query Scan` does."
+            },
+            "performance": {
+              "value": "按分区列过滤并使用列式格式（Parquet/ORC）以尽量减少 S3 扫描字节数。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN S3 Query Scan` is fine and when it is a problem."
+            }
+          }
         }
       },
       "group": {
@@ -51684,6 +52288,48 @@
               "location": "Execution Plan → Findings → Spill: action for a spill on an engine without specific advice.",
               "value": "减少这个运算符处理的行和列，或者为查询提供更多工作内存。"
             }
+          },
+          "snowflake_remote_spill": {
+            "summary": {
+              "value": "{operator} 向远程云存储溢出了 {spilled}。",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to remote object storage."
+            },
+            "why": {
+              "value": "当节点内存和本地 SSD 均已耗尽时会发生远程存储溢出，带来严重的网络 I/O 延迟，并拉高仓库运行时间和积分成本。",
+              "location": "Execution Plan → Findings → Spill: why Snowflake remote storage spill costs."
+            },
+            "action": {
+              "value": "升级虚拟仓库规格以获得更多单节点内存和本地 SSD，或通过更早过滤、减少投影列以及移除不必要的 ORDER BY 或宽 GROUP BY 键来降低中间数据量。",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake remote storage spill."
+            }
+          },
+          "snowflake_local_spill": {
+            "summary": {
+              "value": "{operator} 向本地 SSD 溢出了 {spilled}。",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to local warehouse SSD."
+            },
+            "why": {
+              "value": "当算子的工作集超过仓库节点内存时，Snowflake 会溢出到本地 SSD，从而拖慢排序、连接和高基数聚合。",
+              "location": "Execution Plan → Findings → Spill: why Snowflake local SSD spill costs."
+            },
+            "action": {
+              "value": "减少传入 {operator} 的列数并更早过滤行；如果工作集无法缩减，请在更大的虚拟仓库上运行该查询。",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake local SSD spill."
+            }
+          },
+          "bigquery_shuffle_spill": {
+            "summary": {
+              "value": "阶段 {operator} 将 {spilled} 的 shuffle 数据溢出到了磁盘。",
+              "location": "Execution Plan → Findings → Spill: summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero."
+            },
+            "why": {
+              "value": "当阶段的中间输出超过内存 shuffle 容量时，会发生 BigQuery shuffle 溢出，从而增加槽位时间和端到端延迟。",
+              "location": "Execution Plan → Findings → Spill: why BigQuery shuffle spill costs."
+            },
+            "action": {
+              "value": "在连接或聚合前过滤行并丢弃未使用的列，同时检查是否存在倾斜键或高基数 GROUP BY 列。",
+              "location": "Execution Plan → Findings → Spill: action for BigQuery shuffle spill."
+            }
           }
         },
         "spool": {
@@ -52374,6 +53020,62 @@
               "location": "Execution Plan → Findings → Join Fanout: action for a join fan-out hidden by DISTINCT or GROUP BY.",
               "value": "检查联接条件。如果不需要这些额外的匹配，说明条件中缺少一列。如果只关心是否存在匹配，请用 EXISTS 代替联接。如果需要的是汇总值，请先对多行的一侧进行聚合，再联接聚合结果。"
             }
+          },
+          "bigquery_cartesian_join": {
+            "summary": {
+              "value": "阶段 {operator} 使行数成倍膨胀（{detail}）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion."
+            },
+            "why": {
+              "value": "交叉连接或多对多连接会急剧扩大中间行数，推高 shuffle 字节数、槽位毫秒数以及 shuffle 溢出风险。",
+              "location": "Execution Plan → Findings → Join Fanout: why a BigQuery cartesian or fanout join costs."
+            },
+            "action": {
+              "value": "验证连接谓词在两侧是否包含具选择性的等值键，或在连接前对输入去重并预聚合。",
+              "location": "Execution Plan → Findings → Join Fanout: action for a BigQuery cartesian or fanout join."
+            }
+          },
+          "redshift_bcast_inner": {
+            "summary": {
+              "value": "{operator} 将内部表广播到每个切片（DS_BCAST_INNER）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_BCAST_INNER distribution."
+            },
+            "why": {
+              "value": "广播会通过集群网络将整个内部结果复制到每个计算切片，内部表较大时代价高昂。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_BCAST_INNER costs."
+            },
+            "action": {
+              "value": "在两张表的连接列上对齐 DISTKEY 以获得同节点本地连接 DS_DIST_NONE；如果内部表是变化缓慢的小维表，可设置为 DISTSTYLE ALL。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_BCAST_INNER."
+            }
+          },
+          "redshift_dist_both": {
+            "summary": {
+              "value": "{operator} 在切片间重分布了连接的两个输入（DS_DIST_BOTH）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_BOTH distribution."
+            },
+            "why": {
+              "value": "两个输入均未按连接键分布，因此 Redshift 在连接前会对两侧进行哈希并通过网络传输。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_BOTH costs."
+            },
+            "action": {
+              "value": "在两张表的连接列上设置相同的 DISTKEY，使匹配的行位于同一切片（DS_DIST_NONE）。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_BOTH."
+            }
+          },
+          "redshift_dist_all_none": {
+            "summary": {
+              "value": "{operator} 将 DISTSTYLE ALL 外部表与本地同节点内部表连接（DS_DIST_ALL_NONE）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_ALL_NONE distribution."
+            },
+            "why": {
+              "value": "连接期间不会发生网络重分布，但 DISTSTYLE ALL 会在每个节点复制外部表，如果该表较大则会增加存储和加载成本。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_ALL_NONE matters."
+            },
+            "action": {
+              "value": "请确认外部表是小型维表；如果它较大或频繁更新，请将其改为按连接列使用 DISTSTYLE KEY。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_ALL_NONE."
+            }
           }
         },
         "dependent_subquery": {
@@ -52602,6 +53304,20 @@
               "location": "Execution Plan → Findings → Partition Pruning: action for a ClickHouse read of all granules.",
               "value": "如果这个筛选条件很常用，请把它的列作为表的 ORDER BY 键的前导列，或者添加数据跳过索引或按该列排序的 projection。下面的语句会显示当前的排序键和分区键。"
             }
+          },
+          "snowflake_unpruned_scan": {
+            "summary": {
+              "value": "扫描 {table} 读取了 {partitions_total} 个微分区中的 {partitions_scanned} 个（已裁剪 {pruned_percent}）。",
+              "location": "Execution Plan → Findings → Partition Pruning: summary: Snowflake TableScan reading almost all or all micro-partitions of a large table."
+            },
+            "why": {
+              "value": "Snowflake 使用每列的最小/最大元数据裁剪微分区。扫描几乎全部微分区会增加 I/O 时间和虚拟仓库积分消耗。",
+              "location": "Execution Plan → Findings → Partition Pruning: why an unpruned Snowflake micro-partition scan costs."
+            },
+            "action": {
+              "value": "在具选择性的前导聚簇列上进行过滤且不要对其套用函数，或为 {table} 定义聚簇键（ALTER TABLE {table} CLUSTER BY (...)）以匹配最常见的过滤谓词。",
+              "location": "Execution Plan → Findings → Partition Pruning: action for an unpruned Snowflake micro-partition scan."
+            }
           }
         },
         "scalar_udf": {
@@ -52649,6 +53365,20 @@
             "action": {
               "location": "Execution Plan → Findings → Parallel Skew: action for parallel skew.",
               "value": "行是通过对联接列或分组列进行哈希来分配到各个线程的，所以一个非常常见的值（通常是 NULL）会把大部分行送到同一个线程。请检查该列的值是如何分布的。要了解并行对这条语句到底有没有好处，请把它与串行运行进行比较。"
+            }
+          },
+          "bigquery_worker_skew": {
+            "summary": {
+              "value": "阶段 {operator} 存在工作节点执行倾斜（{detail}）。",
+              "location": "Execution Plan → Findings → Parallel Skew: summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker."
+            },
+            "why": {
+              "value": "少数落后的工作节点处理的行数远多于其余节点，导致整个阶段等待最慢的分片。",
+              "location": "Execution Plan → Findings → Parallel Skew: why BigQuery worker skew costs."
+            },
+            "action": {
+              "value": "检查 JOIN、GROUP BY 或 PARTITION BY 子句中的热点键（如 NULL 或默认占位值）；尽早将其过滤或对倾斜连接键加盐。",
+              "location": "Execution Plan → Findings → Parallel Skew: action for BigQuery worker skew."
             }
           }
         },
@@ -54507,6 +55237,10 @@
         "url_unrecognized": {
           "value": "无法识别连接 URL 格式",
           "location": "File menu → Import From Other Tools → DBeaver import preview: lowercase clause inserted as {reason} after “Skipped {name}:” when a URL-configured DBeaver connection’s URL is not in any connection-string format SQLLY recognizes."
+        },
+        "gcloud_adc_missing": {
+          "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
+          "value": "未找到 Application Default Credentials(请运行 `gcloud auth application-default login`)"
         }
       }
     },
@@ -56594,6 +57328,170 @@
       "use_ended_transaction": {
         "value": "已停止：USE {database} 关闭了持有单一事务的连接，因此之前的所有操作均已回滚。切换数据库的脚本请不要使用单一事务选项运行。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
+    },
+    "redshift": {
+      "sign_in": {
+        "sha256": {
+          "value": "身份验证失败：此数据库用户使用 SHA-256 密码，SQLly 尚不支持用该方法登录。请使用 AWS IAM 登录，或请管理员用 MD5 哈希重新设置密码。",
+          "location": "Connection error → Amazon Redshift: the server asked for SHA-256 password sign-in."
+        },
+        "identity_provider": {
+          "value": "身份验证失败：服务器要求身份提供商令牌，SQLly 尚不支持用该方法登录。请使用 AWS IAM 或数据库密码登录。",
+          "location": "Connection error → Amazon Redshift: the server asked for an identity provider token."
+        },
+        "iam_missing": {
+          "value": "身份验证失败：此连接没有 Amazon Redshift 临时密码。请在 SQLly 中重新连接以申请一个。",
+          "location": "Connection error → Amazon Redshift IAM: the connection has no temporary password yet."
+        }
+      },
+      "iam": {
+        "unknown_target": {
+          "value": "SQLly 无法判断 {host} 属于哪个集群或工作组。请在连接设置中选择部署方式及其名称。",
+          "location": "Connection error → Amazon Redshift IAM: {host} does not show which cluster or workgroup to ask for."
+        },
+        "region": {
+          "value": "AWS 区域缺失或无效。请在连接设置中输入。",
+          "location": "Connection error → Amazon Redshift IAM: no usable AWS region."
+        },
+        "serverless_user": {
+          "value": "Amazon Redshift Serverless 始终以 IAM 身份登录。请清空数据库用户后再连接。",
+          "location": "Connection error → Amazon Redshift IAM: a database user is set for a Serverless workgroup."
+        },
+        "refused": {
+          "value": "AWS 拒绝签发 Amazon Redshift 临时密码：{detail}",
+          "location": "Connection error → Amazon Redshift IAM: AWS rejected the request; {detail} is the AWS error."
+        },
+        "unreachable": {
+          "value": "无法连接 AWS 获取 Amazon Redshift 临时密码：{detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS request failed on the network; {detail} is the reason."
+        },
+        "malformed": {
+          "value": "AWS 返回的响应 SQLly 无法读取：{detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS answer could not be parsed; {detail} says what is wrong."
+        }
+      }
+    },
+    "databricks": {
+      "cancel": {
+        "confirmed": {
+          "value": "已取消：Databricks 已停止语句 {statement}。",
+          "location": "Databricks query → Messages after Cancel: the server confirmed that it stopped the statement."
+        },
+        "finished_first": {
+          "value": "取消请求到达时，语句 {statement} 已经结束，因此它所做的更改仍然有效。",
+          "location": "Databricks query → Messages after Cancel: the statement had ended before the cancel arrived."
+        },
+        "not_confirmed": {
+          "value": "SQLLY 已停止等待，但 Databricks 未确认取消，因此语句 {statement} 可能仍在运行。请在 Databricks 中查看查询历史记录。({reason})",
+          "location": "Databricks query → Messages after Cancel: the server did not confirm the cancel. {reason} is a technical detail."
+        }
+      },
+      "catalog": {
+        "cut_off": {
+          "value": "此目录过大，无法一次读取，或者您无权访问其中一部分。自动完成仅包含默认架构和最多 {limit} 个表。",
+          "location": "Databricks connection → notice with the completion catalog: the catalog was read only in part."
+        }
+      },
+      "errors": {
+        "cancelled_by_server": {
+          "value": "Databricks 在语句 {statement} 完成之前将其取消。",
+          "location": "Query results → Messages for Databricks: the server cancelled the statement by itself."
+        },
+        "no_catalog": {
+          "value": "请先选择目录：此连接未指定目录，因此 SQLLY 不知道要列出哪些架构。",
+          "location": "Server explorer → Databricks connection: error when the connection names no catalog."
+        },
+        "no_transactions": {
+          "value": "{statement} 在此处无法生效：每条语句都在单独的会话中运行并立即保存，因此无法回滚。请将这些语句放入一个 BEGIN ATOMIC … END 脚本中。未发送任何内容。",
+          "location": "Query results → Messages for Databricks: the script uses BEGIN TRANSACTION, COMMIT or ROLLBACK. {statement} is that SQL text."
+        },
+        "no_warehouse": {
+          "value": "请为此连接选择一个 SQL 仓库。浏览不需要仓库，但运行查询需要。",
+          "location": "Query results → Messages for Databricks: the connection names no SQL warehouse."
+        },
+        "not_a_workspace": {
+          "value": "“{server}”不是 Databricks 工作区地址。请使用浏览器中的主机名，例如 adb-1234567890123456.7.azuredatabricks.net 或 dbc-a1b2c3d4.cloud.databricks.com。",
+          "location": "Connection error → Databricks: the server address is not a Databricks host. {server} is what the user typed."
+        },
+        "not_signed_in": {
+          "value": "此连接尚未登录 Databricks。请粘贴访问令牌、使用浏览器登录或输入服务主体。",
+          "location": "Connection error → Databricks: the connection has no token and no finished sign-in."
+        },
+        "result_gone": {
+          "value": "语句 {statement} 已完成，但 Databricks 不再保留其结果。请重新运行以查看行。",
+          "location": "Query results → Messages for Databricks: the statement finished but the server has already deleted its result."
+        },
+        "run_unknown": {
+          "value": "Databricks 未给出明确答复，因此此语句可能已运行，也可能未运行。SQLLY 没有再次发送。重新运行前，请在 Databricks 中查看查询历史记录。({detail})",
+          "location": "Query results → Messages for Databricks: the reply to the submitted statement was lost. {detail} is a technical detail."
+        },
+        "sign_in_refused": {
+          "value": "Databricks 未接受登录。令牌可能已过期或被撤销：请重新登录或粘贴新令牌。{detail}",
+          "location": "Query results → Messages, or connection error, for Databricks: the server refused the token. {detail} is the server's own text."
+        },
+        "statement_too_long": {
+          "value": "此语句超过了 Databricks 接受的 16 MB。请将其拆分，或使用 COPY INTO 从文件加载数据。",
+          "location": "Query results → Messages for Databricks: the statement is over the server's size limit; nothing was sent."
+        },
+        "warehouse_gone": {
+          "value": "SQL 仓库 {id} 在此工作区中已不存在。请为此连接选择其他仓库。",
+          "location": "Query results → Messages, or connection error, for Databricks: the SQL warehouse was deleted or does not exist. {id} is its id."
+        },
+        "warehouse_stopped": {
+          "value": "SQL 仓库 {warehouse} ({id}) 未运行（状态：{state}）。运行此查询会启动它，Databricks 将按其运行时间计费。未发送任何内容。",
+          "location": "Databricks query → question or error before a run: the SQL warehouse is stopped and running would start it. {state} is the server's state word, such as STOPPED; {id} is the warehouse id."
+        }
+      }
+    },
+    "snowflake": {
+      "errors": {
+        "not_an_account_address": {
+          "value": "“{server}”不是 Snowflake 账户地址。请使用 organization-account.snowflakecomputing.com 的形式。",
+          "location": "Snowflake → Connect: error when the server field is not a Snowflake account address"
+        },
+        "access_refused": {
+          "value": "Snowflake 拒绝了请求：{detail}。账户的网络策略可能导致此问题。",
+          "location": "Snowflake → Messages: the server answered HTTP 403"
+        },
+        "sign_in_refused": {
+          "value": "Snowflake 拒绝了登录：{detail}。请为此连接重新登录。",
+          "location": "Snowflake → Messages: the server refused the token during a run"
+        },
+        "run_unknown": {
+          "value": "SQLLY 在发送语句时与 Snowflake 失去联系（{detail}），该语句可能已运行，也可能未运行。再次运行前请查看查询历史记录。请求 ID {request_id}。",
+          "location": "Snowflake → Messages: no answer came back after sending a statement"
+        },
+        "contact_lost": {
+          "value": "语句运行期间 SQLLY 与 Snowflake 失去联系（{detail}），并已请求取消该语句。查询 ID {query_id}。",
+          "location": "Snowflake → Messages: status requests kept failing while a statement ran"
+        },
+        "reply_unreadable": {
+          "value": "无法读取 Snowflake 的回复：{detail}",
+          "location": "Snowflake → Messages: a reply was malformed or incomplete"
+        },
+        "reply_too_large": {
+          "value": "结果的某一部分超过了 SQLLY 一次可读取的大小（{megabytes} MB）。请选择更少或更小的列。",
+          "location": "Snowflake → Messages: one part of a result exceeds the size limit"
+        }
+      },
+      "auth": {
+        "sign_in_needed": {
+          "value": "请为此连接重新登录 Snowflake。",
+          "location": "Snowflake → Connect: the stored sign-in is missing or no longer valid"
+        },
+        "local_application_unavailable": {
+          "value": "Snowflake 不接受此账户使用内置的桌面登录（{detail}）。Snowflake 仍在逐步为账户添加此功能，管理员也可以将其关闭。请改用密钥对、编程访问令牌或您自己的 OAuth 客户端。",
+          "location": "Snowflake → Sign in with browser: the account has no built-in desktop client"
+        },
+        "key_unusable": {
+          "value": "无法使用私钥：{detail}",
+          "location": "Snowflake → Connect with key pair: the key file or passphrase does not work"
+        },
+        "key_pair_refused": {
+          "value": "Snowflake 拒绝了密钥对。请在 Snowflake 中运行 DESC USER {user}，并将 RSA_PUBLIC_KEY_FP 与 {fingerprint} 进行比较。另请检查账户（{account}）、用户名和此计算机的时钟。",
+          "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
       }
     }
   },
@@ -95919,6 +96817,850 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "结果不一致（A：{rows_a} 行 vs B：{rows_b} 行）"
+    }
+  },
+  "warehouse": {
+    "sign_in": {
+      "status": {
+        "value": "正在登录 {name}…",
+        "location": "Status bar → Connection sign-in: shown while SQLly signs in to a Snowflake, BigQuery, Databricks or Redshift connection, possibly in the browser. {name} is the connection's name."
+      }
+    },
+    "estimate": {
+      "checking": {
+        "value": "正在估算…",
+        "location": "Query toolbar → BigQuery estimate beside Run: label while the dry run is in progress."
+      },
+      "unavailable": {
+        "value": "无估算值",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when there is no estimate."
+      },
+      "no_figure": {
+        "value": "BigQuery 未给出此查询的估算值。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery answered without a figure."
+      },
+      "cap": {
+        "value": "上限 {cap}",
+        "location": "Query toolbar → BigQuery estimate beside Run: the limit set on the connection, after the estimate."
+      },
+      "no_cap": {
+        "value": "无上限",
+        "location": "Query toolbar → BigQuery estimate beside Run: shown after the estimate when the connection has no limit."
+      },
+      "figure": {
+        "value": "估算：{bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label with the estimated bytes."
+      },
+      "at_least": {
+        "value": "估算：至少 {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave a lower bound."
+      },
+      "at_most": {
+        "value": "估算：最多 {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave an upper bound."
+      },
+      "over_cap": {
+        "value": "估算值超过此连接的上限，BigQuery 很可能会拒绝该查询。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when the estimate is above the connection's limit."
+      },
+      "zero": {
+        "value": "BigQuery 估算为零字节。启用了行级安全的表即使会计费也可能报告为零。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery estimated zero bytes."
+      },
+      "explanation": {
+        "value": "该估算来自 BigQuery 试运行，不会真正执行查询。实际计费量可能不同。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip that explains the estimate."
+      }
+    },
+    "form": {
+      "aws_iam_note": {
+        "value": "SQLly 使用您的 AWS 配置文件向 AWS 申请临时密码。该密码不会被保存。",
+        "location": "Connection form → cloud warehouse section: note under the AWS IAM sign-in."
+      },
+      "browse_button": {
+        "value": "浏览…",
+        "location": "Connection form → cloud warehouse section: button beside a key file field."
+      },
+      "browse_key_prompt": {
+        "value": "选择密钥文件",
+        "location": "Connection form → cloud warehouse section: title of the file picker for a key file."
+      },
+      "cap_checkbox": {
+        "value": "限制单个查询可计费的字节数",
+        "location": "Connection form → cloud warehouse section: checkbox that turns on the BigQuery limit."
+      },
+      "no_cap_note": {
+        "value": "如果没有上限，单个查询可能产生任意数额的费用。",
+        "location": "Connection form → cloud warehouse section: note shown when the BigQuery limit is off."
+      },
+      "price_note": {
+        "value": "价格仅用于“运行”旁边的估算。实际价格取决于您的区域和合同。",
+        "location": "Connection form → cloud warehouse section: note under the price field."
+      },
+      "engine_note": {
+        "value": "在此引擎上执行查询可能产生费用。SQLly 仅在您要求时才执行查询。",
+        "location": "Connection form → Engine picker: note shown for Snowflake, BigQuery, Databricks and Redshift."
+      },
+      "project_placeholder": {
+        "value": "项目 ID",
+        "location": "Connection form → Database field: placeholder for BigQuery."
+      },
+      "catalog_placeholder": {
+        "value": "目录名称",
+        "location": "Connection form → Database field: placeholder for Databricks."
+      },
+      "deployment_label": {
+        "value": "部署方式",
+        "location": "Connection form → cloud warehouse section: label of the Redshift deployment choice."
+      },
+      "deployment": {
+        "detect": {
+          "value": "根据主机检测",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice that reads the type from the host."
+        },
+        "provisioned": {
+          "value": "预置集群",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a provisioned cluster."
+        },
+        "serverless": {
+          "value": "无服务器工作组",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a serverless workgroup."
+        }
+      },
+      "field": {
+        "warehouse": {
+          "value": "仓库",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake warehouse field."
+        },
+        "role": {
+          "value": "角色",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake role field."
+        },
+        "schema": {
+          "value": "默认架构",
+          "location": "Connection form → cloud warehouse section: label of the default schema field."
+        },
+        "billing_project": {
+          "value": "计费项目",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery billing project field."
+        },
+        "default_dataset": {
+          "value": "默认数据集",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery default dataset field."
+        },
+        "extra_projects": {
+          "value": "要显示的其他项目",
+          "location": "Connection form → cloud warehouse section: label of the field for more BigQuery projects to browse."
+        },
+        "data_location": {
+          "value": "位置",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery location field."
+        },
+        "spend_cap": {
+          "value": "每个查询的上限 (GiB)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery limit field, in GiB."
+        },
+        "price_per_tib": {
+          "value": "每 TiB 价格（美元）",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery price field."
+        },
+        "warehouse_id": {
+          "value": "SQL 仓库 ID",
+          "location": "Connection form → cloud warehouse section: label of the Databricks SQL warehouse ID field."
+        },
+        "cluster_id": {
+          "value": "集群标识符",
+          "location": "Connection form → cloud warehouse section: label of the Redshift cluster field."
+        },
+        "workgroup": {
+          "value": "工作组",
+          "location": "Connection form → cloud warehouse section: label of the Redshift Serverless workgroup field."
+        },
+        "region": {
+          "value": "AWS 区域",
+          "location": "Connection form → cloud warehouse section: label of the AWS region field for Redshift."
+        },
+        "database_user": {
+          "value": "数据库用户",
+          "location": "Connection form → cloud warehouse section: label of the Redshift database user for AWS IAM sign-in."
+        },
+        "username": {
+          "value": "用户名",
+          "location": "Connection form → cloud warehouse section: label of the user name field."
+        },
+        "service_account_file": {
+          "value": "服务账号密钥文件",
+          "location": "Connection form → cloud warehouse section: label of the Google key file field."
+        },
+        "private_key_file": {
+          "value": "私钥文件",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake private key field."
+        },
+        "client_id": {
+          "value": "OAuth 客户端 ID",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it is required."
+        },
+        "service_principal_id": {
+          "value": "服务主体客户端 ID",
+          "location": "Connection form → cloud warehouse section: label of the service principal field."
+        },
+        "client_id_optional": {
+          "value": "OAuth 客户端 ID（可选）",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it may be empty."
+        },
+        "redirect_port": {
+          "value": "重定向端口",
+          "location": "Connection form → cloud warehouse section: label of the local port field for browser sign-in."
+        },
+        "impersonate": {
+          "value": "以服务账号身份运行（可选）",
+          "location": "Connection form → cloud warehouse section: label of the field for a Google service account to act as."
+        },
+        "aws_profile": {
+          "value": "AWS 配置文件",
+          "location": "Connection form → cloud warehouse section: label of the AWS profile field for Redshift."
+        },
+        "password": {
+          "value": "密码",
+          "location": "Connection form → cloud warehouse section: label of the Redshift password field."
+        },
+        "passphrase": {
+          "value": "密钥口令（如果密钥已加密）",
+          "location": "Connection form → cloud warehouse section: label of the private key passphrase field."
+        },
+        "client_secret_optional": {
+          "value": "客户端密钥（可选）",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it may be empty."
+        },
+        "client_secret": {
+          "value": "客户端密钥",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it is required."
+        },
+        "access_token": {
+          "value": "访问令牌",
+          "location": "Connection form → cloud warehouse section: label of the access token field."
+        }
+      },
+      "google_default_note": {
+        "value": "SQLly 使用此计算机上已有的 Google 登录信息，例如通过 gcloud auth application-default login 创建的登录信息。",
+        "location": "Connection form → cloud warehouse section: note under the Google default sign-in."
+      },
+      "own_client_note": {
+        "value": "通过浏览器登录 {engine_name} 需要贵公司自己的 OAuth 客户端 ID。SQLly 不提供该 ID，请咨询您的管理员。",
+        "location": "Connection form → cloud warehouse section: note under browser sign-in for BigQuery and Databricks."
+      },
+      "secret_not_copied_note": {
+        "value": "已保存的密钥未被复制。请为此连接重新输入。",
+        "location": "Connection form → cloud warehouse section: note shown in a duplicated connection."
+      },
+      "secret_saved_note": {
+        "value": "密钥已保存在此计算机的凭据存储中。将该字段留空即可保留。",
+        "location": "Connection form → cloud warehouse section: note shown when a secret is stored and its field is empty."
+      },
+      "start_without_asking": {
+        "value": "直接启动已停止的仓库，不再询问",
+        "location": "Connection form → cloud warehouse section: Databricks checkbox that skips the question before a run."
+      },
+      "sign_in_label": {
+        "value": "登录方式",
+        "location": "Connection form → cloud warehouse section: label of the sign-in method choice."
+      },
+      "sign_in": {
+        "browser": {
+          "value": "浏览器",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, browser."
+        },
+        "key_pair": {
+          "value": "密钥对",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, key pair."
+        },
+        "access_token": {
+          "value": "个人访问令牌",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, access token."
+        },
+        "service_principal": {
+          "value": "服务主体",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, service principal."
+        },
+        "google_default": {
+          "value": "Google 默认凭据",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google default credentials."
+        },
+        "google_key_file": {
+          "value": "Google 服务账号密钥",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google service account key file."
+        },
+        "password": {
+          "value": "用户名和密码",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, user name and password."
+        },
+        "aws_iam": {
+          "value": "AWS IAM",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, AWS IAM."
+        }
+      },
+      "issue": {
+        "host": {
+          "value": "{engine_name} 的登录信息只会发送到其自有主机。请输入类似 {example} 的地址。",
+          "location": "Connection form → cloud warehouse section: error when the address is not one of the engine's own hosts."
+        },
+        "own_client_id": {
+          "value": "请输入贵公司用于 {engine_name} 的 OAuth 客户端 ID，或选择其他登录方式。",
+          "location": "Connection form → cloud warehouse section: error when browser sign-in has no client ID."
+        },
+        "billing_project": {
+          "value": "请输入支付查询费用的项目。",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery billing project is empty."
+        },
+        "warehouse_id": {
+          "value": "请输入 SQL 仓库 ID。",
+          "location": "Connection form → cloud warehouse section: error when the Databricks warehouse ID is empty."
+        },
+        "cluster_id": {
+          "value": "请输入集群标识符。",
+          "location": "Connection form → cloud warehouse section: error when the Redshift cluster identifier is missing."
+        },
+        "workgroup": {
+          "value": "请输入工作组名称。",
+          "location": "Connection form → cloud warehouse section: error when the Redshift workgroup is missing."
+        },
+        "username": {
+          "value": "请输入用户名。",
+          "location": "Connection form → cloud warehouse section: error when the user name is empty."
+        },
+        "key_path": {
+          "value": "请选择密钥文件。",
+          "location": "Connection form → cloud warehouse section: error when no key file is chosen."
+        },
+        "client_id": {
+          "value": "请输入客户端 ID。",
+          "location": "Connection form → cloud warehouse section: error when the service principal client ID is empty."
+        },
+        "secret": {
+          "value": "请输入此登录方式所需的令牌、密码或客户端密钥。",
+          "location": "Connection form → cloud warehouse section: error when the required secret is empty."
+        },
+        "redirect_port": {
+          "value": "重定向端口必须是 1 到 65535 之间的数字。",
+          "location": "Connection form → cloud warehouse section: error when the redirect port is not a port number."
+        },
+        "spend_cap": {
+          "value": "每个查询的上限必须是大于零的 GiB 数值。",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery limit is not a number above zero."
+        },
+        "price": {
+          "value": "价格必须是类似 6.25 的金额。",
+          "location": "Connection form → cloud warehouse section: error when the price per TiB is not an amount."
+        }
+      },
+      "fields": {
+        "query_tag": {
+          "value": "查询标签",
+          "location": "Connection form → cloud warehouse section: label of the optional Snowflake query tag field."
+        }
+      },
+      "use_query_cache": {
+        "value": "使用 BigQuery 查询缓存",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox controlling whether cached query results may be reused."
+      },
+      "include_drive_scope": {
+        "value": "允许访问 Google Drive（Google 表格外部表）",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox requesting read-only Google Drive access for Google Sheets external tables."
+      },
+      "discover_local_profiles": {
+        "value": "发现本地云配置文件",
+        "location": "Connection import dialog → Local cloud profiles: button that scans local Snowflake, dbt, Databricks, AWS, and Google Cloud configuration files."
+      },
+      "use_session": {
+        "value": "保持会话（临时表）",
+        "location": "Connection Editor → BigQuery settings: checkbox enabling BigQuery sessions so TEMP tables persist across queries."
+      },
+      "pick_aws_profile": {
+        "value": "配置文件",
+        "location": "Connection Editor → Amazon Redshift IAM sign-in: dropdown button beside the AWS Profile input to pick a profile from ~/.aws/config."
+      },
+      "fetch_warehouses": {
+        "value": "获取仓库列表",
+        "location": "Connection Editor → Databricks settings: button beside Warehouse ID that queries the workspace for available SQL warehouses."
+      },
+      "fetch_roles_and_warehouses": {
+        "value": "获取角色与仓库",
+        "location": "Connection Editor → Snowflake settings: button beside Warehouse that queries the account for available roles and virtual warehouses."
+      },
+      "fetching_live": {
+        "value": "正在获取…",
+        "location": "Connection Editor → Warehouse live picker: disabled button label while fetching roles or warehouses from the server."
+      },
+      "pick_warehouse": {
+        "value": "选择",
+        "location": "Connection Editor → Warehouse live picker: dropdown button to choose from the fetched warehouses."
+      },
+      "pick_role": {
+        "value": "选择",
+        "location": "Connection Editor → Snowflake live picker: dropdown button beside Role to choose from the fetched roles."
+      },
+      "fetched_warehouses_count": {
+        "value": "已获取 {count} 个 SQL 仓库。",
+        "location": "Connection Editor → Databricks settings: inline status note shown after fetching SQL warehouses."
+      },
+      "fetched_snowflake_count": {
+        "value": "已获取 {roles} 个角色和 {warehouses} 个仓库。",
+        "location": "Connection Editor → Snowflake settings: inline status note shown after fetching roles and virtual warehouses."
+      },
+      "aws_profile_sso_hint": {
+        "value": "SSO",
+        "location": "Connection editor → Redshift → AWS profile picker: tag after a profile that signs in with IAM Identity Center (SSO)."
+      }
+    },
+    "reason": {
+      "activity": {
+        "value": "活动监视器尚不支持此数据仓库。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when the Activity Monitor is off."
+      },
+      "auto_refresh": {
+        "value": "云数据仓库已关闭定时刷新，因为每次刷新都可能计费。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when timed refresh is off."
+      },
+      "database_export": {
+        "value": "将数据库导出为 SQL 的功能尚不支持此数据仓库。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when exporting a database as SQL is off."
+      },
+      "row_editing": {
+        "value": "在网格中编辑行的功能尚不支持此数据仓库。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when editing rows in the grid is off."
+      },
+      "value_search": {
+        "value": "云数据仓库已关闭值查找，因为它可能扫描整张表并产生费用。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when searching or listing column values is off."
+      }
+    },
+    "start": {
+      "title": {
+        "value": "要启动仓库吗？",
+        "location": "Databricks run → question before starting a warehouse: dialog title."
+      },
+      "start_and_run": {
+        "value": "启动并运行",
+        "location": "Databricks run → question before starting a warehouse: button that runs the query."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Databricks run → question before starting a warehouse: button that drops the run."
+      },
+      "connection": {
+        "value": "连接：{connection_name}",
+        "location": "Databricks run → question before starting a warehouse: line naming the connection."
+      },
+      "billing": {
+        "value": "仓库运行期间 Databricks 会持续计费，直到它再次停止。",
+        "location": "Databricks run → question before starting a warehouse: line about cost."
+      },
+      "stopped": {
+        "value": "此 SQL 仓库已停止。运行查询会将其启动。",
+        "location": "Databricks run → question before starting a warehouse: reason when the warehouse is stopped."
+      },
+      "unknown_state": {
+        "value": "Databricks 报告的状态为 {state}。运行查询可能会启动仓库。",
+        "location": "Databricks run → question before starting a warehouse: reason when the state word is not known."
+      },
+      "unreadable": {
+        "value": "SQLly 无法确认仓库是否正在运行。运行查询可能会将其启动。",
+        "location": "Databricks run → question before starting a warehouse: reason when the state could not be read."
+      },
+      "unreadable_because": {
+        "value": "SQLly 无法确认仓库是否正在运行，运行查询可能会将其启动。Databricks 返回：{error}",
+        "location": "Databricks run → question before starting a warehouse: reason when reading the state failed with an error."
+      },
+      "checking": {
+        "value": "正在检查仓库是否运行…",
+        "location": "Status bar → Databricks run: shown while SQLly reads the state of a Databricks warehouse before a run."
+      },
+      "waiting": {
+        "value": "查询正在等待您的答复。",
+        "location": "Status bar → Databricks run: shown while the question before starting a Databricks warehouse is open."
+      },
+      "not_run": {
+        "value": "查询未运行。",
+        "location": "Status bar → Databricks run: shown after Cancel in the question before starting a Databricks warehouse."
+      },
+      "multi_target_refused": {
+        "value": "启动前需要询问的 Databricks 连接不能参与多连接运行。未运行任何内容。",
+        "location": "Status bar → Run on several connections: refused when running on several connections when one is a Databricks warehouse that asks before starting."
+      }
+    },
+    "stats": {
+      "tab_label": {
+        "value": "统计",
+        "location": "Results → Stats tab: name of the tab with the figures of a cloud warehouse run."
+      },
+      "query_id": {
+        "value": "查询 ID",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the query, job or statement ID."
+      },
+      "statement_type": {
+        "value": "语句类型",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the kind of statement."
+      },
+      "duration": {
+        "value": "持续时间",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the run time."
+      },
+      "queue_time": {
+        "value": "排队时间",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the time spent waiting."
+      },
+      "slot_time": {
+        "value": "槽时间",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for BigQuery slot time."
+      },
+      "bytes_scanned": {
+        "value": "扫描的字节数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes read."
+      },
+      "bytes_billed": {
+        "value": "计费的字节数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes billed."
+      },
+      "partitions": {
+        "value": "扫描的分区数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for partitions read."
+      },
+      "partitions_value": {
+        "value": "{scanned} / {total}",
+        "location": "Results → Stats tab of a cloud warehouse run: partitions read out of the total."
+      },
+      "cache_hit": {
+        "value": "由缓存返回",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for whether the answer came from a cache."
+      },
+      "bytes_spilled": {
+        "value": "溢出到磁盘的字节数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes written to disk for lack of memory."
+      },
+      "compute": {
+        "value": "计算资源",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the warehouse or cluster that ran the query."
+      },
+      "not_reported": {
+        "value": "未报告",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the server did not report a figure."
+      },
+      "yes": {
+        "value": "是",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer came from a cache."
+      },
+      "no": {
+        "value": "否",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer did not come from a cache."
+      },
+      "running": {
+        "value": "查询正在运行。服务器报告数据后会显示在此处。",
+        "location": "Results → Stats tab of a cloud warehouse run: text while the query runs."
+      },
+      "nothing_reported": {
+        "value": "服务器未报告此次运行的数据。",
+        "location": "Results → Stats tab of a cloud warehouse run: text when a run ended without figures."
+      },
+      "statement_number": {
+        "value": "语句 {number}",
+        "location": "Results → Stats tab of a cloud warehouse run: heading above each statement of a script."
+      },
+      "older_left_out": {
+        "value": "仅显示最后 {count} 条语句。",
+        "location": "Results → Stats tab of a cloud warehouse run: note above a long script's figures."
+      },
+      "rows_scanned": {
+        "value": "已扫描行数",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows scanned."
+      },
+      "result_rows": {
+        "value": "结果行数",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows returned."
+      },
+      "bytes_written": {
+        "value": "写入字节数",
+        "location": "Query results → Warehouse Stats tab: row label for bytes written by the query."
+      },
+      "client_duration": {
+        "value": "客户端耗时",
+        "location": "Query results → Warehouse Stats tab: row label for client-measured end-to-end duration."
+      },
+      "compile_time": {
+        "value": "编译时间",
+        "location": "Query results → Warehouse Stats tab: row label for server query compilation time."
+      },
+      "planning_time": {
+        "value": "规划时间",
+        "location": "Query results → Warehouse Stats tab: row label for server query planning time."
+      },
+      "execution_time": {
+        "value": "执行时间",
+        "location": "Query results → Warehouse Stats tab: row label for server query execution time."
+      },
+      "lock_wait_time": {
+        "value": "锁等待时间",
+        "location": "Query results → Warehouse Stats tab: row label for time spent waiting on locks."
+      },
+      "photon_time": {
+        "value": "Photon 耗时",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks Photon execution time."
+      },
+      "files_pruned": {
+        "value": "已剪枝文件",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks files pruned versus read."
+      },
+      "estimated_cost": {
+        "value": "预估费用",
+        "location": "Query results → Warehouse Stats tab: row label for estimated query cost based on billed bytes and user price."
+      },
+      "bi_engine": {
+        "value": "BI Engine",
+        "location": "Query results → Warehouse Stats tab: row label for BigQuery BI Engine acceleration mode."
+      },
+      "load_query_profile": {
+        "value": "加载查询剖析",
+        "location": "Query results → Warehouse Stats tab: button on Snowflake queries that loads operator-level stats via GET_QUERY_OPERATOR_STATS."
+      },
+      "compute_capacity": {
+        "value": "计算容量",
+        "location": "Results → Warehouse Stats tab: Amazon Redshift Serverless row label for compute capacity in RPUs."
+      },
+      "copy_query_id": {
+        "value": "复制查询 ID",
+        "location": "Results → Warehouse Stats tab: button next to Query ID that copies the server query, job, or statement ID to the clipboard."
+      },
+      "query_id_copied_button": {
+        "value": "已复制",
+        "location": "Results → Warehouse Stats tab: brief confirmation label on the Copy Query ID button after copying."
+      },
+      "query_id_copied_status": {
+        "value": "已复制查询 ID：{query_id}",
+        "location": "Main window → Status bar: info message shown after copying a cloud warehouse Query ID to the clipboard."
+      },
+      "loading_query_profile": {
+        "value": "正在加载分析…",
+        "location": "Results → Warehouse Stats tab: disabled button label while loading Snowflake GET_QUERY_OPERATOR_STATS."
+      },
+      "query_profile_loaded": {
+        "value": "已加载 {query_id} 的 Snowflake 查询分析",
+        "location": "Main window → Status bar: info message shown after loading a Snowflake query profile into Stats and Execution Plan."
+      },
+      "profile_summary_title": {
+        "value": "查询分析摘要",
+        "location": "Results → Warehouse Stats tab: heading for the Snowflake query profile summary card."
+      },
+      "profile_operators": {
+        "value": "{count} 个算子",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total operator count."
+      },
+      "profile_pruning": {
+        "value": "分区：{partitions}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing micro-partition pruning."
+      },
+      "profile_scanned": {
+        "value": "已扫描：{bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total bytes scanned."
+      },
+      "profile_spill_local": {
+        "value": "本地溢出：{bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to local SSD."
+      },
+      "profile_spill_remote": {
+        "value": "远程溢出：{bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to remote cloud storage."
+      },
+      "profile_cache": {
+        "value": "缓存：{percent}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing percentage read from local disk cache."
+      }
+    },
+    "toolbar": {
+      "role_label": {
+        "value": "角色：{role}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active Snowflake role. {role} is the role name."
+      },
+      "warehouse_label": {
+        "value": "仓库：{warehouse}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active virtual or SQL warehouse. {warehouse} is the warehouse name or ID."
+      },
+      "cache_on": {
+        "value": "缓存：开",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is enabled."
+      },
+      "cache_off": {
+        "value": "缓存：关",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is disabled."
+      },
+      "resume_warehouse": {
+        "value": "恢复",
+        "location": "Query toolbar → Snowflake compute control: action that resumes a suspended virtual warehouse."
+      },
+      "suspend_warehouse": {
+        "value": "挂起",
+        "location": "Query toolbar → Snowflake compute control: action that suspends a running virtual warehouse."
+      },
+      "start_warehouse": {
+        "value": "启动",
+        "location": "Query toolbar → Databricks compute control: action that starts a stopped SQL warehouse."
+      },
+      "stop_warehouse": {
+        "value": "停止",
+        "location": "Query toolbar → Databricks compute control: action that stops a running SQL warehouse."
+      },
+      "default_value": {
+        "value": "默认",
+        "location": "Query toolbar → Cloud warehouse context strip: placeholder value when no explicit role or warehouse is configured."
+      },
+      "refresh_roles": {
+        "value": "刷新角色列表",
+        "location": "Query toolbar → Snowflake Role menu: action that reloads available roles from the server."
+      },
+      "refresh_warehouses": {
+        "value": "刷新仓库列表",
+        "location": "Query toolbar → Cloud warehouse menu: action that reloads available warehouses and their live states."
+      },
+      "resize_warehouse": {
+        "value": "调整仓库大小",
+        "location": "Query toolbar → Snowflake Warehouse menu: submenu title for resizing the active virtual warehouse."
+      },
+      "resize_warehouse_to": {
+        "value": "正在将仓库调整为 {size}",
+        "location": "Main window → Status bar: status text while resizing a Snowflake virtual warehouse to a chosen size."
+      },
+      "role_switched": {
+        "value": "已将角色切换为 {role}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake role from the toolbar."
+      },
+      "warehouse_switched": {
+        "value": "已将仓库切换为 {warehouse}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake or Databricks warehouse from the toolbar."
+      },
+      "billing_project_label": {
+        "value": "项目：{project}",
+        "location": "Query toolbar → BigQuery context strip: pill showing the active billing project ID."
+      },
+      "schema_label": {
+        "value": "模式：{schema}",
+        "location": "Query toolbar → Databricks context strip: pill showing the active schema name."
+      },
+      "redshift_provisioned": {
+        "value": "Redshift 预置集群",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Provisioned cluster."
+      },
+      "redshift_serverless": {
+        "value": "Redshift 无服务器",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Serverless workgroup."
+      },
+      "warehouse_selected": {
+        "value": "已将仓库切换为 {warehouse}",
+        "location": "Query toolbar → cloud context strip: status after switching the Databricks SQL warehouse."
+      }
+    },
+    "explorer": {
+      "free_preview_rows": {
+        "value": "预览前 100 行（免费）",
+        "location": "Server Explorer → BigQuery table context menu: action that previews the top 100 rows using the free tabledata.list API without billing a query."
+      },
+      "time_travel_query": {
+        "value": "查询历史版本（时间旅行）",
+        "location": "Server Explorer → cloud warehouse table context menu: action that opens a Time Travel query template in a new SQL tab."
+      },
+      "zero_copy_clone": {
+        "value": "生成零拷贝克隆脚本",
+        "location": "Server Explorer → Snowflake or BigQuery table context menu: action that scripts a Zero-Copy Clone statement in a new SQL tab."
+      },
+      "delta_history": {
+        "value": "查看 Delta 历史",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE HISTORY in a new SQL tab."
+      },
+      "delta_detail": {
+        "value": "查看 Delta 详情",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE DETAIL in a new SQL tab."
+      },
+      "redshift_table_health": {
+        "value": "检查存储与 VACUUM 健康度",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that queries SVV_TABLE_INFO for distribution, sort keys, skew, and vacuum health."
+      },
+      "redshift_vacuum_analyze": {
+        "value": "生成 VACUUM 与 ANALYZE 脚本",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that scripts VACUUM and ANALYZE statements in a new SQL tab."
+      },
+      "snowflake_undrop_table": {
+        "value": "UNDROP Table（恢复表）…",
+        "location": "Object Explorer → Snowflake table menu: action that opens an UNDROP TABLE recovery script in a new query tab."
+      },
+      "databricks_optimize_table": {
+        "value": "优化表 (Delta)…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens an OPTIMIZE compaction script in a new query tab."
+      },
+      "databricks_restore_table": {
+        "value": "恢复表版本…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens a RESTORE TABLE ... TO VERSION AS OF script in a new query tab."
+      },
+      "redshift_copy_from_s3": {
+        "value": "生成从 S3 COPY 脚本…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed COPY from S3 template in a new query tab."
+      },
+      "redshift_unload_to_s3": {
+        "value": "生成 UNLOAD 到 S3 脚本…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed UNLOAD to S3 template in a new query tab."
+      }
+    },
+    "discovery": {
+      "title": {
+        "value": "发现本地云端配置文件",
+        "location": "Discover Local Cloud Profiles → Dialog header: heading for the modal that lets users review and import cloud warehouse profiles found in local CLI configs."
+      },
+      "subtitle": {
+        "value": "查看在本地 CLI 配置中发现的 Snowflake、BigQuery、Databricks 和 Redshift 配置文件，并选择要导入的项。",
+        "location": "Discover Local Cloud Profiles → Dialog header: description below the title explaining which local cloud warehouse profiles are listed."
+      },
+      "empty": {
+        "value": "未在 ~/.snowflake、~/.snowsql、~/.dbt、~/.databrickscfg、~/.aws 或 ~/.config/gcloud 中找到本地云数据仓库配置文件。",
+        "location": "Discover Local Cloud Profiles → Profile list: empty state message shown when no local cloud warehouse profiles are found."
+      },
+      "already_saved": {
+        "value": "已保存",
+        "location": "Discover Local Cloud Profiles → Profile row: badge indicating the connection already exists in the saved connection store."
+      },
+      "selected_summary": {
+        "value": "已选 {selected} / {total}",
+        "location": "Discover Local Cloud Profiles → List toolbar: summary counter above the profile list showing how many discovered profiles are checked for import."
+      },
+      "select_all": {
+        "value": "全选",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that checks all new discovered profiles."
+      },
+      "clear_selection": {
+        "value": "清除",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that unchecks all discovered profiles."
+      },
+      "import_selected": {
+        "value": "导入所选",
+        "location": "Discover Local Cloud Profiles → Dialog footer: primary button that imports the checked profiles into saved connections."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Discover Local Cloud Profiles → Dialog footer: secondary button that closes the modal without importing."
+      },
+      "imported_singular": {
+        "value": "已导入 {imported} 个连接，跳过 {skipped} 个",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing one discovered profile."
+      },
+      "imported_plural": {
+        "value": "已导入 {imported} 个连接，跳过 {skipped} 个",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing several discovered profiles."
+      },
+      "unavailable_feature": {
+        "value": "发现本地云端配置文件",
+        "location": "Browser preview → status bar: name of the Discover Local Cloud Profiles feature when it is unavailable in the browser."
+      }
+    },
+    "tree": {
+      "discover_local_profiles": {
+        "value": "发现本地云配置文件",
+        "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
+      }
     }
   }
 }

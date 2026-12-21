@@ -13473,7 +13473,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.61.0"
+version = "1.62.1"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13500,7 +13500,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.37.0"
+version = "1.38.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13542,7 +13542,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.36.0"
+version = "1.37.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -13808,7 +13808,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-engines"
-version = "1.48.0"
+version = "1.50.0"
 dependencies = [
  "arrow 59.3.3",
  "async-http-proxy",
@@ -13819,6 +13819,7 @@ dependencies = [
  "dirs 7.0.0",
  "duckdb",
  "fallible-iterator 0.3.0",
+ "flate2",
  "futures",
  "mysql_async",
  "oracle",
@@ -13877,7 +13878,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.61.0"
+version = "1.62.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -13976,7 +13977,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.43.0"
+version = "1.45.0"
 dependencies = [
  "criterion",
  "serde",
@@ -13985,7 +13986,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-intel"
-version = "1.48.0"
+version = "1.50.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -14058,7 +14059,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lang"
-version = "1.34.0"
+version = "1.35.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -14069,7 +14070,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lsp"
-version = "1.18.0"
+version = "1.19.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -14086,7 +14087,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-planview-wasm"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "serde_json",
  "sqlly-intel",
@@ -14135,7 +14136,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.60.0"
+version = "1.62.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -14177,6 +14178,7 @@ dependencies = [
  "reqwest 0.13.5",
  "resvg 0.50.0",
  "roxmltree 0.21.2",
+ "rsa 0.10.0",
  "rusqlite",
  "rustls",
  "ryu",

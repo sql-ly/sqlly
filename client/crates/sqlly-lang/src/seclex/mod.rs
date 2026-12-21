@@ -48,8 +48,12 @@
 
 use crate::sqlmodel::{ConnectionKind, DatabaseType, Dialect};
 
+mod bigquery;
+mod databricks;
+mod redshift;
 mod rules;
 mod scan;
+mod snowflake;
 mod units;
 
 pub use scan::{Construct, ConstructKind, Unclosed, Unterminated};
@@ -74,10 +78,18 @@ pub enum LexEngine {
     /// SQLite and libSQL.
     Sqlite,
     Oracle,
+    Snowflake,
+    /// BigQuery (GoogleSQL).
+    BigQuery,
+    /// Databricks SQL (Spark SQL).
+    Databricks,
+    /// Amazon Redshift.
+    Redshift,
 }
 
 impl LexEngine {
-    pub const ALL: [LexEngine; 8] = [
+    /// Every grammar, which [`LexTarget::AnyEngine`] reads text under.
+    pub const ALL: [LexEngine; 12] = [
         LexEngine::TSql,
         LexEngine::Postgres,
         LexEngine::CockroachDb,
@@ -86,6 +98,10 @@ impl LexEngine {
         LexEngine::ClickHouse,
         LexEngine::Sqlite,
         LexEngine::Oracle,
+        LexEngine::Snowflake,
+        LexEngine::BigQuery,
+        LexEngine::Databricks,
+        LexEngine::Redshift,
     ];
 
     /// The grammar a connection's engine speaks, or `None` when SQLLY has no
@@ -105,6 +121,10 @@ impl LexEngine {
             // DataFusion is not PostgreSQL. Until it has a dedicated security
             // lexer, every modelled reading applies and the gates fail closed.
             ConnectionKind::LanceLocal => None,
+            ConnectionKind::SnowflakeHttp => Some(LexEngine::Snowflake),
+            ConnectionKind::BigQueryHttp => Some(LexEngine::BigQuery),
+            ConnectionKind::DatabricksHttp => Some(LexEngine::Databricks),
+            ConnectionKind::RedshiftWire => Some(LexEngine::Redshift),
             _ => None,
         }
     }
@@ -130,6 +150,10 @@ impl LexEngine {
             LexEngine::ClickHouse => "ClickHouse",
             LexEngine::Sqlite => "SQLite",
             LexEngine::Oracle => "Oracle",
+            LexEngine::Snowflake => "Snowflake",
+            LexEngine::BigQuery => "BigQuery",
+            LexEngine::Databricks => "Databricks",
+            LexEngine::Redshift => "Redshift",
         }
     }
 

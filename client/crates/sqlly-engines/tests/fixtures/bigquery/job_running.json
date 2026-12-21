@@ -1,0 +1,1 @@
+{"kind":"bigquery#job","id":"bill:EU.job_x","jobReference":{"projectId":"bill","jobId":"job_x","location":"EU"},"configuration":{"jobType":"QUERY"},"status":{"state":"RUNNING"},"statistics":{"creationTime":"1714566600000","startTime":"1714566600100"}}

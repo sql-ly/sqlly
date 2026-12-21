@@ -52,14 +52,14 @@ pub use crate::driver::{ConnectionService, SqlTransport};
 /// A live PostgreSQL connection: the client plus the background task that
 /// drives the socket. The task ends by itself when the client drops.
 pub struct PgClient {
-    client: tokio_postgres::Client,
+    pub(crate) client: tokio_postgres::Client,
     /// TLS client config captured at connect time (`None` = plaintext) so the
     /// server-side cancel connection uses the same encryption as the query
     /// connection. Arc'd to keep this struct (and enums embedding it) small.
     tls: Option<Arc<rustls::ClientConfig>>,
     /// Server notices captured by the connection task, drained by
     /// [`execute_on_client`] into `Message` events.
-    notices: Arc<NoticeQueue>,
+    pub(crate) notices: Arc<NoticeQueue>,
 }
 
 impl PgClient {
@@ -80,7 +80,7 @@ const NOTICE_QUEUE_CAP: usize = 10_000;
 /// Notices the connection task has received and no run has published yet,
 /// already rendered as Messages-pane text.
 #[derive(Default)]
-struct NoticeQueue(Mutex<VecDeque<String>>);
+pub(crate) struct NoticeQueue(Mutex<VecDeque<String>>);
 
 impl NoticeQueue {
     fn push(&self, text: String) {
@@ -91,7 +91,7 @@ impl NoticeQueue {
         queue.push_back(text);
     }
 
-    fn drain(&self) -> Vec<String> {
+    pub(crate) fn drain(&self) -> Vec<String> {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
     }
@@ -517,6 +517,28 @@ pub fn config_from_profile(
         AuthenticationType::AuthToken { .. } => {
             return Err(StudioError::InvalidProfile(
                 "Auth-token sign-in applies to libSQL / Turso, not PostgreSQL".into(),
+            ));
+        }
+        // Redshift IAM: AWS returns the user name to log in as together with
+        // the temporary password, and it is not the name the profile holds.
+        AuthenticationType::Warehouse(sqlly_core::WarehouseAuth::RedshiftIam {
+            db_user, ..
+        }) => {
+            if let Some(problem) = profile.validate_warehouse().into_iter().next() {
+                return Err(StudioError::InvalidProfile(problem));
+            }
+            let password = profile.runtime_cloud_iam_token.clone().ok_or_else(|| {
+                StudioError::AuthenticationMessage(sqlly_core::DisplayMessage::new(
+                    "services.cloud_auth.iam_token_missing",
+                    "Authentication failed: cloud IAM token missing; connect from SQLLY (or pass --access-token / SQLLY_CLOUD_IAM_TOKEN for the CLI)",
+                ))
+            })?;
+            config.user(profile.runtime_database_user.as_deref().unwrap_or(db_user));
+            config.password(password);
+        }
+        AuthenticationType::Warehouse(_) => {
+            return Err(StudioError::InvalidProfile(
+                "This cloud warehouse sign-in is not available for PostgreSQL connections".into(),
             ));
         }
         AuthenticationType::PostgresOAuth { .. } => oauth::apply_to_config(&mut config, profile)?,
@@ -1157,7 +1179,7 @@ fn to_connection_error(error: tokio_postgres::Error) -> StudioError {
 /// tokio-postgres displays a connect failure as the bare "error connecting
 /// to server" and keeps the reason (refused, unreachable, reset) in its
 /// source chain; spell the chain out.
-fn error_with_causes(error: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn error_with_causes(error: &(dyn std::error::Error + 'static)) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

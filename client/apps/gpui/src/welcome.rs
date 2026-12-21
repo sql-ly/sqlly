@@ -154,6 +154,10 @@ pub fn engine_label(database_type: DatabaseType) -> &'static str {
         // Kusto borrows the T-SQL family only for its SQL surface; its
         // queries are KQL, so the badge names the engine.
         DatabaseType::Kusto => return "Kusto",
+        DatabaseType::Snowflake => return "Snowflake",
+        DatabaseType::BigQuery => return "BigQuery",
+        DatabaseType::Databricks => return "Databricks",
+        DatabaseType::Redshift => return "Redshift",
         _ => {}
     }
     // Redis borrows a parser family only for highlighting; its badge says

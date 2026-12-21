@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
+pub mod bigquery_dialect;
 pub mod cache;
 pub mod catalog;
 pub mod comments;
 pub mod database_ddl;
+pub mod databricks_dialect;
 pub mod ddl;
 pub mod dialect;
 pub mod dialect_ddl;
@@ -10,6 +12,8 @@ pub mod error;
 pub mod explorer;
 pub mod kusto_dialect;
 pub mod node;
+pub mod redshift_dialect;
+pub mod snowflake_dialect;
 
 pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine};
 

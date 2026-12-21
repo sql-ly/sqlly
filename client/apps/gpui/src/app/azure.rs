@@ -210,6 +210,11 @@ impl AppView {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if crate::warehouse_sign_in::applies(&profile) {
+            self.with_warehouse_sign_in(profile, cx, then);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if profile.authentication.is_cloud_iam() {
             let cache_key = crate::cloud_iam_token::CloudIamTokenProvider::cache_key(&profile);
             if let Some(token) = self

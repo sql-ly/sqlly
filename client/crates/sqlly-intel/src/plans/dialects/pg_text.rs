@@ -12,6 +12,18 @@ use serde_json::{Map, Value};
 use super::pg::{EXTRA_KEY, PgPlanBuilder};
 use crate::plans::error::{PlanError, PlanResult};
 use crate::plans::model::ExecutionPlan;
+use crate::plans::warning::PlanWarning;
+
+/// Redshift distribution tags appended to `XN ...` join/operator lines.
+const REDSHIFT_DIST_TAGS: &[&str] = &[
+    "DS_BCAST_INNER",
+    "DS_DIST_BOTH",
+    "DS_DIST_ALL_NONE",
+    "DS_DIST_INNER",
+    "DS_DIST_OUTER",
+    "DS_DIST_NONE",
+    "DS_DIST_ALL_INNER",
+];
 
 /// Lines deeper than this are not a plan a person can read.
 const MAX_NODES: usize = 100_000;
@@ -248,7 +260,7 @@ const PG_OPERATORS: &[&str] = &[
 
 fn starts_with_pg_operator(text: &str) -> bool {
     let mut text = text;
-    for prefix in ["Parallel ", "Partial ", "Finalize "] {
+    for prefix in ["XN ", "Parallel ", "Partial ", "Finalize "] {
         text = text.strip_prefix(prefix).unwrap_or(text);
     }
     PG_OPERATORS.iter().any(|operator| {
@@ -1021,7 +1033,38 @@ impl RawPlan {
         if builder.is_empty() {
             return None;
         }
-        Some(builder.finish(&self.top, "postgresql-text"))
+        let mut plan = builder.finish(&self.top, "postgresql-text");
+        attach_redshift_distribution_warnings(&mut plan);
+        Some(plan)
+    }
+}
+
+fn attach_redshift_distribution_warnings(plan: &mut ExecutionPlan) {
+    for node in &mut plan.nodes {
+        let Some(tag) = node
+            .properties
+            .iter()
+            .find(|prop| prop.name == "Distribution")
+            .map(|prop| prop.value.as_str())
+        else {
+            continue;
+        };
+        let warning = match tag {
+            "DS_BCAST_INNER" => Some(PlanWarning::Other(
+                "Redshift DS_BCAST_INNER: broadcasting inner table to all slices (high network cost); consider aligning DISTKEY or using DISTSTYLE ALL for small dimension tables.".to_string(),
+            )),
+            "DS_DIST_BOTH" => Some(PlanWarning::Other(
+                "Redshift DS_DIST_BOTH: redistributing both sides of join across slices; consider aligning DISTKEY on the join column.".to_string(),
+            )),
+            "DS_DIST_ALL_NONE" => Some(PlanWarning::Other(
+                "Redshift DS_DIST_ALL_NONE: outer table uses DISTSTYLE ALL while inner is co-located; review distribution strategy if the outer table is large.".to_string(),
+            )),
+            _ => None,
+        };
+        if let Some(warning) = warning {
+            node.warnings.push(warning.clone());
+            plan.warnings.push(warning);
+        }
     }
 }
 
@@ -1080,9 +1123,22 @@ fn operator_line(text: &str) -> Map<String, Value> {
         map.insert("Slice".into(), Value::String(detail.to_string()));
         name = name[..open].trim_end();
     }
-    // Redshift prefixes every operator with XN.
-    if let Some(rest) = name.strip_prefix("XN ") {
+    // Redshift prefixes every operator with XN and appends distribution tags
+    // such as DS_BCAST_INNER or DS_DIST_BOTH to join operators.
+    let is_redshift = if let Some(rest) = name.strip_prefix("XN ") {
         name = rest;
+        true
+    } else {
+        false
+    };
+    if is_redshift {
+        for &tag in REDSHIFT_DIST_TAGS {
+            if let Some(rest) = name.strip_suffix(tag).and_then(|r| r.strip_suffix(' ')) {
+                map.insert("Distribution".into(), Value::String(tag.to_string()));
+                name = rest.trim_end();
+                break;
+            }
+        }
     }
     if let Some(rest) = name.strip_prefix("Parallel ") {
         map.insert("Parallel Aware".into(), Value::Bool(true));
@@ -1751,6 +1807,72 @@ XN Hash Join DS_DIST_NONE  (cost=0.04..0.14 rows=3 width=8)
             assert!(!looks_like_pg_explain_text_without_costs(doc));
         }
         assert!(parse_pg_explain_text("nothing here").is_err());
+    }
+
+    #[test]
+    fn redshift_distribution_tags_are_parsed_and_warn_on_expensive_redistribution() {
+        let doc = "\
+XN Hash Left Join DS_BCAST_INNER  (cost=10.00..250.00 rows=5000 width=48)
+  Hash Cond: (\"outer\".customer_id = \"inner\".id)
+  ->  XN Merge Join DS_DIST_BOTH  (cost=5.00..120.00 rows=4000 width=32)
+        Merge Cond: (\"outer\".order_id = \"inner\".order_id)
+        ->  XN Seq Scan on orders  (cost=0.00..50.00 rows=10000 width=16)
+        ->  XN Nested Loop DS_DIST_ALL_NONE  (cost=0.00..40.00 rows=2000 width=16)
+              ->  XN Seq Scan on dim_region  (cost=0.00..10.00 rows=50 width=8)
+              ->  XN Hash Join DS_DIST_NONE  (cost=0.00..20.00 rows=2000 width=8)
+                    Hash Cond: (\"outer\".id = \"inner\".id)
+                    ->  XN Seq Scan on items  (cost=0.00..10.00 rows=2000 width=4)
+                    ->  XN Hash  (cost=5.00..5.00 rows=1000 width=4)
+                          ->  XN Seq Scan on products  (cost=0.00..5.00 rows=1000 width=4)
+  ->  XN Hash  (cost=8.00..8.00 rows=800 width=16)
+        ->  XN Seq Scan on customers  (cost=0.00..8.00 rows=800 width=16)
+";
+        let plan = one(doc);
+        let bcast = find(&plan, "Hash Left Join");
+        assert_eq!(bcast.join_type.as_deref(), Some("Left"));
+        assert_eq!(bcast.property("Distribution"), Some("DS_BCAST_INNER"));
+        assert!(bcast.warnings.iter().any(|w| matches!(
+            w,
+            PlanWarning::Other(msg) if msg.contains("DS_BCAST_INNER") && msg.contains("broadcasting")
+        )));
+
+        let both = find(&plan, "Merge Join");
+        assert_eq!(both.join_type.as_deref(), Some("Inner"));
+        assert_eq!(both.property("Distribution"), Some("DS_DIST_BOTH"));
+        assert!(both.warnings.iter().any(|w| matches!(
+            w,
+            PlanWarning::Other(msg) if msg.contains("DS_DIST_BOTH") && msg.contains("DISTKEY")
+        )));
+
+        let all_none = find(&plan, "Nested Loop");
+        assert_eq!(all_none.property("Distribution"), Some("DS_DIST_ALL_NONE"));
+        assert!(all_none.warnings.iter().any(|w| matches!(
+            w,
+            PlanWarning::Other(msg) if msg.contains("DS_DIST_ALL_NONE")
+        )));
+
+        let none = find(&plan, "Hash Join");
+        assert_eq!(none.property("Distribution"), Some("DS_DIST_NONE"));
+        assert!(none.warnings.is_empty(), "{:?}", none.warnings);
+
+        // Plan-level warnings include all three distribution warnings.
+        let dist_warnings: Vec<_> = plan
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, PlanWarning::Other(m) if m.starts_with("Redshift DS_")))
+            .collect();
+        assert_eq!(dist_warnings.len(), 3, "{dist_warnings:?}");
+
+        // Benign distribution tags parse cleanly without warnings.
+        for tag in ["DS_DIST_INNER", "DS_DIST_OUTER", "DS_DIST_ALL_INNER"] {
+            let single = format!(
+                "XN Hash Join {tag}  (cost=1.00..10.00 rows=10 width=8)\n  ->  XN Seq Scan on a  (cost=0.00..1.00 rows=5 width=4)\n"
+            );
+            let p = one(&single);
+            let join = find(&p, "Hash Join");
+            assert_eq!(join.property("Distribution"), Some(tag));
+            assert!(join.warnings.is_empty(), "{tag}: {:?}", join.warnings);
+        }
     }
 
     #[test]

@@ -1861,6 +1861,21 @@ async fn load_comments(
                 ),
             )
         }
+        // One catalog request answers both, as (schema, table, column,
+        // comment) with an empty column for the table's own.
+        MetadataDialect::Snowflake
+        | MetadataDialect::BigQuery
+        | MetadataDialect::Databricks
+        | MetadataDialect::Redshift => {
+            let sql = sqlly_intel::metadata::comments::object_comments_sql(
+                dialect,
+                Some(schema),
+                Some(table),
+                None,
+            );
+            let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await?;
+            return Ok(warehouse_comments(rows, schema, table));
+        }
         // SQLite (and libSQL over the same dialect) has no comment store.
         MetadataDialect::Sqlite => return Ok((None, BTreeMap::new())),
     };
@@ -1895,6 +1910,36 @@ async fn load_comments(
 /// MySQL/MariaDB keep theirs in the `SHOW CREATE TABLE` text the CREATE
 /// script replays, and the file engines replay their stored DDL, so only the
 /// snapshot-rendered engines read them here.
+/// The table's own comment and its columns' from the warehouse rows
+/// `(schema, table, column, comment)`. The catalog filter may be a pattern,
+/// so rows of other tables are dropped here.
+fn warehouse_comments(
+    rows: Vec<Vec<CellValue>>,
+    schema: &str,
+    table: &str,
+) -> (Option<String>, BTreeMap<String, String>) {
+    let mut table_comment = None;
+    let mut columns = BTreeMap::new();
+    for row in rows {
+        let mut cells = row.into_iter();
+        let row_schema = cell_to_string(cells.next()).unwrap_or_default();
+        let row_table = cell_to_string(cells.next()).unwrap_or_default();
+        let column = cell_to_string(cells.next()).unwrap_or_default();
+        let Some(comment) = cell_to_string(cells.next()).filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        if row_schema != schema || row_table != table {
+            continue;
+        }
+        if column.is_empty() {
+            table_comment = Some(comment);
+        } else {
+            columns.insert(column, comment);
+        }
+    }
+    (table_comment, columns)
+}
+
 async fn load_check_constraints(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,

@@ -120,6 +120,7 @@ fn connection_engine_note(database_type: DatabaseType) -> Option<String> {
         AmazonMemoryDb => "connections.editor.compatibility_memorydb",
         Oracle => "connections.editor.engine_note_oracle",
         Kusto => "connections.editor.engine_note_kusto",
+        Snowflake | BigQuery | Databricks | Redshift => "warehouse.form.engine_note",
         _ => return None,
     };
     Some(crate::localization::text(key))
@@ -250,6 +251,18 @@ pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostVali
             HostValidationResult::InvalidClusterUri
         };
     }
+    if crate::engine_form::is_warehouse(engine) {
+        // Credentials only go to the engine's own hosts, so nothing else is
+        // a valid address here.
+        let host = crate::connection_editor_warehouse::normalized_host(text);
+        return if text.trim().is_empty() {
+            HostValidationResult::Empty
+        } else if sqlly_core::warehouse::is_warehouse_host(engine, host) {
+            HostValidationResult::Valid
+        } else {
+            HostValidationResult::InvalidHost
+        };
+    }
     if !crate::engine_form::uses_key_delimiter(engine) || !text.contains(',') {
         return validate_host(text);
     }
@@ -327,6 +340,8 @@ pub enum ConnectionEditorEvent {
     /// Open Connections & Settings on the Accounts pane to add a Microsoft
     /// Entra account.
     ManageAccounts,
+    /// Open the interactive Discover Local Cloud Profiles review modal.
+    DiscoverCloudProfilesRequested,
 }
 
 impl EventEmitter<ConnectionEditorEvent> for ConnectionEditor {}
@@ -425,6 +440,9 @@ pub struct ConnectionEditor {
     /// Sign-in section for Lance locations in object stores or managed
     /// LanceDB (shown only for those locations).
     lance_cloud: Entity<crate::connection_management::lance_cloud_form::LanceCloudForm>,
+    /// Settings and sign-in for the cloud warehouses (empty for every other
+    /// engine).
+    warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
     /// ClickHouse native-protocol port for Open in Terminal (blank = the
     /// conventional mapping from the HTTP port).
     clickhouse_native_port: String,
@@ -919,6 +937,19 @@ impl ConnectionEditor {
              _: &crate::connection_management::lance_cloud_form::LanceCloudFormEvent,
              cx| {
                 this.test_result = None;
+                this.error = None;
+                cx.notify();
+            },
+        ));
+        let warehouse_form =
+            cx.new(|cx| crate::connection_editor_warehouse::WarehouseForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &warehouse_form,
+            |this: &mut Self,
+             _,
+             _: &crate::connection_editor_warehouse::WarehouseFormChanged,
+             cx| {
+                this.clear_test_outcome();
                 this.error = None;
                 cx.notify();
             },
@@ -1759,6 +1790,7 @@ impl ConnectionEditor {
             redis_node_map: String::new(),
             display_time_zone: None,
             lance_cloud,
+            warehouse_form,
             clickhouse_native_port: String::new(),
             environment: ConnectionEnvironment::Unset,
             auth_mode: AuthMode::SqlLogin,
@@ -1931,6 +1963,9 @@ impl ConnectionEditor {
         editor
             .lance_cloud
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        editor
+            .warehouse_form
+            .update(cx, |form, cx| form.load(&profile, window, cx));
         editor.environment = profile.environment;
         editor.database_type = profile.database_type;
         let server_placeholder = crate::engine_form::server_placeholder(profile.database_type);
@@ -1969,6 +2004,10 @@ impl ConnectionEditor {
         editor.allow_unbounded = profile.allow_unbounded_mutations;
         editor.production_override = profile.production_override;
         editor.auth_mode = match &profile.authentication {
+            _ if crate::engine_form::is_warehouse(profile.database_type) => AuthMode::Warehouse,
+            // A warehouse sign-in on another engine cannot be used; the form
+            // asks for that engine's own.
+            AuthenticationType::Warehouse(_) => AuthMode::default_for(profile.database_type),
             AuthenticationType::SqlLogin { .. } => AuthMode::SqlLogin,
             AuthenticationType::Integrated => AuthMode::Integrated,
             AuthenticationType::EntraBrowser => AuthMode::EntraBrowser,
@@ -2443,6 +2482,7 @@ impl ConnectionEditor {
         let name = unique_copy_name(&original.name, existing_names);
         let DuplicatedProfile { profile, secrets } = original.duplicate_named(name);
         let profile_is_lance_remote = profile.is_lance_remote();
+        let profile_is_warehouse = crate::engine_form::is_warehouse(profile.database_type);
         // The copy's re-minted password reference has no keyring entry until
         // Save; keep it, where an existing profile would open as blank.
         let fresh_account = profile
@@ -2461,6 +2501,12 @@ impl ConnectionEditor {
             editor
                 .lance_cloud
                 .update(cx, |form, cx| form.mark_duplicate(cx));
+        }
+        if profile_is_warehouse {
+            editor
+                .warehouse_form
+                .update(cx, |form, cx| form.mark_duplicate(window, cx));
+            editor.sql_account = None;
         }
 
         // Each fresh keyring reference the form now holds maps back to the
@@ -2954,6 +3000,9 @@ impl ConnectionEditor {
         })?;
         let mut profile = profile;
         self.lance_cloud.read(cx).apply_tls(&mut profile);
+        self.warehouse_form
+            .read(cx)
+            .apply(&mut profile, LanceSecretMode::Save)?;
         self.with_sentinel(profile, true, cx)
     }
 
@@ -3128,6 +3177,9 @@ impl ConnectionEditor {
         })?;
         let mut profile = profile;
         self.lance_cloud.read(cx).apply_tls(&mut profile);
+        self.warehouse_form
+            .read(cx)
+            .apply(&mut profile, LanceSecretMode::Test)?;
         self.with_sentinel(profile, false, cx)
     }
 
@@ -3257,10 +3309,19 @@ impl ConnectionEditor {
             }
         }
 
+        // The warehouse section stores its own secret; the password field
+        // below is hidden for those engines and may hold another's text.
+        let warehouse = self.warehouse_form.read(cx).is_active();
+        if let Err(e) = self.warehouse_form.read(cx).persist_secret() {
+            self.show_error(e, cx);
+            return;
+        }
+
         let password = self.password_input.read(cx).value().to_string();
         let mask = password_mask();
         // SQL-login passwords and libSQL auth tokens both live in the keyring.
-        if let Some(secret_ref) = profile.authentication.secret_ref()
+        if !warehouse
+            && let Some(secret_ref) = profile.authentication.secret_ref()
             && secret_ref.provider == SecretProvider::MacOsKeychain
         {
             let account_id = match Uuid::parse_str(&secret_ref.key) {
@@ -3297,10 +3358,11 @@ impl ConnectionEditor {
             return;
         }
 
-        if let AuthenticationType::SqlLogin {
-            username,
-            secret_ref,
-        } = &profile.authentication
+        if !warehouse
+            && let AuthenticationType::SqlLogin {
+                username,
+                secret_ref,
+            } = &profile.authentication
             && secret_ref.provider == SecretProvider::MacOsKeychain
         {
             let account_id = Uuid::parse_str(&secret_ref.key).expect("validated above");
@@ -3339,6 +3401,8 @@ impl ConnectionEditor {
                 form.finish_save(previous_cloud.as_ref(), profile.lance_remote.as_ref(), cx)
             });
         }
+        self.warehouse_form
+            .update(cx, |form, cx| form.finish_save(cx));
         Self::register_entities(&profile, store);
         cx.emit(ConnectionEditorEvent::Saved(Box::new(profile)));
     }
@@ -3575,6 +3639,35 @@ impl ConnectionEditor {
                         profile.runtime_cloud_iam_token = Some(token);
                         profile
                     }
+                    Err(message) => {
+                        let message = crate::localization::message(message);
+                        ConnectionStore::global().record_failure(
+                            profile_id,
+                            chrono::Utc::now(),
+                            &message,
+                        );
+                        let mut cx = async_cx.clone();
+                        weak_self
+                            .update(&mut cx, |this, cx| {
+                                this.testing = false;
+                                this.test_success = false;
+                                this.test_result = Some(crate::localization::text(
+                                    "connections.editor.test_failed",
+                                ));
+                                this.test_error = Some(message);
+                                cx.notify();
+                            })
+                            .ok();
+                        return;
+                    }
+                }
+            } else {
+                profile
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let profile = if crate::warehouse_sign_in::applies(&profile) {
+                match crate::warehouse_sign_in::ensure(profile).await {
+                    Ok(profile) => profile,
                     Err(message) => {
                         let message = crate::localization::message(message);
                         ConnectionStore::global().record_failure(
@@ -3924,6 +4017,19 @@ impl ConnectionEditor {
             state.set_placeholder(server_placeholder, window, cx);
         });
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
+        self.warehouse_form
+            .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
+            self.server = server.to_string();
+            self.server_input
+                .update(cx, |state, cx| state.set_value(server, window, cx));
+        }
+        // Redshift credentials should not start out on a plaintext mode left
+        // over from the previous engine.
+        if engine == DatabaseType::Redshift && self.tls_mode == TlsMode::Disable {
+            self.set_tls_mode(TlsMode::VerifyFull, cx);
+            self.sync_tls_mode_select(window, cx);
+        }
         self.host_validation = if crate::engine_form::is_file_engine(engine) {
             if engine.is_lance() {
                 // Lance <-> LanceDB keeps the write choice; arriving from
@@ -4363,6 +4469,26 @@ impl ConnectionEditor {
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
         cx.spawn(async move |_this, _cx| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let profile = if crate::warehouse_sign_in::applies(&profile) {
+                match crate::warehouse_sign_in::ensure(profile).await {
+                    Ok(profile) => profile,
+                    Err(message) => {
+                        let mut cx = async_cx.clone();
+                        weak_self
+                            .update(&mut cx, |this, cx| {
+                                this.database_loading = false;
+                                this.database_list_error =
+                                    Some(crate::localization::message(message));
+                                cx.notify();
+                            })
+                            .ok();
+                        return;
+                    }
+                }
+            } else {
+                profile
+            };
             let result = services.connections.list_databases(&profile).await;
             let mut cx = async_cx.clone();
             weak_self
@@ -4601,7 +4727,7 @@ impl ConnectionEditor {
 
     pub fn prefill_from_parsed(
         &mut self,
-        parsed: sqlly_core::ParsedConnectionUrl,
+        mut parsed: sqlly_core::ParsedConnectionUrl,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4684,6 +4810,21 @@ impl ConnectionEditor {
             )
         {
             self.set_auth_mode(AuthMode::Integrated, window, cx);
+        } else if crate::engine_form::is_warehouse(parsed.engine) {
+            let password = parsed.password.take();
+            self.warehouse_form.update(cx, |form, cx| {
+                form.prefill(
+                    parsed.engine,
+                    parsed.username.as_deref(),
+                    password.as_deref(),
+                    parsed.warehouse.as_ref(),
+                    parsed.warehouse_auth.as_ref(),
+                    window,
+                    cx,
+                );
+            });
+            self.set_auth_mode(AuthMode::Warehouse, window, cx);
+            self.sql_account = None;
         } else if crate::engine_form::uses_auth_token(parsed.engine) {
             // A libsql:// URL's authToken lands in the token field below.
             self.set_auth_mode(AuthMode::AuthToken, window, cx);
@@ -6065,6 +6206,14 @@ impl ConnectionEditor {
     fn host_validation_message(&self) -> Option<String> {
         match self.host_validation {
             HostValidationResult::Valid | HostValidationResult::Empty => None,
+            HostValidationResult::InvalidHost
+                if crate::engine_form::is_warehouse(self.database_type) =>
+            {
+                Some(
+                    crate::connection_editor_warehouse::WarehouseIssue::Host(self.database_type)
+                        .message(),
+                )
+            }
             HostValidationResult::InvalidHost => Some(crate::localization::text(
                 "connections.editor.host_validation_invalid_host",
             )),
@@ -7071,7 +7220,8 @@ impl ConnectionEditor {
             (
                 self.tls_trust_os_roots,
                 self.tls_direct,
-                self.lance_cloud.read(cx).fingerprint()
+                self.lance_cloud.read(cx).fingerprint(),
+                self.warehouse_form.read(cx).fingerprint()
             ),
         )
     }
@@ -7135,6 +7285,7 @@ impl Render for ConnectionEditor {
         // Wire-compatible labels carry an honesty note; first-party engines
         // with outside requirements (Oracle's Instant Client) a setup note.
         let compat_note = connection_engine_note(database_type);
+        let http_warehouse = crate::engine_form::is_http_warehouse(database_type);
         let iam_tls = matches!(auth_mode, AuthMode::AwsRdsIam | AuthMode::GcpCloudSqlIam);
         let tls_required = database_type.requires_tls() || iam_tls;
         // PostgreSQL/MySQL engines swap the two legacy checkboxes for the
@@ -7357,7 +7508,10 @@ impl Render for ConnectionEditor {
             AuthMode::EntraBrowser => {
                 crate::localization::text("connections.editor.entra_auth_hint")
             }
-            AuthMode::SqlLogin | AuthMode::AwsRdsIam | AuthMode::GcpCloudSqlIam => String::new(),
+            AuthMode::SqlLogin
+            | AuthMode::AwsRdsIam
+            | AuthMode::GcpCloudSqlIam
+            | AuthMode::Warehouse => String::new(),
             AuthMode::AuthToken if cluster_uri => {
                 crate::localization::text("connections.editor.kusto_auth_token_hint")
             }
@@ -7730,23 +7884,41 @@ impl Render for ConnectionEditor {
                     // Desktop Lance shows it beside the path field instead.
                     .when(!paste_beside_path, |body| {
                         body.child(
-                            div().flex().flex_row().justify_start().child(
-                                Button::new("ce-paste-url")
-                                    // Outlined: as a ghost it read as a stray label.
-                                    .outline()
-                                    .small()
-                                    .label(if cluster_uri {
-                                        crate::localization::text(
-                                            "connections.editor.kusto_paste_url_button",
-                                        )
-                                    } else {
-                                        Self::paste_url_button_label()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.url_paste_open = !this.url_paste_open;
-                                        cx.notify();
-                                    })),
-                            ),
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_start()
+                                .gap(px(Theme::scaled(8.0)))
+                                .child(
+                                    Button::new("ce-paste-url")
+                                        // Outlined: as a ghost it read as a stray label.
+                                        .outline()
+                                        .small()
+                                        .label(if cluster_uri {
+                                            crate::localization::text(
+                                                "connections.editor.kusto_paste_url_button",
+                                            )
+                                        } else {
+                                            Self::paste_url_button_label()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.url_paste_open = !this.url_paste_open;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ce-discover-cloud-profiles")
+                                        .outline()
+                                        .small()
+                                        .label(crate::localization::text(
+                                            "warehouse.form.discover_local_profiles",
+                                        ))
+                                        .on_click(cx.listener(|_this, _, _, cx| {
+                                            cx.emit(
+                                                ConnectionEditorEvent::DiscoverCloudProfilesRequested,
+                                            );
+                                        })),
+                                ),
                         )
                     })
                     .when(self.url_paste_open, |body| {
@@ -7841,15 +8013,20 @@ impl Render for ConnectionEditor {
                                         server_control,
                                         cx,
                                     )))
-                                    .when(!lance_engine && !cluster_uri, |row| {
-                                        row.child(div().w(px(s(100.0))).child(Self::labeled_field(
-                                            &crate::localization::text(
-                                                "connections.editor.port_label",
-                                            ),
-                                            port,
-                                            cx,
-                                        )))
-                                    }),
+                                    .when(
+                                        !lance_engine && !cluster_uri && !http_warehouse,
+                                        |row| {
+                                            row.child(div().w(px(s(100.0))).child(
+                                                Self::labeled_field(
+                                                    &crate::localization::text(
+                                                        "connections.editor.port_label",
+                                                    ),
+                                                    port,
+                                                    cx,
+                                                ),
+                                            ))
+                                        },
+                                    ),
                             )
                             .when_some(self.host_validation_message(), |d, msg| {
                                 d.child(
@@ -7971,8 +8148,14 @@ impl Render for ConnectionEditor {
                                 ),
                         )
                     })
+                    .when(auth_mode == AuthMode::Warehouse, |body| {
+                        let host = self.server.clone();
+                        self.warehouse_form
+                            .update(cx, |form, _| form.set_server_host(host));
+                        body.child(self.warehouse_form.clone())
+                    })
                     // 4. Authentication options
-                    .when(!lance_engine, |body| {
+                    .when(!lance_engine && auth_mode != AuthMode::Warehouse, |body| {
                         body.child(Self::section_label(&crate::localization::text(
                             "connections.editor.authentication_section",
                         )))
@@ -8920,7 +9103,11 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
     if input.database_type.is_lance() {
         return assemble_lance_profile(input);
     }
-    if !crate::engine_form::is_file_engine(input.database_type) {
+    // The warehouse section checks its own address, with a message that names
+    // the hosts it accepts.
+    if !crate::engine_form::is_file_engine(input.database_type)
+        && input.auth_mode != AuthMode::Warehouse
+    {
         match validate_server_text(input.database_type, &server) {
             HostValidationResult::Valid => {}
             HostValidationResult::Empty => {
@@ -9145,6 +9332,11 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
                 },
             }
         }
+        // A placeholder: `WarehouseForm::apply` sets the real sign-in on the
+        // assembled profile, or refuses it.
+        AuthMode::Warehouse => AuthenticationType::AuthToken {
+            secret_ref: SecretRef::empty_in_memory(),
+        },
         AuthMode::Integrated => AuthenticationType::Integrated,
         AuthMode::EntraBrowser => AuthenticationType::EntraBrowser,
         AuthMode::AwsRdsIam => AuthenticationType::AwsRdsIam {
@@ -9215,6 +9407,7 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         profile.encrypt = true;
     }
     if !crate::engine_form::is_file_engine(input.database_type)
+        && input.auth_mode != AuthMode::Warehouse
         && !crate::engine_form::authentication_supported(
             input.database_type,
             &profile.authentication,

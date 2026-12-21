@@ -28,6 +28,7 @@ use sqlly_services::notebook::output::DEFAULT_OUTPUT_ROW_CAP;
 use sqlly_services::notebook::params::{SystemClock, bind_sql, resolve_all};
 use sqlly_services::notebook::plan::{BlockReason, StepAction};
 use sqlly_services::notebook::references::{RefTarget, cell_references};
+use sqlly_services::notebook::run_details::CellWarehouseStats;
 use sqlly_services::notebook::run_record::{
     CellRunRecord, RunError, RunTrigger, doc_hash, new_run_id, redact_params, sql_hash,
 };
@@ -166,6 +167,18 @@ pub struct KpiLine {
     pub inconclusive: bool,
 }
 
+/// Notebook-level rollup of warehouse cost and execution telemetry across
+/// all SQL cells that reported server statistics.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct WarehouseCostSummary {
+    pub bytes_billed: u64,
+    pub slot_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    pub cache_hits: usize,
+    pub measured_cells: usize,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RunSummary {
     pub executed: usize,
@@ -185,6 +198,9 @@ pub struct RunSummary {
     /// Cells whose output was cut short (row cap, partial).
     pub incomplete: Vec<String>,
     pub interrupted: bool,
+    /// Aggregated warehouse scan/cost telemetry across measured SQL cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse_cost_summary: Option<WarehouseCostSummary>,
 }
 
 impl RunSummary {
@@ -231,6 +247,8 @@ pub struct CellLine {
     pub elapsed_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse_stats: Option<CellWarehouseStats>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -360,6 +378,8 @@ struct Exec<'a> {
     /// The SQL each cell sent, sensitive values left unbound, for the
     /// audit log's hash.
     sql_sent: BTreeMap<String, String>,
+    /// Warehouse cost and execution telemetry captured per SQL cell.
+    warehouse_stats: BTreeMap<String, CellWarehouseStats>,
     /// The notebook file's folder, which attachment paths are relative to.
     notebook_dir: Option<PathBuf>,
     /// Absolute attachment files picked in the app on this machine for this
@@ -548,8 +568,11 @@ impl<'a> Exec<'a> {
         let cap = self.cap_for(cell);
         let timeout = self.timeout_for(cell);
         let started = Instant::now();
-        let (columns, rows) = match &target {
-            SlotTarget::Local => self.query_local(&bound.sql, cap + 1, timeout).await?,
+        let (columns, rows, cell_stats) = match &target {
+            SlotTarget::Local => {
+                let (c, r) = self.query_local(&bound.sql, cap + 1, timeout).await?;
+                (c, r, None)
+            }
             SlotTarget::Remote { profile, .. } => {
                 let profile = if cell.execution_policy.read_only {
                     let read_only = policy::read_only_profile(profile);
@@ -563,6 +586,9 @@ impl<'a> Exec<'a> {
                     .await?
             }
         };
+        if let Some(stats) = cell_stats {
+            self.warehouse_stats.insert(cell.id.clone(), stats);
+        }
         let elapsed = started.elapsed().as_millis() as u64;
         let fingerprint = self.fingerprints[&cell.id].value.clone();
         let mut provenance = self.provenance(&target, &shareable);
@@ -591,7 +617,14 @@ impl<'a> Exec<'a> {
         sql: &str,
         limit: usize,
         timeout: u64,
-    ) -> Result<(Vec<ResultColumn>, Vec<Vec<CellValue>>), Failure> {
+    ) -> Result<
+        (
+            Vec<ResultColumn>,
+            Vec<Vec<CellValue>>,
+            Option<CellWarehouseStats>,
+        ),
+        Failure,
+    > {
         let services = self
             .services
             .get_or_insert_with(sqlly_services::Services::new)
@@ -600,13 +633,25 @@ impl<'a> Exec<'a> {
             sqlly_intel::query::safety::explain_read_only_refusal(profile.database_type, &message)
                 .unwrap_or(message)
         };
+        sqlly_services::cloud_auth::warehouse::refuse_to_wake(profile)
+            .await
+            .map_err(|e| Failure::new("query_failed", CliError::from(e).body.message))?;
         let handle = services
             .queries
             .execute_full_values(profile, None, sql, 256)
             .await
             .map_err(|e| Failure::new("query_failed", explain(CliError::from(e).body.message)))?;
         match crate::agent::query::drain_events(&services, handle, limit, timeout).await {
-            Ok((sets, _, _)) => Ok(last_result(sets)),
+            Ok((sets, _, _, server_stats)) => {
+                let (columns, rows) = last_result(sets);
+                let cell_stats = server_stats.as_ref().and_then(|s| {
+                    cell_warehouse_stats_from_server(
+                        s,
+                        crate::agent::query::bigquery_cents_per_tib(profile),
+                    )
+                });
+                Ok((columns, rows, cell_stats))
+            }
             Err(err) if err.body.code == "cancelled" => Err(Failure::canceled()),
             Err(err) => Err(Failure::new("query_failed", explain(err.body.message))),
         }
@@ -1251,6 +1296,7 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
         assertions: BTreeMap::new(),
         kpis: BTreeMap::new(),
         sql_sent: BTreeMap::new(),
+        warehouse_stats: BTreeMap::new(),
         notebook_dir: args
             .file
             .canonicalize()
@@ -1289,6 +1335,7 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
         rows: None,
         elapsed_ms: None,
         note,
+        warehouse_stats: None,
     };
 
     // `--mode stale` plans only what is not current; what is current is
@@ -1446,6 +1493,7 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
                 let mut line = line_for(cell, CellStatus::Fresh, None);
                 line.rows = Some(output.row_count);
                 line.elapsed_ms = Some(output.elapsed_ms);
+                line.warehouse_stats = exec.warehouse_stats.get(&cell.id).cloned();
                 if let Completeness::Truncated { cap } = output.completeness {
                     line.note = Some(format!("first {cap} rows kept"));
                 }
@@ -1546,6 +1594,8 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
         });
     }
 
+    summary.warehouse_cost_summary = summarize_warehouse_costs(exec.warehouse_stats.values());
+
     let produced: BTreeMap<String, CellOutput> = exec
         .outputs
         .iter()
@@ -1593,6 +1643,7 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
             .map(|(id, o)| (id.clone(), serde_json::to_value(o).unwrap_or(Value::Null)))
             .collect(),
         kpis: exec.kpis.clone(),
+        warehouse_stats: exec.warehouse_stats,
         ..RunDetails::default()
     };
     let mut extra = BTreeMap::new();
@@ -1762,7 +1813,82 @@ pub fn render_text(report: &RunReport) -> String {
     if s.interrupted {
         out.push_str(" (interrupted)");
     }
+    if let Some(cost) = &s.warehouse_cost_summary {
+        let mut cost_parts = vec![
+            format!("{} measured cell(s)", cost.measured_cells),
+            format!(
+                "billed {}",
+                crate::agent::query::format_bytes(cost.bytes_billed)
+            ),
+        ];
+        if let Some(usd) = cost.estimated_cost_usd {
+            cost_parts.push(format!("~{}", crate::agent::query::format_usd(usd)));
+        }
+        if cost.slot_ms > 0 {
+            cost_parts.push(format!("slot {} ms", cost.slot_ms));
+        }
+        if cost.cache_hits > 0 {
+            cost_parts.push(format!("{} cache hit(s)", cost.cache_hits));
+        }
+        out.push_str(&format!("\nwarehouse: {}", cost_parts.join(" · ")));
+    }
     out
+}
+
+pub fn cell_warehouse_stats_from_server(
+    stats: &sqlly_core::ServerStatistics,
+    cents_per_tib: Option<u32>,
+) -> Option<CellWarehouseStats> {
+    let estimated_cost_usd =
+        crate::agent::query::estimate_cost_usd(stats.bytes_billed, cents_per_tib);
+    let out = CellWarehouseStats {
+        bytes_billed: stats.bytes_billed,
+        bytes_scanned: stats.bytes_scanned,
+        slot_ms: stats.slot_ms,
+        estimated_cost_usd,
+        cache_hit: stats.cache_hit,
+        query_id: stats.request_id.clone(),
+    };
+    if out.bytes_billed.is_none()
+        && out.bytes_scanned.is_none()
+        && out.slot_ms.is_none()
+        && out.estimated_cost_usd.is_none()
+        && out.cache_hit.is_none()
+        && out.query_id.is_none()
+    {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+pub fn summarize_warehouse_costs<'a>(
+    stats: impl IntoIterator<Item = &'a CellWarehouseStats>,
+) -> Option<WarehouseCostSummary> {
+    let mut summary = WarehouseCostSummary::default();
+    let mut cost_sum = 0.0_f64;
+    let mut any_cost = false;
+    for cell in stats {
+        summary.measured_cells += 1;
+        summary.bytes_billed = summary
+            .bytes_billed
+            .saturating_add(cell.bytes_billed.unwrap_or(0));
+        summary.slot_ms = summary.slot_ms.saturating_add(cell.slot_ms.unwrap_or(0));
+        if let Some(usd) = cell.estimated_cost_usd {
+            cost_sum += usd;
+            any_cost = true;
+        }
+        if cell.cache_hit == Some(true) {
+            summary.cache_hits += 1;
+        }
+    }
+    if summary.measured_cells == 0 {
+        return None;
+    }
+    if any_cost {
+        summary.estimated_cost_usd = Some(cost_sum);
+    }
+    Some(summary)
 }
 
 pub fn report_json(report: &RunReport) -> Value {
@@ -1890,5 +2016,68 @@ mod tests {
             "missing column (id)"
         );
         assert_eq!(issue_text(&AssertionIssue::NoClock), "no clock");
+    }
+
+    #[test]
+    fn warehouse_cost_summary_rolls_up_measured_cells() {
+        assert_eq!(summarize_warehouse_costs(std::iter::empty()), None);
+
+        let c1 = cell_warehouse_stats_from_server(
+            &sqlly_core::ServerStatistics {
+                request_id: Some("job_1".into()),
+                bytes_billed: Some(1_099_511_627_776),
+                bytes_scanned: Some(1_099_511_627_776),
+                slot_ms: Some(1_500),
+                cache_hit: Some(false),
+                ..Default::default()
+            },
+            Some(625),
+        )
+        .expect("cell 1 stats");
+        let c2 = cell_warehouse_stats_from_server(
+            &sqlly_core::ServerStatistics {
+                request_id: Some("job_2".into()),
+                bytes_billed: Some(0),
+                slot_ms: Some(200),
+                cache_hit: Some(true),
+                ..Default::default()
+            },
+            Some(625),
+        )
+        .expect("cell 2 stats");
+
+        let rollup = summarize_warehouse_costs([&c1, &c2]).expect("rollup");
+        assert_eq!(rollup.measured_cells, 2);
+        assert_eq!(rollup.bytes_billed, 1_099_511_627_776);
+        assert_eq!(rollup.slot_ms, 1_700);
+        assert_eq!(rollup.cache_hits, 1);
+        assert!((rollup.estimated_cost_usd.unwrap() - 6.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn warehouse_stats_json_is_backwards_compatible() {
+        let plain_summary = RunSummary::default();
+        let plain_json = serde_json::to_value(&plain_summary).unwrap();
+        assert!(plain_json.get("warehouse_cost_summary").is_none());
+
+        let plain_line = CellLine {
+            cell_id: "c1".into(),
+            cell: "orders".into(),
+            kind: "sql".into(),
+            status: CellStatus::Fresh,
+            rows: Some(10),
+            elapsed_ms: Some(25),
+            note: None,
+            warehouse_stats: None,
+        };
+        let line_json = serde_json::to_value(&plain_line).unwrap();
+        assert!(line_json.get("warehouse_stats").is_none());
+
+        let legacy_details: RunDetails = serde_json::from_value(json!({
+            "notebook_title": "Legacy",
+            "notebook_file": "legacy.sqllynb"
+        }))
+        .expect("legacy RunDetails without warehouse_stats must deserialize");
+        assert!(legacy_details.warehouse_stats.is_empty());
     }
 }

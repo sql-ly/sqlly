@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::mcp::policy::MAX_ROWS_HARD_CAP;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6,12 +8,30 @@ pub struct WindowSpec {
     pub cell_char_limit: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Warehouse scan and cost telemetry attached to an MCP query result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpWarehouseStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_billed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_scanned: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Windowed {
     pub text: String,
     pub rows_shown: usize,
     pub truncated_rows: bool,
     pub truncated_cells: usize,
+    pub warehouse_stats: Option<McpWarehouseStats>,
 }
 
 pub fn clamp_limit(requested: Option<usize>, policy_max: usize) -> usize {
@@ -43,6 +63,7 @@ pub fn render_table(
             rows_shown: 0,
             truncated_rows: more_available,
             truncated_cells: 0,
+            warehouse_stats: None,
         };
     }
     let mut lines = vec![columns.join(" | ")];
@@ -73,6 +94,7 @@ pub fn render_table(
         rows_shown: rows.len(),
         truncated_rows: more_available,
         truncated_cells,
+        warehouse_stats: None,
     }
 }
 

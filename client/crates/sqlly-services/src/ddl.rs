@@ -52,6 +52,10 @@ fn dialect_display(dialect: MetadataDialect) -> &'static str {
         MetadataDialect::ClickHouse => "ClickHouse",
         MetadataDialect::Oracle => "Oracle Database",
         MetadataDialect::Kusto => "Azure Data Explorer",
+        MetadataDialect::Snowflake => "Snowflake",
+        MetadataDialect::BigQuery => "BigQuery",
+        MetadataDialect::Databricks => "Databricks SQL",
+        MetadataDialect::Redshift => "Amazon Redshift",
     }
 }
 

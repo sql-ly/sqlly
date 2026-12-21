@@ -26,7 +26,11 @@ impl IndexDdlDialect {
             PlanDialect::Oracle => Some(Self::Oracle),
             PlanDialect::Sqlite => Some(Self::Sqlite),
             PlanDialect::DuckDb => Some(Self::DuckDb),
-            PlanDialect::ClickHouse => None,
+            PlanDialect::ClickHouse
+            | PlanDialect::Snowflake
+            | PlanDialect::BigQuery
+            | PlanDialect::Databricks
+            | PlanDialect::Redshift => None,
         }
     }
 

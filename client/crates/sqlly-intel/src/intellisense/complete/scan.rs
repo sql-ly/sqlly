@@ -59,18 +59,39 @@ pub fn scan_tokens(sql: &str) -> Vec<ScanToken<'_>> {
 }
 
 /// Dialect/server-aware [`scan_tokens`]: enables `\'` backslash string escapes,
-/// `#` line comments, `$tag$…$tag$` heredocs, and `m['k']` array/map bracket
-/// operators on ClickHouse and MySQL-family servers.
+/// `#` line comments, `$$…$$`/`$tag$…$tag$` dollar-quoted strings, and `m['k']`
+/// array/map bracket operators on ClickHouse, MySQL-family, Postgres-family,
+/// and cloud warehouse servers, plus GoogleSQL's `#` comments, `\'`/`\"`
+/// escapes, `"…"` string literals, `'''…'''`/`"""…"""` triple-quoted strings,
+/// and `r'…'`/`rb'…'`/`br'…'` raw strings on BigQuery.
 pub fn scan_tokens_for(sql: &str, db_type: DatabaseType) -> Vec<ScanToken<'_>> {
     let bytes = sql.as_bytes();
     let backslash_escape = matches!(
         db_type,
-        DatabaseType::ClickHouse | DatabaseType::MySql | DatabaseType::MariaDb
+        DatabaseType::ClickHouse
+            | DatabaseType::MySql
+            | DatabaseType::MariaDb
+            | DatabaseType::BigQuery
+            | DatabaseType::Snowflake
+            | DatabaseType::Databricks
+            | DatabaseType::Redshift
     );
+    let dollar_quote = matches!(
+        db_type,
+        DatabaseType::ClickHouse
+            | DatabaseType::Postgres
+            | DatabaseType::Snowflake
+            | DatabaseType::Databricks
+            | DatabaseType::Redshift
+    ) || db_type.family() == sqlly_lang::sqlmodel::Dialect::Postgres;
     let hash_comment = matches!(
         db_type,
-        DatabaseType::ClickHouse | DatabaseType::MySql | DatabaseType::MariaDb
+        DatabaseType::ClickHouse
+            | DatabaseType::MySql
+            | DatabaseType::MariaDb
+            | DatabaseType::BigQuery
     );
+    let bigquery_strings = db_type == DatabaseType::BigQuery;
     let bracket_ident = matches!(db_type, DatabaseType::SqlServer | DatabaseType::Sqlite);
     let mut tokens: Vec<ScanToken<'_>> = Vec::with_capacity(sql.len() / 4);
     let mut i = 0;
@@ -120,8 +141,8 @@ pub fn scan_tokens_for(sql: &str, db_type: DatabaseType) -> Vec<ScanToken<'_>> {
             continue;
         }
 
-        // ClickHouse heredoc string literal: $$…$$ or $tag$…$tag$
-        if db_type == DatabaseType::ClickHouse
+        // Dollar-quoted string literal: $$…$$ or $tag$…$tag$
+        if dollar_quote
             && ch == b'$'
             && (i == 0
                 || !(bytes[i - 1].is_ascii_alphanumeric()
@@ -145,16 +166,81 @@ pub fn scan_tokens_for(sql: &str, db_type: DatabaseType) -> Vec<ScanToken<'_>> {
             continue;
         }
 
-        // String literal: '…' with '' (and optional \') escaping
-        if ch == b'\'' {
+        // BigQuery raw string literals: r'…', R'…', r"…", rb'…', br'…', and
+        // triple-quoted raw strings r'''…''' / r"""…""" where `\` does NOT
+        // escape the closing quote.
+        if bigquery_strings
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'_' | b'@' | b'#' | b'$')))
+            && let Some((quote_start, quote)) = bigquery_raw_string_prefix(bytes, i)
+        {
+            let triple = (quote == b'\'' && bytes[quote_start..].starts_with(b"'''"))
+                || (quote == b'"' && bytes[quote_start..].starts_with(b"\"\"\""));
+            if triple {
+                let delim = if quote == b'\'' {
+                    b"'''".as_slice()
+                } else {
+                    b"\"\"\"".as_slice()
+                };
+                i = quote_start + 3;
+                while i < bytes.len() {
+                    if bytes[i..].starts_with(delim) {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                i = quote_start + 1;
+                while i < bytes.len() {
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // BigQuery triple-quoted string literals: '''…''' and """…"""
+        if bigquery_strings
+            && ((ch == b'\'' && bytes[i..].starts_with(b"'''"))
+                || (ch == b'"' && bytes[i..].starts_with(b"\"\"\"")))
+        {
+            let delim = if ch == b'\'' {
+                b"'''".as_slice()
+            } else {
+                b"\"\"\"".as_slice()
+            };
+            i += 3;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i..].starts_with(delim) {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // String literal: '…' with '' (and optional \') escaping, plus BigQuery
+        // double-quoted string literals ("…" with \" escaping).
+        if ch == b'\'' || (bigquery_strings && ch == b'"') {
+            let quote = ch;
             i += 1;
             while i < bytes.len() {
                 if backslash_escape && bytes[i] == b'\\' {
                     i = (i + 2).min(bytes.len());
                     continue;
                 }
-                if bytes[i] == b'\'' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                if bytes[i] == quote {
+                    if !bigquery_strings && i + 1 < bytes.len() && bytes[i + 1] == quote {
                         i += 2;
                     } else {
                         i += 1;
@@ -413,6 +499,23 @@ pub fn cursor_depth(tokens: &[ScanToken<'_>], cursor: usize) -> usize {
     depth
 }
 
+/// If `bytes[start..]` begins a BigQuery raw string prefix (`r`, `R`, `rb`,
+/// `br`, etc.) immediately followed by `'` or `"`, returns `(quote_pos, quote)`.
+fn bigquery_raw_string_prefix(bytes: &[u8], start: usize) -> Option<(usize, u8)> {
+    let b0 = *bytes.get(start)?;
+    let b1 = *bytes.get(start + 1)?;
+    if matches!(b0, b'r' | b'R') && matches!(b1, b'\'' | b'"') {
+        return Some((start + 1, b1));
+    }
+    let b2 = *bytes.get(start + 2)?;
+    let is_rb = (matches!(b0, b'r' | b'R') && matches!(b1, b'b' | b'B'))
+        || (matches!(b0, b'b' | b'B') && matches!(b1, b'r' | b'R'));
+    if is_rb && matches!(b2, b'\'' | b'"') {
+        return Some((start + 2, b2));
+    }
+    None
+}
+
 /// If `bytes[start..]` begins a dollar-quoted delimiter (`$$` or `$tag$`),
 /// returns the byte index just past the opening delimiter.
 fn dollar_quote_end(bytes: &[u8], start: usize) -> Option<usize> {
@@ -453,5 +556,83 @@ mod tests {
             words,
             vec!["SELECT", "m", "FROM", "real_events", "PREWHERE", "id", "1"]
         );
+    }
+
+    #[test]
+    fn bigquery_scanner_handles_hash_comments_escapes_double_quoted_and_triple_quoted_strings() {
+        let sql = "SELECT 'it\\'s FROM fake', \"also \\\"FROM fake\\\"\", '''multi\n'FROM fake'\n\\'''still''' , \"\"\"multi \"FROM fake\" \"\"\" # FROM fake\nFROM `my_proj.my_ds.real_events` WHERE id = 1";
+        let toks = scan_tokens_for(sql, DatabaseType::BigQuery);
+        let words: Vec<&str> = toks
+            .iter()
+            .filter(|t| t.kind == ScanTokenKind::Word)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(
+            words,
+            vec![
+                "SELECT",
+                "FROM",
+                "my_proj.my_ds.real_events",
+                "WHERE",
+                "id",
+                "1"
+            ]
+        );
+    }
+
+    #[test]
+    fn bigquery_scanner_handles_empty_single_and_double_quoted_strings() {
+        let sql = "SELECT '', \"\", x FROM d.t";
+        let toks = scan_tokens_for(sql, DatabaseType::BigQuery);
+        let words: Vec<&str> = toks
+            .iter()
+            .filter(|t| t.kind == ScanTokenKind::Word)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(words, vec!["SELECT", "x", "FROM", "d", "t"]);
+    }
+
+    #[test]
+    fn bigquery_scanner_handles_raw_strings_without_backslash_escaping() {
+        let sql = r#"SELECT r'C:\path\FROM fake\', R'a\', r"b\", rb'c\', br"d\", r'''multi\''' FROM real_t WHERE x = r"#;
+        let toks = scan_tokens_for(sql, DatabaseType::BigQuery);
+        let words: Vec<&str> = toks
+            .iter()
+            .filter(|t| t.kind == ScanTokenKind::Word)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(words, vec!["SELECT", "FROM", "real_t", "WHERE", "x", "r"]);
+    }
+
+    #[test]
+    fn warehouse_and_postgres_scanners_handle_backslash_escapes_and_dollar_quotes() {
+        for db in [
+            DatabaseType::Snowflake,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            let sql =
+                "SELECT 'it\\'s FROM fake', $$SELECT FROM fake$$ FROM real_table WHERE id = 1";
+            let toks = scan_tokens_for(sql, db);
+            let words: Vec<&str> = toks
+                .iter()
+                .filter(|t| t.kind == ScanTokenKind::Word)
+                .map(|t| t.text.as_str())
+                .collect();
+            assert_eq!(
+                words,
+                vec!["SELECT", "FROM", "real_table", "WHERE", "id", "1"],
+                "{db:?}"
+            );
+        }
+
+        let pg_sql = "SELECT $$FROM fake$$, $body$SELECT FROM fake$body$ FROM real_pg";
+        let pg_toks = scan_tokens_for(pg_sql, DatabaseType::Postgres);
+        let pg_words: Vec<&str> = pg_toks
+            .iter()
+            .filter(|t| t.kind == ScanTokenKind::Word)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(pg_words, vec!["SELECT", "FROM", "real_pg"]);
     }
 }

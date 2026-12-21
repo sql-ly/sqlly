@@ -203,6 +203,62 @@ fn format_and_engine_ids_round_trip() {
     assert_eq!(PlanEngine::from_id(""), None);
 }
 
+#[test]
+fn detects_and_imports_cloud_warehouse_plans() {
+    let sf_explain = r#"{
+        "GlobalStats": { "partitionsTotal": 200, "partitionsAssigned": 200, "bytesAssigned": 104857600 },
+        "Operations": [[
+            { "id": 0, "operation": "Result", "parentOperators": [] },
+            { "id": 1, "operation": "TableScan", "parentOperators": [0], "objects": ["PROD.PUBLIC.ORDERS"], "partitionsAssigned": 200, "partitionsTotal": 200, "bytesAssigned": 104857600 }
+        ]]
+    }"#;
+    let imported = import_plan_document(sf_explain).unwrap();
+    assert_eq!(imported.format, PlanFormat::SnowflakeJson);
+    assert_eq!(imported.confidence, PlanConfidence::Certain);
+    assert_eq!(imported.plans[0].dialect, Some(PlanDialect::Snowflake));
+
+    let sf_stats = r#"[
+        { "OPERATOR_ID": 0, "PARENT_OPERATORS": [], "OPERATOR_TYPE": "Result", "OPERATOR_STATISTICS": { "output_rows": 10 } },
+        { "OPERATOR_ID": 1, "PARENT_OPERATORS": [0], "OPERATOR_TYPE": "TableScan", "OPERATOR_STATISTICS": { "output_rows": 10 } }
+    ]"#;
+    let imported = import_plan_document(sf_stats).unwrap();
+    assert_eq!(imported.format, PlanFormat::SnowflakeOperatorStats);
+    assert_eq!(imported.confidence, PlanConfidence::Certain);
+    assert!(imported.plans[0].has_actuals);
+
+    let bq = r#"{
+        "statistics": {
+            "query": {
+                "queryPlan": [
+                    { "id": "0", "name": "S00: Input", "recordsRead": "1000", "recordsWritten": "100", "slotMs": "50" },
+                    { "id": "1", "name": "S01: Output", "inputStages": ["0"], "recordsRead": "100", "recordsWritten": "100", "slotMs": "10" }
+                ]
+            }
+        }
+    }"#;
+    let imported = import_plan_document(bq).unwrap();
+    assert_eq!(imported.format, PlanFormat::BigQueryJson);
+    assert_eq!(imported.confidence, PlanConfidence::Certain);
+    assert_eq!(imported.plans[0].dialect, Some(PlanDialect::BigQuery));
+
+    let redshift = "\
+XN Hash Join DS_BCAST_INNER  (cost=1.00..25.00 rows=500 width=16)
+  Hash Cond: (\"outer\".id = \"inner\".id)
+  ->  XN Seq Scan on orders  (cost=0.00..10.00 rows=500 width=8)
+  ->  XN Hash  (cost=1.00..1.00 rows=50 width=8)
+        ->  XN Seq Scan on customers  (cost=0.00..1.00 rows=50 width=8)
+";
+    let imported = import_plan_document(redshift).unwrap();
+    assert_eq!(imported.format, PlanFormat::RedshiftText);
+    assert_eq!(imported.plans[0].dialect, Some(PlanDialect::Redshift));
+
+    let databricks =
+        "== Physical Plan ==\n* Project (2)\n+- * Scan parquet main.default.events (1)\n";
+    let imported = import_plan_document_as(PlanEngine::Databricks, databricks).unwrap();
+    assert_eq!(imported.format, PlanFormat::SparkText);
+    assert!(!imported.plans[0].nodes.is_empty());
+}
+
 // ---- detection ----
 
 #[test]

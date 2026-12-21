@@ -35,6 +35,7 @@
 //! [`PlanWarning::TableScan`](crate::plans::warning::PlanWarning::TableScan) so the
 //! existing findings engine reports them across every dialect.
 
+mod bigquery;
 mod clickhouse;
 mod clickhouse_text;
 mod cockroach;
@@ -49,11 +50,13 @@ mod oracle;
 mod pg;
 mod pg_structured;
 mod pg_text;
+mod snowflake;
 mod spark;
 mod sqlite;
 mod sqlserver_text;
 mod trino;
 
+pub use bigquery::{looks_like_bigquery_query_plan, parse_bigquery_query_plan};
 pub use clickhouse::parse_clickhouse_explain_json;
 pub use clickhouse_text::{
     looks_like_clickhouse_explain_estimate, looks_like_clickhouse_explain_pipeline,
@@ -78,6 +81,10 @@ pub use pg_structured::{
 };
 pub use pg_text::{
     looks_like_pg_explain_text, looks_like_pg_explain_text_without_costs, parse_pg_explain_text,
+};
+pub use snowflake::{
+    looks_like_snowflake_explain_json, looks_like_snowflake_operator_stats,
+    parse_snowflake_explain_json, parse_snowflake_operator_stats,
 };
 pub use spark::{looks_like_spark_explain_text, parse_spark_explain_text};
 pub use sqlite::{
@@ -105,6 +112,10 @@ pub enum PlanDialect {
     DuckDb,
     ClickHouse,
     Oracle,
+    Snowflake,
+    BigQuery,
+    Databricks,
+    Redshift,
 }
 
 /// The SQL to run to capture a plan for `sql` on `dialect`. SQL Server,
@@ -146,6 +157,7 @@ pub fn capture_executes_statement(dialect: PlanDialect) -> bool {
             | PlanDialect::MariaDb
             | PlanDialect::DuckDb
             | PlanDialect::Oracle
+            | PlanDialect::BigQuery
     )
 }
 
@@ -201,6 +213,16 @@ fn parse_captured_document(dialect: PlanDialect, doc: &str) -> PlanResult<Vec<Ex
             }
         }
         PlanDialect::Oracle => parse_oracle_plan_lines(doc).map(|p| vec![p]),
+        PlanDialect::Snowflake => {
+            if looks_like_snowflake_operator_stats(doc) {
+                parse_snowflake_operator_stats(doc).map(|p| vec![p])
+            } else {
+                parse_snowflake_explain_json(doc).map(|p| vec![p])
+            }
+        }
+        PlanDialect::BigQuery => parse_bigquery_query_plan(doc).map(|p| vec![p]),
+        PlanDialect::Databricks => parse_spark_explain_text(doc).map(|p| vec![p]),
+        PlanDialect::Redshift => parse_pg_explain_text(doc),
     }
 }
 
@@ -330,5 +352,70 @@ mod tests {
         let plans = parse_captured_plan(PlanDialect::MySql, MYSQL_FULL_SCAN).unwrap();
         assert_eq!(plans[0].statement_type, "EXPLAIN");
         assert_eq!(plans[0].nodes.len(), 2);
+    }
+
+    #[test]
+    fn cloud_warehouse_capture_sql_and_parsing() {
+        assert_eq!(
+            estimated_capture_sql(PlanDialect::Snowflake, "SELECT 1"),
+            "EXPLAIN USING JSON SELECT 1"
+        );
+        assert_eq!(
+            explain_capture_sql(PlanDialect::Snowflake, "SELECT 1"),
+            "EXPLAIN USING JSON SELECT 1"
+        );
+        assert!(!capture_executes_statement(PlanDialect::Snowflake));
+
+        assert_eq!(
+            explain_capture_sql(PlanDialect::BigQuery, "SELECT 1"),
+            "SELECT 1"
+        );
+        assert!(capture_executes_statement(PlanDialect::BigQuery));
+
+        assert_eq!(
+            estimated_capture_sql(PlanDialect::Databricks, "SELECT 1"),
+            "EXPLAIN FORMATTED SELECT 1"
+        );
+        assert!(!capture_executes_statement(PlanDialect::Databricks));
+
+        assert_eq!(
+            estimated_capture_sql(PlanDialect::Redshift, "SELECT 1"),
+            "EXPLAIN SELECT 1"
+        );
+        assert!(!capture_executes_statement(PlanDialect::Redshift));
+
+        // Snowflake estimated EXPLAIN USING JSON
+        let sf_json = r#"{"GlobalStats":{"partitionsTotal":10,"partitionsAssigned":2,"bytesAssigned":4096},"Operations":[[{"id":0,"operation":"Result","parentOperators":[]},{"id":1,"operation":"TableScan","parentOperators":[0],"objects":["DB.PUBLIC.T"],"partitionsAssigned":2,"partitionsTotal":10,"bytesAssigned":4096}]]}"#;
+        let plans = parse_captured_plan(PlanDialect::Snowflake, sf_json).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].dialect, Some(PlanDialect::Snowflake));
+        assert_eq!(plans[0].nodes.len(), 2);
+
+        // Snowflake actual GET_QUERY_OPERATOR_STATS
+        let sf_stats = r#"[{"OPERATOR_ID":0,"PARENT_OPERATORS":[],"OPERATOR_TYPE":"TableScan","OPERATOR_STATISTICS":{"output_rows":50}}]"#;
+        let plans = parse_captured_plan(PlanDialect::Snowflake, sf_stats).unwrap();
+        assert!(plans[0].has_actuals);
+        assert_eq!(plans[0].nodes[0].actual_rows, Some(50.0));
+
+        // BigQuery queryPlan
+        let bq = r#"{"queryPlan":[{"id":"0","name":"S00: Input","recordsRead":"100","recordsWritten":"10","slotMs":"25"}]}"#;
+        let plans = parse_captured_plan(PlanDialect::BigQuery, bq).unwrap();
+        assert_eq!(plans[0].dialect, Some(PlanDialect::BigQuery));
+        assert!(plans[0].has_actuals);
+
+        // Databricks EXPLAIN FORMATTED (Spark text)
+        let dbx = "== Physical Plan ==\n* Project (2)\n+- * Scan parquet db.t (1)\n";
+        let plans = parse_captured_plan(PlanDialect::Databricks, dbx).unwrap();
+        assert_eq!(plans[0].dialect, Some(PlanDialect::Databricks));
+        assert!(!plans[0].nodes.is_empty());
+
+        // Redshift EXPLAIN (pg_text with XN)
+        let rs = "XN Hash Join DS_BCAST_INNER  (cost=0.04..10.14 rows=3 width=8)\n  Hash Cond: (\"outer\".a = \"inner\".a)\n  ->  XN Seq Scan on sales  (cost=0.00..0.03 rows=3 width=4)\n  ->  XN Hash  (cost=0.03..0.03 rows=3 width=4)\n        ->  XN Seq Scan on dim  (cost=0.00..0.03 rows=3 width=4)\n";
+        let plans = parse_captured_plan(PlanDialect::Redshift, rs).unwrap();
+        assert_eq!(plans[0].dialect, Some(PlanDialect::Redshift));
+        assert_eq!(
+            plans[0].nodes[0].property("Distribution"),
+            Some("DS_BCAST_INNER")
+        );
     }
 }

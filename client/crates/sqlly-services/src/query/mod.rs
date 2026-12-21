@@ -22,6 +22,8 @@ mod spill;
 // Used by the browser build; compiled natively for its tests.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod spill_stage;
+#[cfg(not(target_arch = "wasm32"))]
+mod warehouse;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use manual_tx::{ManualTxState, TransactionEnd};

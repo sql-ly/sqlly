@@ -1,0 +1,7 @@
+{
+  "columns": [["query_id", 20, -1], ["query_type", 25, -1], ["status", 25, -1], ["result_cache_hit", 16, -1], ["elapsed_time", 20, -1], ["queue_time", 20, -1], ["execution_time", 20, -1], ["compile_time", 20, -1], ["planning_time", 20, -1], ["lock_wait_time", 20, -1], ["returned_rows", 20, -1], ["returned_bytes", 20, -1], ["compute_type", 25, -1], ["query_text", 25, -1]],
+  "rows": [
+    ["760706", "SELECT", "success", "t", "1500", "0", "900", "0", "100", "0", "1", "8", "primary", "select 2"],
+    ["760705", "SELECT", "success", "f", "61321", "250", "48000", "12000", "900", "0", "1", "8", "primary", "select 1"]
+  ]
+}

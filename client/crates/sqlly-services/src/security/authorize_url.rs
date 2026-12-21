@@ -69,9 +69,15 @@ pub fn entra_data_scope(kind: sqlly_lang::sqlmodel::ConnectionKind) -> &'static 
     match kind {
         sqlly_lang::sqlmodel::ConnectionKind::Resp => AZURE_REDIS_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::KustoHttp => AZURE_KUSTO_FALLBACK_SCOPE,
+        sqlly_lang::sqlmodel::ConnectionKind::DatabricksHttp => AZURE_DATABRICKS_SCOPE,
         _ => AZURE_SQL_SCOPE,
     }
 }
+
+/// Azure Databricks scope. The GUID is the resource id Microsoft gives every
+/// Azure Databricks workspace.
+pub const AZURE_DATABRICKS_SCOPE: &str =
+    "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default offline_access openid profile";
 
 /// The audience a Kusto connection signs in with when its Cluster URI cannot
 /// be parsed (the request fails before any token is sent).
@@ -214,6 +220,11 @@ mod tests {
         );
         profile.database_type = sqlly_core::DatabaseType::SqlServer;
         assert_eq!(entra_data_scope_for_profile(&profile), AZURE_SQL_SCOPE);
+        profile.database_type = sqlly_core::DatabaseType::Databricks;
+        assert_eq!(
+            entra_data_scope_for_profile(&profile),
+            AZURE_DATABRICKS_SCOPE
+        );
     }
 
     #[test]

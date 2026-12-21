@@ -7,9 +7,9 @@ pub fn quote_identifier(db: DatabaseType, part: &str) -> String {
     match db.connection_kind() {
         ConnectionKind::Tds => format!("[{}]", part.replace(']', "]]")),
         ConnectionKind::MySqlWire => format!("`{}`", part.replace('`', "``")),
-        // ClickHouse also reads backslash escapes inside backticks.
-        ConnectionKind::ClickHouseHttp => db.quote_identifier(part),
-        _ => format!("\"{}\"", part.replace('"', "\"\"")),
+        // Every other engine's own rule: BigQuery and Databricks use
+        // backticks, where a double-quoted name would be a string.
+        _ => db.quote_identifier(part),
     }
 }
 
@@ -39,6 +39,20 @@ mod tests {
             r"`x\\``; DROP TABLE t; --`"
         );
         assert_eq!(quote_identifier(DatabaseType::MySql, r"a\"), r"`a\`");
+    }
+
+    #[test]
+    fn quotes_each_cloud_warehouse_its_own_way() {
+        assert_eq!(quote_identifier(DatabaseType::Databricks, "a`b"), "`a``b`");
+        assert_eq!(quote_identifier(DatabaseType::BigQuery, "a`b"), r"`a\`b`");
+        assert_eq!(
+            quote_identifier(DatabaseType::Snowflake, "a\"b"),
+            "\"a\"\"b\""
+        );
+        assert_eq!(
+            quote_identifier(DatabaseType::Redshift, "a\"b"),
+            "\"a\"\"b\""
+        );
     }
 
     #[test]

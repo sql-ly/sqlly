@@ -54,14 +54,22 @@ const SQLCMD_COMMANDS: &[&str] = &[
 /// check) reads a script. See the module docs for what it adds to
 /// [`StrictLexer::tokenize`].
 pub fn script_tokens(src: &str, dialect: Dialect) -> Vec<Token<'_>> {
+    script_tokens_for(src, dialect, false)
+}
+
+/// [`script_tokens`] with Databricks SQL overrides when `is_databricks` is set:
+/// `#` is not a line comment (unlike MySQL), `|>` is kept as a single pipe
+/// operator token, and `r'…'`/`R'…'`/`r"…"`/`R"…"` raw strings do not treat
+/// `\` as an escape.
+pub fn script_tokens_for(src: &str, dialect: Dialect, is_databricks: bool) -> Vec<Token<'_>> {
     let bytes = src.as_bytes();
     let jinja = has_jinja(bytes);
     let sqlserver = dialect == Dialect::SqlServer;
     let postgres = dialect == Dialect::Postgres;
     let mysql = dialect == Dialect::MySql;
     let sqlcmd_vars = sqlserver && src.contains("$(");
-    let ch_params = mysql && src.contains('{');
-    if !jinja && !sqlserver && !postgres && !ch_params {
+    let ch_params = mysql && !is_databricks && src.contains('{');
+    if !jinja && !sqlserver && !postgres && !ch_params && !is_databricks {
         return StrictLexer::tokenize(src, dialect);
     }
     let reader = Reader { src, bytes };
@@ -72,6 +80,23 @@ pub fn script_tokens(src: &str, dialect: Dialect) -> Vec<Token<'_>> {
             && let Some(end) = reader.jinja(pos, out)
         {
             return Some(end);
+        }
+        if is_databricks {
+            if c == b'#' {
+                reader.push(out, TokenKind::Operator, pos, pos + 1);
+                return Some(pos + 1);
+            }
+            if c == b'|' && bytes.get(pos + 1) == Some(&b'>') {
+                reader.push(out, TokenKind::Operator, pos, pos + 2);
+                return Some(pos + 2);
+            }
+            if matches!(c, b'r' | b'R')
+                && (pos == 0 || !is_ident_continue(bytes[pos - 1]))
+                && let Some(&quote) = bytes.get(pos + 1).filter(|&&q| q == b'\'' || q == b'"')
+                && let Some(end) = reader.databricks_raw_string(pos, quote, out)
+            {
+                return Some(end);
+            }
         }
         if ch_params && c == b'{' {
             return reader.clickhouse_param(pos, out);
@@ -128,6 +153,26 @@ impl<'a> Reader<'a> {
             span: Span::new(start, end),
             text: &self.src[start..end],
         });
+    }
+
+    /// Databricks raw string literal `r'…'` / `R'…'` / `r"…"` / `R"…"`:
+    /// backslashes do not escape the closing quote.
+    fn databricks_raw_string(
+        &self,
+        pos: usize,
+        quote: u8,
+        out: &mut Vec<Token<'a>>,
+    ) -> Option<usize> {
+        let mut i = pos + 2;
+        while i < self.bytes.len() {
+            if self.bytes[i] == quote {
+                let end = i + 1;
+                self.push(out, TokenKind::StringLit(StringShape::Plain), pos, end);
+                return Some(end);
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Only spaces and tabs between the start of `pos`'s line and `pos`.

@@ -3,12 +3,20 @@ use std::time::Duration;
 
 pub const SQLSERVICE_LOGIN_SCOPE: &str = "https://www.googleapis.com/auth/sqlservice.login";
 
+/// Run jobs and read and write data in BigQuery.
+pub const BIGQUERY_SCOPE: &str = "https://www.googleapis.com/auth/bigquery";
+
 pub async fn mint_cloud_sql_token() -> Result<CloudToken, CloudAuthError> {
+    mint_token(&[SQLSERVICE_LOGIN_SCOPE]).await
+}
+
+/// A token from Application Default Credentials for `scopes`.
+pub async fn mint_token(scopes: &[&str]) -> Result<CloudToken, CloudAuthError> {
     let provider = gcp_auth::provider()
         .await
         .map_err(|_| CloudAuthError::GcpNoCredentials)?;
     let token = provider
-        .token(&[SQLSERVICE_LOGIN_SCOPE])
+        .token(scopes)
         .await
         .map_err(|error| CloudAuthError::GcpToken(error.to_string()))?;
     let expires_at =

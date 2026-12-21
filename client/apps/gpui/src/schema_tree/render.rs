@@ -585,6 +585,7 @@ pub(crate) fn server_tooltip(
             "explorer.schema_render.auth_pg_oauth",
             &[("username", username)],
         ),
+        Auth::Warehouse(_) => crate::localization::text("connections.auth.warehouse"),
     };
     let mut lines = vec![
         profile.name.clone(),

@@ -488,6 +488,7 @@ pub fn redact_for_client(profile: &ConnectionProfile) -> ConnectionProfile {
     copy.tunnel_profile = None;
     copy.runtime_entra_access_token = None;
     copy.runtime_cloud_iam_token = None;
+    copy.runtime_database_user = None;
     copy.provenance = ConnectionProvenance::Proxied;
     copy
 }
@@ -503,7 +504,11 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         DatabaseType::ClickHouse => 8123,
         DatabaseType::Oracle => 1521,
         DatabaseType::LibSql => 8080,
-        DatabaseType::Kusto => 443,
+        DatabaseType::Kusto
+        | DatabaseType::Snowflake
+        | DatabaseType::BigQuery
+        | DatabaseType::Databricks => 443,
+        DatabaseType::Redshift => 5439,
         DatabaseType::Sqlite
         | DatabaseType::DuckDb
         | DatabaseType::Lance
@@ -596,6 +601,29 @@ mod tests {
         assert!(listing.profiles[0].transport.is_empty());
         let round: ProxyCatalog = serde_json::from_str(&json).unwrap();
         assert_eq!(round, listing);
+    }
+
+    #[test]
+    fn redact_for_client_strips_warehouse_secrets_and_runtime_credentials() {
+        use crate::warehouse::WarehouseAuth;
+        let mut profile = ConnectionProfile::sql_login(
+            "dbx",
+            "dbc-1.cloud.databricks.com",
+            "",
+            SecretRef::empty_in_memory(),
+        );
+        profile.database_type = DatabaseType::Databricks;
+        profile.authentication = AuthenticationType::Warehouse(WarehouseAuth::ClientCredentials {
+            client_id: "app".into(),
+            secret_ref: SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "hush".into(),
+            },
+        });
+        profile.runtime_cloud_iam_token = Some("hush".into());
+        profile.runtime_database_user = Some("hush".into());
+        let copy = redact_for_client(&profile);
+        assert!(!format!("{copy:?}").contains("hush"));
     }
 
     #[test]
@@ -824,6 +852,10 @@ mod tests {
         assert_eq!(default_port(DatabaseType::Lance), 0);
         assert_eq!(default_port(DatabaseType::LanceDb), 0);
         assert_eq!(default_port(DatabaseType::Redis), 6379);
+        assert_eq!(default_port(DatabaseType::Snowflake), 443);
+        assert_eq!(default_port(DatabaseType::BigQuery), 443);
+        assert_eq!(default_port(DatabaseType::Databricks), 443);
+        assert_eq!(default_port(DatabaseType::Redshift), 5439);
     }
 
     #[test]

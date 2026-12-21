@@ -158,6 +158,12 @@ fn transaction_wrappers(db: DatabaseType) -> (&'static str, &'static str) {
              -- NOTE: ALTER TABLE ... UPDATE executes asynchronously as a part-rewriting mutation (monitor system.mutations; set SETTINGS mutations_sync = 1 to wait).",
             "-- Deletes and updates are asynchronous mutations; check system.mutations for progress.",
         ),
+        // One HTTP request per statement, with no session to hold a
+        // transaction open across them.
+        _ if db.is_http_warehouse() => (
+            "-- No transaction: each statement below is applied on its own.",
+            "",
+        ),
         // Oracle has no BEGIN: the session's transaction is already open,
         // so only the closing COMMIT is scripted.
         Oracle => ("", "COMMIT;"),

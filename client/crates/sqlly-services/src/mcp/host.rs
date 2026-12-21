@@ -7,14 +7,15 @@ mod imp {
 
     use crate::agent_tools::ServicesToolHost;
     use chrono::Utc;
+    use serde::{Deserialize, Serialize};
     use sqlly_ai::catalog::AgentToolHost;
     use sqlly_ai::catalog::card::estimate_tokens;
-    use sqlly_core::CellValue;
     use sqlly_core::connection::{AuthenticationType, ConnectionProfile};
-    use sqlly_core::redact_sql;
+    use sqlly_core::{CellValue, ServerStatistics, WarehouseSettings, redact_sql};
     use sqlly_intel::query::safety::{
         StatementKindHint, classify_select_only, classify_select_only_for, statement_kind_hint,
     };
+    use sqlly_lang::sqlmodel::DatabaseType;
     use uuid::Uuid;
 
     use crate::mcp::audit::{AuditApproval, AuditOutcome, AuditRecord};
@@ -24,7 +25,9 @@ mod imp {
     };
     use crate::mcp::rate_limit::{RateClass, RateLimiter};
     use crate::mcp::store_view::{StoreView, hydrate_profile};
-    use crate::mcp::windowing::{WindowSpec, Windowed, clamp_limit, render_table};
+    use crate::mcp::windowing::{
+        McpWarehouseStats, WindowSpec, Windowed, clamp_limit, render_table,
+    };
     use crate::metadata::MetadataNode;
     use crate::query::QueryEvent;
     use crate::services::Services;
@@ -488,9 +491,9 @@ mod imp {
                             return Err(format!("refused: {reason}"));
                         }
                     }
-                    let (columns, rows, more) =
+                    let (columns, rows, more, warehouse_stats) =
                         self.collect_readonly_rows(&profile, sql, row_limit).await?;
-                    let windowed = render_table(
+                    let mut windowed = render_table(
                         &columns,
                         &rows,
                         more,
@@ -499,8 +502,85 @@ mod imp {
                             cell_char_limit: cell_limit,
                         },
                     );
+                    windowed.warehouse_stats = warehouse_stats;
                     let rows_shown = windowed.rows_shown;
                     Ok((windowed, Some(rows_shown)))
+                },
+            )
+            .await
+        }
+
+        /// Estimate query scan size and cost without executing it.
+        ///
+        /// On BigQuery this calls the free `dryRun` API; on Snowflake it runs
+        /// zero-credit `EXPLAIN USING JSON <sql>`.
+        pub async fn estimate_query(
+            &self,
+            connection: &str,
+            database: Option<&str>,
+            sql: &str,
+        ) -> Result<QueryEstimate, String> {
+            self.audited(
+                "estimate_query",
+                Some(connection),
+                database,
+                Some(sql),
+                async {
+                    self.check_rate_limit(RateClass::Query)?;
+                    let (profile, _) = self.resolve_runtime_profile(connection, database, true)?;
+                    match profile.database_type {
+                        DatabaseType::BigQuery => {
+                            let client = sqlly_engines::bigquery::open_client(&profile)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            let dry = sqlly_engines::bigquery::dry_run(&client, sql)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            Ok((estimate_from_bigquery_dry_run(&dry, &profile), None))
+                        }
+                        DatabaseType::Snowflake => {
+                            let explain_sql = snowflake_explain_json_sql(sql)?;
+                            let classification =
+                                classify_select_only_for(DatabaseType::Snowflake, &explain_sql);
+                            if !classification.select_only {
+                                let reason = classification
+                                    .reason
+                                    .unwrap_or_else(|| "statement is not read-only".into());
+                                return Err(format!("refused: {reason}"));
+                            }
+                            let handle = self
+                                .services
+                                .queries
+                                .execute(&profile, &explain_sql, 64)
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            let mut events = handle.events;
+                            let mut payload: Option<String> = None;
+                            while let Some(event) = events.recv().await {
+                                match event {
+                                    QueryEvent::Rows { index: 0, rows } => {
+                                        if payload.is_none()
+                                            && let Some(first_row) = rows.first()
+                                            && let Some(first_cell) = first_row.first()
+                                        {
+                                            payload = Some(cell_to_string(first_cell));
+                                        }
+                                    }
+                                    QueryEvent::Error { message } => return Err(message),
+                                    QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                                    _ => {}
+                                }
+                            }
+                            let raw = payload.ok_or_else(|| {
+                                "Snowflake EXPLAIN USING JSON returned no output".to_string()
+                            })?;
+                            Ok((parse_snowflake_explain_json(&raw)?, None))
+                        }
+                        other => Err(format!(
+                            "estimate_query is supported on BigQuery and Snowflake connections (this connection uses {})",
+                            other.display_name()
+                        )),
+                    }
                 },
             )
             .await
@@ -665,7 +745,15 @@ mod imp {
             profile: &ConnectionProfile,
             sql: &str,
             limit: usize,
-        ) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
+        ) -> Result<
+            (
+                Vec<String>,
+                Vec<Vec<String>>,
+                bool,
+                Option<McpWarehouseStats>,
+            ),
+            String,
+        > {
             // On top of the SELECT-only parser gate (`block_all_but_select`
             // is already set on the runtime profile), the database itself
             // enforces read-only: a read-only transaction always rolled back,
@@ -684,6 +772,9 @@ mod imp {
             // policy (and the read-only wrap) to the RAW SQL exactly once.
             sqlly_intel::query::safety::check_connection_policy_for(&profile, sql)
                 .map_err(|error| error.to_string())?;
+            crate::cloud_auth::warehouse::refuse_to_wake(&profile)
+                .await
+                .map_err(|error| error.to_string())?;
             let handle = self
                 .services
                 .queries
@@ -695,6 +786,7 @@ mod imp {
             let mut columns: Vec<String> = Vec::new();
             let mut rows: Vec<Vec<String>> = Vec::new();
             let mut more = false;
+            let mut server_stats: Option<ServerStatistics> = None;
             while let Some(event) = events.recv().await {
                 match event {
                     QueryEvent::ResultSet {
@@ -724,13 +816,244 @@ mod imp {
                             break;
                         }
                     }
+                    QueryEvent::ServerStatistics { statistics } => {
+                        merge_server_statistics(&mut server_stats, *statistics);
+                    }
                     QueryEvent::Error { message } => return Err(explain(message)),
                     QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                     _ => {}
                 }
             }
-            Ok((columns, rows, more))
+            let warehouse_stats = server_stats
+                .as_ref()
+                .and_then(|stats| mcp_warehouse_stats(stats, &profile));
+            Ok((columns, rows, more, warehouse_stats))
         }
+    }
+
+    const BYTES_PER_TIB: f64 = 1_099_511_627_776.0;
+
+    /// Structured scan/cost estimate returned by `estimate_query`.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct QueryEstimate {
+        pub engine: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub bytes_processed: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub estimated_cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub accuracy: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub statement_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub referenced_tables: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub cache_enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub maximum_bytes_billed: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub over_cap: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub location: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub partitions_assigned: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub partitions_total: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub bytes_assigned: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub error: Option<QueryEstimateError>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct QueryEstimateError {
+        pub message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub column: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub reason: Option<String>,
+    }
+
+    fn bigquery_cents_per_tib(profile: &ConnectionProfile) -> Option<u32> {
+        match &profile.warehouse {
+            Some(WarehouseSettings::BigQuery(bq)) => bq.cents_per_tib,
+            _ => None,
+        }
+    }
+
+    fn estimate_cost_usd(bytes: Option<u64>, cents_per_tib: Option<u32>) -> Option<f64> {
+        let bytes = bytes?;
+        let cents = cents_per_tib?;
+        Some((bytes as f64 / BYTES_PER_TIB) * (f64::from(cents) / 100.0))
+    }
+
+    fn merge_server_statistics(acc: &mut Option<ServerStatistics>, incoming: ServerStatistics) {
+        match acc {
+            None => *acc = Some(incoming),
+            Some(target) => {
+                if incoming.request_id.is_some() {
+                    target.request_id = incoming.request_id;
+                }
+                if incoming.server_duration_ms.is_some() {
+                    target.server_duration_ms = incoming.server_duration_ms;
+                }
+                if incoming.bytes_scanned.is_some() {
+                    target.bytes_scanned = incoming.bytes_scanned;
+                }
+                if incoming.bytes_billed.is_some() {
+                    target.bytes_billed = incoming.bytes_billed;
+                }
+                if incoming.slot_ms.is_some() {
+                    target.slot_ms = incoming.slot_ms;
+                }
+                if incoming.cache_hit.is_some() {
+                    target.cache_hit = incoming.cache_hit;
+                }
+                if incoming.compute_name.is_some() {
+                    target.compute_name = incoming.compute_name;
+                }
+                if !incoming.raw_json.is_empty() {
+                    target.raw_json = incoming.raw_json;
+                }
+            }
+        }
+    }
+
+    fn mcp_warehouse_stats(
+        stats: &ServerStatistics,
+        profile: &ConnectionProfile,
+    ) -> Option<McpWarehouseStats> {
+        let estimated_cost_usd =
+            estimate_cost_usd(stats.bytes_billed, bigquery_cents_per_tib(profile));
+        let out = McpWarehouseStats {
+            query_id: stats.request_id.clone(),
+            bytes_billed: stats.bytes_billed,
+            bytes_scanned: stats.bytes_scanned,
+            slot_ms: stats.slot_ms,
+            cache_hit: stats.cache_hit,
+            estimated_cost_usd,
+        };
+        if out.query_id.is_none()
+            && out.bytes_billed.is_none()
+            && out.bytes_scanned.is_none()
+            && out.slot_ms.is_none()
+            && out.cache_hit.is_none()
+            && out.estimated_cost_usd.is_none()
+        {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
+    pub fn estimate_from_bigquery_dry_run(
+        dry: &sqlly_engines::bigquery::job::DryRun,
+        profile: &ConnectionProfile,
+    ) -> QueryEstimate {
+        use sqlly_engines::bigquery::job::Accuracy;
+        let bq = match &profile.warehouse {
+            Some(WarehouseSettings::BigQuery(bq)) => Some(bq),
+            _ => None,
+        };
+        let max_bytes = bq.and_then(|s| s.maximum_bytes_billed);
+        let over_cap = match (dry.bytes_processed, max_bytes) {
+            (Some(bytes), Some(cap)) => Some(bytes > cap),
+            _ => None,
+        };
+        let accuracy = match dry.accuracy {
+            Accuracy::Precise => "precise",
+            Accuracy::LowerBound => "lower_bound",
+            Accuracy::UpperBound => "upper_bound",
+            Accuracy::Unknown => "unknown",
+        };
+        let referenced_tables = dry
+            .referenced_tables
+            .iter()
+            .map(|t| format!("{}.{}.{}", t.project, t.dataset, t.name))
+            .collect();
+        let error = dry.error.as_ref().map(|err| QueryEstimateError {
+            message: err.message.clone(),
+            line: err.position.map(|p| p.line),
+            column: err.position.map(|p| p.column),
+            reason: (!err.reason.is_empty()).then(|| err.reason.clone()),
+        });
+        QueryEstimate {
+            engine: "bigquery".into(),
+            bytes_processed: dry.bytes_processed,
+            estimated_cost_usd: estimate_cost_usd(
+                dry.bytes_processed,
+                bq.and_then(|s| s.cents_per_tib),
+            ),
+            accuracy: Some(accuracy.into()),
+            statement_type: dry.statement_type.clone(),
+            referenced_tables,
+            cache_enabled: Some(bq.and_then(|s| s.use_query_cache).unwrap_or(true)),
+            maximum_bytes_billed: max_bytes,
+            over_cap,
+            location: dry.location.clone(),
+            partitions_assigned: None,
+            partitions_total: None,
+            bytes_assigned: None,
+            error,
+        }
+    }
+
+    pub fn snowflake_explain_json_sql(sql: &str) -> Result<String, String> {
+        let trimmed = sql.trim().trim_end_matches(';').trim();
+        if trimmed.is_empty() {
+            return Err("SQL is empty".into());
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.starts_with("EXPLAIN USING JSON ") || upper.starts_with("EXPLAIN USING JSON\n") {
+            Ok(trimmed.to_string())
+        } else {
+            Ok(format!("EXPLAIN USING JSON {trimmed}"))
+        }
+    }
+
+    pub fn parse_snowflake_explain_json(raw: &str) -> Result<QueryEstimate, String> {
+        let value: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|err| format!("failed to parse Snowflake EXPLAIN JSON: {err}"))?;
+        let global = &value["GlobalStats"];
+        let partitions_total = global["partitionsTotal"].as_u64();
+        let partitions_assigned = global["partitionsAssigned"].as_u64();
+        let bytes_assigned = global["bytesAssigned"].as_u64();
+        let mut tables = std::collections::BTreeSet::new();
+        if let Some(ops) = value["Operations"].as_array() {
+            for group in ops {
+                if let Some(items) = group.as_array() {
+                    for op in items {
+                        if let Some(objects) = op["objects"].as_array() {
+                            for obj in objects {
+                                if let Some(name) = obj.as_str()
+                                    && !name.is_empty()
+                                {
+                                    tables.insert(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(QueryEstimate {
+            engine: "snowflake".into(),
+            bytes_processed: bytes_assigned,
+            estimated_cost_usd: None,
+            accuracy: None,
+            statement_type: None,
+            referenced_tables: tables.into_iter().collect(),
+            cache_enabled: None,
+            maximum_bytes_billed: None,
+            over_cap: None,
+            location: None,
+            partitions_assigned,
+            partitions_total,
+            bytes_assigned,
+            error: None,
+        })
     }
 
     fn resolve_connection<'a>(
@@ -1023,17 +1346,17 @@ mod imp {
             profile
         }
 
-        fn host_with(
+        fn host_with_executor(
             store: StoreView,
             policy: McpPolicy,
             metadata: Arc<dyn MetadataService>,
-            queries: Arc<CapturingQueries>,
+            queries: Arc<dyn QueryExecutor>,
         ) -> (McpHost, Arc<Mutex<Vec<AuditRecord>>>) {
             let audit_records = Arc::new(Mutex::new(Vec::new()));
             let services = Services::from_parts(
                 Arc::new(DefaultConnectionManager::new()),
                 Arc::new(DefaultIntellisense),
-                queries.clone() as Arc<dyn QueryExecutor>,
+                queries,
                 Arc::new(DefaultCatalogService::new()),
                 metadata,
                 Arc::new(DefaultAdminToolsService),
@@ -1046,6 +1369,15 @@ mod imp {
                 Arc::new(VecAudit(audit_records.clone())),
             );
             (host, audit_records)
+        }
+
+        fn host_with(
+            store: StoreView,
+            policy: McpPolicy,
+            metadata: Arc<dyn MetadataService>,
+            queries: Arc<CapturingQueries>,
+        ) -> (McpHost, Arc<Mutex<Vec<AuditRecord>>>) {
+            host_with_executor(store, policy, metadata, queries)
         }
 
         #[tokio::test]
@@ -1676,6 +2008,276 @@ mod imp {
                 )
                 .unwrap_err();
             assert!(err.contains("read-only for MCP"));
+        }
+
+        struct StatsQueries {
+            executed: Mutex<Vec<String>>,
+            row_value: String,
+            stats_events: Vec<ServerStatistics>,
+        }
+
+        #[async_trait]
+        impl QueryExecutor for StatsQueries {
+            async fn execute(
+                &self,
+                _profile: &ConnectionProfile,
+                sql: &str,
+                _row_buffer: usize,
+            ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+                self.executed.lock().unwrap().push(sql.to_string());
+                let (tx, rx) = mpsc::channel(16);
+                let row_value = self.row_value.clone();
+                let stats_events = self.stats_events.clone();
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(QueryEvent::ResultSet {
+                            index: 0,
+                            columns: vec![sqlly_core::ResultColumn {
+                                name: "content".into(),
+                                data_type: "text".into(),
+                                nullable: true,
+                            }],
+                        })
+                        .await;
+                    let _ = tx
+                        .send(QueryEvent::Rows {
+                            index: 0,
+                            rows: vec![vec![CellValue::String(row_value)]],
+                        })
+                        .await;
+                    for stat in stats_events {
+                        let _ = tx
+                            .send(QueryEvent::ServerStatistics {
+                                statistics: Box::new(stat),
+                            })
+                            .await;
+                    }
+                    let _ = tx.send(QueryEvent::Completed { elapsed_ms: 12 }).await;
+                });
+                Ok(crate::query::QueryHandle {
+                    task_id: "stats-test".into(),
+                    events: rx,
+                })
+            }
+
+            async fn cancel(&self, _task_id: &str) -> sqlly_core::StudioResult<()> {
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn run_readonly_query_captures_warehouse_stats() {
+            let mut bq_profile = dev_profile();
+            bq_profile.name = "bq".into();
+            bq_profile.database_type = DatabaseType::BigQuery;
+            bq_profile.warehouse =
+                Some(WarehouseSettings::BigQuery(sqlly_core::BigQuerySettings {
+                    billing_project: "proj-1".into(),
+                    cents_per_tib: Some(625),
+                    ..Default::default()
+                }));
+            let queries = Arc::new(StatsQueries {
+                executed: Mutex::new(vec![]),
+                row_value: "42".into(),
+                stats_events: vec![
+                    ServerStatistics {
+                        request_id: Some("bq_job_1".into()),
+                        ..ServerStatistics::default()
+                    },
+                    ServerStatistics {
+                        bytes_billed: Some(1_099_511_627_776),
+                        bytes_scanned: Some(1_099_511_627_776),
+                        slot_ms: Some(2_500),
+                        cache_hit: Some(false),
+                        ..ServerStatistics::default()
+                    },
+                ],
+            });
+            let (host, _) = host_with_executor(
+                StoreView {
+                    profiles: vec![bq_profile],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                queries,
+            );
+            let windowed = host
+                .run_readonly_query("bq", None, "SELECT 42", None, None)
+                .await
+                .unwrap();
+            let stats = windowed
+                .warehouse_stats
+                .expect("expected warehouse_stats to be populated");
+            assert_eq!(stats.query_id.as_deref(), Some("bq_job_1"));
+            assert_eq!(stats.bytes_billed, Some(1_099_511_627_776));
+            assert_eq!(stats.bytes_scanned, Some(1_099_511_627_776));
+            assert_eq!(stats.slot_ms, Some(2_500));
+            assert_eq!(stats.cache_hit, Some(false));
+            assert!((stats.estimated_cost_usd.unwrap() - 6.25).abs() < 1e-6);
+        }
+
+        #[tokio::test]
+        async fn estimate_query_snowflake_parses_explain_json() {
+            let mut sf_profile = dev_profile();
+            sf_profile.name = "sf".into();
+            sf_profile.database_type = DatabaseType::Snowflake;
+            let explain_json = serde_json::json!({
+                "GlobalStats": {
+                    "partitionsTotal": 100,
+                    "partitionsAssigned": 12,
+                    "bytesAssigned": 52_428_800u64
+                },
+                "Operations": [[
+                    { "id": 0, "operation": "Result" },
+                    { "id": 1, "operation": "TableScan", "objects": ["ANALYTICS.PUBLIC.ORDERS"] }
+                ]]
+            })
+            .to_string();
+            let queries = Arc::new(StatsQueries {
+                executed: Mutex::new(vec![]),
+                row_value: explain_json,
+                stats_events: vec![],
+            });
+            let (host, audit) = host_with_executor(
+                StoreView {
+                    profiles: vec![sf_profile],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                queries.clone(),
+            );
+            let estimate = host
+                .estimate_query("sf", None, "SELECT * FROM orders;")
+                .await
+                .unwrap();
+            assert_eq!(estimate.engine, "snowflake");
+            assert_eq!(estimate.partitions_total, Some(100));
+            assert_eq!(estimate.partitions_assigned, Some(12));
+            assert_eq!(estimate.bytes_assigned, Some(52_428_800));
+            assert_eq!(estimate.bytes_processed, Some(52_428_800));
+            assert_eq!(
+                estimate.referenced_tables,
+                vec!["ANALYTICS.PUBLIC.ORDERS".to_string()]
+            );
+            assert_eq!(
+                queries.executed.lock().unwrap().as_slice(),
+                &["EXPLAIN USING JSON SELECT * FROM orders".to_string()]
+            );
+            assert_eq!(audit.lock().unwrap()[0].tool, "estimate_query");
+        }
+
+        #[tokio::test]
+        async fn estimate_query_snowflake_refuses_injected_write() {
+            let mut sf_profile = dev_profile();
+            sf_profile.name = "sf".into();
+            sf_profile.database_type = DatabaseType::Snowflake;
+            let queries = Arc::new(StatsQueries {
+                executed: Mutex::new(vec![]),
+                row_value: "{}".into(),
+                stats_events: vec![],
+            });
+            let (host, _) = host_with_executor(
+                StoreView {
+                    profiles: vec![sf_profile],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                queries.clone(),
+            );
+            let err = host
+                .estimate_query("sf", None, "SELECT 1; DROP TABLE orders")
+                .await
+                .unwrap_err();
+            assert!(err.contains("refused"), "unexpected error: {err}");
+            assert!(queries.executed.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn estimate_query_rejects_unsupported_engine() {
+            let (host, _) = host_with(
+                StoreView {
+                    profiles: vec![dev_profile()],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 0,
+                    long_cell: None,
+                }),
+            );
+            let err = host
+                .estimate_query("dev", Some("app"), "SELECT 1")
+                .await
+                .unwrap_err();
+            assert!(err.contains("BigQuery and Snowflake"), "got: {err}");
+        }
+
+        #[test]
+        fn bigquery_dry_run_estimate_maps_fields_and_error() {
+            use sqlly_engines::bigquery::job::{Accuracy, DryRun, ObjectRef, QueryProblem};
+            let mut profile = dev_profile();
+            profile.database_type = DatabaseType::BigQuery;
+            profile.warehouse = Some(WarehouseSettings::BigQuery(sqlly_core::BigQuerySettings {
+                billing_project: "proj".into(),
+                maximum_bytes_billed: Some(500_000_000),
+                cents_per_tib: Some(625),
+                use_query_cache: Some(false),
+                ..Default::default()
+            }));
+            let dry = DryRun {
+                bytes_processed: Some(1_099_511_627_776),
+                accuracy: Accuracy::LowerBound,
+                statement_type: Some("SELECT".into()),
+                referenced_tables: vec![ObjectRef {
+                    project: "p".into(),
+                    dataset: "d".into(),
+                    name: "t".into(),
+                }],
+                referenced_routines: vec![],
+                schema: vec![],
+                undeclared_parameters: vec![],
+                location: Some("US".into()),
+                error: Some(QueryProblem {
+                    position: Some(sqlly_engines::bigquery::api::SqlPosition {
+                        line: 3,
+                        column: 14,
+                    }),
+                    message: "Unrecognized name: foo".into(),
+                    reason: "invalidQuery".into(),
+                }),
+            };
+            let est = estimate_from_bigquery_dry_run(&dry, &profile);
+            assert_eq!(est.engine, "bigquery");
+            assert_eq!(est.bytes_processed, Some(1_099_511_627_776));
+            assert!((est.estimated_cost_usd.unwrap() - 6.25).abs() < 1e-6);
+            assert_eq!(est.accuracy.as_deref(), Some("lower_bound"));
+            assert_eq!(est.referenced_tables, vec!["p.d.t".to_string()]);
+            assert_eq!(est.cache_enabled, Some(false));
+            assert_eq!(est.maximum_bytes_billed, Some(500_000_000));
+            assert_eq!(est.over_cap, Some(true));
+            let err = est.error.expect("error");
+            assert_eq!(err.line, Some(3));
+            assert_eq!(err.column, Some(14));
+            assert_eq!(err.message, "Unrecognized name: foo");
         }
     }
 }

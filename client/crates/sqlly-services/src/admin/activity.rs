@@ -504,6 +504,18 @@ impl ActivityMonitor {
         }
     }
 
+    /// [`Self::kill_session_sql_for`] for an id as the sessions list shows it.
+    /// `None` when it is not an id this engine uses: the text goes into a
+    /// statement, so an engine with numeric sessions takes digits only.
+    pub fn kill_session_sql_for_id(dialect: ActivityDialect, session_id: &str) -> Option<String> {
+        numeric_session_id(dialect, session_id).map(|id| Self::kill_session_sql_for(dialect, id))
+    }
+
+    /// [`Self::diagnostic_sql_for`] for an id as the sessions list shows it.
+    pub fn diagnostic_sql_for_id(dialect: ActivityDialect, session_id: &str) -> Option<String> {
+        numeric_session_id(dialect, session_id).map(|id| Self::diagnostic_sql_for(dialect, id))
+    }
+
     /// A read-only, engine-native snapshot for one session. This intentionally
     /// returns reviewable SQL rather than querying on the caller's behalf.
     pub fn diagnostic_sql_for(dialect: ActivityDialect, session_id: i32) -> String {
@@ -533,9 +545,40 @@ impl ActivityMonitor {
     }
 }
 
+/// The session id of an engine that numbers its sessions. Every dialect is
+/// listed so one with text ids (a query id, a job id) has to be given its own
+/// validation and statement instead of passing through here.
+fn numeric_session_id(dialect: ActivityDialect, session_id: &str) -> Option<i32> {
+    match dialect {
+        ActivityDialect::SqlServer
+        | ActivityDialect::Postgres
+        | ActivityDialect::MySql
+        | ActivityDialect::MariaDb
+        | ActivityDialect::ClickHouse
+        | ActivityDialect::Oracle
+        | ActivityDialect::Redis => session_id.trim().parse().ok(),
+    }
+}
+
 #[cfg(test)]
 mod dialect_tests {
     use super::*;
+
+    #[test]
+    fn text_session_ids_cannot_carry_sql_into_a_kill_statement() {
+        let postgres = ActivityDialect::Postgres;
+        assert_eq!(
+            ActivityMonitor::kill_session_sql_for_id(postgres, "42"),
+            Some(ActivityMonitor::kill_session_sql_for(postgres, 42))
+        );
+        for bad in ["", "42); DROP TABLE t; --", "01b2-3c", "4 2"] {
+            assert_eq!(
+                ActivityMonitor::kill_session_sql_for_id(postgres, bad),
+                None
+            );
+            assert_eq!(ActivityMonitor::diagnostic_sql_for_id(postgres, bad), None);
+        }
+    }
 
     #[test]
     fn every_dialect_covers_every_tab() {

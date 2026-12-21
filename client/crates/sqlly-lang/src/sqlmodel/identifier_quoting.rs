@@ -26,7 +26,9 @@ impl DatabaseType {
     pub fn unquoted_identifier_fold(self) -> IdentifierFold {
         use DatabaseType::*;
         match self {
-            DuckDb | Spanner | Databricks | Teradata => IdentifierFold::CaseInsensitive,
+            // BigQuery never folds. Its table names are case-sensitive, but
+            // quoting does not change how a name is compared there.
+            DuckDb | Spanner | Databricks | Teradata | BigQuery => IdentifierFold::CaseInsensitive,
             Snowflake | Db2 | SapHana => IdentifierFold::Upper,
             Informix => IdentifierFold::Lower,
             _ => self.family().identifier_fold(),
@@ -71,7 +73,7 @@ impl DatabaseType {
     fn plain_identifier_extra_chars(self) -> &'static str {
         use DatabaseType::*;
         match self {
-            ClickHouse | DuckDb => "",
+            ClickHouse | DuckDb | BigQuery | Databricks => "",
             _ => match self.family() {
                 Dialect::SqlServer => "@$#",
                 Dialect::Oracle => "$#",
@@ -90,7 +92,14 @@ pub fn is_reserved_word(db: DatabaseType, word: &str) -> bool {
     if db == DatabaseType::ClickHouse {
         return CLICKHOUSE.iter().any(|w| w.eq_ignore_ascii_case(word));
     }
-    is_reserved_in_dialect(db.family(), word)
+    let extra: &[&str] = match db {
+        DatabaseType::Snowflake => SNOWFLAKE,
+        DatabaseType::BigQuery => BIGQUERY,
+        DatabaseType::Databricks => DATABRICKS,
+        DatabaseType::Redshift => REDSHIFT,
+        _ => &[],
+    };
+    extra.iter().any(|w| w.eq_ignore_ascii_case(word)) || is_reserved_in_dialect(db.family(), word)
 }
 
 /// [`is_reserved_word`] for a grammar family rather than a specific engine —
@@ -143,6 +152,109 @@ fn reserved_sets() -> &'static [HashSet<&'static [u8]>; 6] {
 const CLICKHOUSE: &[&str] = &[
     "and", "as", "by", "from", "group", "having", "in", "join", "limit", "not", "on", "or",
     "order", "select", "union", "where", "with",
+];
+
+/// Snowflake reserved words beyond [`COMMON`].
+const SNOWFLAKE: &[&str] = &[
+    "account",
+    "alter",
+    "connect",
+    "connection",
+    "current",
+    "database",
+    "following",
+    "gscluster",
+    "ilike",
+    "increment",
+    "issue",
+    "lateral",
+    "localtime",
+    "localtimestamp",
+    "minus",
+    "of",
+    "organization",
+    "qualify",
+    "regexp",
+    "revoke",
+    "rlike",
+    "row",
+    "rows",
+    "sample",
+    "schema",
+    "start",
+    "tablesample",
+    "trigger",
+    "try_cast",
+    "view",
+    "whenever",
+    "window",
+];
+
+/// GoogleSQL reserved words beyond [`COMMON`].
+const BIGQUERY: &[&str] = &[
+    "array",
+    "assert_rows_modified",
+    "at",
+    "contains",
+    "cube",
+    "current",
+    "define",
+    "enum",
+    "escape",
+    "exclude",
+    "extract",
+    "following",
+    "graph_table",
+    "grouping",
+    "groups",
+    "hash",
+    "if",
+    "ignore",
+    "interval",
+    "lateral",
+    "limit",
+    "lookup",
+    "merge",
+    "new",
+    "no",
+    "nulls",
+    "of",
+    "over",
+    "partition",
+    "preceding",
+    "proto",
+    "qualify",
+    "range",
+    "recursive",
+    "respect",
+    "rollup",
+    "rows",
+    "struct",
+    "tablesample",
+    "treat",
+    "unbounded",
+    "unnest",
+    "window",
+    "within",
+];
+
+/// Words Databricks rejects as a bare relation alias beyond [`COMMON`].
+const DATABRICKS: &[&str] = &["anti", "lateral", "mask", "minus", "qualify", "semi"];
+
+/// Words Redshift reserves on top of PostgreSQL's.
+const REDSHIFT: &[&str] = &[
+    "az64",
+    "backup",
+    "delta",
+    "encode",
+    "minus",
+    "pivot",
+    "qualify",
+    "sysdate",
+    "tag",
+    "timestamp",
+    "top",
+    "unpivot",
 ];
 
 /// Reserved on every engine we model except ClickHouse (the SQL-standard
@@ -789,5 +901,22 @@ mod tests {
         assert!(!SqlServer.identifier_needs_quoting(""));
         let long = "a".repeat(200);
         assert!(!SqlServer.identifier_needs_quoting(&long));
+    }
+
+    #[test]
+    fn cloud_warehouse_names_are_quoted_by_their_own_rules() {
+        use DatabaseType::*;
+        assert!(Snowflake.identifier_needs_quoting("orders"));
+        assert!(!Snowflake.identifier_needs_quoting("ORDERS$1"));
+        assert!(Snowflake.identifier_needs_quoting("QUALIFY"));
+        assert!(!BigQuery.identifier_needs_quoting("Orders"));
+        assert!(BigQuery.identifier_needs_quoting("my-project"));
+        assert!(BigQuery.identifier_needs_quoting("a$b"));
+        assert!(BigQuery.identifier_needs_quoting("unnest"));
+        assert!(!Databricks.identifier_needs_quoting("Orders"));
+        assert!(Databricks.identifier_needs_quoting("anti"));
+        assert!(Redshift.identifier_needs_quoting("Orders"));
+        assert!(Redshift.identifier_needs_quoting("sysdate"));
+        assert!(!Redshift.identifier_needs_quoting("orders"));
     }
 }

@@ -425,8 +425,18 @@ fn engines_map_from_database_types() {
     assert_eq!(LexEngine::for_database(D::MariaDb), Some(LexEngine::MySql));
     assert_eq!(LexEngine::for_database(D::TiDb), Some(LexEngine::MySql));
     assert_eq!(LexEngine::for_database(D::LibSql), Some(LexEngine::Sqlite));
-    assert_eq!(LexEngine::for_database(D::Snowflake), None);
-    assert_eq!(LexTarget::for_database(D::Snowflake), LexTarget::AnyEngine);
+    for (db, engine) in [
+        (D::Snowflake, LexEngine::Snowflake),
+        (D::BigQuery, LexEngine::BigQuery),
+        (D::Databricks, LexEngine::Databricks),
+        (D::Redshift, LexEngine::Redshift),
+    ] {
+        assert_eq!(LexEngine::for_database(db), Some(engine));
+        assert_eq!(LexTarget::for_database(db), LexTarget::Engine(engine));
+    }
+    // No driver and no grammar: judged under every reading.
+    assert_eq!(LexEngine::for_database(D::Db2), None);
+    assert_eq!(LexTarget::for_database(D::Db2), LexTarget::AnyEngine);
 }
 
 mod properties {

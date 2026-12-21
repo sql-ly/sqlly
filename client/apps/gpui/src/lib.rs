@@ -83,6 +83,7 @@ mod config_version;
 mod connect_picker;
 mod connection;
 mod connection_editor;
+mod connection_editor_warehouse;
 #[cfg(not(target_arch = "wasm32"))]
 mod credential_export;
 #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +132,7 @@ mod tunnel_profiles_dialog;
 // reachable from `app.rs`, so a private unreferenced module would be
 // dead-code under `-D warnings`. Flip to a private `mod` when wired.
 mod background_tasks;
+mod bigquery_estimate;
 mod binary_ids;
 mod bulk_actions;
 mod chart_suggest;
@@ -514,6 +516,11 @@ mod tooltip;
 mod top_values;
 mod update_status;
 mod value_recompress;
+#[cfg(not(target_arch = "wasm32"))]
+mod warehouse_drivers;
+#[cfg(not(target_arch = "wasm32"))]
+mod warehouse_sign_in;
+mod warehouse_start;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod wasm_tokio;
 mod welcome;

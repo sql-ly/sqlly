@@ -41,6 +41,10 @@ pub(crate) fn auth_key(auth: &AuthenticationType) -> String {
         AuthenticationType::GcpCloudSqlIam { username } => format!("gcp-cloud-sql-iam:{username}"),
         AuthenticationType::AuthToken { .. } => "auth-token".to_string(),
         AuthenticationType::PostgresOAuth { username, .. } => format!("pg-oauth:{username}"),
+        AuthenticationType::Warehouse(auth) => match auth.username() {
+            Some(user) => format!("{}:{user}", auth.method()),
+            None => auth.method().to_string(),
+        },
     }
 }
 

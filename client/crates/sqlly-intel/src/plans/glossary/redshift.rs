@@ -1,0 +1,142 @@
+//! Amazon Redshift operator glossary.
+//!
+//! Covers the `XN`-prefixed operators printed by Redshift `EXPLAIN` (and their
+//! stripped forms after `pg_text` removes the `XN ` prefix).
+
+use super::{OperatorEntry, op};
+
+pub(super) static OPERATORS: &[OperatorEntry] = &[
+    op!(
+        "redshift",
+        "seq_scan",
+        ["XN Seq Scan", "Seq Scan"],
+        Scan,
+        "Scans columnar blocks of a Redshift table across slices, skipping blocks whose zone maps exclude the filter range.",
+        "Zone maps only prune effectively when the table's SORTKEY matches the filter column and the table is kept sorted via VACUUM.",
+    ),
+    op!(
+        "redshift",
+        "hash_join",
+        [
+            "XN Hash Join",
+            "Hash Join",
+            "XN Hash Left Join",
+            "Hash Left Join"
+        ],
+        JoinHash,
+        "Builds a hash table from the inner input and probes it with the outer input across Redshift slices.",
+        "Check the distribution tag: DS_DIST_NONE is ideal (co-located); DS_BCAST_INNER broadcasts the inner table to every slice and DS_DIST_BOTH redistributes both tables over the network.",
+    ),
+    op!(
+        "redshift",
+        "merge_join",
+        ["XN Merge Join", "Merge Join"],
+        JoinMerge,
+        "Joins two inputs that are already sorted on the join key.",
+        "Fastest join in Redshift when both tables share the same DISTKEY and SORTKEY (DS_DIST_NONE) and stay vacuumed.",
+    ),
+    op!(
+        "redshift",
+        "nested_loop",
+        ["XN Nested Loop", "Nested Loop"],
+        JoinNestedLoop,
+        "Evaluates the inner input once for each row of the outer input, typically for non-equi joins or cross products.",
+        "Can be extremely slow on large tables; check for missing join predicates or DS_BCAST_INNER broadcast costs.",
+    ),
+    op!(
+        "redshift",
+        "hash",
+        ["XN Hash", "Hash"],
+        Spool,
+        "Builds the in-memory hash table for a parent Hash Join.",
+        "If the hash table exceeds WLM slot memory, it spills to disk and slows the join significantly.",
+    ),
+    op!(
+        "redshift",
+        "hash_aggregate",
+        ["XN HashAggregate", "HashAggregate"],
+        Aggregate,
+        "Groups rows using a hash table to compute GROUP BY or DISTINCT aggregates.",
+        "High-cardinality grouping keys can exceed WLM memory and spill to disk.",
+    ),
+    op!(
+        "redshift",
+        "aggregate",
+        ["XN Aggregate", "Aggregate"],
+        Aggregate,
+        "Computes scalar or sorted-stream aggregates over input rows.",
+        "Cheap when the input is already sorted on the grouping key.",
+    ),
+    op!(
+        "redshift",
+        "sort",
+        ["XN Sort", "Sort"],
+        Sort,
+        "Sorts rows on the specified key columns.",
+        "Large sorts spill to disk if they exceed WLM slot memory; aligning table SORTKEYs avoids explicit sorts.",
+    ),
+    op!(
+        "redshift",
+        "merge",
+        ["XN Merge", "Merge"],
+        Parallelism,
+        "Merges pre-sorted streams from compute slices onto the leader node in final ORDER BY order.",
+        "Runs on the leader node; add LIMIT when returning large sorted results.",
+    ),
+    op!(
+        "redshift",
+        "network",
+        ["XN Network", "Network"],
+        Parallelism,
+        "Transfers rows between compute slices or to the leader node.",
+        "Large network transfers indicate unaligned DISTKEYs or large unsorted results sent to the leader.",
+    ),
+    op!(
+        "redshift",
+        "limit",
+        ["XN Limit", "Limit"],
+        Limit,
+        "Stops returning rows once the LIMIT count is reached.",
+        "Reduces leader-node merge and network transfer when pushed below a Merge.",
+    ),
+    op!(
+        "redshift",
+        "subquery_scan",
+        ["XN Subquery Scan", "Subquery Scan"],
+        Subquery,
+        "Reads rows produced by a subquery or derived table.",
+        "Usually cheap unless it blocks predicate pushdown into the underlying table scan.",
+    ),
+    op!(
+        "redshift",
+        "window",
+        ["XN Window", "Window"],
+        Window,
+        "Evaluates analytic window functions over partitioned and sorted rows.",
+        "Requires sorting on PARTITION BY and ORDER BY keys; can spill on large partitions.",
+    ),
+    op!(
+        "redshift",
+        "append",
+        ["XN Append", "Append"],
+        SetOp,
+        "Concatenates rows from multiple subplans (UNION ALL).",
+        "Streams rows without deduplication overhead.",
+    ),
+    op!(
+        "redshift",
+        "unique",
+        ["XN Unique", "Unique"],
+        Aggregate,
+        "Removes duplicate rows from a sorted input stream.",
+        "Requires an upstream Sort; prefer UNION ALL when duplicates are not possible.",
+    ),
+    op!(
+        "redshift",
+        "s3_query_scan",
+        ["XN S3 Query Scan", "S3 Query Scan"],
+        Remote,
+        "Reads external Redshift Spectrum tables directly from Amazon S3.",
+        "Filter on partition columns and use columnar formats (Parquet/ORC) to minimize S3 bytes scanned.",
+    ),
+];

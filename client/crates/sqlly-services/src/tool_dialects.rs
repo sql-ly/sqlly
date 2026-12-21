@@ -226,11 +226,8 @@ pub fn tool_dialects(db: DatabaseType) -> ToolDialects {
             security: None,
             maintenance: None,
         },
-        // Kusto: SQLLY has no KQL plan, activity or security tooling yet
-        // (the Kusto Studio surfaces arrive separately).
-        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Kusto
-        | Lance | LanceDb => ToolDialects {
-            plan: None,
+        Snowflake => ToolDialects {
+            plan: Some(PlanDialect::Snowflake),
             index: None,
             disk: None,
             activity: None,
@@ -239,6 +236,50 @@ pub fn tool_dialects(db: DatabaseType) -> ToolDialects {
             security: None,
             maintenance: None,
         },
+        BigQuery => ToolDialects {
+            plan: Some(PlanDialect::BigQuery),
+            index: None,
+            disk: None,
+            activity: None,
+            dashboard: None,
+            proc: ProcToolDialect::TSql,
+            security: None,
+            maintenance: None,
+        },
+        Databricks => ToolDialects {
+            plan: Some(PlanDialect::Databricks),
+            index: None,
+            disk: None,
+            activity: None,
+            dashboard: None,
+            proc: ProcToolDialect::TSql,
+            security: None,
+            maintenance: None,
+        },
+        Redshift => ToolDialects {
+            plan: Some(PlanDialect::Redshift),
+            index: None,
+            disk: None,
+            activity: None,
+            dashboard: None,
+            proc: ProcToolDialect::TSql,
+            security: None,
+            maintenance: None,
+        },
+        // Kusto: SQLLY has no KQL plan, activity or security tooling yet
+        // (the Kusto Studio surfaces arrive separately).
+        Db2 | Access | Spanner | Teradata | Informix | SapHana | Kusto | Lance | LanceDb => {
+            ToolDialects {
+                plan: None,
+                index: None,
+                disk: None,
+                activity: None,
+                dashboard: None,
+                proc: ProcToolDialect::TSql,
+                security: None,
+                maintenance: None,
+            }
+        }
     }
 }
 

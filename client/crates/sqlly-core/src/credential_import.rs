@@ -343,6 +343,9 @@ pub struct CredentialConnection {
     pub redis_entra_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clickhouse_native_port: Option<u16>,
+    /// Snowflake, BigQuery, Databricks and Redshift settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<crate::warehouse::WarehouseSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entra_account: Option<CredentialEntraAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,7 +384,8 @@ pub enum CredentialAuth {
     GcpCloudSqlIam {
         username: String,
     },
-    /// libSQL / Turso bearer token; omit `token` for an anonymous server.
+    /// libSQL / Turso bearer token (omit `token` for an anonymous server), or
+    /// a Databricks / Snowflake access token.
     AuthToken {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
@@ -398,6 +402,13 @@ pub enum CredentialAuth {
         scope: Option<String>,
         #[serde(default)]
         flow: crate::connection::PgOAuthFlow,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
+    },
+    /// A cloud warehouse sign-in. `secret` is the key passphrase or client
+    /// secret that goes with `sign_in`, whose own secret reference is ignored.
+    Warehouse {
+        sign_in: crate::warehouse::WarehouseAuth,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret: Option<String>,
     },
@@ -877,6 +888,7 @@ pub fn parse_engine(raw: &str) -> Option<DatabaseType> {
         "turso" => Some(DatabaseType::LibSql),
         "duck" => Some(DatabaseType::DuckDb),
         "cockroach" => Some(DatabaseType::CockroachDb),
+        "bq" => Some(DatabaseType::BigQuery),
         _ => None,
     };
     alias.or_else(|| {
@@ -1016,10 +1028,11 @@ fn build_mask_rules(
 
 /// Which sign-in methods an engine accepts; mirrors the connection editor.
 fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType) -> bool {
-    let token_engine = engine == DatabaseType::LibSql;
+    let token_engine = engine == DatabaseType::LibSql || engine.is_http_warehouse();
     match auth {
         AuthenticationType::SqlLogin { .. } => !is_file_engine(engine) && !token_engine,
-        AuthenticationType::AuthToken { .. } => token_engine,
+        AuthenticationType::AuthToken { .. } => token_engine && engine != DatabaseType::BigQuery,
+        AuthenticationType::Warehouse(auth) => auth.supports(engine),
         AuthenticationType::Integrated => engine == DatabaseType::SqlServer,
         // Redis: Azure Cache for Redis / Azure Managed Redis.
         AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => matches!(
@@ -1216,6 +1229,13 @@ fn plan_connection(
                 secret_ref: in_memory(secret.as_deref().map(str::trim).unwrap_or("")),
             })
         }
+        Some(CredentialAuth::Warehouse { sign_in, secret }) => {
+            let mut sign_in = sign_in.without_secrets();
+            if let Some(secret_ref) = sign_in.secret_ref_mut() {
+                *secret_ref = in_memory(secret.as_deref().unwrap_or(""));
+            }
+            Some(AuthenticationType::Warehouse(sign_in))
+        }
     };
     if let Some(auth) = auth {
         if !authentication_supported(engine, &auth) {
@@ -1341,6 +1361,16 @@ fn plan_connection(
         Some(0) => problems.push(format!("{at}: clickhouse_native_port must be 1–65535")),
         other => profile.clickhouse_native_port = other,
     }
+    profile.warehouse = connection
+        .warehouse
+        .clone()
+        .or_else(|| crate::warehouse::WarehouseSettings::default_for(engine));
+    problems.extend(
+        profile
+            .validate_warehouse()
+            .into_iter()
+            .map(|error| format!("{at}: {error}")),
+    );
     profile.entra_account = connection
         .entra_account
         .as_ref()
@@ -1625,6 +1655,13 @@ pub fn export_connection(
                 },
             }
         }
+        AuthenticationType::Warehouse(auth) => CredentialAuth::Warehouse {
+            sign_in: auth.without_secrets(),
+            secret: auth
+                .secret_ref()
+                .filter(|secret_ref| !secret_ref.is_empty_in_memory())
+                .and_then(|secret_ref| export_secret(secret_ref, lookup)),
+        },
     };
     let tls = if profile.tls_mode == TlsMode::Legacy {
         CredentialTls {
@@ -1691,6 +1728,7 @@ pub fn export_connection(
         redis_cluster: profile.redis_cluster.clone(),
         redis_entra_user: profile.redis_entra_user.clone(),
         clickhouse_native_port: profile.clickhouse_native_port,
+        warehouse: profile.warehouse.clone(),
         entra_account: profile
             .entra_account
             .as_ref()
@@ -2065,6 +2103,47 @@ mod tests {
                 parse(json).is_err(),
                 "unsafe Lance import must fail: {json}"
             );
+        }
+    }
+
+    #[test]
+    fn warehouse_connections_import_and_export() {
+        let json = r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+            { "name": "sf", "engine": "snowflake", "server": "org-a.snowflakecomputing.com",
+              "port": 443, "database": "SALES",
+              "warehouse": { "engine": "snowflake", "role": "R" },
+              "authentication": { "type": "warehouse", "secret": "phrase",
+                "sign_in": { "method": "snowflake_key_pair", "username": "ann",
+                  "key_path": "/k.p8",
+                  "passphrase_ref": { "provider": "MacOsKeychain", "key": "planted" } } } }
+        ] }"#;
+        let plan = parse(json).unwrap();
+        let profile = &plan.connections[0].profile;
+        let secret = profile.authentication.secret_ref().unwrap();
+        assert_eq!(
+            secret,
+            &in_memory("phrase"),
+            "a planted reference is ignored"
+        );
+        let mut lookup = |r: &SecretRef| Some(r.key.clone());
+        let exported = export_connection(profile, None, None, &mut lookup);
+        let text = serde_json::to_string(&exported).unwrap();
+        let back: CredentialConnection = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.warehouse, profile.warehouse);
+        assert!(text.contains("phrase"), "{text}");
+
+        for bad in [
+            // A host that is not Snowflake's, a sign-in of another engine,
+            // and settings of another engine.
+            json.replace("org-a.snowflakecomputing.com", "evil.test"),
+            json.replace("\"snowflake\", \"server\"", "\"redshift\", \"server\""),
+            json.replace(
+                "{ \"engine\": \"snowflake\",",
+                "{ \"engine\": \"redshift\",",
+            ),
+        ] {
+            assert_ne!(bad, json);
+            assert!(parse(&bad).is_err(), "{bad}");
         }
     }
 

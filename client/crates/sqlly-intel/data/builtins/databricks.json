@@ -1,0 +1,2795 @@
+{
+  "about": "Databricks SQL (Spark SQL) built-in vocabulary: scalar, aggregate, generator, higher-order array/map, VARIANT/JSON, AI, and context functions, Databricks data types, keywords, and constants. Selected by DatabaseType::Databricks in builtins_for.",
+  "functions": [
+    {
+      "name": "EXPLODE",
+      "category": "Generator",
+      "summary": "Separates the elements of an ARRAY into multiple rows, or the elements of a MAP into multiple rows of (key, value) pairs. Skips NULL and empty collections.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map expression to expand."
+            }
+          ]
+        }
+      ],
+      "example": "SELECT id, elem FROM t, LATERAL EXPLODE(tags) AS e(elem)"
+    },
+    {
+      "name": "EXPLODE_OUTER",
+      "category": "Generator",
+      "summary": "Like EXPLODE, but emits a single row with NULL when the input ARRAY or MAP is NULL or empty.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map expression to expand."
+            }
+          ]
+        }
+      ],
+      "example": "SELECT id, elem FROM t, LATERAL EXPLODE_OUTER(tags) AS e(elem)"
+    },
+    {
+      "name": "POSEXPLODE",
+      "category": "Generator",
+      "summary": "Explodes an ARRAY or MAP into rows with a 0-based position column (`pos`, `col` or `pos`, `key`, `value`).",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map expression to expand with positions."
+            }
+          ]
+        }
+      ],
+      "example": "SELECT pos, val FROM LATERAL POSEXPLODE(ARRAY('a', 'b'))"
+    },
+    {
+      "name": "POSEXPLODE_OUTER",
+      "category": "Generator",
+      "summary": "Like POSEXPLODE, emitting a row of NULLs if the array or map is NULL or empty.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map expression to expand."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "INLINE",
+      "category": "Generator",
+      "summary": "Explodes an ARRAY of STRUCTs into a table with one column per struct field.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY<STRUCT>",
+              "doc": "Array of structs to expand."
+            }
+          ]
+        }
+      ],
+      "example": "SELECT * FROM LATERAL INLINE(items)"
+    },
+    {
+      "name": "INLINE_OUTER",
+      "category": "Generator",
+      "summary": "Like INLINE, emitting a row of NULLs if the array of structs is NULL or empty.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY<STRUCT>",
+              "doc": "Array of structs to expand."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VARIANT_EXPLODE",
+      "category": "Generator",
+      "summary": "Table-valued generator that expands a VARIANT array or object into (pos, key, value) rows.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "expr",
+              "type": "VARIANT",
+              "doc": "VARIANT value to explode."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "VARIANT_GET",
+      "category": "Semi-structured",
+      "summary": "Extracts a value from a VARIANT at a JSONPath and casts it to the specified target SQL type.",
+      "signatures": [
+        {
+          "returns": "target_type",
+          "params": [
+            {
+              "name": "variant_expr",
+              "type": "VARIANT",
+              "doc": "Source VARIANT value."
+            },
+            {
+              "name": "path",
+              "type": "STRING",
+              "doc": "JSONPath expression such as '$.user.id'."
+            },
+            {
+              "name": "target_type",
+              "type": "STRING",
+              "doc": "Target SQL type name (e.g. 'STRING', 'INT')."
+            }
+          ]
+        }
+      ],
+      "example": "VARIANT_GET(payload, '$.user.id', 'BIGINT')"
+    },
+    {
+      "name": "TRY_VARIANT_GET",
+      "category": "Semi-structured",
+      "summary": "Like VARIANT_GET, returning NULL instead of an error if casting to the target type fails.",
+      "signatures": [
+        {
+          "returns": "target_type",
+          "params": [
+            {
+              "name": "variant_expr",
+              "type": "VARIANT",
+              "doc": "Source VARIANT value."
+            },
+            {
+              "name": "path",
+              "type": "STRING",
+              "doc": "JSONPath expression."
+            },
+            {
+              "name": "target_type",
+              "type": "STRING",
+              "doc": "Target SQL type name."
+            }
+          ]
+        }
+      ],
+      "example": "TRY_VARIANT_GET(payload, '$.amount', 'DECIMAL(10, 2)')"
+    },
+    {
+      "name": "PARSE_JSON",
+      "category": "Semi-structured",
+      "summary": "Parses a JSON-formatted STRING into a native VARIANT value.",
+      "signatures": [
+        {
+          "returns": "VARIANT",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "Valid JSON string."
+            }
+          ]
+        }
+      ],
+      "example": "PARSE_JSON('{\"id\": 1, \"active\": true}')"
+    },
+    {
+      "name": "TRY_PARSE_JSON",
+      "category": "Semi-structured",
+      "summary": "Parses a JSON string into a VARIANT, returning NULL instead of an error on invalid JSON.",
+      "signatures": [
+        {
+          "returns": "VARIANT",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "String to attempt to parse as JSON."
+            }
+          ]
+        }
+      ],
+      "example": "TRY_PARSE_JSON(raw_body)"
+    },
+    {
+      "name": "TO_JSON",
+      "category": "JSON",
+      "summary": "Serializes a STRUCT, ARRAY, MAP, or VARIANT value into a JSON STRING.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRUCT | ARRAY | MAP | VARIANT",
+              "doc": "Value to serialize."
+            },
+            {
+              "name": "options",
+              "type": "MAP<STRING, STRING>",
+              "doc": "Optional formatting options.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "TO_JSON(NAMED_STRUCT('id', id, 'name', name))"
+    },
+    {
+      "name": "FROM_JSON",
+      "category": "JSON",
+      "summary": "Parses a JSON STRING into a STRUCT, ARRAY, or MAP according to a Spark schema string.",
+      "signatures": [
+        {
+          "returns": "STRUCT | ARRAY | MAP",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "JSON string to parse."
+            },
+            {
+              "name": "schema",
+              "type": "STRING",
+              "doc": "DDL schema string such as 'a INT, b STRING'."
+            },
+            {
+              "name": "options",
+              "type": "MAP<STRING, STRING>",
+              "doc": "Optional parser options.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "FROM_JSON(raw_json, 'id BIGINT, email STRING')"
+    },
+    {
+      "name": "SCHEMA_OF_JSON",
+      "category": "JSON",
+      "summary": "Infers a Spark SQL DDL schema string from a sample JSON string.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "Sample JSON string."
+            },
+            {
+              "name": "options",
+              "type": "MAP<STRING, STRING>",
+              "doc": "Optional inference options.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "SCHEMA_OF_JSON('{\"id\": 1, \"tags\": [\"a\"]}')"
+    },
+    {
+      "name": "GET_JSON_OBJECT",
+      "category": "JSON",
+      "summary": "Extracts a JSON object or scalar as a STRING using a JSONPath expression.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "JSON string."
+            },
+            {
+              "name": "path",
+              "type": "STRING",
+              "doc": "JSONPath expression starting with '$'."
+            }
+          ]
+        }
+      ],
+      "example": "GET_JSON_OBJECT(payload, '$.customer.email')"
+    },
+    {
+      "name": "JSON_TUPLE",
+      "category": "JSON",
+      "summary": "Extracts multiple top-level fields from a JSON string in one pass.",
+      "signatures": [
+        {
+          "returns": "table",
+          "params": [
+            {
+              "name": "json_str",
+              "type": "STRING",
+              "doc": "JSON string."
+            },
+            {
+              "name": "field",
+              "type": "STRING",
+              "doc": "Top-level key name."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "STRUCT",
+      "category": "Complex types",
+      "summary": "Constructs a STRUCT from one or more column expressions.",
+      "signatures": [
+        {
+          "returns": "STRUCT",
+          "params": [
+            {
+              "name": "col",
+              "type": "any",
+              "doc": "Field expression."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "STRUCT(id, name)"
+    },
+    {
+      "name": "NAMED_STRUCT",
+      "category": "Complex types",
+      "summary": "Constructs a STRUCT with explicit alternating field names and values.",
+      "signatures": [
+        {
+          "returns": "STRUCT",
+          "params": [
+            {
+              "name": "name",
+              "type": "STRING",
+              "doc": "Field name literal."
+            },
+            {
+              "name": "val",
+              "type": "any",
+              "doc": "Field value."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "NAMED_STRUCT('id', id, 'name', name)"
+    },
+    {
+      "name": "MAP",
+      "category": "Complex types",
+      "summary": "Constructs a MAP from alternating key and value expressions.",
+      "signatures": [
+        {
+          "returns": "MAP",
+          "params": [
+            {
+              "name": "key",
+              "type": "any",
+              "doc": "Map key."
+            },
+            {
+              "name": "value",
+              "type": "any",
+              "doc": "Map value."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "MAP('a', 1, 'b', 2)"
+    },
+    {
+      "name": "MAP_KEYS",
+      "category": "Complex types",
+      "summary": "Returns an unordered ARRAY of all keys in a MAP.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "map_expr",
+              "type": "MAP",
+              "doc": "Source map."
+            }
+          ]
+        }
+      ],
+      "example": "MAP_KEYS(attributes)"
+    },
+    {
+      "name": "MAP_VALUES",
+      "category": "Complex types",
+      "summary": "Returns an unordered ARRAY of all values in a MAP.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "map_expr",
+              "type": "MAP",
+              "doc": "Source map."
+            }
+          ]
+        }
+      ],
+      "example": "MAP_VALUES(attributes)"
+    },
+    {
+      "name": "MAP_FROM_ARRAYS",
+      "category": "Complex types",
+      "summary": "Creates a MAP from a pair of parallel key and value arrays.",
+      "signatures": [
+        {
+          "returns": "MAP",
+          "params": [
+            {
+              "name": "keys",
+              "type": "ARRAY",
+              "doc": "Array of keys."
+            },
+            {
+              "name": "values",
+              "type": "ARRAY",
+              "doc": "Array of values."
+            }
+          ]
+        }
+      ],
+      "example": "MAP_FROM_ARRAYS(ARRAY('a', 'b'), ARRAY(1, 2))"
+    },
+    {
+      "name": "MAP_CONCAT",
+      "category": "Complex types",
+      "summary": "Merges one or more MAPs into a single MAP.",
+      "signatures": [
+        {
+          "returns": "MAP",
+          "params": [
+            {
+              "name": "map_expr",
+              "type": "MAP",
+              "doc": "Map to merge."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "ARRAY",
+      "category": "Array",
+      "summary": "Constructs an ARRAY from zero or more expressions of a common type.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Array element.",
+              "optional": true
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "ARRAY(1, 2, 3)"
+    },
+    {
+      "name": "ARRAY_AGG",
+      "category": "Aggregate",
+      "summary": "Collects values from a group into an ARRAY (including NULLs unless filtered).",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to collect."
+            }
+          ]
+        }
+      ],
+      "example": "ARRAY_AGG(tag)"
+    },
+    {
+      "name": "COLLECT_LIST",
+      "category": "Aggregate",
+      "summary": "Collects non-NULL values from a group into an ARRAY, preserving duplicates.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to collect."
+            }
+          ]
+        }
+      ],
+      "example": "COLLECT_LIST(event_name)"
+    },
+    {
+      "name": "COLLECT_SET",
+      "category": "Aggregate",
+      "summary": "Collects distinct non-NULL values from a group into an ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to collect."
+            }
+          ]
+        }
+      ],
+      "example": "COLLECT_SET(region)"
+    },
+    {
+      "name": "FLATTEN",
+      "category": "Array",
+      "summary": "Transforms an ARRAY of ARRAYs into a single flattened ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY<ARRAY>",
+              "doc": "Nested array to flatten."
+            }
+          ]
+        }
+      ],
+      "example": "FLATTEN(ARRAY(ARRAY(1, 2), ARRAY(3)))"
+    },
+    {
+      "name": "TRANSFORM",
+      "category": "Higher-order",
+      "summary": "Applies a lambda function to each element of an ARRAY and returns a new ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "func",
+              "type": "lambda",
+              "doc": "Lambda `x -> expr` or `(x, i) -> expr`."
+            }
+          ]
+        }
+      ],
+      "example": "TRANSFORM(prices, x -> x * 1.1)"
+    },
+    {
+      "name": "FILTER",
+      "category": "Higher-order",
+      "summary": "Returns an ARRAY containing only elements for which the boolean lambda returns TRUE.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "func",
+              "type": "lambda",
+              "doc": "Predicate lambda `x -> cond`."
+            }
+          ]
+        }
+      ],
+      "example": "FILTER(scores, x -> x >= 80)"
+    },
+    {
+      "name": "AGGREGATE",
+      "category": "Higher-order",
+      "summary": "Reduces an ARRAY to a single value using an initial state, merge lambda, and optional finish lambda.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "start",
+              "type": "any",
+              "doc": "Initial accumulator state."
+            },
+            {
+              "name": "merge",
+              "type": "lambda",
+              "doc": "Lambda `(acc, x) -> new_acc`."
+            },
+            {
+              "name": "finish",
+              "type": "lambda",
+              "doc": "Optional lambda `acc -> result`.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "AGGREGATE(nums, 0, (acc, x) -> acc + x)"
+    },
+    {
+      "name": "EXISTS",
+      "category": "Higher-order",
+      "summary": "Returns TRUE if the boolean lambda evaluates to TRUE for at least one element in the ARRAY.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "func",
+              "type": "lambda",
+              "doc": "Predicate lambda `x -> cond`."
+            }
+          ]
+        }
+      ],
+      "example": "EXISTS(tags, x -> x = 'urgent')"
+    },
+    {
+      "name": "FORALL",
+      "category": "Higher-order",
+      "summary": "Returns TRUE if the boolean lambda evaluates to TRUE for every element in the ARRAY.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "func",
+              "type": "lambda",
+              "doc": "Predicate lambda `x -> cond`."
+            }
+          ]
+        }
+      ],
+      "example": "FORALL(items, x -> x.qty > 0)"
+    },
+    {
+      "name": "ARRAY_DISTINCT",
+      "category": "Array",
+      "summary": "Removes duplicate elements from an ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ARRAY_CONTAINS",
+      "category": "Array",
+      "summary": "Returns TRUE if the ARRAY contains the specified value.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "array",
+              "type": "ARRAY",
+              "doc": "Array to search."
+            },
+            {
+              "name": "value",
+              "type": "any",
+              "doc": "Value to look for."
+            }
+          ]
+        }
+      ],
+      "example": "ARRAY_CONTAINS(roles, 'admin')"
+    },
+    {
+      "name": "ARRAY_UNION",
+      "category": "Array",
+      "summary": "Returns an ARRAY of distinct elements present in either input ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "array1",
+              "type": "ARRAY",
+              "doc": "First array."
+            },
+            {
+              "name": "array2",
+              "type": "ARRAY",
+              "doc": "Second array."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ARRAY_INTERSECT",
+      "category": "Array",
+      "summary": "Returns an ARRAY of distinct elements present in both input ARRAYs.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "array1",
+              "type": "ARRAY",
+              "doc": "First array."
+            },
+            {
+              "name": "array2",
+              "type": "ARRAY",
+              "doc": "Second array."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ARRAY_EXCEPT",
+      "category": "Array",
+      "summary": "Returns distinct elements from array1 that are not in array2.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "array1",
+              "type": "ARRAY",
+              "doc": "Source array."
+            },
+            {
+              "name": "array2",
+              "type": "ARRAY",
+              "doc": "Elements to exclude."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ARRAY_JOIN",
+      "category": "Array",
+      "summary": "Concatenates elements of a STRING array using a delimiter and optional NULL replacement.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "array",
+              "type": "ARRAY<STRING>",
+              "doc": "Input array."
+            },
+            {
+              "name": "delimiter",
+              "type": "STRING",
+              "doc": "Separator."
+            },
+            {
+              "name": "null_replacement",
+              "type": "STRING",
+              "doc": "Replacement for NULL elements.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ARRAY_SORT",
+      "category": "Array",
+      "summary": "Sorts an ARRAY in ascending order or using a custom comparator lambda.",
+      "signatures": [
+        {
+          "returns": "ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY",
+              "doc": "Input array."
+            },
+            {
+              "name": "func",
+              "type": "lambda",
+              "doc": "Optional comparator `(l, r) -> INT`.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SIZE",
+      "category": "Array",
+      "summary": "Returns the number of elements in an ARRAY or key-value pairs in a MAP.",
+      "signatures": [
+        {
+          "returns": "INT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map to measure."
+            }
+          ]
+        }
+      ],
+      "example": "SIZE(tags)"
+    },
+    {
+      "name": "ELEMENT_AT",
+      "category": "Array",
+      "summary": "Returns the element of an ARRAY at a 1-based index (negative from end) or the value for a key in a MAP.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map."
+            },
+            {
+              "name": "index_or_key",
+              "type": "INT | key",
+              "doc": "1-based index for ARRAY or key for MAP."
+            }
+          ]
+        }
+      ],
+      "example": "ELEMENT_AT(items, 1)"
+    },
+    {
+      "name": "TRY_ELEMENT_AT",
+      "category": "Array",
+      "summary": "Like ELEMENT_AT, returning NULL instead of an error when an array index is out of bounds.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "ARRAY | MAP",
+              "doc": "Array or map."
+            },
+            {
+              "name": "index_or_key",
+              "type": "INT | key",
+              "doc": "1-based index or map key."
+            }
+          ]
+        }
+      ],
+      "example": "TRY_ELEMENT_AT(items, 5)"
+    },
+    {
+      "name": "TRY_CAST",
+      "category": "Conversion",
+      "summary": "Casts an expression to the target type, returning NULL instead of an error if conversion fails.",
+      "signatures": [
+        {
+          "returns": "target_type",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to cast (written as TRY_CAST(expr AS TYPE))."
+            }
+          ]
+        }
+      ],
+      "example": "TRY_CAST(raw_id AS BIGINT)"
+    },
+    {
+      "name": "TRY_DIVIDE",
+      "category": "Math",
+      "summary": "Divides dividend by divisor, returning NULL on division by zero or overflow.",
+      "signatures": [
+        {
+          "returns": "DOUBLE | DECIMAL | INTERVAL",
+          "params": [
+            {
+              "name": "dividend",
+              "type": "number",
+              "doc": "Numerator."
+            },
+            {
+              "name": "divisor",
+              "type": "number",
+              "doc": "Denominator."
+            }
+          ]
+        }
+      ],
+      "example": "TRY_DIVIDE(revenue, orders)"
+    },
+    {
+      "name": "TRY_ADD",
+      "category": "Math",
+      "summary": "Adds two numbers or intervals, returning NULL instead of an error on overflow.",
+      "signatures": [
+        {
+          "returns": "number",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "number",
+              "doc": "First addend."
+            },
+            {
+              "name": "expr2",
+              "type": "number",
+              "doc": "Second addend."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "TRY_MULTIPLY",
+      "category": "Math",
+      "summary": "Multiplies two numbers, returning NULL on overflow.",
+      "signatures": [
+        {
+          "returns": "number",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "number",
+              "doc": "First factor."
+            },
+            {
+              "name": "expr2",
+              "type": "number",
+              "doc": "Second factor."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "TRY_TO_TIMESTAMP",
+      "category": "Conversion",
+      "summary": "Parses a string to a TIMESTAMP using an optional format, returning NULL on parse failure.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING",
+              "doc": "String to parse."
+            },
+            {
+              "name": "fmt",
+              "type": "STRING",
+              "doc": "Optional datetime format pattern.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "TRY_TO_TIMESTAMP(raw_ts, 'yyyy-MM-dd HH:mm:ss')"
+    },
+    {
+      "name": "TRY_TO_NUMBER",
+      "category": "Conversion",
+      "summary": "Parses a formatted string into a DECIMAL, returning NULL on parse failure.",
+      "signatures": [
+        {
+          "returns": "DECIMAL",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING",
+              "doc": "Formatted numeric string."
+            },
+            {
+              "name": "fmt",
+              "type": "STRING",
+              "doc": "Numeric format pattern."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "TO_DATE",
+      "category": "Conversion",
+      "summary": "Converts a string or timestamp to a DATE using an optional format pattern.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | TIMESTAMP",
+              "doc": "Value to convert."
+            },
+            {
+              "name": "fmt",
+              "type": "STRING",
+              "doc": "Optional format pattern.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "TO_TIMESTAMP",
+      "category": "Conversion",
+      "summary": "Converts a string to a TIMESTAMP using an optional format pattern.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING",
+              "doc": "String to parse."
+            },
+            {
+              "name": "fmt",
+              "type": "STRING",
+              "doc": "Optional format pattern.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "DATE_TRUNC",
+      "category": "Date and time",
+      "summary": "Truncates a timestamp to the specified unit ('YEAR', 'QUARTER', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND').",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "unit",
+              "type": "STRING",
+              "doc": "Truncation unit string."
+            },
+            {
+              "name": "expr",
+              "type": "TIMESTAMP | DATE",
+              "doc": "Timestamp to truncate."
+            }
+          ]
+        }
+      ],
+      "example": "DATE_TRUNC('MONTH', event_ts)"
+    },
+    {
+      "name": "DATE_ADD",
+      "category": "Date and time",
+      "summary": "Adds a number of days to a DATE.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "start_date",
+              "type": "DATE",
+              "doc": "Starting date."
+            },
+            {
+              "name": "num_days",
+              "type": "INT",
+              "doc": "Number of days to add."
+            }
+          ]
+        }
+      ],
+      "example": "DATE_ADD(CURRENT_DATE(), 7)"
+    },
+    {
+      "name": "DATE_SUB",
+      "category": "Date and time",
+      "summary": "Subtracts a number of days from a DATE.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "start_date",
+              "type": "DATE",
+              "doc": "Starting date."
+            },
+            {
+              "name": "num_days",
+              "type": "INT",
+              "doc": "Number of days to subtract."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "DATEDIFF",
+      "category": "Date and time",
+      "summary": "Returns the number of days from start_date to end_date (end_date - start_date).",
+      "signatures": [
+        {
+          "returns": "INT",
+          "params": [
+            {
+              "name": "end_date",
+              "type": "DATE",
+              "doc": "End date."
+            },
+            {
+              "name": "start_date",
+              "type": "DATE",
+              "doc": "Start date."
+            }
+          ]
+        }
+      ],
+      "example": "DATEDIFF(CURRENT_DATE(), signup_date)"
+    },
+    {
+      "name": "TIMESTAMPDIFF",
+      "category": "Date and time",
+      "summary": "Returns the difference between two timestamps in the specified unit.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "unit",
+              "type": "keyword",
+              "doc": "Unit to measure.",
+              "values": [
+                "YEAR",
+                "QUARTER",
+                "MONTH",
+                "WEEK",
+                "DAY",
+                "HOUR",
+                "MINUTE",
+                "SECOND",
+                "MILLISECOND",
+                "MICROSECOND"
+              ]
+            },
+            {
+              "name": "start",
+              "type": "TIMESTAMP | DATE",
+              "doc": "Start timestamp."
+            },
+            {
+              "name": "end",
+              "type": "TIMESTAMP | DATE",
+              "doc": "End timestamp."
+            }
+          ]
+        }
+      ],
+      "example": "TIMESTAMPDIFF(HOUR, started_at, ended_at)"
+    },
+    {
+      "name": "TIMESTAMPADD",
+      "category": "Date and time",
+      "summary": "Adds a count of the specified unit to a timestamp.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "unit",
+              "type": "keyword",
+              "doc": "Unit to add.",
+              "values": [
+                "YEAR",
+                "QUARTER",
+                "MONTH",
+                "WEEK",
+                "DAY",
+                "HOUR",
+                "MINUTE",
+                "SECOND",
+                "MILLISECOND",
+                "MICROSECOND"
+              ]
+            },
+            {
+              "name": "value",
+              "type": "INT",
+              "doc": "Number of units."
+            },
+            {
+              "name": "expr",
+              "type": "TIMESTAMP | DATE",
+              "doc": "Starting timestamp."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FROM_UTC_TIMESTAMP",
+      "category": "Date and time",
+      "summary": "Interprets a UTC timestamp and converts it to the given timezone.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "timestamp",
+              "type": "TIMESTAMP",
+              "doc": "UTC timestamp."
+            },
+            {
+              "name": "timezone",
+              "type": "STRING",
+              "doc": "Target IANA timezone or offset."
+            }
+          ]
+        }
+      ],
+      "example": "FROM_UTC_TIMESTAMP(created_at, 'America/Los_Angeles')"
+    },
+    {
+      "name": "TO_UTC_TIMESTAMP",
+      "category": "Date and time",
+      "summary": "Interprets a timestamp in the given timezone and converts it to UTC.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "timestamp",
+              "type": "TIMESTAMP",
+              "doc": "Local timestamp."
+            },
+            {
+              "name": "timezone",
+              "type": "STRING",
+              "doc": "Source IANA timezone or offset."
+            }
+          ]
+        }
+      ],
+      "example": "TO_UTC_TIMESTAMP(local_ts, 'America/New_York')"
+    },
+    {
+      "name": "DATE_FORMAT",
+      "category": "Date and time",
+      "summary": "Formats a date or timestamp as a string using a Java SimpleDateFormat pattern.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "expr",
+              "type": "DATE | TIMESTAMP",
+              "doc": "Date or timestamp."
+            },
+            {
+              "name": "fmt",
+              "type": "STRING",
+              "doc": "Format pattern such as 'yyyy-MM-dd'."
+            }
+          ]
+        }
+      ],
+      "example": "DATE_FORMAT(order_date, 'yyyy-MM')"
+    },
+    {
+      "name": "CURRENT_DATE",
+      "category": "Date and time",
+      "summary": "Returns the current date at the start of query evaluation.",
+      "signatures": [
+        {
+          "returns": "DATE"
+        }
+      ],
+      "example": "CURRENT_DATE()",
+      "niladic": true
+    },
+    {
+      "name": "NOW",
+      "category": "Date and time",
+      "summary": "Returns the current timestamp at the start of query evaluation.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP"
+        }
+      ],
+      "example": "NOW()"
+    },
+    {
+      "name": "ADD_MONTHS",
+      "category": "Date and time",
+      "summary": "Returns the date that is num_months after start_date.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "start_date",
+              "type": "DATE",
+              "doc": "Starting date."
+            },
+            {
+              "name": "num_months",
+              "type": "INT",
+              "doc": "Months to add."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MONTHS_BETWEEN",
+      "category": "Date and time",
+      "summary": "Returns the number of months elapsed between two dates or timestamps.",
+      "signatures": [
+        {
+          "returns": "DOUBLE",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "DATE | TIMESTAMP",
+              "doc": "End date."
+            },
+            {
+              "name": "expr2",
+              "type": "DATE | TIMESTAMP",
+              "doc": "Start date."
+            },
+            {
+              "name": "round_off",
+              "type": "BOOLEAN",
+              "doc": "Round result to 8 digits (default TRUE).",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CURRENT_CATALOG",
+      "category": "Context",
+      "summary": "Returns the name of the current Unity Catalog.",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "CURRENT_CATALOG()"
+    },
+    {
+      "name": "CURRENT_SCHEMA",
+      "category": "Context",
+      "summary": "Returns the name of the current schema (database).",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "CURRENT_SCHEMA()"
+    },
+    {
+      "name": "CURRENT_DATABASE",
+      "category": "Context",
+      "summary": "Alias for CURRENT_SCHEMA; returns the current schema name.",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "CURRENT_DATABASE()"
+    },
+    {
+      "name": "CURRENT_USER",
+      "category": "Context",
+      "summary": "Returns the identity (email/username) of the user running the query.",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "CURRENT_USER()"
+    },
+    {
+      "name": "CURRENT_VERSION",
+      "category": "Context",
+      "summary": "Returns a STRUCT describing the Databricks Runtime and SQL version.",
+      "signatures": [
+        {
+          "returns": "STRUCT"
+        }
+      ],
+      "example": "CURRENT_VERSION()"
+    },
+    {
+      "name": "IS_ACCOUNT_GROUP_MEMBER",
+      "category": "Context",
+      "summary": "Returns TRUE if the current session user is a member of the specified account-level group.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "group",
+              "type": "STRING",
+              "doc": "Account group name."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "APPROX_COUNT_DISTINCT",
+      "category": "Aggregate",
+      "summary": "Returns the estimated cardinality of distinct values using HyperLogLog++.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to count."
+            },
+            {
+              "name": "relative_sd",
+              "type": "DOUBLE",
+              "doc": "Maximum relative standard deviation (default 0.05).",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "APPROX_COUNT_DISTINCT(user_id)"
+    },
+    {
+      "name": "PERCENTILE_APPROX",
+      "category": "Aggregate",
+      "summary": "Returns the approximate percentile(s) of a numeric column.",
+      "signatures": [
+        {
+          "returns": "DOUBLE | ARRAY<DOUBLE>",
+          "params": [
+            {
+              "name": "expr",
+              "type": "number",
+              "doc": "Numeric expression."
+            },
+            {
+              "name": "percentage",
+              "type": "DOUBLE | ARRAY<DOUBLE>",
+              "doc": "Percentile(s) in [0.0, 1.0]."
+            },
+            {
+              "name": "accuracy",
+              "type": "INT",
+              "doc": "Memory/accuracy parameter (default 10000).",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "PERCENTILE_APPROX(latency_ms, 0.95)"
+    },
+    {
+      "name": "COUNT_IF",
+      "category": "Aggregate",
+      "summary": "Returns the number of TRUE values for the boolean expression in the group.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "BOOLEAN",
+              "doc": "Boolean condition."
+            }
+          ]
+        }
+      ],
+      "example": "COUNT_IF(status = 'error')"
+    },
+    {
+      "name": "ANY_VALUE",
+      "category": "Aggregate",
+      "summary": "Returns an arbitrary value from the group (optionally ignoring NULLs).",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression."
+            },
+            {
+              "name": "ignore_nulls",
+              "type": "BOOLEAN",
+              "doc": "Skip NULL values if TRUE.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MAX_BY",
+      "category": "Aggregate",
+      "summary": "Returns the value of x associated with the maximum value of y.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "x",
+              "type": "any",
+              "doc": "Value to return."
+            },
+            {
+              "name": "y",
+              "type": "any",
+              "doc": "Ordering expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MIN_BY",
+      "category": "Aggregate",
+      "summary": "Returns the value of x associated with the minimum value of y.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "x",
+              "type": "any",
+              "doc": "Value to return."
+            },
+            {
+              "name": "y",
+              "type": "any",
+              "doc": "Ordering expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LISTAGG",
+      "category": "Aggregate",
+      "summary": "Concatenates non-NULL string values with an optional delimiter.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING",
+              "doc": "Expression to concatenate."
+            },
+            {
+              "name": "delimiter",
+              "type": "STRING",
+              "doc": "Optional separator.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "REGEXP_EXTRACT",
+      "category": "String",
+      "summary": "Extracts the first substring matching a Java regular expression capture group.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "regexp",
+              "type": "STRING",
+              "doc": "Java regular expression."
+            },
+            {
+              "name": "idx",
+              "type": "INT",
+              "doc": "Capture group index (default 1).",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "REGEXP_EXTRACT(url, 'https?://([^/]+)', 1)"
+    },
+    {
+      "name": "REGEXP_EXTRACT_ALL",
+      "category": "String",
+      "summary": "Extracts all substrings matching a Java regular expression capture group into an ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY<STRING>",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "regexp",
+              "type": "STRING",
+              "doc": "Java regular expression."
+            },
+            {
+              "name": "idx",
+              "type": "INT",
+              "doc": "Capture group index (default 1).",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "REGEXP_REPLACE",
+      "category": "String",
+      "summary": "Replaces all substrings matching a Java regular expression with replacement.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "regexp",
+              "type": "STRING",
+              "doc": "Java regular expression."
+            },
+            {
+              "name": "rep",
+              "type": "STRING",
+              "doc": "Replacement string."
+            }
+          ]
+        }
+      ],
+      "example": "REGEXP_REPLACE(phone, '[^0-9]', '')"
+    },
+    {
+      "name": "RLIKE",
+      "category": "String",
+      "summary": "Returns TRUE if the string matches a Java regular expression (also usable as an infix operator).",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "regexp",
+              "type": "STRING",
+              "doc": "Java regular expression."
+            }
+          ]
+        }
+      ],
+      "example": "RLIKE(code, '^[A-Z]{2}[0-9]+$')"
+    },
+    {
+      "name": "SPLIT",
+      "category": "String",
+      "summary": "Splits a string around matches of a regular expression delimiter into an ARRAY.",
+      "signatures": [
+        {
+          "returns": "ARRAY<STRING>",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "regex",
+              "type": "STRING",
+              "doc": "Regular expression delimiter."
+            },
+            {
+              "name": "limit",
+              "type": "INT",
+              "doc": "Maximum parts to return.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "SPLIT(tags_csv, ',')"
+    },
+    {
+      "name": "SPLIT_PART",
+      "category": "String",
+      "summary": "Splits a string by a literal delimiter and returns the specified 1-based part.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "delim",
+              "type": "STRING",
+              "doc": "Literal delimiter."
+            },
+            {
+              "name": "part_num",
+              "type": "INT",
+              "doc": "1-based index (negative from end)."
+            }
+          ]
+        }
+      ],
+      "example": "SPLIT_PART(email, '@', 2)"
+    },
+    {
+      "name": "CONCAT",
+      "category": "String",
+      "summary": "Concatenates one or more strings or arrays.",
+      "signatures": [
+        {
+          "returns": "STRING | ARRAY",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | ARRAY",
+              "doc": "Value to concatenate."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "CONCAT_WS",
+      "category": "String",
+      "summary": "Concatenates strings (or string arrays) separated by sep, skipping NULLs.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "sep",
+              "type": "STRING",
+              "doc": "Separator string."
+            },
+            {
+              "name": "expr",
+              "type": "STRING | ARRAY<STRING>",
+              "doc": "Value to join."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "CONCAT_WS(', ', city, state)"
+    },
+    {
+      "name": "SUBSTRING",
+      "category": "String",
+      "summary": "Returns a substring starting at a 1-based position.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "pos",
+              "type": "INT",
+              "doc": "1-based start position."
+            },
+            {
+              "name": "len",
+              "type": "INT",
+              "doc": "Maximum length.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SUBSTR",
+      "category": "String",
+      "summary": "Alias for SUBSTRING.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "Input string."
+            },
+            {
+              "name": "pos",
+              "type": "INT",
+              "doc": "1-based start position."
+            },
+            {
+              "name": "len",
+              "type": "INT",
+              "doc": "Maximum length.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LENGTH",
+      "category": "String",
+      "summary": "Returns the character length of a string or byte length of a binary value.",
+      "signatures": [
+        {
+          "returns": "INT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input value."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "INSTR",
+      "category": "String",
+      "summary": "Returns the 1-based position of the first occurrence of substr in str, or 0.",
+      "signatures": [
+        {
+          "returns": "INT",
+          "params": [
+            {
+              "name": "str",
+              "type": "STRING",
+              "doc": "String to search."
+            },
+            {
+              "name": "substr",
+              "type": "STRING",
+              "doc": "Substring to find."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "STARTSWITH",
+      "category": "String",
+      "summary": "Returns TRUE if expr starts with start_expr.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input value."
+            },
+            {
+              "name": "start_expr",
+              "type": "STRING | BINARY",
+              "doc": "Prefix."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ENDSWITH",
+      "category": "String",
+      "summary": "Returns TRUE if expr ends with end_expr.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input value."
+            },
+            {
+              "name": "end_expr",
+              "type": "STRING | BINARY",
+              "doc": "Suffix."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CONTAINS",
+      "category": "String",
+      "summary": "Returns TRUE if expr contains sub_expr.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input value."
+            },
+            {
+              "name": "sub_expr",
+              "type": "STRING | BINARY",
+              "doc": "Substring."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "NVL",
+      "category": "Conditional",
+      "summary": "Returns expr2 if expr1 is NULL; otherwise returns expr1.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "any",
+              "doc": "Expression to test."
+            },
+            {
+              "name": "expr2",
+              "type": "any",
+              "doc": "Fallback value."
+            }
+          ]
+        }
+      ],
+      "example": "NVL(discount, 0)"
+    },
+    {
+      "name": "NVL2",
+      "category": "Conditional",
+      "summary": "Returns expr2 if expr1 is not NULL; otherwise returns expr3.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "any",
+              "doc": "Expression to test."
+            },
+            {
+              "name": "expr2",
+              "type": "any",
+              "doc": "Value when not NULL."
+            },
+            {
+              "name": "expr3",
+              "type": "any",
+              "doc": "Value when NULL."
+            }
+          ]
+        }
+      ],
+      "example": "NVL2(deleted_at, 'deleted', 'active')"
+    },
+    {
+      "name": "IFF",
+      "category": "Conditional",
+      "summary": "Returns expr1 if cond is TRUE; otherwise returns expr2 (alias for IF).",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "cond",
+              "type": "BOOLEAN",
+              "doc": "Boolean condition."
+            },
+            {
+              "name": "expr1",
+              "type": "any",
+              "doc": "Value when TRUE."
+            },
+            {
+              "name": "expr2",
+              "type": "any",
+              "doc": "Value when FALSE or NULL."
+            }
+          ]
+        }
+      ],
+      "example": "IFF(total > 0, 'paid', 'open')"
+    },
+    {
+      "name": "IF",
+      "category": "Conditional",
+      "summary": "Returns expr1 if cond is TRUE; otherwise returns expr2.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "cond",
+              "type": "BOOLEAN",
+              "doc": "Boolean condition."
+            },
+            {
+              "name": "expr1",
+              "type": "any",
+              "doc": "Value when TRUE."
+            },
+            {
+              "name": "expr2",
+              "type": "any",
+              "doc": "Value when FALSE or NULL."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "IFNULL",
+      "category": "Conditional",
+      "summary": "Alias for NVL; returns expr2 if expr1 is NULL.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "any",
+              "doc": "Expression to test."
+            },
+            {
+              "name": "expr2",
+              "type": "any",
+              "doc": "Fallback value."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "GREATEST",
+      "category": "Conditional",
+      "summary": "Returns the greatest non-NULL value of all arguments.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Comparable expression."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "LEAST",
+      "category": "Conditional",
+      "summary": "Returns the least non-NULL value of all arguments.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Comparable expression."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "UUID",
+      "category": "UUID",
+      "summary": "Returns a random RFC 4122 version 4 UUID string.",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "UUID()"
+    },
+    {
+      "name": "XXHASH64",
+      "category": "Cryptographic",
+      "summary": "Returns a 64-bit xxHash value over one or more input expressions.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to hash."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "XXHASH64(tenant_id, user_id)"
+    },
+    {
+      "name": "HASH",
+      "category": "Cryptographic",
+      "summary": "Returns a 32-bit Murmur3 hash value over one or more input expressions.",
+      "signatures": [
+        {
+          "returns": "INT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to hash."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "SHA2",
+      "category": "Cryptographic",
+      "summary": "Returns the hex-encoded SHA-2 checksum of expr using bit_length (224, 256, 384, 512, or 0 for 256).",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input data."
+            },
+            {
+              "name": "bit_length",
+              "type": "INT",
+              "doc": "Digest bit length (224, 256, 384, 512)."
+            }
+          ]
+        }
+      ],
+      "example": "SHA2(email, 256)"
+    },
+    {
+      "name": "MD5",
+      "category": "Cryptographic",
+      "summary": "Returns the 32-character hex-encoded MD5 checksum of expr.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "expr",
+              "type": "STRING | BINARY",
+              "doc": "Input data."
+            }
+          ]
+        }
+      ],
+      "example": "MD5(payload)"
+    },
+    {
+      "name": "MONOTONICALLY_INCREASING_ID",
+      "category": "Generation",
+      "summary": "Returns monotonically increasing, unique (not consecutive) 64-bit integers across partitions.",
+      "signatures": [
+        {
+          "returns": "BIGINT"
+        }
+      ],
+      "example": "MONOTONICALLY_INCREASING_ID()"
+    },
+    {
+      "name": "INPUT_FILE_NAME",
+      "category": "Metadata",
+      "summary": "Returns the file path of the current input file being read (prefer _metadata.file_path in newer Databricks Runtime).",
+      "signatures": [
+        {
+          "returns": "STRING"
+        }
+      ],
+      "example": "INPUT_FILE_NAME()"
+    },
+    {
+      "name": "AI_QUERY",
+      "category": "AI",
+      "summary": "Invokes a Databricks Model Serving endpoint (foundation or custom model) directly from SQL.",
+      "signatures": [
+        {
+          "returns": "STRING | STRUCT",
+          "params": [
+            {
+              "name": "endpoint",
+              "type": "STRING",
+              "doc": "Model Serving endpoint name."
+            },
+            {
+              "name": "request",
+              "type": "any",
+              "doc": "Prompt or structured input."
+            },
+            {
+              "name": "returnType",
+              "type": "STRING",
+              "doc": "Optional return type schema.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "AI_QUERY('databricks-meta-llama-3-3-70b-instruct', prompt)"
+    },
+    {
+      "name": "AI_GENERATE_TEXT",
+      "category": "AI",
+      "summary": "Generates text by calling an external or Databricks-hosted LLM from SQL.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "prompt",
+              "type": "STRING",
+              "doc": "Prompt text."
+            },
+            {
+              "name": "model",
+              "type": "STRING",
+              "doc": "Model identifier."
+            }
+          ]
+        }
+      ],
+      "example": "AI_GENERATE_TEXT(CONCAT('Summarize: ', notes), 'openai/gpt-4o-mini')"
+    },
+    {
+      "name": "AI_CLASSIFY",
+      "category": "AI",
+      "summary": "Classifies input text into one of the provided label strings using a Databricks AI model.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "content",
+              "type": "STRING",
+              "doc": "Text to classify."
+            },
+            {
+              "name": "labels",
+              "type": "ARRAY<STRING>",
+              "doc": "Candidate class labels."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AI_SUMMARIZE",
+      "category": "AI",
+      "summary": "Summarizes input text using a Databricks-hosted AI model.",
+      "signatures": [
+        {
+          "returns": "STRING",
+          "params": [
+            {
+              "name": "content",
+              "type": "STRING",
+              "doc": "Text to summarize."
+            },
+            {
+              "name": "max_words",
+              "type": "INT",
+              "doc": "Optional target maximum word count.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FLOOR",
+      "category": "Math",
+      "summary": "Returns the largest integer less than or equal to expr.",
+      "signatures": [
+        {
+          "returns": "BIGINT | DECIMAL",
+          "params": [
+            {
+              "name": "expr",
+              "type": "number",
+              "doc": "Numeric value."
+            },
+            {
+              "name": "scale",
+              "type": "INT",
+              "doc": "Optional decimal scale.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CEIL",
+      "category": "Math",
+      "summary": "Returns the smallest integer greater than or equal to expr.",
+      "signatures": [
+        {
+          "returns": "BIGINT | DECIMAL",
+          "params": [
+            {
+              "name": "expr",
+              "type": "number",
+              "doc": "Numeric value."
+            },
+            {
+              "name": "scale",
+              "type": "INT",
+              "doc": "Optional decimal scale.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MOD",
+      "category": "Math",
+      "summary": "Returns the remainder of expr1 divided by expr2.",
+      "signatures": [
+        {
+          "returns": "number",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "number",
+              "doc": "Dividend."
+            },
+            {
+              "name": "expr2",
+              "type": "number",
+              "doc": "Divisor."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "POWER",
+      "category": "Math",
+      "summary": "Raises expr1 to the power of expr2.",
+      "signatures": [
+        {
+          "returns": "DOUBLE",
+          "params": [
+            {
+              "name": "expr1",
+              "type": "DOUBLE",
+              "doc": "Base."
+            },
+            {
+              "name": "expr2",
+              "type": "DOUBLE",
+              "doc": "Exponent."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SQRT",
+      "category": "Math",
+      "summary": "Returns the square root of expr.",
+      "signatures": [
+        {
+          "returns": "DOUBLE",
+          "params": [
+            {
+              "name": "expr",
+              "type": "DOUBLE",
+              "doc": "Non-negative number."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "TINYINT",
+      "doc": "1-byte signed integer (-128 to 127); alias BYTE."
+    },
+    {
+      "name": "SMALLINT",
+      "doc": "2-byte signed integer (-32,768 to 32,767); alias SHORT."
+    },
+    {
+      "name": "INT",
+      "doc": "4-byte signed integer (-2,147,483,648 to 2,147,483,647); alias INTEGER."
+    },
+    {
+      "name": "INTEGER",
+      "doc": "4-byte signed integer (alias for INT)."
+    },
+    {
+      "name": "BIGINT",
+      "doc": "8-byte signed integer; alias LONG."
+    },
+    {
+      "name": "FLOAT",
+      "doc": "4-byte IEEE 754 single-precision floating-point number."
+    },
+    {
+      "name": "DOUBLE",
+      "doc": "8-byte IEEE 754 double-precision floating-point number."
+    },
+    {
+      "name": "DECIMAL",
+      "doc": "Fixed-point exact decimal number with precision (1\u201338) and scale.",
+      "syntax": "DECIMAL(precision, scale)"
+    },
+    {
+      "name": "STRING",
+      "doc": "Variable-length UTF-8 character sequence."
+    },
+    {
+      "name": "BINARY",
+      "doc": "Variable-length raw byte sequence."
+    },
+    {
+      "name": "BOOLEAN",
+      "doc": "Logical boolean holding TRUE, FALSE, or NULL."
+    },
+    {
+      "name": "DATE",
+      "doc": "Calendar date (year, month, day) without timezone."
+    },
+    {
+      "name": "TIMESTAMP",
+      "doc": "Instant in time with microsecond precision in the session timezone."
+    },
+    {
+      "name": "TIMESTAMP_NTZ",
+      "doc": "Wall-clock date and time without timezone information."
+    },
+    {
+      "name": "INTERVAL",
+      "doc": "Year-month or day-time duration."
+    },
+    {
+      "name": "ARRAY",
+      "doc": "Ordered sequence of elements of a single element type.",
+      "syntax": "ARRAY<element_type>"
+    },
+    {
+      "name": "MAP",
+      "doc": "Collection of key-value pairs with uniform key and value types.",
+      "syntax": "MAP<key_type, value_type>"
+    },
+    {
+      "name": "STRUCT",
+      "doc": "Record of named and typed fields.",
+      "syntax": "STRUCT<field_name: type, ...>"
+    },
+    {
+      "name": "VARIANT",
+      "doc": "Semi-structured data type storing JSON objects, arrays, and scalars without a fixed schema."
+    },
+    {
+      "name": "VOID",
+      "doc": "Type representing an untyped NULL expression."
+    }
+  ],
+  "keywords": [
+    {
+      "name": "LATERAL",
+      "doc": "Allows a subquery or table-valued generator function in FROM to correlate with preceding tables.",
+      "syntax": "FROM t, LATERAL EXPLODE(t.tags) AS e(tag)"
+    },
+    {
+      "name": "LATERAL VIEW",
+      "doc": "Spark SQL clause that applies a generator function (such as EXPLODE) to each input row.",
+      "syntax": "LATERAL VIEW EXPLODE(tags) t AS tag"
+    },
+    {
+      "name": "QUALIFY",
+      "doc": "Filters results of window functions after window evaluation.",
+      "syntax": "QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1"
+    },
+    {
+      "name": "DELTA",
+      "doc": "Delta Lake storage format supporting ACID transactions, time travel, and schema evolution."
+    },
+    {
+      "name": "OPTIMIZE",
+      "doc": "Compacts small Delta table files and optionally applies ZORDER BY clustering.",
+      "syntax": "OPTIMIZE catalog.schema.events ZORDER BY (event_date, user_id)"
+    },
+    {
+      "name": "ZORDER BY",
+      "doc": "Co-locates related information in the same set of Delta files for data skipping."
+    },
+    {
+      "name": "VACUUM",
+      "doc": "Removes unreferenced data files older than the retention threshold from a Delta table.",
+      "syntax": "VACUUM catalog.schema.events RETAIN 168 HOURS"
+    },
+    {
+      "name": "DESCRIBE HISTORY",
+      "doc": "Displays the Delta Lake transaction log history for a table.",
+      "syntax": "DESCRIBE HISTORY catalog.schema.events"
+    },
+    {
+      "name": "DESCRIBE DETAIL",
+      "doc": "Displays physical metadata (size, file count, location) for a Delta table."
+    },
+    {
+      "name": "VERSION AS OF",
+      "doc": "Delta Lake Time Travel clause querying a table at a specific commit version.",
+      "syntax": "SELECT * FROM events VERSION AS OF 42"
+    },
+    {
+      "name": "TIMESTAMP AS OF",
+      "doc": "Delta Lake Time Travel clause querying a table at a past timestamp.",
+      "syntax": "SELECT * FROM events TIMESTAMP AS OF '2026-01-01'"
+    },
+    {
+      "name": "RESTORE TABLE",
+      "doc": "Restores a Delta table to an earlier version or timestamp."
+    },
+    {
+      "name": "COPY INTO",
+      "doc": "Idempotently loads files from cloud storage into a Delta table."
+    },
+    {
+      "name": "MERGE INTO",
+      "doc": "Upserts, updates, or deletes rows in a Delta target table from a source."
+    },
+    {
+      "name": "CLUSTER BY",
+      "doc": "Defines Liquid Clustering columns on a Delta table (or redistributes query output)."
+    },
+    {
+      "name": "DISTRIBUTE BY",
+      "doc": "Repartitions rows across executors by key expressions."
+    },
+    {
+      "name": "SORT BY",
+      "doc": "Orders rows within each partition."
+    },
+    {
+      "name": "TABLESAMPLE",
+      "doc": "Samples a percentage or fixed number of rows from a table."
+    },
+    {
+      "name": "PIVOT",
+      "doc": "Rotates row values into aggregated columns."
+    },
+    {
+      "name": "UNPIVOT",
+      "doc": "Rotates columns into rows."
+    },
+    {
+      "name": "EXCEPT",
+      "doc": "Excludes named columns in SELECT * EXCEPT (col) or computes set difference."
+    },
+    {
+      "name": "LIMIT",
+      "doc": "Restricts the maximum number of rows returned.",
+      "syntax": "LIMIT n [OFFSET m]"
+    },
+    {
+      "name": "OFFSET",
+      "doc": "Skips the first N rows before returning results."
+    },
+    {
+      "name": "GROUP BY ALL",
+      "doc": "Groups by all non-aggregate columns in the SELECT list."
+    },
+    {
+      "name": "ORDER BY ALL",
+      "doc": "Orders by all columns in the SELECT list."
+    },
+    {
+      "name": "ROLLUP",
+      "doc": "Computes hierarchical subtotals in GROUP BY."
+    },
+    {
+      "name": "CUBE",
+      "doc": "Computes subtotals across all combinations of grouping columns."
+    },
+    {
+      "name": "GROUPING SETS",
+      "doc": "Computes multiple groupings in a single query."
+    },
+    {
+      "name": "SHOW",
+      "doc": "Lists catalogs, schemas, tables, views, functions, or volumes.",
+      "syntax": "SHOW TABLES IN my_catalog.my_schema"
+    },
+    {
+      "name": "DESCRIBE",
+      "doc": "Displays column definitions or metadata for an object."
+    },
+    {
+      "name": "USE CATALOG",
+      "doc": "Sets the active Unity Catalog for the session."
+    },
+    {
+      "name": "USE SCHEMA",
+      "doc": "Sets the active schema for the session."
+    },
+    {
+      "name": "CATALOG",
+      "doc": "Top-level Unity Catalog namespace containing schemas."
+    },
+    {
+      "name": "SCHEMA",
+      "doc": "Namespace within a catalog containing tables, views, volumes, and functions."
+    },
+    {
+      "name": "VOLUME",
+      "doc": "Unity Catalog object governing non-tabular files in cloud object storage."
+    },
+    {
+      "name": "EXPLAIN",
+      "doc": "Displays the logical and physical Spark execution plan for a query."
+    },
+    {
+      "name": "ANALYZE TABLE",
+      "doc": "Collects table and column statistics for the query optimizer."
+    },
+    {
+      "name": "REFRESH TABLE",
+      "doc": "Invalidates cached metadata and data for a table."
+    },
+    {
+      "name": "CREATE STREAMING TABLE",
+      "doc": "Creates a Delta Live Tables / Lakeflow streaming table."
+    },
+    {
+      "name": "CREATE MATERIALIZED VIEW",
+      "doc": "Creates a managed materialized view in Unity Catalog."
+    },
+    {
+      "name": "ILIKE",
+      "doc": "Case-insensitive LIKE pattern matching."
+    },
+    {
+      "name": "IS DISTINCT FROM",
+      "doc": "NULL-safe inequality comparison."
+    },
+    {
+      "name": "IS NOT DISTINCT FROM",
+      "doc": "NULL-safe equality comparison."
+    },
+    {
+      "name": "TRUNCATE TABLE",
+      "doc": "Removes all rows from a table."
+    },
+    {
+      "name": "GRANT",
+      "doc": "Grants Unity Catalog privileges to principals."
+    },
+    {
+      "name": "REVOKE",
+      "doc": "Revokes Unity Catalog privileges from principals."
+    },
+    {
+      "name": "SET",
+      "doc": "Sets a Spark SQL session configuration parameter."
+    },
+    {
+      "name": "RESET",
+      "doc": "Resets a Spark SQL session configuration parameter."
+    }
+  ],
+  "constants": [
+    {
+      "name": "TRUE",
+      "doc": "Boolean literal true."
+    },
+    {
+      "name": "FALSE",
+      "doc": "Boolean literal false."
+    }
+  ]
+}

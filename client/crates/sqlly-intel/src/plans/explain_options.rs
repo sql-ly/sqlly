@@ -287,6 +287,10 @@ impl ExplainOptions {
             // statement runs (with row-source statistics) and the cursor's
             // plan is read back from V$SQL_PLAN_STATISTICS_ALL.
             PlanDialect::Oracle => kind_is_actual,
+            // Snowflake, Databricks, and Redshift EXPLAIN captures are estimated only.
+            PlanDialect::Snowflake | PlanDialect::Databricks | PlanDialect::Redshift => false,
+            // BigQuery queryPlan comes from an executed job; estimated mode is a dry-run.
+            PlanDialect::BigQuery => kind_is_actual,
         }
     }
 }
@@ -348,6 +352,10 @@ pub fn explain_sql_with_options(
                 super::dialects::oracle_capture_sql(sql)
             }
         }
+        PlanDialect::Snowflake => format!("EXPLAIN USING JSON {sql}"),
+        PlanDialect::BigQuery => sql.to_string(),
+        PlanDialect::Databricks => format!("EXPLAIN FORMATTED {sql}"),
+        PlanDialect::Redshift => format!("EXPLAIN {sql}"),
     }
 }
 

@@ -310,6 +310,9 @@ pub struct ExportedProfile {
     /// Cloud Lance settings with every secret reference removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lance_remote: Option<crate::lance_remote::LanceRemoteConfig>,
+    /// Cloud warehouse settings, which hold no secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<crate::warehouse::WarehouseSettings>,
 }
 
 /// Secret-free proxy hop for export bundles.
@@ -505,6 +508,8 @@ pub enum ExportedAuthentication {
         #[serde(default)]
         flow: crate::connection::PgOAuthFlow,
     },
+    /// Cloud warehouse sign-in with its secret reference emptied.
+    Warehouse(crate::warehouse::WarehouseAuth),
 }
 
 /// Maps a live profile to its secret-free export shape.
@@ -553,6 +558,9 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
                 scope: scope.clone(),
                 flow: *flow,
             },
+            AuthenticationType::Warehouse(auth) => {
+                ExportedAuthentication::Warehouse(auth.without_secrets())
+            }
         },
         encrypt: profile.encrypt,
         trust_server_certificate: profile.trust_server_certificate,
@@ -595,6 +603,7 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
             .lance_remote
             .as_ref()
             .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
+        warehouse: profile.warehouse.clone(),
     }
 }
 
@@ -651,6 +660,11 @@ impl ExportedProfile {
                 flow: *flow,
                 secret_ref: SecretRef::empty_in_memory(),
             },
+            // A bundle is a file anyone can edit: a reference written into
+            // one must not point this profile at a keyring entry.
+            ExportedAuthentication::Warehouse(auth) => {
+                AuthenticationType::Warehouse(auth.without_secrets())
+            }
         };
         ConnectionProfile {
             id: ConnectionId::new(),
@@ -679,6 +693,7 @@ impl ExportedProfile {
             entra_account: self.entra_account.clone(),
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            runtime_database_user: None,
             enforce_read_only: self.database_type.is_lance(),
             provenance: ConnectionProvenance::Imported,
             status: crate::connection::ConnectionStatus::default(),
@@ -713,6 +728,7 @@ impl ExportedProfile {
                 .lance_remote
                 .as_ref()
                 .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
+            warehouse: self.warehouse.clone(),
             masking: MaskingOverrides::default(),
             tls_mode: self.tls_mode,
             tls_ca_file: self.tls_ca_file.clone(),
@@ -746,6 +762,14 @@ impl ExportedProfile {
             .is_some_and(|config| config.credentials.needs_secret());
         (matches!(self.authentication, ExportedAuthentication::SqlLogin { .. })
             && !self.database_type.is_lance())
+            || matches!(
+                self.authentication,
+                ExportedAuthentication::Warehouse(
+                    crate::warehouse::WarehouseAuth::ClientCredentials { .. }
+                )
+            )
+            || (matches!(self.authentication, ExportedAuthentication::AuthToken)
+                && self.database_type.is_cloud_warehouse())
             || lance_remote_needs
             || ssh_needs
             || transport_ssh_needs
@@ -769,6 +793,47 @@ mod tests {
                 key: "super-secret-key".to_string(),
             },
         )
+    }
+
+    #[test]
+    fn warehouse_profiles_export_settings_but_no_secret() {
+        use crate::warehouse::{DatabricksSettings, WarehouseAuth, WarehouseSettings};
+        let mut p = sql_profile("dbx", "dbc-1.cloud.databricks.com");
+        p.database_type = DatabaseType::Databricks;
+        p.authentication = AuthenticationType::Warehouse(WarehouseAuth::ClientCredentials {
+            client_id: "app".into(),
+            secret_ref: SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: "super-secret-key".into(),
+            },
+        });
+        p.warehouse = Some(WarehouseSettings::Databricks(DatabricksSettings {
+            warehouse_id: "abc".into(),
+            ..Default::default()
+        }));
+        let exported = export_profile(&p);
+        let json = serde_json::to_string(&exported).unwrap();
+        assert!(!json.contains("super-secret-key"), "{json}");
+        assert!(exported.needs_secret());
+        let back = serde_json::from_str::<ExportedProfile>(&json)
+            .unwrap()
+            .into_profile();
+        assert_eq!(back.warehouse, p.warehouse);
+        assert_eq!(back.authentication.username(), None);
+
+        // A reference planted in the bundle is dropped.
+        let mut planted = exported;
+        planted.authentication = ExportedAuthentication::Warehouse(match &p.authentication {
+            AuthenticationType::Warehouse(auth) => auth.clone(),
+            _ => unreachable!(),
+        });
+        let back = planted.into_profile();
+        assert!(
+            back.authentication
+                .secret_ref()
+                .unwrap()
+                .is_empty_in_memory()
+        );
     }
 
     #[test]

@@ -203,6 +203,7 @@ fn auth_provider_label(auth: &AuthenticationType) -> &'static str {
         AuthenticationType::GcpCloudSqlIam { .. } => "gcp-cloud-sql-iam",
         AuthenticationType::AuthToken { .. } => "auth-token",
         AuthenticationType::PostgresOAuth { .. } => "pg-oauth",
+        AuthenticationType::Warehouse(auth) => auth.method(),
     }
 }
 

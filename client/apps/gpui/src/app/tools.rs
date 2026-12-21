@@ -1770,6 +1770,16 @@ impl AppView {
                 cx.notify();
                 return;
             };
+            if let Some(reason) = crate::capabilities::command_capability(
+                "tools.searchDatabaseValue",
+                Some(profile.database_type),
+            )
+            .and_then(|capability| capability.reason())
+            {
+                self.set_status(StatusLevel::Info, reason);
+                cx.notify();
+                return;
+            }
             if self.overlays.database_search_dialog.is_none() {
                 let context = crate::tool_dialog::ToolDialogContext::new(
                     profile.clone(),

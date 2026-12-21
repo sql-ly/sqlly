@@ -65,7 +65,8 @@ impl From<&CellValue> for SqlParam {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerStatistics {
     /// The client request id the statistics belong to (Kusto
-    /// `x-ms-client-request-id`), for correlation and server-side cancel.
+    /// `x-ms-client-request-id`), or the query, job or statement id a cloud
+    /// warehouse gave the run, for correlation and server-side cancel.
     pub request_id: Option<String>,
     /// Server execution time (Kusto `ExecutionTime`), milliseconds.
     pub server_duration_ms: Option<f64>,
@@ -101,6 +102,32 @@ pub struct ServerStatistics {
     /// Wall time from sending the request to the end of the response, as
     /// measured by SQLLY, milliseconds.
     pub client_duration_ms: Option<f64>,
+    /// Bytes the run is charged for. Like every field below, `None` means the
+    /// server did not say; it never means zero.
+    #[serde(default)]
+    pub bytes_billed: Option<u64>,
+    /// BigQuery slot time, milliseconds.
+    #[serde(default)]
+    pub slot_ms: Option<u64>,
+    /// Whether a result cache answered the query.
+    #[serde(default)]
+    pub cache_hit: Option<bool>,
+    /// Time spent waiting for compute before execution, milliseconds.
+    #[serde(default)]
+    pub queued_ms: Option<f64>,
+    #[serde(default)]
+    pub partitions_scanned: Option<u64>,
+    #[serde(default)]
+    pub partitions_total: Option<u64>,
+    /// Bytes written to disk because memory ran out.
+    #[serde(default)]
+    pub bytes_spilled: Option<u64>,
+    /// The virtual warehouse, SQL warehouse or workgroup that ran it.
+    #[serde(default)]
+    pub compute_name: Option<String>,
+    /// The kind of statement as the server classified it (`SELECT`, `MERGE`).
+    #[serde(default)]
+    pub statement_type: Option<String>,
     /// The provider's original statistics payload (JSON text); empty when
     /// the server sent none.
     pub raw_json: String,
@@ -118,6 +145,15 @@ impl ServerStatistics {
             && self.bytes_scanned.is_none()
             && self.rows_written.is_none()
             && self.bytes_written.is_none()
+            && self.bytes_billed.is_none()
+            && self.slot_ms.is_none()
+            && self.cache_hit.is_none()
+            && self.queued_ms.is_none()
+            && self.partitions_scanned.is_none()
+            && self.partitions_total.is_none()
+            && self.bytes_spilled.is_none()
+            && self.compute_name.is_none()
+            && self.statement_type.is_none()
     }
 }
 

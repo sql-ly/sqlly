@@ -1708,14 +1708,13 @@ impl SqlEditor {
         }
         prefs.dialect = match (self.database_type, self.database_type.family()) {
             // Engines that only borrow a family's grammar keep sniffing.
-            (
-                DatabaseType::Access
-                | DatabaseType::DuckDb
-                | DatabaseType::Spanner
-                | DatabaseType::Databricks,
-                _,
-            ) => SqlDialect::AutoDetect,
+            (DatabaseType::Access | DatabaseType::DuckDb | DatabaseType::Spanner, _) => {
+                SqlDialect::AutoDetect
+            }
+            (DatabaseType::BigQuery, _) => SqlDialect::Bigquery,
             (DatabaseType::ClickHouse, _) => SqlDialect::ClickHouse,
+            (DatabaseType::Databricks, _) => SqlDialect::Databricks,
+            (DatabaseType::Redshift, _) => SqlDialect::Redshift,
             (DatabaseType::Snowflake, _) => SqlDialect::Snowflake,
             (DatabaseType::Oracle, _) => SqlDialect::Oracle,
             (_, Dialect::SqlServer) => SqlDialect::Tsql,
@@ -1793,6 +1792,27 @@ impl SqlEditor {
             .cloned()
             .collect();
         next.push(diagnostic);
+        self.set_diagnostics(next, cx);
+    }
+
+    /// Remove any execution/dry-run diagnostic while keeping validation and
+    /// lint diagnostics intact. No-op when no execution diagnostic is set.
+    pub fn clear_execution_error(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|d| d.source == DiagnosticSource::Execution)
+        {
+            return;
+        }
+        let next: Vec<ValidationDiagnostic> = self
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.source != DiagnosticSource::Execution && d.source != DiagnosticSource::Lint
+            })
+            .cloned()
+            .collect();
         self.set_diagnostics(next, cx);
     }
 

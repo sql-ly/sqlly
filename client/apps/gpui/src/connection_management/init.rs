@@ -537,6 +537,19 @@ impl ConnectionManagement {
                 cx.notify();
             },
         ));
+        let warehouse_form =
+            cx.new(|cx| crate::connection_editor_warehouse::WarehouseForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &warehouse_form,
+            |this: &mut Self,
+             _,
+             _: &crate::connection_editor_warehouse::WarehouseFormChanged,
+             cx| {
+                this.mark_dirty();
+                this.clear_test_outcome();
+                cx.notify();
+            },
+        ));
         Self {
             router,
             log,
@@ -670,6 +683,7 @@ impl ConnectionManagement {
             client_select,
             project_select,
             lance_cloud,
+            warehouse_form,
             _subscriptions: subscriptions,
         }
     }

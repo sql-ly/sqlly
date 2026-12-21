@@ -2,6 +2,7 @@ use super::*;
 use crate::tooltip::AppTooltip;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::select::Select;
 
@@ -486,6 +487,463 @@ impl AppView {
                     }
                 }),
             )
+    }
+
+    /// Compact live context strip for cloud warehouse tabs:
+    /// - Snowflake: active Role pill + Warehouse pill with Resume/Suspend menu
+    /// - BigQuery: Query Cache on/off toggle pill
+    /// - Snowflake: interactive Role switcher + Warehouse switcher with live state,
+    ///   Resume, Suspend, and Resize submenu
+    /// - BigQuery: billing project pill + Query Cache toggle
+    /// - Databricks: interactive Warehouse switcher with live state, Start/Stop,
+    ///   and active schema pill
+    /// - Redshift: Provisioned / Serverless deployment badge
+    pub(super) fn render_warehouse_context_strip(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use crate::app::warehouse_controls::{
+            DatabricksWarehouseControl, RedshiftDeploymentKind, SNOWFLAKE_WAREHOUSE_SIZES,
+            SnowflakeWarehouseControl, WarehouseContextSummary,
+        };
+
+        let profile = self.active_profile.as_ref()?;
+        let conn_id = profile.id.0;
+        let summary = WarehouseContextSummary::from_profile(profile)?;
+        let this = cx.entity();
+
+        let static_pill = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .px(px(Theme::scaled(6.0)))
+                .py(px(Theme::scaled(2.0)))
+                .rounded(px(Theme::scaled(6.0)))
+                .border_1()
+                .border_color(Theme::border())
+                .text_size(px(Theme::font_size_ratio(0.87)))
+                .text_color(Theme::text_dim())
+                .child(text)
+        };
+
+        match summary {
+            WarehouseContextSummary::Snowflake { role, warehouse } => {
+                let mut strip = div()
+                    .id("qbar-snowflake-context")
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(Theme::scaled(4.0)));
+
+                // Interactive Role switcher
+                let role_display = role.clone().unwrap_or_else(|| {
+                    crate::localization::text("warehouse.toolbar.default_value")
+                });
+                let role_label = crate::localization::format(
+                    "warehouse.toolbar.role_label",
+                    &[("role", &role_display)],
+                );
+                let cached_roles = self
+                    .warehouse_runs
+                    .toolbar_cache
+                    .snowflake_roles
+                    .get(&conn_id)
+                    .cloned();
+                let current_role = role.clone();
+                let this_role_menu = this.clone();
+                let role_pill = Button::new("qbar-snowflake-role")
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(false)
+                    .label(role_label)
+                    .dropdown_menu(move |mut menu, _window, cx| {
+                        crate::tooltip::menu_opened(cx);
+                        cx.on_release(|_, cx| crate::tooltip::menu_closed(cx))
+                            .detach();
+                        if cached_roles.is_none() {
+                            let fetch_this = this_role_menu.clone();
+                            fetch_this.update(cx, |view, cx| {
+                                view.refresh_snowflake_roles(cx);
+                            });
+                        }
+                        if let Some(roles) = cached_roles.as_ref() {
+                            for candidate in roles {
+                                let is_active = current_role
+                                    .as_deref()
+                                    .is_some_and(|r| r.eq_ignore_ascii_case(candidate));
+                                let switch_this = this_role_menu.clone();
+                                let target_role = candidate.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(candidate.clone())
+                                        .checked(is_active)
+                                        .on_click(move |_, _, app| {
+                                            switch_this.update(app, |view, cx| {
+                                                view.switch_snowflake_role(target_role.clone(), cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            if !roles.is_empty() {
+                                menu = menu.separator();
+                            }
+                        }
+                        let refresh_this = this_role_menu.clone();
+                        menu.item(
+                            PopupMenuItem::new(crate::localization::text(
+                                "warehouse.toolbar.refresh_roles",
+                            ))
+                            .on_click(move |_, _, app| {
+                                refresh_this.update(app, |view, cx| {
+                                    view.refresh_snowflake_roles(cx);
+                                });
+                            }),
+                        )
+                    });
+                strip = strip.child(role_pill);
+
+                // Interactive Warehouse switcher + Resume/Suspend/Resize
+                let cached_warehouses = self
+                    .warehouse_runs
+                    .toolbar_cache
+                    .snowflake_warehouses
+                    .get(&conn_id)
+                    .cloned();
+                let active_wh_state = warehouse.as_deref().and_then(|wh_name| {
+                    cached_warehouses.as_ref()?.iter().find_map(|entry| {
+                        entry
+                            .name
+                            .eq_ignore_ascii_case(wh_name)
+                            .then(|| entry.state.clone())
+                            .filter(|s| !s.is_empty())
+                    })
+                });
+                let wh_display = match (warehouse.as_deref(), active_wh_state.as_deref()) {
+                    (Some(wh), Some(state)) => format!("{wh} ({state})"),
+                    (Some(wh), None) => wh.to_string(),
+                    (None, _) => crate::localization::text("warehouse.toolbar.default_value"),
+                };
+                let wh_label = crate::localization::format(
+                    "warehouse.toolbar.warehouse_label",
+                    &[("warehouse", &wh_display)],
+                );
+                let current_wh = warehouse.clone();
+                let has_wh = warehouse.is_some();
+                let this_wh_menu = this.clone();
+                let wh_pill = Button::new("qbar-snowflake-warehouse")
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(false)
+                    .label(wh_label)
+                    .dropdown_menu(move |mut menu, window, cx| {
+                        crate::tooltip::menu_opened(cx);
+                        cx.on_release(|_, cx| crate::tooltip::menu_closed(cx))
+                            .detach();
+                        if cached_warehouses.is_none() {
+                            let fetch_this = this_wh_menu.clone();
+                            fetch_this.update(cx, |view, cx| {
+                                view.refresh_snowflake_warehouses(cx);
+                            });
+                        }
+                        if let Some(warehouses) = cached_warehouses.as_ref() {
+                            for entry in warehouses {
+                                let is_active = current_wh
+                                    .as_deref()
+                                    .is_some_and(|w| w.eq_ignore_ascii_case(&entry.name));
+                                let item_label =
+                                    match (entry.state.is_empty(), entry.size.is_empty()) {
+                                        (false, false) => {
+                                            format!(
+                                                "{} ({} · {})",
+                                                entry.name, entry.state, entry.size
+                                            )
+                                        }
+                                        (false, true) => {
+                                            format!("{} ({})", entry.name, entry.state)
+                                        }
+                                        (true, false) => format!("{} ({})", entry.name, entry.size),
+                                        (true, true) => entry.name.clone(),
+                                    };
+                                let switch_this = this_wh_menu.clone();
+                                let target_wh = entry.name.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(item_label).checked(is_active).on_click(
+                                        move |_, _, app| {
+                                            switch_this.update(app, |view, cx| {
+                                                view.switch_snowflake_warehouse(
+                                                    target_wh.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            if !warehouses.is_empty() {
+                                menu = menu.separator();
+                            }
+                        }
+                        if has_wh {
+                            let resume_this = this_wh_menu.clone();
+                            let suspend_this = this_wh_menu.clone();
+                            let resize_this = this_wh_menu.clone();
+                            menu = menu
+                                .item(
+                                    PopupMenuItem::new(crate::localization::text(
+                                        "warehouse.toolbar.resume_warehouse",
+                                    ))
+                                    .on_click(
+                                        move |_, _, app| {
+                                            resume_this.update(app, |view, cx| {
+                                                view.trigger_snowflake_warehouse_action(
+                                                    SnowflakeWarehouseControl::Resume,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new(crate::localization::text(
+                                        "warehouse.toolbar.suspend_warehouse",
+                                    ))
+                                    .on_click(
+                                        move |_, _, app| {
+                                            suspend_this.update(app, |view, cx| {
+                                                view.trigger_snowflake_warehouse_action(
+                                                    SnowflakeWarehouseControl::Suspend,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                )
+                                .submenu(
+                                    crate::localization::text("warehouse.toolbar.resize_warehouse"),
+                                    window,
+                                    cx,
+                                    move |mut sub, _window, _cx| {
+                                        for size in SNOWFLAKE_WAREHOUSE_SIZES {
+                                            let size_this = resize_this.clone();
+                                            sub = sub.item(PopupMenuItem::new(size).on_click(
+                                                move |_, _, app| {
+                                                    size_this.update(app, |view, cx| {
+                                                        view.trigger_snowflake_warehouse_action(
+                                                            SnowflakeWarehouseControl::Resize(size),
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ));
+                                        }
+                                        sub
+                                    },
+                                )
+                                .separator();
+                        }
+                        let refresh_this = this_wh_menu.clone();
+                        menu.item(
+                            PopupMenuItem::new(crate::localization::text(
+                                "warehouse.toolbar.refresh_warehouses",
+                            ))
+                            .on_click(move |_, _, app| {
+                                refresh_this.update(app, |view, cx| {
+                                    view.refresh_snowflake_warehouses(cx);
+                                });
+                            }),
+                        )
+                    });
+                strip = strip.child(wh_pill);
+                Some(strip.into_any_element())
+            }
+            WarehouseContextSummary::BigQuery {
+                billing_project,
+                use_query_cache,
+            } => {
+                let mut strip = div()
+                    .id("qbar-bigquery-context")
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(Theme::scaled(4.0)));
+                if let Some(project) = billing_project {
+                    let project_label = crate::localization::format(
+                        "warehouse.toolbar.billing_project_label",
+                        &[("project", &project)],
+                    );
+                    strip = strip.child(static_pill("qbar-bigquery-project", project_label));
+                }
+                let label = if use_query_cache {
+                    crate::localization::text("warehouse.toolbar.cache_on")
+                } else {
+                    crate::localization::text("warehouse.toolbar.cache_off")
+                };
+                let pill = Button::new("qbar-bigquery-cache")
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(false)
+                    .label(label)
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.toggle_bigquery_query_cache(cx);
+                    }));
+                strip = strip.child(pill);
+                Some(strip.into_any_element())
+            }
+            WarehouseContextSummary::Databricks {
+                warehouse_id,
+                schema,
+            } => {
+                let mut strip = div()
+                    .id("qbar-databricks-context")
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(Theme::scaled(4.0)));
+                let cached_warehouses = self
+                    .warehouse_runs
+                    .toolbar_cache
+                    .databricks_warehouses
+                    .get(&conn_id)
+                    .cloned();
+                let active_entry = warehouse_id.as_deref().and_then(|id| {
+                    cached_warehouses
+                        .as_ref()?
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .cloned()
+                });
+                let wh_display = match (active_entry.as_ref(), warehouse_id.as_deref()) {
+                    (Some(entry), _) if !entry.state.is_empty() => {
+                        format!("{} ({})", entry.name, entry.state)
+                    }
+                    (Some(entry), _) => entry.name.clone(),
+                    (None, Some(id)) => id.to_string(),
+                    (None, None) => crate::localization::text("warehouse.toolbar.default_value"),
+                };
+                let label = crate::localization::format(
+                    "warehouse.toolbar.warehouse_label",
+                    &[("warehouse", &wh_display)],
+                );
+                let current_id = warehouse_id.clone();
+                let has_wh = warehouse_id.is_some();
+                let this_menu = this.clone();
+                let pill = Button::new("qbar-databricks-warehouse")
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(false)
+                    .label(label)
+                    .dropdown_menu(move |mut menu, _window, cx| {
+                        crate::tooltip::menu_opened(cx);
+                        cx.on_release(|_, cx| crate::tooltip::menu_closed(cx))
+                            .detach();
+                        if cached_warehouses.is_none() {
+                            let fetch_this = this_menu.clone();
+                            fetch_this.update(cx, |view, cx| {
+                                view.refresh_databricks_warehouses(cx);
+                            });
+                        }
+                        if let Some(warehouses) = cached_warehouses.as_ref() {
+                            for entry in warehouses {
+                                let is_active = current_id.as_deref() == Some(entry.id.as_str());
+                                let item_label = if entry.state.is_empty() {
+                                    entry.name.clone()
+                                } else {
+                                    format!("{} ({})", entry.name, entry.state)
+                                };
+                                let switch_this = this_menu.clone();
+                                let target_id = entry.id.clone();
+                                let target_name = entry.name.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(item_label).checked(is_active).on_click(
+                                        move |_, _, app| {
+                                            switch_this.update(app, |view, cx| {
+                                                view.switch_databricks_warehouse(
+                                                    target_id.clone(),
+                                                    target_name.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            if !warehouses.is_empty() {
+                                menu = menu.separator();
+                            }
+                        }
+                        if has_wh {
+                            let start_this = this_menu.clone();
+                            let stop_this = this_menu.clone();
+                            menu = menu
+                                .item(
+                                    PopupMenuItem::new(crate::localization::text(
+                                        "warehouse.toolbar.start_warehouse",
+                                    ))
+                                    .on_click(
+                                        move |_, _, app| {
+                                            start_this.update(app, |view, cx| {
+                                                view.trigger_databricks_warehouse_action(
+                                                    DatabricksWarehouseControl::Start,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new(crate::localization::text(
+                                        "warehouse.toolbar.stop_warehouse",
+                                    ))
+                                    .on_click(
+                                        move |_, _, app| {
+                                            stop_this.update(app, |view, cx| {
+                                                view.trigger_databricks_warehouse_action(
+                                                    DatabricksWarehouseControl::Stop,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                )
+                                .separator();
+                        }
+                        let refresh_this = this_menu.clone();
+                        menu.item(
+                            PopupMenuItem::new(crate::localization::text(
+                                "warehouse.toolbar.refresh_warehouses",
+                            ))
+                            .on_click(move |_, _, app| {
+                                refresh_this.update(app, |view, cx| {
+                                    view.refresh_databricks_warehouses(cx);
+                                });
+                            }),
+                        )
+                    });
+                strip = strip.child(pill);
+                if let Some(schema_name) = schema {
+                    let schema_label = crate::localization::format(
+                        "warehouse.toolbar.schema_label",
+                        &[("schema", &schema_name)],
+                    );
+                    strip = strip.child(static_pill("qbar-databricks-schema", schema_label));
+                }
+                Some(strip.into_any_element())
+            }
+            WarehouseContextSummary::Redshift { deployment } => {
+                let kind = deployment?;
+                let label = match kind {
+                    RedshiftDeploymentKind::Provisioned => {
+                        crate::localization::text("warehouse.toolbar.redshift_provisioned")
+                    }
+                    RedshiftDeploymentKind::Serverless => {
+                        crate::localization::text("warehouse.toolbar.redshift_serverless")
+                    }
+                };
+                Some(static_pill("qbar-redshift-deployment", label).into_any_element())
+            }
+        }
     }
 
     /// The SQLCMD mode switch, on SQL Server tabs (and on any tab where it is
@@ -1221,6 +1679,8 @@ impl AppView {
             .border_b_1()
             .border_color(Theme::border())
             .child(self.render_run_button(cx))
+            .children(self.render_bigquery_estimate())
+            .children(self.render_warehouse_context_strip(cx))
             // Connection cluster, the 1px rule, and the query toggles ride
             // together at one tight spacing so the edit-connection gear sits
             // centred between the database picker and the rule, and the plan

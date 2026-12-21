@@ -1,0 +1,6 @@
+{
+  "code": "000904",
+  "sqlState": "42000",
+  "message": "SQL compilation error: error line 1 at position 7\ninvalid identifier 'AFAF'",
+  "statementHandle": "019c-err"
+}

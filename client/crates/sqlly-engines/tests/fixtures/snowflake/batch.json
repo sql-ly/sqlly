@@ -1,0 +1,42 @@
+{
+  "resultSetMetaData": {
+    "numRows": 1,
+    "format": "jsonv2",
+    "rowType": [
+      {
+        "name": "multiple statement execution",
+        "type": "text",
+        "length": 16777216,
+        "precision": null,
+        "scale": null,
+        "nullable": true,
+        "database": "",
+        "schema": "",
+        "table": "",
+        "byteLength": null,
+        "collation": null
+      }
+    ],
+    "partitionInfo": [
+      {
+        "rowCount": 1,
+        "uncompressedSize": 100
+      }
+    ]
+  },
+  "data": [
+    [
+      "Multiple statements executed successfully."
+    ]
+  ],
+  "code": "090001",
+  "statementHandle": "019c-batch",
+  "statementStatusUrl": "/api/v2/statements/019c-batch",
+  "sqlState": "00000",
+  "message": "Statement executed successfully.",
+  "createdOn": 1620151584132,
+  "statementHandles": [
+    "019c-c1",
+    "019c-c2"
+  ]
+}

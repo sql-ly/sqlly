@@ -52,7 +52,7 @@ impl ConnectionManagement {
         tree
     }
 
-    pub(super) fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_tree(&mut self, cx: &mut Context<Self>) {
         self.tree = Self::build_tree_with_azure(&self.azure_discoveries);
         cx.notify();
     }
@@ -459,6 +459,14 @@ impl ConnectionManagement {
 
         let host_error = match self.host_validation {
             HostValidationResult::Valid | HostValidationResult::Empty => None,
+            HostValidationResult::InvalidHost
+                if crate::engine_form::is_warehouse(self.database_type) =>
+            {
+                Some(
+                    crate::connection_editor_warehouse::WarehouseIssue::Host(self.database_type)
+                        .message(),
+                )
+            }
             HostValidationResult::InvalidHost => Some(crate::localization::text(
                 "connections.management.invalid_host",
             )),
@@ -482,6 +490,17 @@ impl ConnectionManagement {
                     ))
                     .into_any_element(),
             )]
+        } else if auth_mode == AuthMode::Warehouse {
+            let host = self.server.clone();
+            self.warehouse_form
+                .update(cx, |form, _| form.set_server_host(host));
+            vec![
+                div()
+                    .px(px(s(12.0)))
+                    .py(px(s(8.0)))
+                    .child(self.warehouse_form.clone())
+                    .into_any_element(),
+            ]
         } else {
             vec![Self::card_row_stacked(
                 &crate::localization::text("connections.management.auth_mode_label"),
@@ -791,6 +810,9 @@ impl ConnectionManagement {
             div()
                 .px(px(s(12.0)))
                 .pb(px(s(6.0)))
+                .flex()
+                .items_center()
+                .gap(px(s(8.0)))
                 .child(
                     Button::new("cm-paste-url")
                         .ghost()
@@ -801,6 +823,17 @@ impl ConnectionManagement {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.url_paste_open = !this.url_paste_open;
                             cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("cm-discover-cloud-profiles")
+                        .ghost()
+                        .small()
+                        .label(crate::localization::text(
+                            "warehouse.tree.discover_local_profiles",
+                        ))
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            cx.emit(ConnectionManagementEvent::DiscoverCloudProfilesRequested);
                         })),
                 )
                 .into_any_element(),
@@ -874,7 +907,10 @@ impl ConnectionManagement {
                     .into_any_element(),
             );
         }
-        if !lance_engine && !cluster_uri {
+        if !lance_engine
+            && !cluster_uri
+            && !crate::engine_form::is_http_warehouse(self.database_type)
+        {
             server_rows.push(Self::card_row(
                 &crate::localization::text("connections.management.port_label"),
                 div().w(px(s(90.0))).child(port).into_any_element(),

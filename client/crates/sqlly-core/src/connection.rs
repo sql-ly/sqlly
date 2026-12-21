@@ -1,3 +1,4 @@
+use crate::warehouse::WarehouseAuth;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlly_lang::sqlmodel::{DatabaseType, DbTypeMetadata};
@@ -80,6 +81,9 @@ pub enum AuthenticationType {
         #[serde(default = "SecretRef::empty_in_memory")]
         secret_ref: SecretRef,
     },
+    /// A sign-in only the cloud warehouses have. Like cloud IAM, the token it
+    /// yields rides in `ConnectionProfile::runtime_cloud_iam_token`.
+    Warehouse(WarehouseAuth),
 }
 
 /// How a [`AuthenticationType::PostgresOAuth`] connection gets its token.
@@ -100,6 +104,12 @@ impl AuthenticationType {
             self,
             AuthenticationType::AwsRdsIam { .. } | AuthenticationType::GcpCloudSqlIam { .. }
         )
+    }
+
+    /// A warehouse sign-in, whose token is minted before connecting by the
+    /// engine's own flow rather than by the RDS / Cloud SQL one.
+    pub fn is_warehouse(&self) -> bool {
+        matches!(self, AuthenticationType::Warehouse(_))
     }
 
     /// PostgreSQL 18 OAuth (OAUTHBEARER) sign-in.
@@ -125,6 +135,7 @@ impl AuthenticationType {
             | AuthenticationType::AwsRdsIam { username, .. }
             | AuthenticationType::GcpCloudSqlIam { username }
             | AuthenticationType::PostgresOAuth { username, .. } => Some(username),
+            AuthenticationType::Warehouse(auth) => auth.username(),
             AuthenticationType::Integrated
             | AuthenticationType::EntraDeviceCode
             | AuthenticationType::EntraBrowser
@@ -139,6 +150,7 @@ impl AuthenticationType {
             AuthenticationType::SqlLogin { secret_ref, .. }
             | AuthenticationType::AuthToken { secret_ref }
             | AuthenticationType::PostgresOAuth { secret_ref, .. } => Some(secret_ref),
+            AuthenticationType::Warehouse(auth) => auth.secret_ref(),
             _ => None,
         }
     }
@@ -150,13 +162,14 @@ impl AuthenticationType {
             AuthenticationType::SqlLogin { secret_ref, .. }
             | AuthenticationType::AuthToken { secret_ref }
             | AuthenticationType::PostgresOAuth { secret_ref, .. } => Some(secret_ref),
+            AuthenticationType::Warehouse(auth) => auth.secret_ref_mut(),
             _ => None,
         }
     }
 
     /// Token-as-credential sign-ins never travel in plaintext.
     pub fn requires_tls(&self) -> bool {
-        self.is_cloud_iam() || self.is_pg_oauth()
+        self.is_cloud_iam() || self.is_pg_oauth() || self.is_warehouse()
     }
 }
 
@@ -1190,6 +1203,11 @@ pub struct ConnectionProfile {
     /// OAuth access token) minted at connect time. Never persisted.
     #[serde(skip)]
     pub runtime_cloud_iam_token: Option<String>,
+    /// Runtime-only database user that came back with a temporary Redshift
+    /// password (`IAM:ann`, `IAMR:role`). It replaces the login user for the
+    /// session; the profile keeps the name the user typed. Never persisted.
+    #[serde(skip)]
+    pub runtime_database_user: Option<String>,
     /// Runtime-only: run every batch under a read-only mode the database
     /// itself enforces (a read-only transaction that is always rolled back;
     /// `PRAGMA query_only` on SQLite; a rolled-back transaction plus a
@@ -1308,6 +1326,11 @@ pub struct ConnectionProfile {
     /// directories and on profiles saved before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lance_remote: Option<crate::lance_remote::LanceRemoteConfig>,
+    /// Snowflake, BigQuery, Databricks and Redshift only: the settings those
+    /// engines need beyond host, port and database. Secret-free. Absent on
+    /// every other engine and on profiles saved before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<crate::warehouse::WarehouseSettings>,
 }
 
 /// A connection's own display time zone for result grids (see
@@ -1703,6 +1726,7 @@ impl ConnectionProfile {
             entra_account: None,
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            runtime_database_user: None,
             enforce_read_only: false,
             provenance: ConnectionProvenance::Manual,
             status: ConnectionStatus::default(),
@@ -1724,6 +1748,7 @@ impl ConnectionProfile {
             hidden_schemas: Default::default(),
             display_time_zone: None,
             lance_remote: None,
+            warehouse: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1819,6 +1844,7 @@ impl ConnectionProfile {
             entra_account: None,
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            runtime_database_user: None,
             enforce_read_only: false,
             provenance: ConnectionProvenance::Manual,
             status: ConnectionStatus::default(),
@@ -1840,6 +1866,7 @@ impl ConnectionProfile {
             hidden_schemas: Default::default(),
             display_time_zone: None,
             lance_remote: None,
+            warehouse: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1947,6 +1974,7 @@ impl ConnectionProfile {
             entra_account: None,
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            runtime_database_user: None,
             enforce_read_only: false,
             provenance: ConnectionProvenance::Manual,
             status: ConnectionStatus::default(),
@@ -1968,6 +1996,7 @@ impl ConnectionProfile {
             hidden_schemas: Default::default(),
             display_time_zone: None,
             lance_remote: None,
+            warehouse: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -2055,6 +2084,9 @@ impl ConnectionProfile {
                 database
             );
         }
+        if self.database_type.is_cloud_warehouse() {
+            return self.warehouse_catalog_identity();
+        }
         let auth = match &self.authentication {
             AuthenticationType::SqlLogin { username, .. } => format!("sql:{username}"),
             AuthenticationType::EntraDeviceCode => "entra-device".to_string(),
@@ -2066,6 +2098,7 @@ impl ConnectionProfile {
             }
             AuthenticationType::AuthToken { .. } => "auth-token".to_string(),
             AuthenticationType::PostgresOAuth { username, .. } => format!("pg-oauth:{username}"),
+            AuthenticationType::Warehouse(auth) => format!("warehouse:{}", auth.method()),
         };
         format!(
             "{}|{}|{}|{}|{}|{}",
@@ -2076,6 +2109,100 @@ impl ConnectionProfile {
             self.encrypt,
             self.trust_server_certificate,
         )
+    }
+
+    /// Catalog identity of a cloud warehouse. What a sign-in can see depends
+    /// on settings the frozen format does not carry (a Snowflake role, the
+    /// BigQuery projects), and most of these sign-ins have no user name, so
+    /// those are keyed by the profile instead of sharing one catalog.
+    fn warehouse_catalog_identity(&self) -> String {
+        use crate::warehouse::WarehouseSettings;
+        let who = match self.authentication.username().filter(|u| !u.is_empty()) {
+            Some(user) => format!("user:{user}"),
+            None => format!("profile:{}", self.id.0),
+        };
+        let scope: Vec<&str> = match &self.warehouse {
+            Some(WarehouseSettings::Snowflake(s)) => vec![s.role.as_deref().unwrap_or("")],
+            Some(WarehouseSettings::BigQuery(s)) => std::iter::once(s.billing_project.as_str())
+                .chain([s.location.as_deref().unwrap_or("")])
+                .chain(s.extra_projects.iter().map(String::as_str))
+                .collect(),
+            Some(WarehouseSettings::Databricks(_) | WarehouseSettings::Redshift(_)) | None => {
+                Vec::new()
+            }
+        };
+        let server = self.server.trim().to_ascii_lowercase();
+        let port = self.port.to_string();
+        let mut identity = format!("warehouse:v1|{:?}", self.database_type);
+        // Length-prefixed, so no value can imitate the separator.
+        for part in [
+            server.as_str(),
+            port.as_str(),
+            self.database.as_deref().unwrap_or(""),
+            who.as_str(),
+        ]
+        .into_iter()
+        .chain(scope)
+        {
+            identity.push_str(&format!("|{}:{part}", part.len()));
+        }
+        identity
+    }
+
+    /// Why this profile must not be used to reach its warehouse, or empty.
+    /// English for logs and import reports; the editor has its own text.
+    ///
+    /// A password over the Redshift wire protocol may go to a host of the
+    /// user's own naming (a custom domain name, a tunnel). Everything else
+    /// carries a bearer token or temporary credential and is pinned to the
+    /// vendor's hosts.
+    pub fn validate_warehouse(&self) -> Vec<String> {
+        let engine = self.database_type;
+        let mut errors = Vec::new();
+        if !engine.is_cloud_warehouse() {
+            if self.warehouse.is_some() || self.authentication.is_warehouse() {
+                errors.push(format!(
+                    "{} does not take cloud warehouse settings",
+                    engine.display_name()
+                ));
+            }
+            return errors;
+        }
+        if self
+            .warehouse
+            .as_ref()
+            .is_some_and(|settings| settings.engine() != engine)
+        {
+            errors.push(format!(
+                "the warehouse settings are not for {}",
+                engine.display_name()
+            ));
+        }
+        if let AuthenticationType::Warehouse(auth) = &self.authentication
+            && !auth.supports(engine)
+        {
+            errors.push(format!(
+                "this sign-in method is not supported for {}",
+                engine.display_name()
+            ));
+        }
+        let pinned = engine.is_http_warehouse() || self.authentication.is_warehouse();
+        if pinned {
+            if !crate::warehouse::is_warehouse_host(engine, self.server.trim()) {
+                errors.push(format!(
+                    "{:?} is not a {} host",
+                    self.server.trim(),
+                    engine.display_name()
+                ));
+            }
+            if !self.encrypt || self.effective_tls_mode() != TlsMode::VerifyFull {
+                errors.push(format!(
+                    "{} needs an encrypted connection with a verified certificate",
+                    engine.display_name()
+                ));
+            }
+        }
+        errors
     }
 
     /// Identity used to key warm-connection pools. Same as
@@ -2090,7 +2217,12 @@ impl ConnectionProfile {
     /// An Entra profile with no account binding falls back to the profile's
     /// unique id, so two unbound profiles can never collide either.
     pub fn pool_identity(&self) -> String {
-        let base = self.catalog_identity();
+        let mut base = self.catalog_identity();
+        if let Some(settings) = &self.warehouse {
+            // A session holds its virtual warehouse, schema and limits.
+            let settings = serde_json::to_string(settings).unwrap_or_default();
+            base.push_str(&format!("|{}:{settings}", settings.len()));
+        }
         match &self.authentication {
             AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => {
                 let account = match &self.entra_account {
@@ -2141,6 +2273,20 @@ impl ConnectionProfile {
                 PgOAuthFlow::DeviceCode => format!("OAuth device code ({username})"),
                 PgOAuthFlow::BearerToken => format!("OAuth bearer token ({username})"),
             },
+            AuthenticationType::Warehouse(auth) => {
+                let method = match auth {
+                    WarehouseAuth::SnowflakeKeyPair { .. } => "Key pair",
+                    WarehouseAuth::BrowserOAuth { .. } => "Browser sign-in",
+                    WarehouseAuth::ClientCredentials { .. } => "Service principal",
+                    WarehouseAuth::GoogleDefault { .. } => "Google default credentials",
+                    WarehouseAuth::GoogleServiceAccountFile { .. } => "Google service account",
+                    WarehouseAuth::RedshiftIam { .. } => "AWS IAM",
+                };
+                match auth.username() {
+                    Some(user) => format!("{method} ({user})"),
+                    None => method.to_string(),
+                }
+            }
         };
 
         let mut warnings = Vec::new();
@@ -2375,7 +2521,8 @@ impl ConnectionProfile {
     /// - `provenance` is `Manual`: the copy was made by hand, whatever the
     ///   original was discovered or imported from.
     /// - Runtime-only tokens (`runtime_entra_access_token`,
-    ///   `runtime_cloud_iam_token`) are dropped; they are session state.
+    ///   `runtime_cloud_iam_token` and its `runtime_database_user`) are
+    ///   dropped; they are session state.
     pub fn duplicate_named(&self, name: impl Into<String>) -> DuplicatedProfile {
         let mut secrets = Vec::new();
         let authentication = match &self.authentication {
@@ -2404,6 +2551,13 @@ impl ConnectionProfile {
                 flow: *flow,
                 secret_ref: duplicate_secret_ref(secret_ref, &mut secrets),
             },
+            AuthenticationType::Warehouse(auth) => {
+                let mut copy = auth.clone();
+                if let Some(secret_ref) = copy.secret_ref_mut() {
+                    *secret_ref = duplicate_secret_ref(secret_ref, &mut secrets);
+                }
+                AuthenticationType::Warehouse(copy)
+            }
             other => other.clone(),
         };
         // Legacy `ssh_tunnel` mirrors `transport.ssh` on every profile the
@@ -2435,6 +2589,7 @@ impl ConnectionProfile {
             provenance: ConnectionProvenance::Manual,
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
+            runtime_database_user: None,
             // Cloud Lance credentials are never duplicated: the copy keeps
             // the sign-in choice and asks for its secrets again.
             lance_remote: self
@@ -2548,6 +2703,7 @@ mod tests {
             }),
             runtime_entra_access_token: Some("runtime-token".into()),
             runtime_cloud_iam_token: Some("iam-token".into()),
+            runtime_database_user: Some("IAM:ann".into()),
             provenance: ConnectionProvenance::Imported,
             status: ConnectionStatus {
                 last_connected_at: Some(Utc::now()),
@@ -2601,6 +2757,7 @@ mod tests {
             hidden_schemas: Default::default(),
             display_time_zone: None,
             lance_remote: None,
+            warehouse: None,
             masking: MaskingOverrides {
                 include: vec![MaskRule {
                     pattern: "ssn".into(),
@@ -2614,6 +2771,134 @@ mod tests {
             tls_trust_os_roots: false,
             tls_direct: false,
         }
+    }
+
+    fn snowflake_profile() -> ConnectionProfile {
+        let mut p = ConnectionProfile::sql_login(
+            "sf",
+            "org-acct.snowflakecomputing.com",
+            "",
+            SecretRef::empty_in_memory(),
+        );
+        p.database_type = DatabaseType::Snowflake;
+        p.port = 443;
+        p.database = Some("SALES".into());
+        p.authentication = AuthenticationType::Warehouse(WarehouseAuth::SnowflakeKeyPair {
+            username: "ann".into(),
+            key_path: "/keys/ann.p8".into(),
+            passphrase_ref: SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: "44444444-4444-4444-4444-444444444444".into(),
+            },
+        });
+        p.warehouse = Some(crate::warehouse::WarehouseSettings::Snowflake(
+            crate::warehouse::SnowflakeSettings {
+                warehouse: Some("WH".into()),
+                role: Some("ANALYST".into()),
+                schema: None,
+                query_tag: None,
+            },
+        ));
+        p
+    }
+
+    #[test]
+    fn warehouse_profiles_round_trip_and_never_persist_runtime_credentials() {
+        let mut p = snowflake_profile();
+        p.runtime_cloud_iam_token = Some("minted".into());
+        p.runtime_database_user = Some("IAM:ann".into());
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(
+            !json.contains("minted") && !json.contains("IAM:ann"),
+            "{json}"
+        );
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.warehouse, p.warehouse);
+        assert_eq!(back.authentication, p.authentication);
+        assert_eq!(back.runtime_database_user, None);
+        let plain = ConnectionProfile::sql_login("a", "h", "u", SecretRef::empty_in_memory());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("warehouse"));
+    }
+
+    #[test]
+    fn duplicating_a_warehouse_profile_re_mints_its_secret() {
+        let mut p = snowflake_profile();
+        p.runtime_cloud_iam_token = Some("minted".into());
+        p.runtime_database_user = Some("IAM:ann".into());
+        let DuplicatedProfile { profile, secrets } = p.duplicate();
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(Some(&secrets[0].from), p.authentication.secret_ref());
+        assert_eq!(Some(&secrets[0].to), profile.authentication.secret_ref());
+        assert_ne!(secrets[0].from.key, secrets[0].to.key);
+        assert_eq!(profile.warehouse, p.warehouse);
+        assert_eq!(profile.runtime_cloud_iam_token, None);
+        assert_eq!(profile.runtime_database_user, None);
+    }
+
+    #[test]
+    fn warehouse_identities_separate_what_a_sign_in_can_see() {
+        use crate::warehouse::WarehouseSettings;
+        let base = snowflake_profile();
+        assert!(
+            base.catalog_identity()
+                .starts_with("warehouse:v1|Snowflake|")
+        );
+        let with = |edit: &dyn Fn(&mut crate::warehouse::SnowflakeSettings)| {
+            let mut p = base.clone();
+            if let Some(WarehouseSettings::Snowflake(s)) = p.warehouse.as_mut() {
+                edit(s);
+            }
+            p
+        };
+        let other_role = with(&|s| s.role = Some("ADMIN".into()));
+        assert_ne!(base.catalog_identity(), other_role.catalog_identity());
+        let other_compute = with(&|s| s.warehouse = Some("BIG".into()));
+        assert_eq!(base.catalog_identity(), other_compute.catalog_identity());
+        assert_ne!(base.pool_identity(), other_compute.pool_identity());
+
+        // Two tokens on one host: no user name tells them apart.
+        let mut first = base.clone();
+        first.authentication = AuthenticationType::AuthToken {
+            secret_ref: SecretRef::empty_in_memory(),
+        };
+        let mut second = first.clone();
+        second.id = ConnectionId::new();
+        assert_ne!(first.catalog_identity(), second.catalog_identity());
+        assert_ne!(first.pool_identity(), second.pool_identity());
+
+        let mut minted = base.clone();
+        minted.runtime_cloud_iam_token = Some("t".into());
+        minted.runtime_database_user = Some("IAM:ann".into());
+        assert_eq!(base.pool_identity(), minted.pool_identity());
+    }
+
+    #[test]
+    fn warehouse_credentials_are_pinned_to_the_vendors_hosts() {
+        let good = snowflake_profile();
+        assert_eq!(good.validate_warehouse(), Vec::<String>::new());
+        let mut p = good.clone();
+        p.server = "snowflakecomputing.com.evil.test".into();
+        assert!(!p.validate_warehouse().is_empty());
+        let mut p = good.clone();
+        p.trust_server_certificate = true;
+        assert!(!p.validate_warehouse().is_empty());
+        let mut p = good.clone();
+        p.database_type = DatabaseType::BigQuery;
+        assert!(p.validate_warehouse().len() >= 2);
+
+        let mut p = ConnectionProfile::sql_login(
+            "rs",
+            "redshift.corp.example",
+            "u",
+            SecretRef::empty_in_memory(),
+        );
+        p.database_type = DatabaseType::Redshift;
+        assert!(p.validate_warehouse().is_empty());
+        p.authentication = AuthenticationType::Warehouse(WarehouseAuth::RedshiftIam {
+            profile: None,
+            db_user: String::new(),
+        });
+        assert!(!p.validate_warehouse().is_empty());
     }
 
     /// Every keyring reference reachable from a profile, in a stable order.
@@ -2694,6 +2979,7 @@ mod tests {
         assert_eq!(copy.provenance, ConnectionProvenance::Manual);
         assert_eq!(copy.runtime_entra_access_token, None);
         assert_eq!(copy.runtime_cloud_iam_token, None);
+        assert_eq!(copy.runtime_database_user, None);
 
         // Normalise the deliberate differences away; everything else must be
         // identical, which is what catches a future field the copy forgot.
@@ -2704,6 +2990,7 @@ mod tests {
         expected.provenance = ConnectionProvenance::Manual;
         expected.runtime_entra_access_token = None;
         expected.runtime_cloud_iam_token = None;
+        expected.runtime_database_user = None;
         expected.authentication = copy.authentication.clone();
         expected.ssh_tunnel = copy.ssh_tunnel.clone();
         expected.transport = copy.transport.clone();

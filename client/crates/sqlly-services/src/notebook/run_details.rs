@@ -55,6 +55,26 @@ pub struct RunDetails {
     /// the scope its stored output is read back under.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identities: BTreeMap<String, ConnectionIdentity>,
+    /// Warehouse cost and execution telemetry captured per SQL cell.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub warehouse_stats: BTreeMap<String, CellWarehouseStats>,
+}
+
+/// Warehouse cost and execution telemetry captured for a single SQL cell.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CellWarehouseStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_billed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_scanned: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -212,6 +212,10 @@ const ORACLE_JSON: &str = include_str!("../../data/builtins/oracle.json");
 /// ClickHouse parses with the MySQL family, so no [`Dialect`] names it: the
 /// catalog is selected by the server type in [`builtins_for`].
 const CLICKHOUSE_JSON: &str = include_str!("../../data/builtins/clickhouse.json");
+const SNOWFLAKE_JSON: &str = include_str!("../../data/builtins/snowflake.json");
+const BIGQUERY_JSON: &str = include_str!("../../data/builtins/bigquery.json");
+const DATABRICKS_JSON: &str = include_str!("../../data/builtins/databricks.json");
+const REDSHIFT_JSON: &str = include_str!("../../data/builtins/redshift.json");
 
 fn dialect_json(dialect: Dialect) -> &'static str {
     match dialect {
@@ -765,26 +769,72 @@ pub fn builtins(dialect: Dialect) -> &'static BuiltinCatalog {
     CATALOGS[slot].get_or_init(|| BuiltinCatalog::build(dialect))
 }
 
-/// The vocabulary for the concrete server a connection talks to. ClickHouse
-/// shares MySQL's parser family — [`DatabaseType::family`] maps it to
-/// [`Dialect::MySql`] — so a [`Dialect`] alone cannot select its catalog:
-/// the server type does. Every other server resolves to its family's
-/// catalog, exactly what [`builtins`] returns for the same [`Dialect`].
+/// The vocabulary for the concrete server a connection talks to. Engines that
+/// borrow another dialect's parser family — ClickHouse and BigQuery map to
+/// [`Dialect::MySql`]; Snowflake, Databricks, and Redshift map to
+/// [`Dialect::Postgres`] — select their native catalog by server type here.
+/// Every other server resolves to its family's catalog, matching [`builtins`].
 pub fn builtins_for(server: DatabaseType) -> &'static BuiltinCatalog {
-    if server == DatabaseType::ClickHouse {
-        static CLICKHOUSE: OnceLock<BuiltinCatalog> = OnceLock::new();
-        return CLICKHOUSE.get_or_init(|| {
-            BuiltinCatalog::build_files(Dialect::MySql, true, "clickhouse.json", CLICKHOUSE_JSON)
-        });
+    match server {
+        DatabaseType::ClickHouse => {
+            static CLICKHOUSE: OnceLock<BuiltinCatalog> = OnceLock::new();
+            CLICKHOUSE.get_or_init(|| {
+                BuiltinCatalog::build_files(
+                    Dialect::MySql,
+                    true,
+                    "clickhouse.json",
+                    CLICKHOUSE_JSON,
+                )
+            })
+        }
+        DatabaseType::Snowflake => {
+            static SNOWFLAKE: OnceLock<BuiltinCatalog> = OnceLock::new();
+            SNOWFLAKE.get_or_init(|| {
+                BuiltinCatalog::build_files(
+                    Dialect::Postgres,
+                    false,
+                    "snowflake.json",
+                    SNOWFLAKE_JSON,
+                )
+            })
+        }
+        DatabaseType::BigQuery => {
+            static BIGQUERY: OnceLock<BuiltinCatalog> = OnceLock::new();
+            BIGQUERY.get_or_init(|| {
+                BuiltinCatalog::build_files(Dialect::MySql, false, "bigquery.json", BIGQUERY_JSON)
+            })
+        }
+        DatabaseType::Databricks => {
+            static DATABRICKS: OnceLock<BuiltinCatalog> = OnceLock::new();
+            DATABRICKS.get_or_init(|| {
+                BuiltinCatalog::build_files(
+                    Dialect::Postgres,
+                    false,
+                    "databricks.json",
+                    DATABRICKS_JSON,
+                )
+            })
+        }
+        DatabaseType::Redshift => {
+            static REDSHIFT: OnceLock<BuiltinCatalog> = OnceLock::new();
+            REDSHIFT.get_or_init(|| {
+                BuiltinCatalog::build_files(
+                    Dialect::Postgres,
+                    false,
+                    "redshift.json",
+                    REDSHIFT_JSON,
+                )
+            })
+        }
+        _ => builtins(server.family()),
     }
-    builtins(server.family())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const FILES: [(&str, &str); 7] = [
+    const FILES: [(&str, &str); 11] = [
         ("common.json", COMMON_JSON),
         ("sqlserver.json", SQLSERVER_JSON),
         ("postgres.json", POSTGRES_JSON),
@@ -792,6 +842,10 @@ mod tests {
         ("sqlite.json", SQLITE_JSON),
         ("oracle.json", ORACLE_JSON),
         ("clickhouse.json", CLICKHOUSE_JSON),
+        ("snowflake.json", SNOWFLAKE_JSON),
+        ("bigquery.json", BIGQUERY_JSON),
+        ("databricks.json", DATABRICKS_JSON),
+        ("redshift.json", REDSHIFT_JSON),
     ];
 
     fn strict(name: &str, json: &str) -> BuiltinFile {
@@ -878,6 +932,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn warehouse_builtin_names_match_catalog() {
+        let warehouse_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../sqlly-lang/src/sqlmodel/builtin_names/warehouse.rs"
+        );
+        let warehouse_src = std::fs::read_to_string(warehouse_path)
+            .expect("read warehouse.rs")
+            .replace("\r\n", "\n");
+        let warehouse_names: HashSet<String> = warehouse_src
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                let inner = trimmed.strip_prefix('"')?.strip_suffix("\",")?;
+                Some(inner.to_string())
+            })
+            .collect();
+
+        let mut missing = Vec::new();
+        for (label, json) in [
+            ("snowflake", SNOWFLAKE_JSON),
+            ("bigquery", BIGQUERY_JSON),
+            ("databricks", DATABRICKS_JSON),
+            ("redshift", REDSHIFT_JSON),
+        ] {
+            let file: BuiltinFile = serde_json::from_str(json).expect("valid warehouse catalog");
+            for func in file.functions {
+                if func.name.starts_with("@@") {
+                    continue;
+                }
+                let upper = func.name.to_ascii_uppercase();
+                if !warehouse_names.contains(&upper) {
+                    missing.push(format!("{label}:{upper}"));
+                }
+                assert!(
+                    sqlly_lang::sqlmodel::is_builtin_function_in_any_dialect(&func.name),
+                    "warehouse function {label}:{upper} not recognized by is_builtin_function_in_any_dialect"
+                );
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "warehouse.rs is missing functions from warehouse catalogs: {missing:?}"
+        );
+    }
+
     /// Structural rules every data file must follow. Collects every problem
     /// so one run reports a file's whole list.
     #[test]
@@ -891,7 +993,12 @@ mod tests {
                 if !seen.insert(format!("f:{}", fold(&f.name))) {
                     problems.push(format!("{who} is listed twice"));
                 }
-                if f.name.is_empty() || !f.name.chars().all(is_word_char) {
+                if f.name.is_empty()
+                    || !f
+                        .name
+                        .split('.')
+                        .all(|seg| !seg.is_empty() && seg.chars().all(is_word_char))
+                {
                     problems.push(format!("{who}: name must be one identifier"));
                 }
                 if f.category.trim().is_empty() {
@@ -987,6 +1094,21 @@ mod tests {
                 assert!(
                     !c.is_keyword_word(&k.to_ascii_lowercase()),
                     "{dialect:?}: {k} is both a constant and a keyword word"
+                );
+            }
+        }
+        for server in [
+            DatabaseType::ClickHouse,
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            let c = builtins_for(server);
+            for k in c.constants.keys() {
+                assert!(
+                    !c.is_keyword_word(&k.to_ascii_lowercase()),
+                    "{server:?}: {k} is both a constant and a keyword word"
                 );
             }
         }
@@ -1598,5 +1720,133 @@ mod coverage {
                 via_dialect.function("COUNT").map(|f| f.summary.as_str())
             );
         }
+    }
+
+    #[test]
+    fn cloud_warehouse_catalogs_return_native_vocabulary() {
+        let sf = builtins_for(DatabaseType::Snowflake);
+        assert_eq!(sf.dialect, Dialect::Postgres);
+        for f in [
+            "PARSE_JSON",
+            "TRY_PARSE_JSON",
+            "FLATTEN",
+            "OBJECT_CONSTRUCT",
+            "IFF",
+            "ZEROIFNULL",
+            "RESULT_SCAN",
+            "CURRENT_WAREHOUSE",
+            "GENERATOR",
+            "UUID_STRING",
+        ] {
+            assert!(sf.function(f).is_some(), "Snowflake missing {f}");
+        }
+        for t in [
+            "VARIANT",
+            "OBJECT",
+            "ARRAY",
+            "TIMESTAMP_NTZ",
+            "DECFLOAT",
+            "VECTOR",
+        ] {
+            assert!(sf.data_type(t).is_some(), "Snowflake missing type {t}");
+        }
+        assert!(sf.keyword("QUALIFY").is_some());
+        assert!(sf.function("jsonb_build_object").is_none());
+
+        let bq = builtins_for(DatabaseType::BigQuery);
+        assert_eq!(bq.dialect, Dialect::MySql);
+        for f in [
+            "SAFE_DIVIDE",
+            "SAFE_CAST",
+            "UNNEST",
+            "GENERATE_DATE_ARRAY",
+            "JSON_VALUE",
+            "FARM_FINGERPRINT",
+            "ST_GEOGPOINT",
+            "NET.HOST",
+            "ML.PREDICT",
+        ] {
+            assert!(bq.function(f).is_some(), "BigQuery missing {f}");
+        }
+        for t in [
+            "INT64",
+            "FLOAT64",
+            "BIGNUMERIC",
+            "BOOL",
+            "STRUCT",
+            "GEOGRAPHY",
+            "RANGE",
+        ] {
+            assert!(bq.data_type(t).is_some(), "BigQuery missing type {t}");
+        }
+        for v in [
+            "@@project_id",
+            "@@dataset_id",
+            "@@script.bytes_billed",
+            "@@error.message",
+        ] {
+            assert!(
+                bq.system_variable(v).is_some(),
+                "BigQuery missing variable {v}"
+            );
+        }
+        assert!(bq.function("GROUP_CONCAT").is_none());
+
+        let dbx = builtins_for(DatabaseType::Databricks);
+        assert_eq!(dbx.dialect, Dialect::Postgres);
+        for f in [
+            "EXPLODE",
+            "EXPLODE_OUTER",
+            "VARIANT_GET",
+            "TRY_VARIANT_GET",
+            "NAMED_STRUCT",
+            "COLLECT_LIST",
+            "TRANSFORM",
+            "CURRENT_CATALOG",
+            "XXHASH64",
+            "AI_QUERY",
+        ] {
+            assert!(dbx.function(f).is_some(), "Databricks missing {f}");
+        }
+        for t in [
+            "TINYINT",
+            "BIGINT",
+            "STRING",
+            "TIMESTAMP_NTZ",
+            "MAP",
+            "STRUCT",
+            "VARIANT",
+        ] {
+            assert!(dbx.data_type(t).is_some(), "Databricks missing type {t}");
+        }
+        assert!(dbx.function("jsonb_build_object").is_none());
+
+        let rs = builtins_for(DatabaseType::Redshift);
+        assert_eq!(rs.dialect, Dialect::Postgres);
+        for f in [
+            "NVL",
+            "DECODE",
+            "LISTAGG",
+            "JSON_PARSE",
+            "JSON_EXTRACT_PATH_TEXT",
+            "FNV_HASH",
+            "HLL_CREATE_SKETCH",
+            "PG_LAST_QUERY_ID",
+            "LAST_USER_QUERY_ID",
+        ] {
+            assert!(rs.function(f).is_some(), "Redshift missing {f}");
+        }
+        for t in [
+            "SUPER",
+            "HLLSKETCH",
+            "VARBYTE",
+            "TIMESTAMPTZ",
+            "GEOMETRY",
+            "GEOGRAPHY",
+        ] {
+            assert!(rs.data_type(t).is_some(), "Redshift missing type {t}");
+        }
+        assert!(rs.keyword("APPROXIMATE").is_some());
+        assert!(rs.function("jsonb_build_object").is_none());
     }
 }

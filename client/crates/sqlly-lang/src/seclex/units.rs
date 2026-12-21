@@ -54,6 +54,15 @@ pub fn execution_units(sql: &str, db: DatabaseType) -> Vec<ExecUnit> {
             .into_iter()
             .filter_map(|(start, end)| trimmed_unit(sql, start, end, LexEngine::ClickHouse))
             .collect(),
+        ConnectionKind::SnowflakeHttp => super::snowflake::execution_units(sql),
+        ConnectionKind::DatabricksHttp => super::databricks::unit_spans(sql)
+            .into_iter()
+            .filter_map(|(start, end)| trimmed_unit(sql, start, end, LexEngine::Databricks))
+            .collect(),
+        ConnectionKind::RedshiftWire => split_top_level(sql, LexEngine::Redshift)
+            .into_iter()
+            .filter_map(|(start, end)| trimmed_unit(sql, start, end, LexEngine::Redshift))
+            .collect(),
         ConnectionKind::OracleNet => crate::sqllex::oracle_script::split_script_spans(sql)
             .into_iter()
             .map(|(statement, start, end)| {

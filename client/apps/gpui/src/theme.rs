@@ -1086,6 +1086,10 @@ impl Theme {
             ConnectionKind::Odbc => 0.83,           // Access magenta
             ConnectionKind::HttpApi => 0.52,        // cloud cyan
             ConnectionKind::KustoHttp => 0.55,      // Azure Data Explorer azure
+            ConnectionKind::SnowflakeHttp => 0.54,  // Snowflake ice blue
+            ConnectionKind::BigQueryHttp => 0.60,   // BigQuery blue
+            ConnectionKind::DatabricksHttp => 0.02, // Databricks orange-red
+            ConnectionKind::RedshiftWire => 0.75,   // Redshift purple
             ConnectionKind::Proprietary => 0.45,    // teal-green
         };
         let sat = if dark { 0.62 } else { 0.66 };

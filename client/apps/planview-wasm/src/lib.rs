@@ -100,8 +100,9 @@ impl Format {
         }
     }
 
-    pub fn from_plan_engine(engine: PlanEngine) -> Format {
-        match engine {
+    /// `None` for the cloud warehouses, whose plans only the app reads.
+    pub fn from_plan_engine(engine: PlanEngine) -> Option<Format> {
+        Some(match engine {
             PlanEngine::SqlServer => Format::SqlServer,
             PlanEngine::Postgres => Format::Postgres,
             PlanEngine::MySql => Format::MySql,
@@ -113,7 +114,22 @@ impl Format {
             PlanEngine::CockroachDb => Format::CockroachDb,
             PlanEngine::Trino => Format::Trino,
             PlanEngine::Spark => Format::Spark,
-        }
+            PlanEngine::Snowflake
+            | PlanEngine::BigQuery
+            | PlanEngine::Databricks
+            | PlanEngine::Redshift => return None,
+        })
+    }
+
+    /// The viewer's format for an imported plan, or an error for an engine
+    /// whose plans the page does not read.
+    fn for_imported(engine: PlanEngine) -> Result<Format, Box<ReadError>> {
+        Format::from_plan_engine(engine).ok_or_else(|| {
+            ReadError::plain(format!(
+                "{} plans are read in the SQLly app, not in the online viewer.",
+                engine.name()
+            ))
+        })
     }
 
     pub fn from_id(id: &str) -> Option<Format> {
@@ -151,8 +167,10 @@ pub enum Detected {
 
 /// Recognize the engine that produced `text` (already [`clean_input`]ed).
 pub fn detect(text: &str) -> Detected {
-    if let Some(found) = detect_plan_format(text) {
-        return Detected::Format(Format::from_plan_engine(found.format.engine()));
+    if let Some(format) =
+        detect_plan_format(text).and_then(|found| Format::from_plan_engine(found.format.engine()))
+    {
+        return Detected::Format(format);
     }
     // Not a plan format: the importer's error tells a recognizable
     // non-plan (it names what the text looks like) from plain noise.
@@ -212,7 +230,7 @@ impl ReadError {
             format: import
                 .format_id
                 .and_then(sqlly_intel::plans::PlanFormat::from_id)
-                .map(|format| Format::from_plan_engine(format.engine())),
+                .and_then(|format| Format::from_plan_engine(format.engine())),
         })
     }
 
@@ -254,7 +272,7 @@ pub fn import(text: &str, format: Option<Format>) -> Result<ImportedPlan, Box<Re
     if imported.plans.iter().all(|p| p.nodes.is_empty()) {
         return Err(Box::new(ReadError {
             label: Some(imported.format.label().to_string()),
-            format: Some(Format::from_plan_engine(imported.format.engine())),
+            format: Format::from_plan_engine(imported.format.engine()),
             ..*ReadError::plain(format!(
                 "The {} plan has no operators to show. If it came from a batch, the statements that ran may have produced no plan (SET and DECLARE do not).",
                 imported.format.engine().name()
@@ -439,7 +457,7 @@ pub fn analyze(text: &str, options: &Options) -> Result<Value, Box<ReadError>> {
     }
     let picked = picked_format(&options.format)?;
     let (imported, numbered) = read_statements(text, picked)?;
-    let format = Format::from_plan_engine(imported.format.engine());
+    let format = Format::for_imported(imported.format.engine())?;
     let detection = detect_plan_format(&cleaned).filter(|d| d.format == imported.format);
     let total_statements = numbered.len();
     let (indexes, mut plans): (Vec<usize>, Vec<ExecutionPlan>) = numbered.into_iter().unzip();
@@ -554,7 +572,7 @@ pub fn compare(
         let (imported, numbered) = read_statements(text, picked)?;
         let mut plans: Vec<ExecutionPlan> = numbered.into_iter().map(|(_, plan)| plan).collect();
         resolve_batch_aliases(&mut plans, &context);
-        Ok((Format::from_plan_engine(imported.format.engine()), plans))
+        Ok((Format::for_imported(imported.format.engine())?, plans))
     };
     let (before_format, before_plans) = read(before)?;
     let (after_format, after_plans) = read(after)?;

@@ -134,6 +134,8 @@ mod dbt;
 mod session_restore_tests;
 pub(crate) mod tools;
 mod validation;
+pub(crate) mod warehouse_controls;
+mod warehouse_run;
 mod window_layout;
 mod workspace;
 use workspace::restored_tab_connection_target;
@@ -309,6 +311,7 @@ actions!(
         SelectOutputHistory,
         SelectOutputDdl,
         SelectOutputDiff,
+        SelectOutputWarehouseStats,
         ReopenClosedTab,
         ThemeSystem,
         ThemeLight,
@@ -1050,6 +1053,8 @@ pub struct AppView {
     /// Debounce timer task for auto-validation on editor change. Replacing
     /// this field drops the prior `Task`, cancelling its pending fire.
     validation_debounce_task: Option<Task<()>>,
+    /// The BigQuery estimate and the question before a stopped warehouse.
+    warehouse_runs: warehouse_run::WarehouseRuns,
     /// Monotonic token for the pending validation request. Each new debounce
     /// cancels the prior by incrementing this; the in-flight task compares its
     /// captured token and discards stale results.
@@ -1688,6 +1693,7 @@ impl AppView {
             session_autosave_token: 0,
             last_query_error: None,
             validation_debounce_task: None,
+            warehouse_runs: Default::default(),
             validation_token: 0,
             // Real persisted settings (Preferences ▸ AI ▸ On device); an empty
             // model override falls back to the FIM default model. Refreshed on
@@ -2286,6 +2292,12 @@ impl AppView {
             // gpui-component requires the window's first view to be a `Root`,
             // which hosts its popup/dialog/notification layers.
             let app_view = cx.new(|cx| AppView::new(services, window, cx));
+            #[cfg(not(target_arch = "wasm32"))]
+            app_view.update(cx, |app, _| {
+                let drivers = std::sync::Arc::new(crate::warehouse_drivers::NativeWarehouses);
+                app.set_dry_run_estimator(drivers.clone());
+                app.set_warehouse_state_probe(drivers);
+            });
             cx.new(|cx| gpui_component::Root::new(app_view, window, cx))
         }) {
             // Reopening from the Dock with no window left leaves the app
@@ -2557,6 +2569,10 @@ impl AppView {
         g!(SelectOutputHistory, handle_select_output_history);
         g!(SelectOutputDdl, handle_select_output_ddl);
         g!(SelectOutputDiff, handle_select_output_diff);
+        g!(
+            SelectOutputWarehouseStats,
+            handle_select_output_warehouse_stats
+        );
         g!(ReopenClosedTab, handle_reopen_closed_tab);
         #[cfg(not(target_arch = "wasm32"))]
         g!(ToggleHistoryPanel, handle_toggle_history_panel_action);
@@ -2748,6 +2764,15 @@ impl AppView {
             t.output_tab = tab;
         }
         cx.notify();
+    }
+
+    pub(super) fn handle_select_output_warehouse_stats(
+        &mut self,
+        _action: &SelectOutputWarehouseStats,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_output_shortcut(OutputPanelTab::WarehouseStats, cx);
     }
 
     fn handle_tab_strip_key(
@@ -3470,6 +3495,12 @@ impl AppView {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.results == results) {
                     tab.auto_refresh_secs = *secs;
                 }
+                if secs.is_some()
+                    && let Some(tab_idx) = self.tabs.iter().position(|tab| tab.results == results)
+                    && self.refuse_warehouse_auto_refresh(tab_idx, cx)
+                {
+                    return;
+                }
                 self.ensure_auto_refresh_ticker(cx);
             }
             crate::results::ResultsViewEvent::TotalRowCountRequested {
@@ -3643,6 +3674,108 @@ impl AppView {
                     ),
                 );
                 cx.notify();
+            }
+            crate::results::ResultsViewEvent::WarehouseQueryIdCopied { query_id } => {
+                self.set_status(
+                    StatusLevel::Info,
+                    crate::localization::format(
+                        "warehouse.stats.query_id_copied_status",
+                        &[("query_id", &query_id)],
+                    ),
+                );
+                cx.notify();
+            }
+            crate::results::ResultsViewEvent::SnowflakeQueryProfileRequested { query_id } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let Some(profile) = self.active_profile.clone() else {
+                        results.update(cx, |view, cx| view.set_snowflake_profile_loading(None, cx));
+                        return;
+                    };
+                    if profile.database_type != sqlly_core::DatabaseType::Snowflake {
+                        results.update(cx, |view, cx| view.set_snowflake_profile_loading(None, cx));
+                        return;
+                    }
+                    let results_entity = results.clone();
+                    let qid = query_id.clone();
+                    self.with_warehouse_sign_in(profile, cx, move |_app, ready_profile, cx| {
+                        let qid_bg = qid.clone();
+                        let handle = crate::tokio_handle().spawn(async move {
+                            sqlly_engines::snowflake::fetch_query_profile(&ready_profile, &qid_bg)
+                                .await
+                        });
+                        cx.spawn(async move |this, cx| {
+                            let outcome = handle.await;
+                            let _ = this.update(cx, |app, cx| match outcome {
+                                Ok(Ok(profile_data)) => {
+                                    let plan = serde_json::to_string(&profile_data.operators)
+                                        .ok()
+                                        .and_then(|json| {
+                                            sqlly_intel::plans::parse_snowflake_operator_stats(
+                                                &json,
+                                            )
+                                            .ok()
+                                        });
+                                    let summary =
+                                        crate::results::warehouse_stats_pane::SnowflakeProfileSummary {
+                                            operator_count: profile_data.operators.len(),
+                                            partitions_scanned: profile_data
+                                                .summary
+                                                .partitions_scanned,
+                                            partitions_total: profile_data.summary.partitions_total,
+                                            bytes_scanned: profile_data.summary.bytes_scanned,
+                                            bytes_spilled_local: profile_data
+                                                .summary
+                                                .bytes_spilled_local,
+                                            bytes_spilled_remote: profile_data
+                                                .summary
+                                                .bytes_spilled_remote,
+                                            cache_hit_pct: profile_data.summary.cache_hit_pct,
+                                        };
+                                    results_entity.update(cx, |view, cx| {
+                                        view.apply_snowflake_query_profile(
+                                            qid.clone(),
+                                            summary,
+                                            plan,
+                                            cx,
+                                        );
+                                    });
+                                    app.set_status(
+                                        StatusLevel::Info,
+                                        crate::localization::format(
+                                            "warehouse.stats.query_profile_loaded",
+                                            &[("query_id", &qid)],
+                                        ),
+                                    );
+                                    cx.notify();
+                                }
+                                Ok(Err(err)) => {
+                                    results_entity.update(cx, |view, cx| {
+                                        view.set_snowflake_profile_loading(None, cx);
+                                    });
+                                    app.set_status(
+                                        StatusLevel::Error,
+                                        crate::localization::message(err.message()),
+                                    );
+                                    cx.notify();
+                                }
+                                Err(err) => {
+                                    results_entity.update(cx, |view, cx| {
+                                        view.set_snowflake_profile_loading(None, cx);
+                                    });
+                                    app.set_status(StatusLevel::Error, err.to_string());
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    });
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = query_id;
+                    results.update(cx, |view, cx| view.set_snowflake_profile_loading(None, cx));
+                }
             }
             crate::results::ResultsViewEvent::ClickHouseQueryStatsRequested { query_id } => {
                 let Some(profile) = self.active_profile.clone() else {
@@ -6616,6 +6749,8 @@ impl AppView {
                     .items_center()
                     .gap(px(Theme::scaled(2.0)))
                     .child(self.render_run_button(cx))
+                    .children(self.render_bigquery_estimate())
+                    .children(self.render_warehouse_context_strip(cx))
                     .children(self.render_sqlcmd_toggle(cx))
                     .child(self.render_transaction_controls(cx)),
             ));
@@ -8521,6 +8656,7 @@ impl Render for AppView {
         // changed (theme kind/family switch, OS appearance flip, font prefs).
         // Fingerprint-gated, so steady-state frames are a cheap compare.
         crate::theme::sync_component_theme(cx);
+        self.sync_bigquery_estimate(cx);
 
         if self.zoom_slider_needs_sync {
             self.zoom_slider_needs_sync = false;
@@ -9846,6 +9982,12 @@ impl Render for AppView {
                 .build(self, window, cx),
             );
         }
+        if let Some(question) = self.render_warehouse_start_question(window, cx) {
+            stack = stack.child(question);
+        }
+        if let Some(discovery) = self.render_cloud_profile_discovery_modal(window, cx) {
+            stack = stack.child(discovery);
+        }
         if let Some(review) = mutation_review {
             let bottom_line = review.bottom_line.clone();
             let has_unbounded = review.has_unbounded;
@@ -10088,6 +10230,11 @@ impl Render for AppView {
                     }
                     sqlly_core::AuthenticationType::AuthToken { .. } => {
                         crate::localization::text("shell.resume.auth_token_credentials")
+                    }
+                    sqlly_core::AuthenticationType::Warehouse(auth) => {
+                        auth.username().map(str::to_string).unwrap_or_else(|| {
+                            crate::localization::text("shell.resume.unknown_credentials")
+                        })
                     }
                 })
                 .unwrap_or_else(|| crate::localization::text("shell.resume.unknown_credentials"));

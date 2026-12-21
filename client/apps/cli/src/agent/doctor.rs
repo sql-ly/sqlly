@@ -253,6 +253,10 @@ fn driver_rows() -> Vec<DriverInfo> {
         built_in("Redis", "sqlly-engines::redis"),
         built_in("Lance / LanceDB", "sqlly-engines::lance"),
         built_in("Azure Data Explorer (Kusto)", "sqlly-engines::kusto"),
+        built_in("Snowflake", "sqlly-engines::snowflake"),
+        built_in("Google BigQuery", "sqlly-engines::bigquery"),
+        built_in("Databricks SQL", "sqlly-engines::databricks"),
+        built_in("Amazon Redshift", "sqlly-engines::redshift"),
     ]
 }
 
@@ -298,6 +302,10 @@ mod tests {
                 "Redis",
                 "Lance / LanceDB",
                 "Azure Data Explorer (Kusto)",
+                "Snowflake",
+                "Google BigQuery",
+                "Databricks SQL",
+                "Amazon Redshift",
             ]
         );
         let native_kinds: std::collections::HashSet<_> = sqlly_core::DatabaseType::ALL

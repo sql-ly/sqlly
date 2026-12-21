@@ -1307,6 +1307,27 @@ fn datetime_literal(db: DatabaseType, dt: NaiveDateTime, tz: Option<&str>) -> Re
                 format!("toDateTime64('{spaced}', 6, {})", db.string_literal(zone))
             }
         },
+        ConnectionKind::RedshiftWire => match (&offset, zone) {
+            (None, None) => format!("TIMESTAMP '{spaced}'"),
+            (Some(off), _) => format!("TIMESTAMPTZ '{spaced}{off}'"),
+            (None, Some(zone)) => format!(
+                "(TIMESTAMP '{spaced}' AT TIME ZONE {})",
+                db.string_literal(zone)
+            ),
+        },
+        ConnectionKind::SnowflakeHttp => match (&offset, zone) {
+            (None, None) => format!("CAST('{spaced}' AS TIMESTAMP_NTZ)"),
+            (Some(off), _) => format!("CAST('{spaced} {off}' AS TIMESTAMP_TZ)"),
+            (None, Some(_)) => return Err(()),
+        },
+        // Without a zone these read TIMESTAMP as an instant, so a wall-clock
+        // value needs the other type.
+        ConnectionKind::BigQueryHttp | ConnectionKind::DatabricksHttp => match (&offset, zone) {
+            (None, None) if kind == ConnectionKind::BigQueryHttp => format!("DATETIME '{spaced}'"),
+            (None, None) => format!("TIMESTAMP_NTZ '{spaced}'"),
+            (Some(off), _) => format!("TIMESTAMP '{spaced}{off}'"),
+            (None, Some(zone)) => format!("TIMESTAMP '{spaced} {zone}'"),
+        },
         ConnectionKind::Odbc => match tz {
             None => format!("#{spaced}#"),
             Some(_) => return Err(()),

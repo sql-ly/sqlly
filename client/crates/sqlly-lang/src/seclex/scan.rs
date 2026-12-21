@@ -18,6 +18,7 @@
 //!   (MySQL) has its second dash blanked, so the shadow never contains a
 //!   quote, bracket or comment opener the reading did not see.
 
+use super::LexEngine;
 use super::rules::{Bracket, Dollar, DoubleQuote, ExecDecision, HashComment, Rules};
 
 /// What kind of construct begins at a position.
@@ -94,6 +95,15 @@ pub(crate) struct Scan {
 /// start in code (so a prefix letter here cannot belong to a preceding word:
 /// the word would have consumed it).
 pub(crate) fn construct_at(bytes: &[u8], pos: usize, rules: &Rules) -> Option<Construct> {
+    match rules.engine {
+        LexEngine::BigQuery => {
+            return super::bigquery::construct_at(bytes, pos, rules.line_ends_at_cr);
+        }
+        LexEngine::Databricks => {
+            return super::databricks::construct_at(bytes, pos, rules.databricks);
+        }
+        _ => {}
+    }
     let b = *bytes.get(pos)?;
     let next = bytes.get(pos + 1).copied();
     let len = bytes.len();
@@ -129,6 +139,7 @@ pub(crate) fn construct_at(bytes: &[u8], pos: usize, rules: &Rules) -> Option<Co
             }
             None
         }
+        b'/' if rules.slash_comment && next == Some(b'/') => Some(line_comment(bytes, pos, rules)),
         b'/' if next == Some(b'*') => {
             match rules.exec_decision(&bytes[pos + 2..]) {
                 ExecDecision::Run { marker_len } => mk(
@@ -205,6 +216,7 @@ pub(crate) fn construct_at(bytes: &[u8], pos: usize, rules: &Rules) -> Option<Co
             match rules.dollar {
                 Dollar::None => None,
                 Dollar::Tagged => pg_dollar_quote(bytes, pos),
+                Dollar::Untagged => super::snowflake::dollar_quote(bytes, pos),
                 Dollar::Heredoc => clickhouse_heredoc(bytes, pos),
             }
         }

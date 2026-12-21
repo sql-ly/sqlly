@@ -1,0 +1,61 @@
+{
+  "resultSetMetaData": {
+    "numRows": 5,
+    "format": "jsonv2",
+    "rowType": [
+      {
+        "name": "ID",
+        "type": "fixed",
+        "length": 0,
+        "precision": 38,
+        "scale": 0,
+        "nullable": true,
+        "database": "",
+        "schema": "",
+        "table": "",
+        "byteLength": null,
+        "collation": null
+      },
+      {
+        "name": "NAME",
+        "type": "text",
+        "length": 20,
+        "precision": null,
+        "scale": null,
+        "nullable": true,
+        "database": "",
+        "schema": "",
+        "table": "",
+        "byteLength": null,
+        "collation": null
+      }
+    ],
+    "partitionInfo": [
+      {
+        "rowCount": 2,
+        "uncompressedSize": 20
+      },
+      {
+        "rowCount": 3,
+        "uncompressedSize": 30,
+        "compressedSize": 25
+      }
+    ]
+  },
+  "data": [
+    [
+      "1",
+      "a"
+    ],
+    [
+      "2",
+      null
+    ]
+  ],
+  "code": "090001",
+  "statementHandle": "019c-parts",
+  "statementStatusUrl": "/api/v2/statements/019c-parts",
+  "sqlState": "00000",
+  "message": "Statement executed successfully.",
+  "createdOn": 1620151584132
+}

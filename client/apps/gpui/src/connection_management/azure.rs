@@ -166,6 +166,27 @@ impl ConnectionManagement {
                 }
                 None => profile,
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let profile = if crate::warehouse_sign_in::applies(&profile) {
+                match crate::warehouse_sign_in::ensure(profile).await {
+                    Ok(profile) => profile,
+                    Err(message) => {
+                        let mut cx = async_cx.clone();
+                        weak_self
+                            .update(&mut cx, |this, cx| {
+                                this.database_loading = false;
+                                this.database_list_error =
+                                    Some(crate::localization::message(message));
+                                this.database_list = None;
+                                cx.notify();
+                            })
+                            .ok();
+                        return;
+                    }
+                }
+            } else {
+                profile
+            };
             let result = services.connections.list_databases(&profile).await;
             let mut cx = async_cx.clone();
             weak_self

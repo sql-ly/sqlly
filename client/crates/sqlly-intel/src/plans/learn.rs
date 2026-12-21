@@ -176,6 +176,10 @@ pub fn learn_engine_key(dialect: PlanDialect) -> &'static str {
         PlanDialect::Sqlite => "sqlite",
         PlanDialect::DuckDb => "duckdb",
         PlanDialect::ClickHouse => "clickhouse",
+        PlanDialect::Snowflake => "snowflake",
+        PlanDialect::BigQuery => "bigquery",
+        PlanDialect::Databricks => "spark",
+        PlanDialect::Redshift => "redshift",
     }
 }
 
@@ -535,6 +539,9 @@ mod tests {
             "cockroachdb" => PlanEngine::CockroachDb,
             "trino" => PlanEngine::Trino,
             "spark" => PlanEngine::Spark,
+            "snowflake" => PlanEngine::Snowflake,
+            "bigquery" => PlanEngine::BigQuery,
+            "redshift" => PlanEngine::Redshift,
             other => panic!("no engine for glossary {other}"),
         };
         let mut count = 0;

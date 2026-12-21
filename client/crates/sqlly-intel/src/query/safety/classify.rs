@@ -128,7 +128,16 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
             Some(_) => StatementKindHint::Other,
         };
     }
-    kind_hint(sql, Destination::Engine(db))
+    let hint = kind_hint(sql, Destination::Engine(db));
+    if db.is_http_warehouse() {
+        return match (super::read_only::read_only_violation(db, sql), hint) {
+            (None, _) => StatementKindHint::Select,
+            // A query that acts through a function it calls.
+            (Some(_), StatementKindHint::Select) => StatementKindHint::Other,
+            (Some(_), hint) => hint,
+        };
+    }
+    hint
 }
 
 /// Whether any statement in `sql` (read as `db` reads it) creates, alters,
@@ -140,6 +149,15 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
 pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
     if db.is_kql() {
         return super::kusto::changes_schema(sql);
+    }
+    match db.connection_kind() {
+        sqlly_core::ConnectionKind::SnowflakeHttp => return super::snowflake::changes_schema(sql),
+        sqlly_core::ConnectionKind::BigQueryHttp => return super::bigquery::changes_schema(sql),
+        sqlly_core::ConnectionKind::DatabricksHttp => {
+            return super::databricks::changes_schema(sql);
+        }
+        sqlly_core::ConnectionKind::RedshiftWire => return super::redshift::changes_schema(sql),
+        _ => {}
     }
     let age = db.connection_kind() == sqlly_core::ConnectionKind::PostgresWire;
     unit_views(sql, Destination::Engine(db)).iter().any(|u| {
@@ -240,7 +258,39 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             ),
         };
     }
-    classify(sql, Destination::Engine(db))
+    if db.is_http_warehouse() {
+        return classify_http_warehouse(db, sql);
+    }
+    let classification = classify(sql, Destination::Engine(db));
+    if classification.select_only
+        && db.connection_kind() == sqlly_core::ConnectionKind::RedshiftWire
+        && let Some(found) = super::redshift::first_side_effect(sql)
+    {
+        return SafetyClassification::blocked(
+            format!("{} is not allowed because {}", found.name, found.reason),
+            Some(found.span),
+        );
+    }
+    classification
+}
+
+/// No server-side layer stands behind the gate on these engines, so it
+/// refuses everything their own classifier does not recognise as a read.
+fn classify_http_warehouse(db: DatabaseType, sql: &str) -> SafetyClassification {
+    if unit_views(sql, Destination::Engine(db)).is_empty() {
+        return SafetyClassification::blocked("empty query".to_string(), None);
+    }
+    match super::read_only::read_only_violation(db, sql) {
+        None => SafetyClassification {
+            select_only: true,
+            reason: None,
+            blocked_span: None,
+        },
+        Some(found) => SafetyClassification::blocked(
+            format!("{} is not allowed because {}", found.name, found.reason),
+            Some(found.span),
+        ),
+    }
 }
 
 pub(super) fn classify(sql: &str, dest: Destination) -> SafetyClassification {

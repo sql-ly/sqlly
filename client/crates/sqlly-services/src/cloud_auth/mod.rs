@@ -5,8 +5,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 pub mod aws;
+pub mod bigquery;
+pub mod databricks;
 pub mod gcp;
 pub mod rds_host;
+pub mod redshift;
+pub mod snowflake;
+pub mod warehouse;
 
 use sqlly_core::{AuthenticationType, ConnectionProfile};
 use std::time::{Duration, SystemTime};

@@ -65,6 +65,12 @@ enum Commands {
         /// Allow statements other than SELECT (refused on production regardless).
         #[arg(long)]
         allow_writes: bool,
+        /// Estimate scan size and cost without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).
+        #[arg(long)]
+        dry_run: bool,
+        /// Override BigQuery maximum_bytes_billed for this run (BigQuery connections only).
+        #[arg(long, value_name = "BYTES")]
+        max_bytes_billed: Option<u64>,
     },
     /// Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights.
     Fabric(Box<fabric_cmd::FabricArgs>),

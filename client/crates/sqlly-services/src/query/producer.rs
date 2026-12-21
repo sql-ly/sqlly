@@ -144,6 +144,7 @@ async fn run_query_producer_unlimited(
     cancel_slot: &CancelSlot,
 ) -> StudioResult<Option<String>> {
     use sqlly_core::ConnectionKind;
+    crate::cloud_auth::warehouse::require_driver(profile.database_type)?;
     match profile.database_type.connection_kind() {
         ConnectionKind::Tds => {
             run_tds_query(
@@ -206,6 +207,28 @@ async fn run_query_producer_unlimited(
         ConnectionKind::KustoHttp => {
             run_kusto_query(profile, sql, events, rows_tx, cancel_slot).await
         }
+        ConnectionKind::SnowflakeHttp => {
+            super::warehouse::run_snowflake(profile, sql, events, rows_tx, session, cancel_slot)
+                .await
+        }
+        ConnectionKind::BigQueryHttp => {
+            super::warehouse::run_bigquery(profile, sql, events, rows_tx, cancel_slot).await
+        }
+        ConnectionKind::DatabricksHttp => {
+            super::warehouse::run_databricks(profile, sql, events, rows_tx, cancel_slot).await
+        }
+        ConnectionKind::RedshiftWire => {
+            super::warehouse::run_redshift(
+                profile,
+                sql,
+                events,
+                rows_tx,
+                pg_pool,
+                session,
+                cancel_slot,
+            )
+            .await
+        }
         other => Err(sqlly_core::StudioError::CapabilityNotSupported(format!(
             "no driver yet for {} ({other:?} connections)",
             profile.database_type.display_name()
@@ -225,7 +248,10 @@ async fn run_query_producer_unlimited(
 /// first statement also arrives before any event, and rerunning it on a
 /// fresh connection repeats work that reached the server, under a session
 /// without the lane's `SET ROLE` / `EXECUTE AS` / temp tables / `USE`.
-fn warm_failure_is_retryable(probe: &mut EventSubscription, error: &StudioError) -> bool {
+pub(super) fn warm_failure_is_retryable(
+    probe: &mut EventSubscription,
+    error: &StudioError,
+) -> bool {
     warm_attempt_was_silent(probe) && sqlly_engines::driver::is_connection_lost(error)
 }
 
@@ -885,6 +911,19 @@ pub fn register_kusto_cancel(
     }));
 }
 
+/// Drops an unused cancel hook with its run, including when the run's future
+/// is dropped by an abort. Such a hook holds a bus sender, and the drain only
+/// ends once every sender is gone.
+pub(super) struct ReleaseHook<'a>(pub(super) &'a CancelSlot);
+
+impl Drop for ReleaseHook<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0.lock() {
+            slot.take();
+        }
+    }
+}
+
 async fn run_kusto_query(
     profile: &ConnectionProfile,
     sql: &str,
@@ -892,17 +931,6 @@ async fn run_kusto_query(
     rows_tx: &sqlly_core::RowSender,
     cancel_slot: &CancelSlot,
 ) -> StudioResult<Option<String>> {
-    /// The registered hook holds a bus sender; the drain only ends once
-    /// every sender is gone, so an unused hook is dropped with the run
-    /// (including when the run's future is dropped by an abort).
-    struct ReleaseHook<'a>(&'a CancelSlot);
-    impl Drop for ReleaseHook<'_> {
-        fn drop(&mut self) {
-            if let Ok(mut slot) = self.0.lock() {
-                slot.take();
-            }
-        }
-    }
     let client = sqlly_engines::kusto::open_client(profile).await?;
     register_kusto_cancel(cancel_slot, &client, events);
     let _release = ReleaseHook(cancel_slot);

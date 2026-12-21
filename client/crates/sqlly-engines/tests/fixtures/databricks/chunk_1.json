@@ -1,0 +1,9 @@
+{
+  "external_links": [
+    {
+      "chunk_index": 1, "row_offset": 2, "row_count": 1,
+      "external_link": "__BASE__/storage/chunk1?X-Amz-Signature=secret-link",
+      "expiration": "2999-01-01T00:00:00.000Z"
+    }
+  ]
+}

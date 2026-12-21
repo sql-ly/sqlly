@@ -3,12 +3,23 @@ use crate::agent::connections::{
 };
 use crate::agent::format::{self, OutputFormat, ResultSet};
 use crate::agent::{CliError, ExitCode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlly_core::{
+    BigQuerySettings, CellValue, ConnectionProfile, ServerStatistics, WarehouseSettings,
+};
 use sqlly_intel::query::safety::classify_select_only_for;
+use sqlly_lang::sqlmodel::DatabaseType;
+use sqlly_services::mcp::host::{
+    QueryEstimate, estimate_from_bigquery_dry_run, parse_snowflake_explain_json,
+    snowflake_explain_json_sql,
+};
 use sqlly_services::query::{QueryEvent, take_spilled_rows};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::time::Duration;
+
+const BYTES_PER_TIB: f64 = 1_099_511_627_776.0;
 
 #[derive(Debug, Clone)]
 pub struct QueryArgs {
@@ -20,9 +31,180 @@ pub struct QueryArgs {
     pub limit: usize,
     pub timeout: u64,
     pub allow_writes: bool,
+    pub dry_run: bool,
+    pub max_bytes_billed: Option<u64>,
+}
+
+/// Structured warehouse execution telemetry included in `--json` query output.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WarehouseStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_scanned: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_billed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_raw: Option<Value>,
+}
+
+impl WarehouseStats {
+    pub fn from_server_statistics(
+        stats: &ServerStatistics,
+        cents_per_tib: Option<u32>,
+    ) -> Option<Self> {
+        let engine_raw = if stats.raw_json.trim().is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::from_str::<Value>(&stats.raw_json)
+                    .unwrap_or_else(|_| Value::String(stats.raw_json.clone())),
+            )
+        };
+        let estimated_cost_usd = estimate_cost_usd(stats.bytes_billed, cents_per_tib);
+        let out = Self {
+            query_id: stats.request_id.clone(),
+            bytes_scanned: stats.bytes_scanned,
+            bytes_billed: stats.bytes_billed,
+            slot_ms: stats.slot_ms,
+            cache_hit: stats.cache_hit,
+            estimated_cost_usd,
+            warehouse: stats.compute_name.clone(),
+            engine_raw,
+        };
+        if out.query_id.is_none()
+            && out.bytes_scanned.is_none()
+            && out.bytes_billed.is_none()
+            && out.slot_ms.is_none()
+            && out.cache_hit.is_none()
+            && out.estimated_cost_usd.is_none()
+            && out.warehouse.is_none()
+            && out.engine_raw.is_none()
+        {
+            None
+        } else {
+            Some(out)
+        }
+    }
+}
+
+pub(crate) fn bigquery_cents_per_tib(profile: &ConnectionProfile) -> Option<u32> {
+    match &profile.warehouse {
+        Some(WarehouseSettings::BigQuery(bq)) => bq.cents_per_tib,
+        _ => None,
+    }
+}
+
+pub(crate) fn estimate_cost_usd(bytes: Option<u64>, cents_per_tib: Option<u32>) -> Option<f64> {
+    let bytes = bytes?;
+    let cents = cents_per_tib?;
+    Some((bytes as f64 / BYTES_PER_TIB) * (f64::from(cents) / 100.0))
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{:.2} TiB", b / TIB)
+    } else if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.2} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.2} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub(crate) fn format_usd(dollars: f64) -> String {
+    if dollars == 0.0 {
+        "$0.00".into()
+    } else if dollars < 0.005 {
+        "<$0.01".into()
+    } else {
+        format!("${dollars:.2}")
+    }
+}
+
+pub fn format_warehouse_summary(stats: &WarehouseStats) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(billed) = stats.bytes_billed {
+        let mut s = format!("billed {}", format_bytes(billed));
+        if let Some(cost) = stats.estimated_cost_usd {
+            s.push_str(&format!(" (~{})", format_usd(cost)));
+        }
+        parts.push(s);
+    } else if let Some(cost) = stats.estimated_cost_usd {
+        parts.push(format!("cost ~{}", format_usd(cost)));
+    }
+    if let Some(scanned) = stats.bytes_scanned {
+        parts.push(format!("scanned {}", format_bytes(scanned)));
+    }
+    if let Some(slot_ms) = stats.slot_ms {
+        parts.push(format!("slot {slot_ms} ms"));
+    }
+    if let Some(hit) = stats.cache_hit {
+        parts.push(if hit { "cache hit" } else { "cache miss" }.into());
+    }
+    if let Some(warehouse) = &stats.warehouse {
+        parts.push(format!("warehouse {warehouse}"));
+    }
+    if let Some(id) = &stats.query_id {
+        parts.push(format!("id {id}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("warehouse: {}", parts.join(" · ")))
+    }
+}
+
+pub fn apply_max_bytes_billed(
+    profile: &mut ConnectionProfile,
+    max_bytes_billed: Option<u64>,
+) -> Result<(), CliError> {
+    let Some(cap) = max_bytes_billed else {
+        return Ok(());
+    };
+    if profile.database_type != DatabaseType::BigQuery {
+        return Err(CliError::usage(format!(
+            "--max-bytes-billed is only supported on BigQuery connections (this connection uses {})",
+            profile.database_type.display_name()
+        )));
+    }
+    match &mut profile.warehouse {
+        Some(WarehouseSettings::BigQuery(bq)) => {
+            bq.maximum_bytes_billed = Some(cap);
+        }
+        _ => {
+            profile.warehouse = Some(WarehouseSettings::BigQuery(BigQuerySettings {
+                maximum_bytes_billed: Some(cap),
+                ..Default::default()
+            }));
+        }
+    }
+    Ok(())
 }
 
 pub async fn run(args: QueryArgs, json: bool) -> ExitCode {
+    if args.dry_run {
+        return match run_dry_run(args).await {
+            Ok((text, data)) => crate::agent::emit(json, Some(text), Ok(data)),
+            Err(err) => crate::agent::emit(json, None, Err(err)),
+        };
+    }
     if streams_rows(args.format, json) {
         return match run_streaming(args).await {
             Ok(()) => ExitCode::Ok,
@@ -30,7 +212,13 @@ pub async fn run(args: QueryArgs, json: bool) -> ExitCode {
         };
     }
     match run_inner(args).await {
-        Ok((text, data, raw)) => {
+        Ok((text, data, raw, warehouse_stats)) => {
+            if !json
+                && let Some(stats) = &warehouse_stats
+                && let Some(line) = format_warehouse_summary(stats)
+            {
+                eprintln!("{line}");
+            }
             if raw {
                 crate::agent::emit_raw(json, text, Ok(()))
             } else {
@@ -41,13 +229,134 @@ pub async fn run(args: QueryArgs, json: bool) -> ExitCode {
     }
 }
 
-async fn run_inner(args: QueryArgs) -> Result<(String, Value, bool), CliError> {
+async fn run_dry_run(args: QueryArgs) -> Result<(String, Value), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
     profile = apply_database_override(profile, args.database.clone());
+    apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
+    let sql = read_sql(&args)?;
+
+    let estimate = match profile.database_type {
+        DatabaseType::BigQuery => {
+            let client = sqlly_engines::bigquery::open_client(&profile)
+                .await
+                .map_err(CliError::from)?;
+            let dry = sqlly_engines::bigquery::dry_run(&client, &sql)
+                .await
+                .map_err(CliError::from)?;
+            estimate_from_bigquery_dry_run(&dry, &profile)
+        }
+        DatabaseType::Snowflake => {
+            let explain_sql = snowflake_explain_json_sql(&sql).map_err(CliError::usage)?;
+            let services = sqlly_services::Services::new();
+            let handle = services
+                .queries
+                .execute_full_values(&profile, None, &explain_sql, 64)
+                .await
+                .map_err(CliError::from)?;
+            let (sets, _, _, _) = drain_events(&services, handle, 1, args.timeout).await?;
+            let raw = sets
+                .first()
+                .and_then(|s| s.rows.first())
+                .and_then(|r| r.first())
+                .map(cell_to_text)
+                .ok_or_else(|| CliError::sql("Snowflake EXPLAIN USING JSON returned no output"))?;
+            parse_snowflake_explain_json(&raw).map_err(CliError::sql)?
+        }
+        other => {
+            return Err(CliError::usage(format!(
+                "--dry-run is supported on BigQuery and Snowflake connections (this connection uses {})",
+                other.display_name()
+            )));
+        }
+    };
+
+    let text = format_estimate_text(&estimate);
+    let data = json!({
+        "dry_run": true,
+        "connection": summary(&profile),
+        "estimate": estimate,
+    });
+    Ok((text, data))
+}
+
+fn cell_to_text(cell: &CellValue) -> String {
+    match cell {
+        CellValue::Null => String::new(),
+        CellValue::Bool(b) => b.to_string(),
+        CellValue::I64(n) => n.to_string(),
+        CellValue::F64(n) => n.to_string(),
+        CellValue::String(s) => s.clone(),
+        CellValue::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+    }
+}
+
+pub fn format_estimate_text(estimate: &QueryEstimate) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("Dry run ({})", estimate.engine));
+    if let Some(err) = &estimate.error {
+        let loc = match (err.line, err.column) {
+            (Some(l), Some(c)) => format!("[{l}:{c}] "),
+            (Some(l), None) => format!("[{l}:1] "),
+            _ => String::new(),
+        };
+        lines.push(format!("  error: {loc}{}", err.message));
+    }
+    if let Some(bytes) = estimate.bytes_processed {
+        let mut line = format!("  estimated bytes: {} ({bytes} B)", format_bytes(bytes));
+        if let Some(cost) = estimate.estimated_cost_usd {
+            line.push_str(&format!(" (~{})", format_usd(cost)));
+        }
+        lines.push(line);
+    }
+    if let Some(accuracy) = &estimate.accuracy {
+        lines.push(format!("  accuracy: {accuracy}"));
+    }
+    if let Some(cache) = estimate.cache_enabled {
+        lines.push(format!(
+            "  query cache: {}",
+            if cache { "enabled" } else { "disabled" }
+        ));
+    }
+    if let Some(cap) = estimate.maximum_bytes_billed {
+        let suffix = match estimate.over_cap {
+            Some(true) => " (EXCEEDS CAP)",
+            Some(false) => " (within cap)",
+            None => "",
+        };
+        lines.push(format!("  max bytes billed: {}{suffix}", format_bytes(cap)));
+    }
+    if let (Some(assigned), Some(total)) = (estimate.partitions_assigned, estimate.partitions_total)
+    {
+        lines.push(format!("  partitions: {assigned} / {total}"));
+    } else if let Some(assigned) = estimate.partitions_assigned {
+        lines.push(format!("  partitions assigned: {assigned}"));
+    }
+    if let Some(statement_type) = &estimate.statement_type {
+        lines.push(format!("  statement type: {statement_type}"));
+    }
+    if !estimate.referenced_tables.is_empty() {
+        lines.push(format!(
+            "  referenced tables: {}",
+            estimate.referenced_tables.join(", ")
+        ));
+    }
+    lines.join("\n")
+}
+
+async fn run_inner(
+    args: QueryArgs,
+) -> Result<(String, Value, bool, Option<WarehouseStats>), CliError> {
+    let store = load_store(&store_path())?;
+    let mut profile = resolve_connection(&store, &args.connection)?;
+    profile = apply_database_override(profile, args.database.clone());
+    apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
 
     apply_policy_gate(&store, &mut profile, &sql, args.allow_writes)?;
+    sqlly_services::cloud_auth::warehouse::refuse_to_wake(&profile)
+        .await
+        .map_err(CliError::from)?;
 
     let services = sqlly_services::Services::new();
     // Full values: the CLI writes results out, so cells are never cut to
@@ -58,29 +367,38 @@ async fn run_inner(args: QueryArgs) -> Result<(String, Value, bool), CliError> {
         .await
         .map_err(CliError::from)?;
 
-    let (sets, elapsed_ms, messages) =
+    let (sets, elapsed_ms, messages, server_stats) =
         drain_events(&services, handle, args.limit, args.timeout).await?;
+    let warehouse_stats = server_stats
+        .as_ref()
+        .and_then(|s| WarehouseStats::from_server_statistics(s, bigquery_cents_per_tib(&profile)));
 
     if args.format == OutputFormat::Jsonl {
         let text = format::render(OutputFormat::Jsonl, &sets);
-        let data = json!({
+        let mut data = json!({
             "format": "jsonl",
             "connection": summary(&profile),
             "elapsed_ms": elapsed_ms,
             "messages": messages,
         });
-        return Ok((text, data, true));
+        if let Some(stats) = &warehouse_stats {
+            data["warehouse_stats"] = serde_json::to_value(stats).unwrap_or(Value::Null);
+        }
+        return Ok((text, data, true, warehouse_stats));
     }
 
     let rendered = format::render(args.format, &sets);
-    let data = json!({
+    let mut data = json!({
         "format": format_label(args.format),
         "connection": summary(&profile),
         "elapsed_ms": elapsed_ms,
         "messages": messages,
         "result_sets": format::render_json_value(&sets),
     });
-    Ok((rendered, data, false))
+    if let Some(stats) = &warehouse_stats {
+        data["warehouse_stats"] = serde_json::to_value(stats).unwrap_or(Value::Null);
+    }
+    Ok((rendered, data, false, warehouse_stats))
 }
 
 /// CSV, TSV and JSON Lines render row by row, so outside the `--json`
@@ -99,8 +417,12 @@ async fn run_streaming(args: QueryArgs) -> Result<(), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
     profile = apply_database_override(profile, args.database.clone());
+    apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
     apply_policy_gate(&store, &mut profile, &sql, args.allow_writes)?;
+    sqlly_services::cloud_auth::warehouse::refuse_to_wake(&profile)
+        .await
+        .map_err(CliError::from)?;
 
     let services = sqlly_services::Services::new();
     // Full values: every cell whole (never the grid's 8 KiB preview) and
@@ -120,7 +442,15 @@ async fn run_streaming(args: QueryArgs) -> Result<(), CliError> {
     )
     .expect("streams_rows admits only streamable formats");
     let drain = stream_events(handle.events, writer, args.limit);
-    with_deadline(&services, &task_id, args.timeout, drain).await
+    let server_stats = with_deadline(&services, &task_id, args.timeout, drain).await?;
+    if let Some(stats) = server_stats
+        .as_ref()
+        .and_then(|s| WarehouseStats::from_server_statistics(s, bigquery_cents_per_tib(&profile)))
+        && let Some(line) = format_warehouse_summary(&stats)
+    {
+        eprintln!("{line}");
+    }
+    Ok(())
 }
 
 /// Write query events through `writer`, honoring `limit` per result set.
@@ -128,12 +458,13 @@ async fn stream_events<W: std::io::Write>(
     mut events: tokio::sync::mpsc::Receiver<QueryEvent>,
     mut writer: crate::agent::format::StreamWriter<W>,
     limit: usize,
-) -> Result<(), CliError> {
+) -> Result<Option<ServerStatistics>, CliError> {
     let limit = if limit == 0 { usize::MAX } else { limit };
     let io = |err: std::io::Error| CliError::io(err.to_string());
     let mut written = 0usize;
     let mut truncated = false;
     let mut cut_cells = 0usize;
+    let mut server_stats: Option<ServerStatistics> = None;
     while let Some(event) = events.recv().await {
         match event {
             QueryEvent::ResultSet { index, columns } => {
@@ -155,6 +486,9 @@ async fn stream_events<W: std::io::Write>(
                 }
             }
             QueryEvent::TruncatedCells { cells, .. } => cut_cells += cells.len(),
+            QueryEvent::ServerStatistics { statistics } => {
+                merge_server_statistics(&mut server_stats, *statistics);
+            }
             QueryEvent::Message { text } => eprintln!("{text}"),
             QueryEvent::Error { message } => return Err(CliError::sql(message)),
             QueryEvent::Cancelled => return Err(CliError::cancelled("query cancelled")),
@@ -178,7 +512,7 @@ async fn stream_events<W: std::io::Write>(
             "warning: {cut_cells} cell(s) longer than 8 KiB were cut to an 8 KiB preview by the driver pipeline"
         );
     }
-    Ok(())
+    Ok(server_stats)
 }
 
 /// Run `work` under the `--timeout` deadline (0 = none) and Ctrl-C, cancelling
@@ -271,15 +605,48 @@ fn read_stdin() -> Result<String, CliError> {
     Ok(buffer)
 }
 
+fn merge_server_statistics(acc: &mut Option<ServerStatistics>, incoming: ServerStatistics) {
+    match acc {
+        None => *acc = Some(incoming),
+        Some(target) => {
+            if incoming.request_id.is_some() {
+                target.request_id = incoming.request_id;
+            }
+            if incoming.server_duration_ms.is_some() {
+                target.server_duration_ms = incoming.server_duration_ms;
+            }
+            if incoming.bytes_scanned.is_some() {
+                target.bytes_scanned = incoming.bytes_scanned;
+            }
+            if incoming.bytes_billed.is_some() {
+                target.bytes_billed = incoming.bytes_billed;
+            }
+            if incoming.slot_ms.is_some() {
+                target.slot_ms = incoming.slot_ms;
+            }
+            if incoming.cache_hit.is_some() {
+                target.cache_hit = incoming.cache_hit;
+            }
+            if incoming.compute_name.is_some() {
+                target.compute_name = incoming.compute_name;
+            }
+            if !incoming.raw_json.is_empty() {
+                target.raw_json = incoming.raw_json;
+            }
+        }
+    }
+}
+
 pub(crate) async fn drain_events(
     services: &sqlly_services::Services,
     mut handle: sqlly_services::query::QueryHandle,
     limit: usize,
     timeout_secs: u64,
-) -> Result<(Vec<ResultSet>, u128, Vec<String>), CliError> {
+) -> Result<(Vec<ResultSet>, u128, Vec<String>, Option<ServerStatistics>), CliError> {
     let mut sets: Vec<ResultSet> = Vec::new();
     let mut messages = Vec::new();
     let mut elapsed_ms = 0u128;
+    let mut server_stats: Option<ServerStatistics> = None;
     let limit = if limit == 0 { usize::MAX } else { limit };
     let task_id = handle.task_id.clone();
 
@@ -323,6 +690,9 @@ pub(crate) async fn drain_events(
                         set.rows_affected = Some(rows_affected);
                     }
                 }
+                QueryEvent::ServerStatistics { statistics } => {
+                    merge_server_statistics(&mut server_stats, *statistics);
+                }
                 QueryEvent::Message { text } => {
                     eprintln!("{text}");
                     messages.push(text);
@@ -348,7 +718,7 @@ pub(crate) async fn drain_events(
                 _ => {}
             }
         }
-        Ok::<_, CliError>((sets, elapsed_ms, messages))
+        Ok::<_, CliError>((sets, elapsed_ms, messages, server_stats))
     };
 
     // `--timeout 0` means no limit (long-running exports from cron).
@@ -612,8 +982,170 @@ mod tests {
             limit: 500,
             timeout: 60,
             allow_writes: false,
+            dry_run: false,
+            max_bytes_billed: None,
         };
         // `-` path delegates to stdin; in unit test we only assert the branch exists.
         assert_eq!(args.sql.as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn warehouse_stats_maps_server_statistics_and_serializes() {
+        let raw = ServerStatistics {
+            request_id: Some("bq_job_abc".into()),
+            bytes_scanned: Some(2 * 1024 * 1024 * 1024),
+            bytes_billed: Some(1_099_511_627_776),
+            slot_ms: Some(4_200),
+            cache_hit: Some(false),
+            compute_name: Some("WH_ANALYTICS".into()),
+            raw_json: r#"{"billingTier":1}"#.into(),
+            ..ServerStatistics::default()
+        };
+        let stats = WarehouseStats::from_server_statistics(&raw, Some(625))
+            .expect("should produce warehouse stats");
+        assert_eq!(stats.query_id.as_deref(), Some("bq_job_abc"));
+        assert_eq!(stats.bytes_scanned, Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(stats.bytes_billed, Some(1_099_511_627_776));
+        assert_eq!(stats.slot_ms, Some(4_200));
+        assert_eq!(stats.cache_hit, Some(false));
+        assert!((stats.estimated_cost_usd.unwrap() - 6.25).abs() < 1e-6);
+        assert_eq!(stats.warehouse.as_deref(), Some("WH_ANALYTICS"));
+        assert_eq!(stats.engine_raw, Some(json!({"billingTier": 1})));
+
+        let encoded = serde_json::to_value(&stats).unwrap();
+        assert_eq!(encoded["query_id"], "bq_job_abc");
+        assert_eq!(encoded["bytes_billed"], 1_099_511_627_776u64);
+        assert_eq!(encoded["engine_raw"]["billingTier"], 1);
+
+        let line = format_warehouse_summary(&stats).expect("summary line");
+        assert!(line.contains("billed 1.00 TiB (~$6.25)"), "{line}");
+        assert!(line.contains("scanned 2.00 GiB"), "{line}");
+        assert!(line.contains("slot 4200 ms"), "{line}");
+        assert!(line.contains("cache miss"), "{line}");
+        assert!(line.contains("warehouse WH_ANALYTICS"), "{line}");
+        assert!(line.contains("id bq_job_abc"), "{line}");
+    }
+
+    #[test]
+    fn empty_server_statistics_yields_none() {
+        assert!(
+            WarehouseStats::from_server_statistics(&ServerStatistics::default(), None).is_none()
+        );
+    }
+
+    #[test]
+    fn apply_max_bytes_billed_overrides_bigquery_and_rejects_others() {
+        let mut pg = dev_profile();
+        pg.database_type = DatabaseType::Postgres;
+        let err = apply_max_bytes_billed(&mut pg, Some(10_000_000)).unwrap_err();
+        assert_eq!(err.exit, ExitCode::Usage);
+        assert!(err.body.message.contains("BigQuery"));
+
+        let mut bq = dev_profile();
+        bq.database_type = DatabaseType::BigQuery;
+        bq.warehouse = Some(WarehouseSettings::BigQuery(BigQuerySettings {
+            billing_project: "proj".into(),
+            maximum_bytes_billed: Some(100),
+            ..Default::default()
+        }));
+        apply_max_bytes_billed(&mut bq, Some(5_000_000)).unwrap();
+        match &bq.warehouse {
+            Some(WarehouseSettings::BigQuery(settings)) => {
+                assert_eq!(settings.maximum_bytes_billed, Some(5_000_000));
+            }
+            other => panic!("expected BigQuery settings, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn format_estimate_text_renders_bigquery_and_snowflake() {
+        let bq_est = QueryEstimate {
+            engine: "bigquery".into(),
+            bytes_processed: Some(1_099_511_627_776),
+            estimated_cost_usd: Some(6.25),
+            accuracy: Some("precise".into()),
+            statement_type: Some("SELECT".into()),
+            referenced_tables: vec!["p.d.t".into()],
+            cache_enabled: Some(true),
+            maximum_bytes_billed: Some(500_000_000),
+            over_cap: Some(true),
+            location: Some("US".into()),
+            error: Some(sqlly_services::mcp::host::QueryEstimateError {
+                message: "Syntax error".into(),
+                line: Some(2),
+                column: Some(9),
+                reason: Some("invalidQuery".into()),
+            }),
+            ..Default::default()
+        };
+        let text = format_estimate_text(&bq_est).replace("\r\n", "\n");
+        assert!(text.contains("[2:9] Syntax error"), "{text}");
+        assert!(text.contains("1.00 TiB"), "{text}");
+        assert!(text.contains("$6.25"), "{text}");
+        assert!(text.contains("EXCEEDS CAP"), "{text}");
+        assert!(text.contains("p.d.t"), "{text}");
+
+        let sf_est = QueryEstimate {
+            engine: "snowflake".into(),
+            bytes_processed: Some(10 * 1024 * 1024),
+            partitions_assigned: Some(4),
+            partitions_total: Some(20),
+            bytes_assigned: Some(10 * 1024 * 1024),
+            referenced_tables: vec!["DB.SCH.ORDERS".into()],
+            ..Default::default()
+        };
+        let sf_text = format_estimate_text(&sf_est).replace("\r\n", "\n");
+        assert!(sf_text.contains("partitions: 4 / 20"), "{sf_text}");
+        assert!(sf_text.contains("10.00 MiB"), "{sf_text}");
+        assert!(sf_text.contains("DB.SCH.ORDERS"), "{sf_text}");
+    }
+
+    #[tokio::test]
+    async fn stream_events_captures_and_merges_server_statistics() {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(QueryEvent::ServerStatistics {
+            statistics: Box::new(ServerStatistics {
+                request_id: Some("job_1".into()),
+                ..ServerStatistics::default()
+            }),
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::ResultSet {
+            index: 0,
+            columns: vec![column("n")],
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::Rows {
+            index: 0,
+            rows: rows(1),
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::ServerStatistics {
+            statistics: Box::new(ServerStatistics {
+                bytes_billed: Some(1024),
+                slot_ms: Some(50),
+                cache_hit: Some(true),
+                ..ServerStatistics::default()
+            }),
+        })
+        .await
+        .unwrap();
+        tx.send(QueryEvent::Completed { elapsed_ms: 5 })
+            .await
+            .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        let writer = crate::agent::format::StreamWriter::new(OutputFormat::Csv, &mut out).unwrap();
+        let stats = stream_events(rx, writer, 0)
+            .await
+            .unwrap()
+            .expect("expected stats");
+        assert_eq!(stats.request_id.as_deref(), Some("job_1"));
+        assert_eq!(stats.bytes_billed, Some(1024));
+        assert_eq!(stats.slot_ms, Some(50));
+        assert_eq!(stats.cache_hit, Some(true));
     }
 }

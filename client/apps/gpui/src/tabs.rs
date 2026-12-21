@@ -72,6 +72,7 @@ impl MidRegionTab {
             | OutputPanelTab::Diff
             | OutputPanelTab::Statistics
             | OutputPanelTab::KustoStats
+            | OutputPanelTab::WarehouseStats
             | OutputPanelTab::PreviewSql => None,
         }
     }

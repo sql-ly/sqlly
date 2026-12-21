@@ -13,6 +13,8 @@ impl ConnectionManagement {
         self.duplicate_of = None;
         self.lance_cloud
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        self.warehouse_form
+            .update(cx, |form, cx| form.load(&profile, window, cx));
         self.environment = profile.environment;
         self.database_type = profile.database_type;
         self.apply_engine_field_placeholders(profile.database_type, window, cx);
@@ -54,6 +56,10 @@ impl ConnectionManagement {
         self.database_list_error = None;
 
         self.auth_mode = match &profile.authentication {
+            _ if crate::engine_form::is_warehouse(profile.database_type) => AuthMode::Warehouse,
+            // A warehouse sign-in on another engine cannot be used; the form
+            // asks for that engine's own.
+            AuthenticationType::Warehouse(_) => AuthMode::default_for(profile.database_type),
             AuthenticationType::SqlLogin { .. } => AuthMode::SqlLogin,
             AuthenticationType::Integrated => AuthMode::Integrated,
             AuthenticationType::EntraBrowser => AuthMode::EntraBrowser,
@@ -293,6 +299,9 @@ impl ConnectionManagement {
         self.lance_cloud.update(cx, |form, cx| {
             form.set_location("", cx);
             form.reset(window, cx);
+        });
+        self.warehouse_form.update(cx, |form, cx| {
+            form.set_engine(DatabaseType::SqlServer, window, cx);
         });
         self.port = "1433".to_string();
         self.database_type = DatabaseType::SqlServer;
@@ -538,6 +547,10 @@ impl ConnectionManagement {
                     key: password.trim().to_string(),
                 },
             ),
+            // Checked by the warehouse section when the profile is built.
+            AuthMode::Warehouse => AuthenticationType::AuthToken {
+                secret_ref: SecretRef::empty_in_memory(),
+            },
         };
 
         let mode = if self.editing_id.is_some() {
@@ -813,6 +826,11 @@ impl ConnectionManagement {
                     self.pg_oauth_authentication(self.username.trim().to_string(), secret_ref);
                 profile.encrypt = true;
             }
+            AuthMode::Warehouse => {
+                self.warehouse_form
+                    .read(cx)
+                    .apply(&mut profile, SecretMode::Save)?;
+            }
         }
 
         // Preserve the Entra account binding for Entra auth modes so editing
@@ -952,6 +970,19 @@ impl ConnectionManagement {
         }
         self.apply_engine_field_placeholders(engine, window, cx);
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
+        self.warehouse_form
+            .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
+            self.server = server.to_string();
+            self.server_input
+                .update(cx, |state, cx| state.set_value(server, window, cx));
+        }
+        // Redshift credentials should not start out on a plaintext mode left
+        // over from the previous engine.
+        if engine == DatabaseType::Redshift && self.tls_mode == TlsMode::Disable {
+            self.set_tls_mode(TlsMode::VerifyFull, cx);
+            self.sync_tls_inputs(window, cx);
+        }
         self.host_validation = if crate::engine_form::is_file_engine(engine) {
             if engine.is_lance() {
                 // Lance <-> LanceDB keeps the write choice; arriving from
@@ -1108,7 +1139,7 @@ impl ConnectionManagement {
                     &[("error", error.as_str())],
                 );
             }
-            Ok(parsed) => {
+            Ok(mut parsed) => {
                 if !crate::engine_form::connection_engine_supported(parsed.engine) {
                     self.status_message = crate::localization::format(
                         "connections.management.unsupported_engine",
@@ -1179,6 +1210,20 @@ impl ConnectionManagement {
                     )
                 {
                     self.set_auth_mode(AuthMode::Integrated, window, cx);
+                } else if crate::engine_form::is_warehouse(parsed.engine) {
+                    let password = parsed.password.take();
+                    self.warehouse_form.update(cx, |form, cx| {
+                        form.prefill(
+                            parsed.engine,
+                            parsed.username.as_deref(),
+                            password.as_deref(),
+                            parsed.warehouse.as_ref(),
+                            parsed.warehouse_auth.as_ref(),
+                            window,
+                            cx,
+                        );
+                    });
+                    self.set_auth_mode(AuthMode::Warehouse, window, cx);
                 } else if crate::engine_form::uses_auth_token(parsed.engine) {
                     self.set_auth_mode(AuthMode::AuthToken, window, cx);
                 } else if parsed.username.is_some() || parsed.password.is_some() {

@@ -1,0 +1,6 @@
+{"kind":"bigquery#tableList","tables":[
+{"kind":"bigquery#table","id":"data:sales.orders","tableReference":{"projectId":"data","datasetId":"sales","tableId":"orders"},"type":"TABLE","creationTime":"1714566600000"},
+{"kind":"bigquery#table","id":"data:sales.events_20240101","tableReference":{"projectId":"data","datasetId":"sales","tableId":"events_20240101"},"type":"TABLE","creationTime":"1714566600000"},
+{"kind":"bigquery#table","id":"data:sales.events_20240102","tableReference":{"projectId":"data","datasetId":"sales","tableId":"events_20240102"},"type":"TABLE","creationTime":"1714566600000"},
+{"kind":"bigquery#table","id":"data:sales.recent","tableReference":{"projectId":"data","datasetId":"sales","tableId":"recent"},"type":"VIEW","creationTime":"1714566600000"}
+],"totalItems":4}

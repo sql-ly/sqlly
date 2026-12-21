@@ -62,7 +62,7 @@ use crate::sqlmodel::{
 };
 pub use describe::{describe_decline, human_size, line_column};
 use emit::Formatter;
-pub use lex::script_tokens;
+pub use lex::{script_tokens, script_tokens_for};
 pub use limits::{FormatLimits, MAX_INPUT_BYTES, MAX_NESTING_DEPTH, MAX_OUTPUT_BYTES};
 use tree::collect_items;
 use verify::tokens_equivalent;
@@ -225,7 +225,7 @@ pub fn format_sql_report_with_limits(
     };
 
     // Safety net: the output must contain the same SQL.
-    let out_tokens = script_tokens(&out, opts.dialect);
+    let out_tokens = script_tokens_for(&out, opts.dialect, prefs.dialect == SqlDialect::Databricks);
     if tokens_equivalent(&tokens, &out_tokens, prefs) {
         FormatReport {
             output: out,
@@ -356,8 +356,8 @@ impl<'p> Options<'p> {
     }
 
     /// Settings whose engine has no catalog of its own (BigQuery,
-    /// Snowflake, Redshift), or whose dialect is only a guess, check every
-    /// dialect's built-in names.
+    /// Snowflake, Redshift, Databricks), or whose dialect is only a guess,
+    /// check every dialect's built-in names.
     fn checks_every_catalog(&self) -> bool {
         !self.is_clickhouse
             && matches!(
@@ -366,6 +366,7 @@ impl<'p> Options<'p> {
                     | SqlDialect::Bigquery
                     | SqlDialect::Snowflake
                     | SqlDialect::Redshift
+                    | SqlDialect::Databricks
             )
     }
 
@@ -478,7 +479,7 @@ fn resolve_dialect(input: &str, dialect: SqlDialect) -> (Dialect, bool, Vec<Toke
         return (
             d,
             dialect == SqlDialect::ClickHouse,
-            script_tokens(input, d),
+            script_tokens_for(input, d, dialect == SqlDialect::Databricks),
         );
     }
     let (sniffed, is_ch, probe) = detect_dialect(input);
@@ -506,7 +507,10 @@ fn fixed_dialect(dialect: SqlDialect) -> Dialect {
         | SqlDialect::Postgresql
         | SqlDialect::Snowflake
         | SqlDialect::Redshift => Dialect::Postgres,
-        SqlDialect::Mysql | SqlDialect::Bigquery | SqlDialect::ClickHouse => Dialect::MySql,
+        SqlDialect::Mysql
+        | SqlDialect::Bigquery
+        | SqlDialect::ClickHouse
+        | SqlDialect::Databricks => Dialect::MySql,
         SqlDialect::Sqlite => Dialect::Sqlite,
         SqlDialect::Tsql => Dialect::SqlServer,
         SqlDialect::Oracle => Dialect::Oracle,

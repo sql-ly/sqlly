@@ -1,0 +1,38 @@
+{
+  "resultSetMetaData": {
+    "numRows": 1,
+    "format": "jsonv2",
+    "rowType": [
+      {
+        "name": "status",
+        "type": "text",
+        "length": 16777216,
+        "precision": null,
+        "scale": null,
+        "nullable": true,
+        "database": "",
+        "schema": "",
+        "table": "",
+        "byteLength": null,
+        "collation": null
+      }
+    ],
+    "partitionInfo": [
+      {
+        "rowCount": 1,
+        "uncompressedSize": 100
+      }
+    ]
+  },
+  "data": [
+    [
+      "Statement executed successfully."
+    ]
+  ],
+  "code": "090001",
+  "statementHandle": "019c-status",
+  "statementStatusUrl": "/api/v2/statements/019c-status",
+  "sqlState": "00000",
+  "message": "Statement executed successfully.",
+  "createdOn": 1620151584132
+}

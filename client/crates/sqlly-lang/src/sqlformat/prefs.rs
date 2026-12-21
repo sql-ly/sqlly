@@ -779,6 +779,7 @@ pub enum SqlDialect {
     Bigquery,
     Snowflake,
     Redshift,
+    Databricks,
     #[serde(rename = "clickhouse", alias = "clickHouse", alias = "ClickHouse")]
     ClickHouse,
 }
@@ -795,6 +796,7 @@ impl SqlDialect {
             SqlDialect::Bigquery => "BigQuery",
             SqlDialect::Snowflake => "Snowflake",
             SqlDialect::Redshift => "Redshift",
+            SqlDialect::Databricks => "Databricks",
             SqlDialect::ClickHouse => "ClickHouse",
         }
     }
@@ -810,6 +812,7 @@ impl SqlDialect {
             SqlDialect::Bigquery => "bigquery",
             SqlDialect::Snowflake => "snowflake",
             SqlDialect::Redshift => "redshift",
+            SqlDialect::Databricks => "databricks",
             SqlDialect::ClickHouse => "clickhouse",
         }
     }
@@ -827,6 +830,7 @@ impl SqlDialect {
             "bigquery" => Some(SqlDialect::Bigquery),
             "snowflake" => Some(SqlDialect::Snowflake),
             "redshift" => Some(SqlDialect::Redshift),
+            "databricks" | "spark" | "sparksql" => Some(SqlDialect::Databricks),
             "clickhouse" => Some(SqlDialect::ClickHouse),
             _ => None,
         }
@@ -843,6 +847,7 @@ impl SqlDialect {
             SqlDialect::Bigquery,
             SqlDialect::Snowflake,
             SqlDialect::Redshift,
+            SqlDialect::Databricks,
             SqlDialect::ClickHouse,
         ]
     }

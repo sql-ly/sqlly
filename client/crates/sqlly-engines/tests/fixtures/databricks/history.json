@@ -1,0 +1,9 @@
+{
+  "res": [
+    {
+      "query_id": "01ef-a", "status": "FINISHED", "statement_type": "SELECT", "rows_produced": 3,
+      "metrics": {"total_time_ms": 840, "read_bytes": 4096, "rows_read_count": 100, "result_from_cache": false, "spill_to_disk_bytes": 0}
+    }
+  ],
+  "has_next_page": false
+}

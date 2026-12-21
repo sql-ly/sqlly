@@ -59,11 +59,16 @@ impl Flavor {
             Db2 => Flavor::Db2,
             Snowflake => Flavor::Snowflake,
             ClickHouse => Flavor::ClickHouse,
-            Spanner => Flavor::Spanner,
+            Spanner | BigQuery => Flavor::Spanner,
             Databricks => Flavor::Databricks,
             Teradata | Informix | SapHana => Flavor::Ansi,
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Kusto
             | Lance | LanceDb => {
+                return None;
+            }
+            // PostgreSQL's literal, bytea and recursion forms are not safe to
+            // assume on Redshift; no flavor has been written for it.
+            Redshift => {
                 return None;
             }
         })
@@ -72,8 +77,12 @@ impl Flavor {
     pub fn quote_ident(self, name: &str) -> String {
         match self {
             Flavor::SqlServer | Flavor::Access => format!("[{}]", name.replace(']', "]]")),
-            Flavor::MySql | Flavor::Spanner | Flavor::Databricks => {
+            Flavor::MySql | Flavor::Databricks => {
                 format!("`{}`", name.replace('`', "``"))
+            }
+            // GoogleSQL has no doubled-backtick form.
+            Flavor::Spanner => {
+                format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`"))
             }
             _ => format!("\"{}\"", name.replace('"', "\"\"")),
         }

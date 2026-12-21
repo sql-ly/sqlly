@@ -12,14 +12,18 @@
 //! importing from `crate::query::safety::*` unchanged.
 
 mod batch_lead;
+pub mod bigquery;
 #[cfg(test)]
 mod bypass_tests;
 mod classify;
+pub mod databricks;
 pub mod kusto;
 mod policy;
 mod production;
 mod read_only;
 pub mod redis;
+pub mod redshift;
+pub mod snowflake;
 mod statements;
 mod statistics;
 
@@ -33,7 +37,8 @@ pub use classify::{
 pub use policy::{
     EffectiveSql, apply_connection_policy, apply_connection_policy_compile_only,
     apply_connection_policy_for, check_connection_policy_for, preview_effective_sql,
-    showplan_toggle, wrap_in_rollback_transaction, wrap_in_rollback_transaction_for,
+    rollback_wrap_supported, showplan_toggle, wrap_in_rollback_transaction,
+    wrap_in_rollback_transaction_for,
 };
 pub use production::{ProductionDecision, ProductionGuard, UnlockWindow, WriteUnlock};
 pub use read_only::{

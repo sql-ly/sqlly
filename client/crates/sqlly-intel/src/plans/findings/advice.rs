@@ -140,15 +140,20 @@ fn ddl_dialect(dialect: PlanDialect) -> Option<IndexDdlDialect> {
 pub(crate) fn table_sql(ctx: &Ctx<'_>, rel: &Rel<'_>) -> Option<String> {
     let schema = rel.schema.as_deref().unwrap_or("");
     match ctx.dialect {
-        PlanDialect::ClickHouse => Some(if schema.is_empty() {
-            format!("`{}`", rel.name.replace('`', "``"))
-        } else {
-            format!(
-                "`{}`.`{}`",
-                schema.replace('`', "``"),
-                rel.name.replace('`', "``")
-            )
-        }),
+        PlanDialect::ClickHouse | PlanDialect::BigQuery | PlanDialect::Databricks => {
+            Some(if schema.is_empty() {
+                format!("`{}`", rel.name.replace('`', "``"))
+            } else {
+                format!(
+                    "`{}`.`{}`",
+                    schema.replace('`', "``"),
+                    rel.name.replace('`', "``")
+                )
+            })
+        }
+        PlanDialect::Snowflake | PlanDialect::Redshift => {
+            Some(IndexDdlDialect::Postgres.qualified(schema, &rel.name))
+        }
         PlanDialect::Sqlite => Some(IndexDdlDialect::Sqlite.quote(&rel.name)),
         other => {
             IndexDdlDialect::for_plan(other).map(|dialect| dialect.qualified(schema, &rel.name))
@@ -187,7 +192,12 @@ pub(crate) fn stats_sql(ctx: &Ctx<'_>, rel: &Rel<'_>) -> Option<String> {
                 rel.name.replace('\'', "''")
             ))
         }
-        PlanDialect::DuckDb | PlanDialect::ClickHouse => None,
+        PlanDialect::Redshift => Some(format!("ANALYZE {table};")),
+        PlanDialect::DuckDb
+        | PlanDialect::ClickHouse
+        | PlanDialect::Snowflake
+        | PlanDialect::BigQuery
+        | PlanDialect::Databricks => None,
     }
 }
 

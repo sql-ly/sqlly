@@ -156,16 +156,19 @@ fn clamp_varchar_length(target: DatabaseType, length: u32) -> u32 {
         | PlanetScale | TiDb => length.min(65535),
         // VARCHAR2 tops out at 4000 bytes unless MAX_STRING_SIZE=EXTENDED.
         Oracle => length.min(4000),
+        Redshift | Databricks => length.min(65535),
         _ => length,
     }
 }
 
 /// The length a character column gets when the source declared none:
-/// Oracle's `VARCHAR2` requires one (the widest standard size); every other
-/// engine accepts the bare type.
+/// Oracle's `VARCHAR2` and Databricks' `VARCHAR` require one (the widest
+/// standard size), and a bare `VARCHAR` on Redshift holds only 256 bytes.
+/// Every other engine accepts the bare type.
 fn default_varchar_length(target: DatabaseType) -> Option<u32> {
     match target {
         DatabaseType::Oracle => Some(4000),
+        DatabaseType::Databricks | DatabaseType::Redshift => Some(65535),
         _ => None,
     }
 }
@@ -198,6 +201,11 @@ fn format_target_ddl(
             };
             if target == DatabaseType::Sqlite {
                 mapping.native_name.to_string()
+            } else if target == DatabaseType::BigQuery
+                && (scale > 9 || precision.saturating_sub(scale) > 29)
+            {
+                // NUMERIC holds 29 integer and 9 fractional digits.
+                format!("bignumeric({precision},{scale})")
             } else {
                 format!("{}({},{})", mapping.native_name, precision, scale)
             }

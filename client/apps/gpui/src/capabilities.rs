@@ -187,6 +187,10 @@ pub fn command_capability(id: &str, db: Option<DatabaseType>) -> Option<Capabili
         None if CONNECTION_GATED_COMMANDS.contains(&id) => db.map(|db| {
             if db.is_lance() {
                 Capability::Unavailable("lance.metadata.unsupported")
+            } else if crate::engine_form::is_warehouse(db) && id == "tools.searchDatabaseValue" {
+                Capability::Unavailable("warehouse.reason.value_search")
+            } else if crate::engine_form::is_warehouse(db) && id == "tools.exportDatabaseSql" {
+                Capability::Unavailable("warehouse.reason.database_export")
             } else {
                 Capability::Available
             }
@@ -265,6 +269,9 @@ pub fn row_editing(db: DatabaseType) -> Capability {
         }
         ConnectionKind::KustoHttp => {
             Capability::Unavailable("explorer.capabilities.reason_row_editing_kusto")
+        }
+        _ if crate::engine_form::is_warehouse(db) => {
+            Capability::Unavailable("warehouse.reason.row_editing")
         }
         _ => Capability::Unavailable("explorer.capabilities.reason_row_editing_unsupported"),
     }
@@ -382,7 +389,8 @@ pub fn actual_plan(db: DatabaseType) -> Capability {
         | ConnectionKind::PostgresWire
         | ConnectionKind::MySqlWire
         | ConnectionKind::DuckDbFile
-        | ConnectionKind::OracleNet => Capability::Available,
+        | ConnectionKind::OracleNet
+        | ConnectionKind::BigQueryHttp => Capability::Available,
         ConnectionKind::SqliteFile => {
             Capability::Unavailable("explorer.capabilities.reason_actual_plan_sqlite")
         }
@@ -413,7 +421,10 @@ pub fn estimated_plan(db: DatabaseType) -> Capability {
         | ConnectionKind::HranaHttp
         | ConnectionKind::DuckDbFile
         | ConnectionKind::ClickHouseHttp
-        | ConnectionKind::OracleNet => Capability::Available,
+        | ConnectionKind::OracleNet
+        | ConnectionKind::SnowflakeHttp
+        | ConnectionKind::DatabricksHttp
+        | ConnectionKind::RedshiftWire => Capability::Available,
         // DataFusion prints its plan as text rows: type EXPLAIN before the
         // SELECT in the editor. The graphical plan viewer has no reader for it.
         ConnectionKind::LanceLocal => {
@@ -585,6 +596,9 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             }
             ConnectionKind::HranaHttp => {
                 Capability::Unavailable("explorer.capabilities.reason_activity_libsql")
+            }
+            _ if crate::engine_form::is_warehouse(db) => {
+                Capability::Unavailable("warehouse.reason.activity")
             }
             _ => Capability::Unavailable("explorer.capabilities.reason_activity_unsupported"),
         },
@@ -871,6 +885,16 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
     }
 }
 
+/// Re-running a query on a timer. Off on warehouses: every refresh is a
+/// billed run, and it would keep compute from suspending.
+pub fn auto_refresh(db: DatabaseType) -> Capability {
+    if crate::engine_form::is_warehouse(db) {
+        Capability::Unavailable("warehouse.reason.auto_refresh")
+    } else {
+        Capability::Available
+    }
+}
+
 /// Object dependency listings (View Dependencies / Find Usages server side).
 pub fn dependencies(db: DatabaseType) -> Capability {
     match db.connection_kind() {
@@ -926,6 +950,7 @@ pub fn transport_block(db: DatabaseType) -> Option<TransportBlock> {
         | ConnectionKind::HranaHttp
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::Resp
+        | ConnectionKind::RedshiftWire
         | ConnectionKind::OracleNet => None,
         ConnectionKind::SqliteFile => Some(TransportBlock::SqliteFile),
         ConnectionKind::DuckDbFile => Some(TransportBlock::DuckDbFile),
@@ -979,6 +1004,7 @@ pub fn proxy_transport(db: DatabaseType) -> Capability {
         | ConnectionKind::HranaHttp
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::Resp
+        | ConnectionKind::RedshiftWire
         | ConnectionKind::OracleNet => Capability::Available,
         ConnectionKind::SqliteFile => {
             Capability::Unavailable("explorer.capabilities.reason_proxy_sqlite")
@@ -1058,6 +1084,93 @@ mod tests {
                 .unwrap()
         ));
         assert!(checked > 100);
+    }
+
+    const WAREHOUSES: [DatabaseType; 4] = [
+        DatabaseType::Snowflake,
+        DatabaseType::BigQuery,
+        DatabaseType::Databricks,
+        DatabaseType::Redshift,
+    ];
+
+    #[test]
+    fn every_tool_stays_off_on_warehouses() {
+        use AdminTool::*;
+        for db in WAREHOUSES {
+            for tool in [
+                BackupRestore,
+                ActivityMonitor,
+                ServerDashboard,
+                SqlAgent,
+                Security,
+                Designers,
+                StructureEditor,
+                SchemaCompare,
+                Dacpac,
+                SchemaHistory,
+                DataCompare,
+                QueryInsights,
+                ExtendedEvents,
+                DiskUsage,
+                ObjectBrowser,
+                IndexAnalyzer,
+                TestDataGenerator,
+                DataTransfer,
+            ] {
+                assert!(!admin_tool(db, tool).is_available(), "{db:?} {tool:?}");
+            }
+            for capability in [
+                row_editing(db),
+                cell_default_in_update(db),
+                database_ddl(db),
+                maintenance(db),
+                procedure_mode(db),
+                include_statistics(db),
+                manual_transactions(db),
+                dependencies(db),
+            ] {
+                assert!(!capability.is_available(), "{db:?}");
+            }
+        }
+        assert!(actual_plan(DatabaseType::BigQuery).is_available());
+        assert!(!estimated_plan(DatabaseType::BigQuery).is_available());
+        for db in [
+            DatabaseType::Snowflake,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            assert!(estimated_plan(db).is_available(), "{db:?}");
+            assert!(!actual_plan(db).is_available(), "{db:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_scans_or_polls_by_itself_runs_on_warehouses() {
+        for db in WAREHOUSES {
+            for id in ["tools.searchDatabaseValue", "tools.exportDatabaseSql"] {
+                assert!(
+                    !command_capability(id, Some(db)).unwrap().is_available(),
+                    "{db:?} {id}"
+                );
+            }
+            assert!(!auto_refresh(db).is_available(), "{db:?}");
+        }
+        assert!(auto_refresh(DatabaseType::Postgres).is_available());
+        assert!(
+            command_capability("tools.searchDatabaseValue", Some(DatabaseType::Postgres))
+                .unwrap()
+                .is_available()
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_redshift_can_be_tunnelled() {
+        for db in WAREHOUSES {
+            let wire = db == DatabaseType::Redshift;
+            assert_eq!(transport_block(db).is_none(), wire, "{db:?}");
+            assert_eq!(proxy_transport(db).is_available(), wire, "{db:?}");
+        }
     }
 
     #[test]
@@ -1619,6 +1732,36 @@ mod tests {
                 // Azure Data Explorer: no plan, index, disk or activity
                 // tooling for KQL yet.
                 DatabaseType::Kusto => (None, None, None, None, ProcToolDialect::TSql),
+                // Cloud warehouses have dedicated plan dialects; no admin
+                // tool dialects (index/disk/activity) are ported yet.
+                DatabaseType::Snowflake => (
+                    Some(PlanDialect::Snowflake),
+                    None,
+                    None,
+                    None,
+                    ProcToolDialect::TSql,
+                ),
+                DatabaseType::BigQuery => (
+                    Some(PlanDialect::BigQuery),
+                    None,
+                    None,
+                    None,
+                    ProcToolDialect::TSql,
+                ),
+                DatabaseType::Databricks => (
+                    Some(PlanDialect::Databricks),
+                    None,
+                    None,
+                    None,
+                    ProcToolDialect::TSql,
+                ),
+                DatabaseType::Redshift => (
+                    Some(PlanDialect::Redshift),
+                    None,
+                    None,
+                    None,
+                    ProcToolDialect::TSql,
+                ),
                 _ => unreachable!("SELECTABLE_ENGINES only lists supported engines"),
             }
         };

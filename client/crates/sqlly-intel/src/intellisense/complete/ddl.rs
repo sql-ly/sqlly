@@ -30,7 +30,7 @@ use super::context::statement_tokens_for;
 use super::query_local::add_script_table_drop_items;
 use super::scan::ScanTokenKind;
 use super::text::current_prefix;
-use crate::intellisense::builtins::{builtins, builtins_for};
+use crate::intellisense::builtins::builtins_for;
 use crate::intellisense::score::{
     finalize_completion_items, fuzzy, push_match, push_scored, qualified_object_score,
     qualified_object_score_qualified, reset_push_cap_state,
@@ -2133,6 +2133,69 @@ fn declare(cx: &Cx<'_>, t: &[Tok<'_>], base: usize) -> Option<Offer> {
 // Items
 // ---------------------------------------------------------------------------
 
+fn common_types_for(server: DatabaseType) -> &'static [&'static str] {
+    match server {
+        DatabaseType::Snowflake => &[
+            "VARCHAR",
+            "NUMBER",
+            "BOOLEAN",
+            "TIMESTAMP_NTZ",
+            "TIMESTAMP_LTZ",
+            "TIMESTAMP_TZ",
+            "DATE",
+            "VARIANT",
+            "OBJECT",
+            "ARRAY",
+            "FLOAT",
+            "GEOGRAPHY",
+        ],
+        DatabaseType::BigQuery => &[
+            "INT64",
+            "STRING",
+            "FLOAT64",
+            "BOOL",
+            "TIMESTAMP",
+            "DATE",
+            "DATETIME",
+            "NUMERIC",
+            "BIGNUMERIC",
+            "BYTES",
+            "STRUCT",
+            "ARRAY",
+            "JSON",
+            "GEOGRAPHY",
+        ],
+        DatabaseType::Databricks => &[
+            "STRING",
+            "BIGINT",
+            "INT",
+            "DOUBLE",
+            "BOOLEAN",
+            "TIMESTAMP",
+            "DATE",
+            "DECIMAL",
+            "ARRAY",
+            "MAP",
+            "STRUCT",
+            "VARIANT",
+        ],
+        DatabaseType::Redshift => &[
+            "VARCHAR",
+            "BIGINT",
+            "INTEGER",
+            "BOOLEAN",
+            "TIMESTAMP",
+            "TIMESTAMPTZ",
+            "DATE",
+            "DECIMAL",
+            "SUPER",
+            "GEOMETRY",
+            "GEOGRAPHY",
+        ],
+        _ => common_types(server.family()),
+    }
+}
+
 fn common_types(dialect: Dialect) -> &'static [&'static str] {
     match dialect {
         Dialect::SqlServer => &[
@@ -2304,8 +2367,8 @@ fn build(cx: &Cx<'_>, offer: Offer) -> Vec<CompletionItem> {
                 );
             }
         } else {
-            let common = common_types(cx.dialect);
-            for doc in builtins(cx.dialect).type_docs() {
+            let common = common_types_for(cx.server);
+            for doc in builtins_for(cx.server).type_docs() {
                 let name = doc.name.to_ascii_uppercase();
                 let base = match common.iter().position(|c| *c == name) {
                     Some(rank) => COMMON_TYPE_SCORE - rank as i32,
@@ -2543,4 +2606,82 @@ fn build(cx: &Cx<'_>, offer: Offer) -> Vec<CompletionItem> {
     }
     finalize_completion_items(&mut items);
     items
+}
+
+#[cfg(test)]
+mod warehouse_ddl_type_tests {
+    use super::*;
+
+    fn ddl_type_labels(server: DatabaseType, sql: &str) -> Vec<String> {
+        let catalog = CompletionCatalog::default();
+        let items = ddl_items_for_server(server, sql, sql.len(), &catalog).expect("ddl slot");
+        items
+            .into_iter()
+            .filter(|i| i.kind == CompletionKind::Type)
+            .map(|i| i.label)
+            .collect()
+    }
+
+    #[test]
+    fn warehouse_ddl_offers_native_data_types() {
+        let sf = ddl_type_labels(DatabaseType::Snowflake, "CREATE TABLE t (col ");
+        assert!(
+            sf.iter().any(|t| t == "VARIANT"),
+            "Snowflake missing VARIANT: {sf:?}"
+        );
+        assert!(
+            sf.iter().any(|t| t == "OBJECT"),
+            "Snowflake missing OBJECT: {sf:?}"
+        );
+        assert!(
+            sf.iter().any(|t| t == "TIMESTAMP_NTZ"),
+            "Snowflake missing TIMESTAMP_NTZ: {sf:?}"
+        );
+
+        let bq = ddl_type_labels(DatabaseType::BigQuery, "CREATE TABLE t (col ");
+        assert!(
+            bq.iter().any(|t| t == "INT64"),
+            "BigQuery missing INT64: {bq:?}"
+        );
+        assert!(
+            bq.iter().any(|t| t == "FLOAT64"),
+            "BigQuery missing FLOAT64: {bq:?}"
+        );
+        assert!(
+            bq.iter().any(|t| t == "BIGNUMERIC"),
+            "BigQuery missing BIGNUMERIC: {bq:?}"
+        );
+        assert!(
+            bq.iter().any(|t| t == "STRUCT"),
+            "BigQuery missing STRUCT: {bq:?}"
+        );
+        assert!(
+            bq.iter().any(|t| t == "GEOGRAPHY"),
+            "BigQuery missing GEOGRAPHY: {bq:?}"
+        );
+
+        let dbx = ddl_type_labels(DatabaseType::Databricks, "CREATE TABLE t (col ");
+        assert!(
+            dbx.iter().any(|t| t == "STRUCT"),
+            "Databricks missing STRUCT: {dbx:?}"
+        );
+        assert!(
+            dbx.iter().any(|t| t == "VARIANT"),
+            "Databricks missing VARIANT: {dbx:?}"
+        );
+        assert!(
+            dbx.iter().any(|t| t == "MAP"),
+            "Databricks missing MAP: {dbx:?}"
+        );
+
+        let rs = ddl_type_labels(DatabaseType::Redshift, "CREATE TABLE t (col ");
+        assert!(
+            rs.iter().any(|t| t == "SUPER"),
+            "Redshift missing SUPER: {rs:?}"
+        );
+        assert!(
+            rs.iter().any(|t| t == "GEOMETRY"),
+            "Redshift missing GEOMETRY: {rs:?}"
+        );
+    }
 }

@@ -47,6 +47,13 @@ pub struct ParsedConnectionUrl {
     /// `?sentinelPassword=` on a Sentinel URL. Like `password`, callers push
     /// it into the editor's field; it must never be written to a profile.
     pub sentinel_password: Option<String>,
+    /// Cloud warehouse URLs only: the settings the string carried.
+    pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    /// The warehouse sign-in the string asks for, with no secret in it: a
+    /// client secret or key passphrase travels in [`Self::password`]. `None`
+    /// on a warehouse engine means an ordinary sign-in, with `password`
+    /// holding the access token (or, on Redshift, the password).
+    pub warehouse_auth: Option<crate::warehouse::WarehouseAuth>,
     /// Remaining query/option pairs the form does not model, for the status line.
     pub extra_options: Vec<(String, String)>,
 }
@@ -74,6 +81,8 @@ impl std::fmt::Debug for ParsedConnectionUrl {
             .field("hosts", &self.hosts)
             .field("redis_sentinel", &self.redis_sentinel)
             .field("sentinel_password", &mask(&self.sentinel_password))
+            .field("warehouse", &self.warehouse)
+            .field("warehouse_auth", &self.warehouse_auth)
             .field("extra_options", &self.extra_options)
             .finish()
     }
@@ -134,6 +143,10 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
     if working.len() >= 5 && working[..5].eq_ignore_ascii_case("jdbc:") {
         working = &working[5..];
         is_jdbc = true;
+    }
+
+    if let Some(parsed) = crate::warehouse_url::parse_warehouse_value(working) {
+        return parsed;
     }
 
     if !is_jdbc && let Some(parsed) = parse_kusto_value(working) {
@@ -562,12 +575,25 @@ fn apply_query_pairs(
     query: &str,
     is_sqlserver: bool,
 ) -> Vec<(String, String)> {
-    let mut extra = Vec::new();
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let (key, value) = match pair.split_once('=') {
+    let pairs = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| match pair.split_once('=') {
             Some((k, v)) => (decode(k), decode(v)),
             None => (decode(pair), String::new()),
-        };
+        })
+        .collect();
+    apply_option_pairs(parsed, pairs, is_sqlserver)
+}
+
+/// Apply decoded option pairs, returning the ones the form does not model.
+pub(crate) fn apply_option_pairs(
+    parsed: &mut ParsedConnectionUrl,
+    pairs: Vec<(String, String)>,
+    is_sqlserver: bool,
+) -> Vec<(String, String)> {
+    let mut extra = Vec::new();
+    for (key, value) in pairs {
         let key_lower = key.to_ascii_lowercase();
         if matches!(key_lower.as_str(), "database" | "dbname") && is_sqlserver {
             if parsed.database.is_none() && !value.is_empty() {

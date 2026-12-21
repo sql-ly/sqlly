@@ -78,6 +78,9 @@ mod render;
 mod result_settings;
 mod spill;
 mod spill_drill;
+mod warehouse_stats;
+pub(crate) mod warehouse_stats_pane;
+pub(crate) use clickhouse_telemetry::format_compact_bytes;
 pub(crate) use fk_labels::FkLabelHeaderMenuInfo;
 pub use lock::LockSnapshot;
 pub(crate) use spill::read_spill_column;
@@ -928,6 +931,7 @@ pub struct ResultsView {
     /// Kusto Stats tab: the last few Kusto runs' statistics (for Compare)
     /// and whether the tab is on screen. Survives `clear`.
     kusto_stats: kusto_stats_pane::KustoStatsTab,
+    warehouse_stats: warehouse_stats_pane::WarehouseStatsTab,
     /// Chart requests from the latest run (Kusto `render`), keyed by result
     /// set index. Cleared when a run starts.
     result_visualizations: std::collections::BTreeMap<usize, sqlly_core::ResultVisualization>,
@@ -1763,6 +1767,12 @@ pub enum ResultsViewEvent {
     ClickHouseQueryStatsRequested {
         query_id: String,
     },
+    WarehouseQueryIdCopied {
+        query_id: String,
+    },
+    SnowflakeQueryProfileRequested {
+        query_id: String,
+    },
     MaximizeToggleRequested,
     DetachRequested,
 }
@@ -2040,6 +2050,7 @@ impl ResultsView {
             elapsed_ms: None,
             server_statistics: None,
             kusto_stats: kusto_stats_pane::KustoStatsTab::default(),
+            warehouse_stats: warehouse_stats_pane::WarehouseStatsTab::default(),
             result_visualizations: std::collections::BTreeMap::new(),
             query_start: None,
             first_response_ms: None,
@@ -4012,6 +4023,8 @@ impl ResultsView {
             OutputPanelTab::Statistics
         } else if self.kusto_stats.active && self.has_kusto_results() {
             OutputPanelTab::KustoStats
+        } else if self.warehouse_stats.active && self.has_warehouse_results() {
+            OutputPanelTab::WarehouseStats
         } else if self.show_messages {
             OutputPanelTab::Messages
         } else {
@@ -4029,6 +4042,7 @@ impl ResultsView {
         self.show_result_profile = false;
         self.show_statistics = false;
         self.kusto_stats.active = false;
+        self.warehouse_stats.active = false;
     }
 
     /// Open the Client Statistics pane for the current run, bringing it forward
@@ -4078,6 +4092,7 @@ impl ResultsView {
             OutputPanelTab::Diff => self.show_diff = true,
             OutputPanelTab::Statistics => self.show_statistics = true,
             OutputPanelTab::KustoStats => self.kusto_stats.active = true,
+            OutputPanelTab::WarehouseStats => self.warehouse_stats.active = true,
         }
         cx.emit(ResultsViewEvent::OutputTabSelected(tab));
         cx.notify();
@@ -11372,6 +11387,7 @@ impl ResultsView {
         self.execution_error_headline = None;
         self.elapsed_ms = None;
         self.server_statistics = None;
+        self.warehouse_stats.run.clear();
         self.result_visualizations.clear();
         self.query_start = None;
         self.command_clock = None;
@@ -12955,6 +12971,7 @@ impl ResultsView {
                     .push(crate::sqlcmd_mode::localized_engine_message(text));
             }
             QueryEvent::ServerStatistics { statistics } => {
+                self.record_warehouse_statistics(&statistics, cx);
                 if self.has_clickhouse_results() {
                     self.server_statistics =
                         Some(clickhouse_telemetry::merge_clickhouse_statistics(

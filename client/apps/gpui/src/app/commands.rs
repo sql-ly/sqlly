@@ -976,6 +976,9 @@ impl AppView {
                     cx.notify();
                 }
             }
+            "connections.discoverCloudProfiles" => {
+                self.open_cloud_profile_discovery_modal(cx);
+            }
             "tools.externalEditor" => {
                 self.handle_open_external_editor(&OpenExternalEditor, window, cx)
             }
@@ -1442,6 +1445,7 @@ impl AppView {
         "ai.mcpServerSettings",
         "tools.connectionManagement",
         "connections.tunnelProfiles",
+        "connections.discoverCloudProfiles",
         "lance.openDataset",
         "lance.newTable",
         "lance.explainRetrieval",

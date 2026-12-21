@@ -10979,6 +10979,10 @@
         "tunnel_profiles": {
           "location": "Command Palette → Tools commands: command title that opens the dialog for managing reusable tunnel profiles (proxy and/or SSH bastion hops) that connections can reference.",
           "value": "Manage Tunnel Profiles…"
+        },
+        "discover_cloud_profiles": {
+          "value": "Discover Local Cloud Profiles…",
+          "location": "Command Palette → Tools commands: command title that scans local CLI and tool configs and opens the Discover Local Cloud Profiles review dialog."
         }
       },
       "dbt": {
@@ -12530,6 +12534,10 @@
       "pg_oauth_token": {
         "location": "Connection editor → Authentication: segment for PostgreSQL 18 OAuth with a bearer token the user pastes.",
         "value": "OAuth token"
+      },
+      "warehouse": {
+        "value": "Warehouse sign-in",
+        "location": "Connection form → Authentication: choice name for Snowflake, BigQuery, Databricks and Redshift connections."
       }
     },
     "azure": {
@@ -41615,6 +41623,58 @@
         "gcp_token": {
           "location": "Cloud IAM connection → Google token error: message shown when the access-token request fails; preserve the provider detail.",
           "value": "Google token request failed: {detail}"
+        },
+        "bigquery_sign_in_needed": {
+          "value": "Sign in to Google in the browser to use this connection.",
+          "location": "Connection error → BigQuery browser sign-in: no sign-in is stored, or Google no longer accepts it."
+        },
+        "bigquery_client_id": {
+          "value": "Browser sign-in needs an OAuth client id from your Google Cloud project. Enter one in the connection, or use Application Default Credentials.",
+          "location": "Connection error → BigQuery browser sign-in: the OAuth client id field is empty."
+        },
+        "bigquery_reauth": {
+          "value": "Google asks you to sign in again. Run `gcloud auth application-default login` and try again.",
+          "location": "Connection error → BigQuery credentials file: Google no longer accepts the stored sign-in. Keep the command as it is."
+        },
+        "bigquery_admin_policy": {
+          "value": "Your Google Workspace administrator blocks this sign-in. Ask them to allow the OAuth client, or use Application Default Credentials.",
+          "location": "Connection error → BigQuery: the user's Google Workspace administrator blocks the sign-in."
+        },
+        "bigquery_credentials_file": {
+          "value": "Cannot use the Google credentials file {path}: {detail}",
+          "location": "Connection error → BigQuery: a Google credentials file cannot be read or is of a kind SQLLY does not support. {path} is the file, {detail} the reason."
+        },
+        "bigquery_refused": {
+          "value": "Google did not give SQLLY a token: {detail}",
+          "location": "Connection error → BigQuery: Google's sign-in service refused or could not be reached. {detail} is the reason it gave."
+        },
+        "bigquery_sign_in_timeout": {
+          "value": "The browser sign-in was not finished in time.",
+          "location": "Connection error → BigQuery browser sign-in: the user did not finish within five minutes."
+        },
+        "databricks_sign_in_needed": {
+          "value": "Sign in to Databricks in the browser to use this connection.",
+          "location": "Connection error → Databricks: no browser sign-in is stored, or it has run out."
+        },
+        "databricks_client_id": {
+          "value": "Browser sign-in needs the client id of an OAuth app from your Databricks account console. Enter one in the connection, or use an access token.",
+          "location": "Connection error → Databricks browser or service principal sign-in: the client id field is empty."
+        },
+        "databricks_not_a_workspace": {
+          "value": "\"{server}\" is not a Databricks workspace address, so SQLLY did not send the sign-in there.",
+          "location": "Connection error → Databricks sign-in: the server address is not a Databricks host, so no credential was sent."
+        },
+        "databricks_port_in_use": {
+          "value": "Port {port} is in use, so the browser could not report back: {detail}",
+          "location": "Connection error → Databricks browser sign-in: the local port for the browser's answer cannot be opened. {detail} is the system's own text."
+        },
+        "databricks_refused": {
+          "value": "Databricks did not give SQLLY a token: {detail}",
+          "location": "Connection error → Databricks sign-in: the token request failed. {detail} is the server's own text."
+        },
+        "databricks_sign_in_timeout": {
+          "value": "The browser sign-in was not finished in time.",
+          "location": "Connection error → Databricks browser sign-in: the user did not finish in the browser within five minutes."
         }
       },
       "iam_token_missing": {
@@ -42302,6 +42362,34 @@
       "unsupported_capability": {
         "location": "Feature actions → Capability error: message shown when the requested capability is not implemented, naming the capability.",
         "value": "Unsupported capability: {capability}"
+      },
+      "bigquery_over_byte_cap": {
+        "value": "{detail} Nothing was billed. Raise the byte limit in the connection settings to run it.",
+        "location": "Query results → Messages: BigQuery refused a query because it would bill more bytes than the connection allows. {detail} is Google's own sentence."
+      },
+      "bigquery_host": {
+        "value": "{host} is not the BigQuery API. SQLLY sends a Google sign-in only to {expected}.",
+        "location": "Connection error → BigQuery: the server field holds an address that is not Google's API. {host} is the typed address, {expected} the right one."
+      },
+      "bigquery_not_signed_in": {
+        "value": "This connection has no Google sign-in yet. Open the connection, choose how to sign in, and connect again.",
+        "location": "Connection error → BigQuery: the connection has no Google token."
+      },
+      "bigquery_no_billing_project": {
+        "value": "Choose the project that runs and pays for queries in the connection settings, then run this again.",
+        "location": "Query results → Messages for BigQuery: the connection does not say which Google Cloud project pays."
+      },
+      "bigquery_job_unknown": {
+        "value": "SQLLY lost track of BigQuery job {job} and asked BigQuery to cancel it. It may still finish and be billed, so check it before running this again. ({detail})",
+        "location": "Query results → Messages: the connection to Google broke while a BigQuery job was running. {job} is the job id, {detail} the technical reason."
+      },
+      "bigquery_not_a_read": {
+        "value": "BigQuery calls this statement {kind}, not SELECT, so a read-only connection does not run it.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a statement after Google classified it. {kind} is Google's statement type, such as CREATE_TABLE."
+      },
+      "bigquery_routine_not_allowed": {
+        "value": "The query uses {routine}, which may run code outside BigQuery or could not be checked, so a read-only connection does not run it.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a query because of a function it uses. {routine} is the function's full name."
       }
     },
     "libsql": {
@@ -49997,6 +50085,522 @@
               "value": "The optimizer cannot see into the user function, so no filters or column pruning pass through it, and converting rows to objects costs CPU and garbage collection. DataFrame expressions avoid that."
             }
           }
+        },
+        "snowflake": {
+          "result": {
+            "description": {
+              "value": "Emits the final result set of the query to the client or result cache.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Result` does."
+            },
+            "performance": {
+              "value": "Costs little on its own; the work is in the operators below it.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Result` is fine and when it is a problem."
+            }
+          },
+          "table_scan": {
+            "description": {
+              "value": "Reads columns from micro-partitions of a Snowflake table, pruning partitions whose min/max metadata rule out the query's predicates.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `TableScan` does."
+            },
+            "performance": {
+              "value": "Check partitionsAssigned against partitionsTotal: when nearly all micro-partitions are scanned, add a selective predicate on a clustering key or define a clustering key on the table.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `TableScan` is fine and when it is a problem."
+            }
+          },
+          "external_scan": {
+            "description": {
+              "value": "Reads files from an external stage or external table in cloud object storage.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ExternalScan` does."
+            },
+            "performance": {
+              "value": "Partition pruning on path-derived columns avoids listing and reading every file in the stage.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ExternalScan` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "Evaluates a predicate against incoming rows and drops those that do not match.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Filter` does."
+            },
+            "performance": {
+              "value": "A filter sitting above an unpruned TableScan means Snowflake could not skip micro-partitions with that predicate alone.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "inner_join": {
+            "description": {
+              "value": "Combines rows from two inputs where the join condition matches, typically using a distributed hash join.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `InnerJoin` does."
+            },
+            "performance": {
+              "value": "Large build inputs or skewed join keys can spill to local SSD or remote storage; filter both inputs before joining.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `InnerJoin` is fine and when it is a problem."
+            }
+          },
+          "left_outer_join": {
+            "description": {
+              "value": "Hash join that keeps every row from the left input and fills unmatched columns from the right with NULL.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `LeftOuterJoin` does."
+            },
+            "performance": {
+              "value": "Keep the right (build) side small and filtered to avoid memory spills.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `LeftOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "right_outer_join": {
+            "description": {
+              "value": "Hash join that keeps every row from the right input and fills unmatched columns from the left with NULL.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `RightOuterJoin` does."
+            },
+            "performance": {
+              "value": "Keep the build side small and filtered to avoid memory spills.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `RightOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "full_outer_join": {
+            "description": {
+              "value": "Hash join that keeps all rows from both inputs, emitting NULLs where no match exists.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `FullOuterJoin` does."
+            },
+            "performance": {
+              "value": "Requires buffering the build side and tracking matched rows; watch for spilling on large inputs.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `FullOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "semi_join": {
+            "description": {
+              "value": "Returns rows from the left input that have at least one match in the right input (EXISTS or IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SemiJoin` does."
+            },
+            "performance": {
+              "value": "Avoids duplicating left rows and can stop after the first match, making it cheaper than an inner join followed by DISTINCT.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SemiJoin` is fine and when it is a problem."
+            }
+          },
+          "anti_join": {
+            "description": {
+              "value": "Returns rows from the left input that have no matching row in the right input (NOT EXISTS or NOT IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `AntiJoin` does."
+            },
+            "performance": {
+              "value": "Watch for NULLs on NOT IN predicates and check for spilling when the right input is large.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `AntiJoin` is fine and when it is a problem."
+            }
+          },
+          "cartesian_join": {
+            "description": {
+              "value": "Pairs every row from one input with every row from the other (a cross product).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `CartesianJoin` does."
+            },
+            "performance": {
+              "value": "Row count multiplies both inputs; verify whether a join condition was omitted or non-equi predicates forced a cross product.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `CartesianJoin` is fine and when it is a problem."
+            }
+          },
+          "join_filter": {
+            "description": {
+              "value": "Runtime bloom or min/max filter pushed down from a join's build side to prune rows early on the probe side.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `JoinFilter` does."
+            },
+            "performance": {
+              "value": "A speedup that reduces rows and micro-partitions read on the probe side.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `JoinFilter` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Groups rows by key columns and computes aggregate functions such as SUM, COUNT, or AVG.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "High-cardinality GROUP BY keys can spill to local or remote storage if the hash table exceeds warehouse node memory.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Orders all input rows by the sort keys.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Sort` does."
+            },
+            "performance": {
+              "value": "Sorting large wide result sets is memory-intensive and frequently triggers local or remote disk spills; remove unneeded ORDER BY clauses in subqueries.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "sort_with_limit": {
+            "description": {
+              "value": "Finds the top N rows in sort order without sorting the entire input.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SortWithLimit` does."
+            },
+            "performance": {
+              "value": "Much cheaper and uses far less memory than a full Sort followed by a limit.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SortWithLimit` is fine and when it is a problem."
+            }
+          },
+          "window_function": {
+            "description": {
+              "value": "Evaluates OVER (...) analytic functions partitioned and ordered over input rows.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WindowFunction` does."
+            },
+            "performance": {
+              "value": "Large partitions or wide rows can spill during window sorting; narrow the projected columns before the window.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WindowFunction` is fine and when it is a problem."
+            }
+          },
+          "with_clause": {
+            "description": {
+              "value": "Defines a common table expression (CTE) that may be materialized once and read by multiple references.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithClause` does."
+            },
+            "performance": {
+              "value": "Materializing a large CTE can spill; check whether each WithReference actually needs all columns.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithClause` is fine and when it is a problem."
+            }
+          },
+          "with_reference": {
+            "description": {
+              "value": "Reads rows produced by a WithClause common table expression.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithReference` does."
+            },
+            "performance": {
+              "value": "Cheap when the CTE is small; if the CTE is large and unpruned, consider filtering earlier.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithReference` is fine and when it is a problem."
+            }
+          },
+          "union_all": {
+            "description": {
+              "value": "Concatenates rows from two or more inputs without removing duplicates.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `UnionAll` does."
+            },
+            "performance": {
+              "value": "Streams rows without hashing or sorting; much cheaper than UNION.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `UnionAll` is fine and when it is a problem."
+            }
+          },
+          "flatten": {
+            "description": {
+              "value": "Explodes semi-structured VARIANT, OBJECT, or ARRAY values into multiple relational rows.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Flatten` does."
+            },
+            "performance": {
+              "value": "Can multiply row counts dramatically; filter before flattening whenever possible.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Flatten` is fine and when it is a problem."
+            }
+          },
+          "generator": {
+            "description": {
+              "value": "Synthesizes rows using TABLE(GENERATOR(...)) without reading a table.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Generator` does."
+            },
+            "performance": {
+              "value": "Fast for small sequences; verify ROWCOUNT bounds so it does not feed a large cross join.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Generator` is fine and when it is a problem."
+            }
+          },
+          "values_clause": {
+            "description": {
+              "value": "Produces inline constant rows from a VALUES clause.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ValuesClause` does."
+            },
+            "performance": {
+              "value": "Costs almost nothing for small literal lists.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ValuesClause` is fine and when it is a problem."
+            }
+          },
+          "insert": {
+            "description": {
+              "value": "Writes, updates, or deletes micro-partitions in a target Snowflake table.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Insert` does."
+            },
+            "performance": {
+              "value": "DML rewrites whole micro-partitions that contain modified rows; clustering by the DML filter key reduces write amplification.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Insert` is fine and when it is a problem."
+            }
+          }
+        },
+        "bigquery": {
+          "input": {
+            "description": {
+              "value": "Reads columns from BigQuery Capacitor storage, applying partition and cluster pruning plus pushed-down filters.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Input` does."
+            },
+            "performance": {
+              "value": "Check bytes billed and recordsRead: avoid SELECT * and filter on partitioning and clustering columns to minimize scanned data.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Input` is fine and when it is a problem."
+            }
+          },
+          "join": {
+            "description": {
+              "value": "Combines rows from two upstream stages across distributed shuffle workers.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Join` does."
+            },
+            "performance": {
+              "value": "Watch for shuffleOutputBytesSpilled, worker computeRatio skew, and cross-join row explosions where recordsWritten far exceeds recordsRead.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Join` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Groups rows and evaluates aggregate functions across distributed slots.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "High-cardinality grouping keys increase shuffle volume and can spill; filter rows before aggregating and avoid skewed keys.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Orders rows by the ORDER BY keys, often feeding a LIMIT or analytic window.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Sort` does."
+            },
+            "performance": {
+              "value": "A global ORDER BY without LIMIT forces all rows through a single worker at the end; add LIMIT or remove unneeded sorts.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "repartition": {
+            "description": {
+              "value": "Redistributes rows across shuffle workers to rebalance data or align hash keys for a downstream join or aggregation.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Repartition` does."
+            },
+            "performance": {
+              "value": "High shuffleOutputBytes or spilled shuffle bytes indicate large intermediate data movement.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Repartition` is fine and when it is a problem."
+            }
+          },
+          "coalesce": {
+            "description": {
+              "value": "Combines small output partitions from upstream workers into fewer shards.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Coalesce` does."
+            },
+            "performance": {
+              "value": "Usually inexpensive; high waitRatioMax can indicate an upstream straggler worker.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Coalesce` is fine and when it is a problem."
+            }
+          },
+          "compute": {
+            "description": {
+              "value": "Evaluates expressions, projections, filters, or analytic functions on rows from an upstream stage.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Compute` does."
+            },
+            "performance": {
+              "value": "High computeRatioMax relative to computeRatioAvg signals worker skew or expensive UDF/regex evaluation.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Compute` is fine and when it is a problem."
+            }
+          },
+          "output": {
+            "description": {
+              "value": "Writes the final query result to a temporary or destination table for client retrieval.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Output` does."
+            },
+            "performance": {
+              "value": "Large output stages with a single worker can bottleneck on writeRatioMax.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Output` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "Stops reading once the requested number of rows has been produced.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Limit` does."
+            },
+            "performance": {
+              "value": "Pushing LIMIT down reduces downstream shuffle and sort work.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Limit` is fine and when it is a problem."
+            }
+          },
+          "analytic": {
+            "description": {
+              "value": "Evaluates window functions (OVER PARTITION BY ... ORDER BY ...) on partitioned streams.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Analytic` does."
+            },
+            "performance": {
+              "value": "A window without PARTITION BY or with a heavily skewed partition key bottlenecks on a single slot and can spill.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Analytic` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "Filters rows that did not match predicates evaluated after storage scan or join.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Filter` does."
+            },
+            "performance": {
+              "value": "Ensure selective predicates can be pushed into the Input stage to avoid reading and shuffling discarded rows.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "union": {
+            "description": {
+              "value": "Combines rows from multiple upstream branches (UNION ALL or UNION DISTINCT).",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Union` does."
+            },
+            "performance": {
+              "value": "Prefer UNION ALL over UNION DISTINCT when deduplication is unnecessary.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Union` is fine and when it is a problem."
+            }
+          }
+        },
+        "redshift": {
+          "seq_scan": {
+            "description": {
+              "value": "Scans columnar blocks of a Redshift table across slices, skipping blocks whose zone maps exclude the filter range.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Seq Scan` does."
+            },
+            "performance": {
+              "value": "Zone maps only prune effectively when the table's SORTKEY matches the filter column and the table is kept sorted via VACUUM.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Seq Scan` is fine and when it is a problem."
+            }
+          },
+          "hash_join": {
+            "description": {
+              "value": "Builds a hash table from the inner input and probes it with the outer input across Redshift slices.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash Join` does."
+            },
+            "performance": {
+              "value": "Check the distribution tag: DS_DIST_NONE is ideal (co-located); DS_BCAST_INNER broadcasts the inner table to every slice and DS_DIST_BOTH redistributes both tables over the network.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash Join` is fine and when it is a problem."
+            }
+          },
+          "merge_join": {
+            "description": {
+              "value": "Joins two inputs that are already sorted on the join key.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge Join` does."
+            },
+            "performance": {
+              "value": "Fastest join in Redshift when both tables share the same DISTKEY and SORTKEY (DS_DIST_NONE) and stay vacuumed.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge Join` is fine and when it is a problem."
+            }
+          },
+          "nested_loop": {
+            "description": {
+              "value": "Evaluates the inner input once for each row of the outer input, typically for non-equi joins or cross products.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Nested Loop` does."
+            },
+            "performance": {
+              "value": "Can be extremely slow on large tables; check for missing join predicates or DS_BCAST_INNER broadcast costs.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Nested Loop` is fine and when it is a problem."
+            }
+          },
+          "hash": {
+            "description": {
+              "value": "Builds the in-memory hash table for a parent Hash Join.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash` does."
+            },
+            "performance": {
+              "value": "If the hash table exceeds WLM slot memory, it spills to disk and slows the join significantly.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash` is fine and when it is a problem."
+            }
+          },
+          "hash_aggregate": {
+            "description": {
+              "value": "Groups rows using a hash table to compute GROUP BY or DISTINCT aggregates.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN HashAggregate` does."
+            },
+            "performance": {
+              "value": "High-cardinality grouping keys can exceed WLM memory and spill to disk.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN HashAggregate` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Computes scalar or sorted-stream aggregates over input rows.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Aggregate` does."
+            },
+            "performance": {
+              "value": "Cheap when the input is already sorted on the grouping key.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Sorts rows on the specified key columns.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Sort` does."
+            },
+            "performance": {
+              "value": "Large sorts spill to disk if they exceed WLM slot memory; aligning table SORTKEYs avoids explicit sorts.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Sort` is fine and when it is a problem."
+            }
+          },
+          "merge": {
+            "description": {
+              "value": "Merges pre-sorted streams from compute slices onto the leader node in final ORDER BY order.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge` does."
+            },
+            "performance": {
+              "value": "Runs on the leader node; add LIMIT when returning large sorted results.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge` is fine and when it is a problem."
+            }
+          },
+          "network": {
+            "description": {
+              "value": "Transfers rows between compute slices or to the leader node.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Network` does."
+            },
+            "performance": {
+              "value": "Large network transfers indicate unaligned DISTKEYs or large unsorted results sent to the leader.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Network` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "Stops returning rows once the LIMIT count is reached.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Limit` does."
+            },
+            "performance": {
+              "value": "Reduces leader-node merge and network transfer when pushed below a Merge.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Limit` is fine and when it is a problem."
+            }
+          },
+          "subquery_scan": {
+            "description": {
+              "value": "Reads rows produced by a subquery or derived table.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Subquery Scan` does."
+            },
+            "performance": {
+              "value": "Usually cheap unless it blocks predicate pushdown into the underlying table scan.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Subquery Scan` is fine and when it is a problem."
+            }
+          },
+          "window": {
+            "description": {
+              "value": "Evaluates analytic window functions over partitioned and sorted rows.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Window` does."
+            },
+            "performance": {
+              "value": "Requires sorting on PARTITION BY and ORDER BY keys; can spill on large partitions.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Window` is fine and when it is a problem."
+            }
+          },
+          "append": {
+            "description": {
+              "value": "Concatenates rows from multiple subplans (UNION ALL).",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Append` does."
+            },
+            "performance": {
+              "value": "Streams rows without deduplication overhead.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Append` is fine and when it is a problem."
+            }
+          },
+          "unique": {
+            "description": {
+              "value": "Removes duplicate rows from a sorted input stream.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Unique` does."
+            },
+            "performance": {
+              "value": "Requires an upstream Sort; prefer UNION ALL when duplicates are not possible.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Unique` is fine and when it is a problem."
+            }
+          },
+          "s3_query_scan": {
+            "description": {
+              "value": "Reads external Redshift Spectrum tables directly from Amazon S3.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN S3 Query Scan` does."
+            },
+            "performance": {
+              "value": "Filter on partition columns and use columnar formats (Parquet/ORC) to minimize S3 bytes scanned.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN S3 Query Scan` is fine and when it is a problem."
+            }
+          }
         }
       },
       "group": {
@@ -51684,6 +52288,48 @@
               "location": "Execution Plan → Findings → Spill: action for a spill on an engine without specific advice.",
               "value": "Reduce the rows and columns this operator handles, or give the query more working memory."
             }
+          },
+          "snowflake_remote_spill": {
+            "summary": {
+              "value": "{operator} spilled {spilled} to remote cloud storage.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to remote object storage."
+            },
+            "why": {
+              "value": "Remote storage spill happens after both node memory and local SSD fill up, adding severe network I/O latency and inflating warehouse runtime and credit cost.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake remote storage spill costs."
+            },
+            "action": {
+              "value": "Scale up the virtual warehouse for more per-node memory and local SSD, or reduce intermediate volume by filtering earlier, projecting fewer columns, and removing unneeded ORDER BY or wide GROUP BY keys.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake remote storage spill."
+            }
+          },
+          "snowflake_local_spill": {
+            "summary": {
+              "value": "{operator} spilled {spilled} to local SSD storage.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to local warehouse SSD."
+            },
+            "why": {
+              "value": "When an operator's working set exceeds warehouse node RAM, Snowflake spills to local SSD, slowing sorts, joins, and high-cardinality aggregations.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake local SSD spill costs."
+            },
+            "action": {
+              "value": "Narrow the columns carried into {operator} and filter rows earlier, or run the query on a larger virtual warehouse if the working set cannot be reduced.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake local SSD spill."
+            }
+          },
+          "bigquery_shuffle_spill": {
+            "summary": {
+              "value": "Stage {operator} spilled {spilled} of shuffle data to disk.",
+              "location": "Execution Plan → Findings → Spill: summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero."
+            },
+            "why": {
+              "value": "BigQuery shuffle spill occurs when intermediate stage output exceeds in-memory shuffle capacity, increasing slot time and wall-clock latency.",
+              "location": "Execution Plan → Findings → Spill: why BigQuery shuffle spill costs."
+            },
+            "action": {
+              "value": "Filter rows and drop unused columns before the join or aggregation, and check for skewed keys or high-cardinality GROUP BY columns.",
+              "location": "Execution Plan → Findings → Spill: action for BigQuery shuffle spill."
+            }
           }
         },
         "spool": {
@@ -52374,6 +53020,62 @@
               "location": "Execution Plan → Findings → Join Fanout: action for a join fan-out hidden by DISTINCT or GROUP BY.",
               "value": "Check the join condition. If the extra matches are not wanted, the condition is missing a column. If only the existence of a match matters, use EXISTS instead of a join. If the totals are wanted, aggregate the many-rows side first and join the result."
             }
+          },
+          "bigquery_cartesian_join": {
+            "summary": {
+              "value": "Stage {operator} multiplied row volume ({detail}).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion."
+            },
+            "why": {
+              "value": "A cross join or many-to-many join expands intermediate rows dramatically, inflating shuffle bytes, slot milliseconds, and risk of shuffle spill.",
+              "location": "Execution Plan → Findings → Join Fanout: why a BigQuery cartesian or fanout join costs."
+            },
+            "action": {
+              "value": "Verify the join predicate includes selective equality keys on both sides, or deduplicate and pre-aggregate the inputs before joining.",
+              "location": "Execution Plan → Findings → Join Fanout: action for a BigQuery cartesian or fanout join."
+            }
+          },
+          "redshift_bcast_inner": {
+            "summary": {
+              "value": "{operator} broadcasts the inner table to every slice (DS_BCAST_INNER).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_BCAST_INNER distribution."
+            },
+            "why": {
+              "value": "Broadcasting copies the entire inner result across the cluster network to every compute slice, which is expensive when the inner side is large.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_BCAST_INNER costs."
+            },
+            "action": {
+              "value": "Align DISTKEY on the join column for both tables to get a co-located DS_DIST_NONE join, or set DISTSTYLE ALL if the inner table is a small, slowly changing dimension.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_BCAST_INNER."
+            }
+          },
+          "redshift_dist_both": {
+            "summary": {
+              "value": "{operator} redistributes both join inputs across slices (DS_DIST_BOTH).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_BOTH distribution."
+            },
+            "why": {
+              "value": "Neither input is distributed on the join key, so Redshift hashes and ships both sides over the network before joining.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_BOTH costs."
+            },
+            "action": {
+              "value": "Set matching DISTKEYs on the join column for both tables so matching rows live on the same slice (DS_DIST_NONE).",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_BOTH."
+            }
+          },
+          "redshift_dist_all_none": {
+            "summary": {
+              "value": "{operator} joins a DISTSTYLE ALL outer table with a co-located inner table (DS_DIST_ALL_NONE).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_ALL_NONE distribution."
+            },
+            "why": {
+              "value": "No network redistribution occurs during the join, but DISTSTYLE ALL duplicates the outer table on every node, increasing storage and load cost if that table is large.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_ALL_NONE matters."
+            },
+            "action": {
+              "value": "Confirm the outer table is a small dimension table; if it is large or frequently updated, switch it to DISTSTYLE KEY on the join column.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_ALL_NONE."
+            }
           }
         },
         "dependent_subquery": {
@@ -52602,6 +53304,20 @@
               "location": "Execution Plan → Findings → Partition Pruning: action for a ClickHouse read of all granules.",
               "value": "If this filter is common, make its column a leading column of the table's ORDER BY key, or add a data skipping index or a projection sorted by it. The statement below shows the current sorting and partition keys."
             }
+          },
+          "snowflake_unpruned_scan": {
+            "summary": {
+              "value": "The scan of {table} reads {partitions_scanned} of {partitions_total} micro-partitions ({pruned_percent} pruned).",
+              "location": "Execution Plan → Findings → Partition Pruning: summary: Snowflake TableScan reading almost all or all micro-partitions of a large table."
+            },
+            "why": {
+              "value": "Snowflake prunes micro-partitions using per-column min/max metadata. Scanning nearly every micro-partition drives up I/O time and virtual warehouse credit usage.",
+              "location": "Execution Plan → Findings → Partition Pruning: why an unpruned Snowflake micro-partition scan costs."
+            },
+            "action": {
+              "value": "Filter on a selective leading clustering column without wrapping it in a function, or define a clustering key on {table} (ALTER TABLE {table} CLUSTER BY (...)) matching your most common filter predicates.",
+              "location": "Execution Plan → Findings → Partition Pruning: action for an unpruned Snowflake micro-partition scan."
+            }
           }
         },
         "scalar_udf": {
@@ -52649,6 +53365,20 @@
             "action": {
               "location": "Execution Plan → Findings → Parallel Skew: action for parallel skew.",
               "value": "Rows are split across threads by hashing the join or grouping column, so one very common value (often NULL) sends most rows to one thread. Check how the values of that column are distributed. To see whether parallelism pays off at all for this statement, compare it with a serial run."
+            }
+          },
+          "bigquery_worker_skew": {
+            "summary": {
+              "value": "Stage {operator} has skewed worker execution ({detail}).",
+              "location": "Execution Plan → Findings → Parallel Skew: summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker."
+            },
+            "why": {
+              "value": "A few straggler workers process far more rows than the rest, keeping the entire stage waiting on the slowest shard.",
+              "location": "Execution Plan → Findings → Parallel Skew: why BigQuery worker skew costs."
+            },
+            "action": {
+              "value": "Check for hot keys (such as NULL or default sentinel values) in JOIN, GROUP BY, or PARTITION BY clauses; filter them out early or salt skewed join keys.",
+              "location": "Execution Plan → Findings → Parallel Skew: action for BigQuery worker skew."
             }
           }
         },
@@ -54507,6 +55237,10 @@
         "url_unrecognized": {
           "location": "File menu → Import From Other Tools → DBeaver import preview: lowercase clause inserted as {reason} after “Skipped {name}:” when a URL-configured DBeaver connection’s URL is not in any connection-string format SQLLY recognizes.",
           "value": "the connection URL format is not recognized"
+        },
+        "gcloud_adc_missing": {
+          "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
+          "value": "Application Default Credentials not found (run `gcloud auth application-default login`)"
         }
       }
     },
@@ -56594,6 +57328,170 @@
       "use_ended_transaction": {
         "value": "Stopped: USE {database} closed the connection holding the single transaction, so everything before it was rolled back. Run scripts that switch databases without the single-transaction option.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
+    },
+    "redshift": {
+      "sign_in": {
+        "sha256": {
+          "value": "Authentication failed: this database user has a SHA-256 password, and SQLly cannot sign in with that method yet. Sign in with AWS IAM, or ask an administrator to set the password again with an MD5 hash.",
+          "location": "Connection error → Amazon Redshift: the server asked for SHA-256 password sign-in."
+        },
+        "identity_provider": {
+          "value": "Authentication failed: the server asked for an identity provider token, and SQLly cannot sign in with that method yet. Sign in with AWS IAM or with a database password.",
+          "location": "Connection error → Amazon Redshift: the server asked for an identity provider token."
+        },
+        "iam_missing": {
+          "value": "Authentication failed: there is no temporary Amazon Redshift password for this connection. Connect again from SQLly to request one.",
+          "location": "Connection error → Amazon Redshift IAM: the connection has no temporary password yet."
+        }
+      },
+      "iam": {
+        "unknown_target": {
+          "value": "SQLly cannot tell which cluster or workgroup {host} belongs to. Choose the deployment and its name in the connection settings.",
+          "location": "Connection error → Amazon Redshift IAM: {host} does not show which cluster or workgroup to ask for."
+        },
+        "region": {
+          "value": "The AWS region is missing or not valid. Enter it in the connection settings.",
+          "location": "Connection error → Amazon Redshift IAM: no usable AWS region."
+        },
+        "serverless_user": {
+          "value": "Amazon Redshift Serverless always signs in as the IAM identity. Clear the database user to connect.",
+          "location": "Connection error → Amazon Redshift IAM: a database user is set for a Serverless workgroup."
+        },
+        "refused": {
+          "value": "AWS refused to issue a temporary Amazon Redshift password: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: AWS rejected the request; {detail} is the AWS error."
+        },
+        "unreachable": {
+          "value": "AWS could not be reached for a temporary Amazon Redshift password: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS request failed on the network; {detail} is the reason."
+        },
+        "malformed": {
+          "value": "AWS sent an answer SQLly could not read: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS answer could not be parsed; {detail} says what is wrong."
+        }
+      }
+    },
+    "databricks": {
+      "cancel": {
+        "confirmed": {
+          "value": "Cancelled: Databricks stopped statement {statement}.",
+          "location": "Databricks query → Messages after Cancel: the server confirmed that it stopped the statement."
+        },
+        "finished_first": {
+          "value": "Statement {statement} had already ended when the cancel arrived, so any change it made stands.",
+          "location": "Databricks query → Messages after Cancel: the statement had ended before the cancel arrived."
+        },
+        "not_confirmed": {
+          "value": "SQLLY stopped waiting, but Databricks did not confirm the cancel, so statement {statement} may still be running. Check Query History in Databricks. ({reason})",
+          "location": "Databricks query → Messages after Cancel: the server did not confirm the cancel. {reason} is a technical detail."
+        }
+      },
+      "catalog": {
+        "cut_off": {
+          "value": "This catalog is too large to read at once, or parts of it are closed to you. Completion knows the default schema and up to {limit} tables.",
+          "location": "Databricks connection → notice with the completion catalog: the catalog was read only in part."
+        }
+      },
+      "errors": {
+        "cancelled_by_server": {
+          "value": "Databricks cancelled statement {statement} before it finished.",
+          "location": "Query results → Messages for Databricks: the server cancelled the statement by itself."
+        },
+        "no_catalog": {
+          "value": "Choose a catalog first: this connection names none, so SQLLY does not know whose schemas to list.",
+          "location": "Server explorer → Databricks connection: error when the connection names no catalog."
+        },
+        "no_transactions": {
+          "value": "{statement} cannot work here: each statement runs in a session of its own and is saved at once, so nothing could be rolled back. Put the statements in one BEGIN ATOMIC … END script. Nothing was sent.",
+          "location": "Query results → Messages for Databricks: the script uses BEGIN TRANSACTION, COMMIT or ROLLBACK. {statement} is that SQL text."
+        },
+        "no_warehouse": {
+          "value": "Choose a SQL warehouse for this connection. Browsing works without one, but a query needs it.",
+          "location": "Query results → Messages for Databricks: the connection names no SQL warehouse."
+        },
+        "not_a_workspace": {
+          "value": "\"{server}\" is not a Databricks workspace address. Use the host from your browser, such as adb-1234567890123456.7.azuredatabricks.net or dbc-a1b2c3d4.cloud.databricks.com.",
+          "location": "Connection error → Databricks: the server address is not a Databricks host. {server} is what the user typed."
+        },
+        "not_signed_in": {
+          "value": "This connection has no Databricks sign-in yet. Paste an access token, sign in with the browser, or enter a service principal.",
+          "location": "Connection error → Databricks: the connection has no token and no finished sign-in."
+        },
+        "result_gone": {
+          "value": "Statement {statement} finished, but Databricks no longer keeps its result. Run it again to see the rows.",
+          "location": "Query results → Messages for Databricks: the statement finished but the server has already deleted its result."
+        },
+        "run_unknown": {
+          "value": "Databricks did not answer clearly, so this statement may or may not have run. SQLLY did not send it again. Check Query History in Databricks before you rerun it. ({detail})",
+          "location": "Query results → Messages for Databricks: the reply to the submitted statement was lost. {detail} is a technical detail."
+        },
+        "sign_in_refused": {
+          "value": "Databricks did not accept the sign-in. The token may have expired or been revoked: sign in again, or paste a new token. {detail}",
+          "location": "Query results → Messages, or connection error, for Databricks: the server refused the token. {detail} is the server's own text."
+        },
+        "statement_too_long": {
+          "value": "This statement is larger than the 16 MB Databricks accepts. Split it up, or load the data from a file with COPY INTO.",
+          "location": "Query results → Messages for Databricks: the statement is over the server's size limit; nothing was sent."
+        },
+        "warehouse_gone": {
+          "value": "SQL warehouse {id} does not exist in this workspace any more. Choose another one for this connection.",
+          "location": "Query results → Messages, or connection error, for Databricks: the SQL warehouse was deleted or does not exist. {id} is its id."
+        },
+        "warehouse_stopped": {
+          "value": "SQL warehouse {warehouse} ({id}) is not running (state: {state}). Running this query would start it, and Databricks bills for the time it runs. Nothing was sent.",
+          "location": "Databricks query → question or error before a run: the SQL warehouse is stopped and running would start it. {state} is the server's state word, such as STOPPED; {id} is the warehouse id."
+        }
+      }
+    },
+    "snowflake": {
+      "errors": {
+        "not_an_account_address": {
+          "value": "\"{server}\" is not a Snowflake account address. Use the form organization-account.snowflakecomputing.com.",
+          "location": "Snowflake → Connect: error when the server field is not a Snowflake account address"
+        },
+        "access_refused": {
+          "value": "Snowflake refused the request: {detail}. A network policy on the account can cause this.",
+          "location": "Snowflake → Messages: the server answered HTTP 403"
+        },
+        "sign_in_refused": {
+          "value": "Snowflake refused the sign-in: {detail}. Sign in again for this connection.",
+          "location": "Snowflake → Messages: the server refused the token during a run"
+        },
+        "run_unknown": {
+          "value": "SQLLY lost contact with Snowflake while sending the statement ({detail}), so it may or may not have run. Check the query history before running it again. Request ID {request_id}.",
+          "location": "Snowflake → Messages: no answer came back after sending a statement"
+        },
+        "contact_lost": {
+          "value": "SQLLY lost contact with Snowflake while the statement was running ({detail}) and asked for it to be cancelled. Query ID {query_id}.",
+          "location": "Snowflake → Messages: status requests kept failing while a statement ran"
+        },
+        "reply_unreadable": {
+          "value": "Snowflake's reply could not be read: {detail}",
+          "location": "Snowflake → Messages: a reply was malformed or incomplete"
+        },
+        "reply_too_large": {
+          "value": "One part of the result is larger than SQLLY reads in one piece ({megabytes} MB). Select fewer or smaller columns.",
+          "location": "Snowflake → Messages: one part of a result exceeds the size limit"
+        }
+      },
+      "auth": {
+        "sign_in_needed": {
+          "value": "Sign in to Snowflake again for this connection.",
+          "location": "Snowflake → Connect: the stored sign-in is missing or no longer valid"
+        },
+        "local_application_unavailable": {
+          "value": "Snowflake does not accept the built-in desktop sign-in for this account ({detail}). Snowflake is still adding it to accounts, and an admin can turn it off. Use a key pair, a programmatic access token or your own OAuth client instead.",
+          "location": "Snowflake → Sign in with browser: the account has no built-in desktop client"
+        },
+        "key_unusable": {
+          "value": "The private key could not be used: {detail}",
+          "location": "Snowflake → Connect with key pair: the key file or passphrase does not work"
+        },
+        "key_pair_refused": {
+          "value": "Snowflake refused the key pair. Run DESC USER {user} in Snowflake and compare RSA_PUBLIC_KEY_FP with {fingerprint}. Also check the account ({account}), the user name and this computer's clock.",
+          "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
       }
     }
   },
@@ -95919,6 +96817,850 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "Result mismatch (A: {rows_a} rows vs B: {rows_b} rows)"
+    }
+  },
+  "warehouse": {
+    "sign_in": {
+      "status": {
+        "value": "Signing in to {name}…",
+        "location": "Status bar → Connection sign-in: shown while SQLly signs in to a Snowflake, BigQuery, Databricks or Redshift connection, possibly in the browser. {name} is the connection's name."
+      }
+    },
+    "estimate": {
+      "checking": {
+        "value": "Estimating…",
+        "location": "Query toolbar → BigQuery estimate beside Run: label while the dry run is in progress."
+      },
+      "unavailable": {
+        "value": "No estimate",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when there is no estimate."
+      },
+      "no_figure": {
+        "value": "BigQuery did not give an estimate for this query.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery answered without a figure."
+      },
+      "cap": {
+        "value": "Limit {cap}",
+        "location": "Query toolbar → BigQuery estimate beside Run: the limit set on the connection, after the estimate."
+      },
+      "no_cap": {
+        "value": "No limit",
+        "location": "Query toolbar → BigQuery estimate beside Run: shown after the estimate when the connection has no limit."
+      },
+      "figure": {
+        "value": "Estimate: {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label with the estimated bytes."
+      },
+      "at_least": {
+        "value": "Estimate: at least {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave a lower bound."
+      },
+      "at_most": {
+        "value": "Estimate: at most {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave an upper bound."
+      },
+      "over_cap": {
+        "value": "The estimate is above this connection's limit, so BigQuery will probably refuse the query.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when the estimate is above the connection's limit."
+      },
+      "zero": {
+        "value": "BigQuery estimates zero bytes. Tables with row-level security can report zero even when the query is billed.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery estimated zero bytes."
+      },
+      "explanation": {
+        "value": "An estimate from a BigQuery dry run, which does not run the query. The billed amount can differ.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip that explains the estimate."
+      }
+    },
+    "form": {
+      "aws_iam_note": {
+        "value": "SQLly asks AWS for a temporary password with your AWS profile. That password is never saved.",
+        "location": "Connection form → cloud warehouse section: note under the AWS IAM sign-in."
+      },
+      "browse_button": {
+        "value": "Browse…",
+        "location": "Connection form → cloud warehouse section: button beside a key file field."
+      },
+      "browse_key_prompt": {
+        "value": "Choose a key file",
+        "location": "Connection form → cloud warehouse section: title of the file picker for a key file."
+      },
+      "cap_checkbox": {
+        "value": "Limit the bytes one query may bill",
+        "location": "Connection form → cloud warehouse section: checkbox that turns on the BigQuery limit."
+      },
+      "no_cap_note": {
+        "value": "Without a limit, a single query can bill any amount.",
+        "location": "Connection form → cloud warehouse section: note shown when the BigQuery limit is off."
+      },
+      "price_note": {
+        "value": "The price is only used for the estimate beside Run. Prices depend on your region and contract.",
+        "location": "Connection form → cloud warehouse section: note under the price field."
+      },
+      "engine_note": {
+        "value": "Queries on this engine can cost money. SQLly runs a query only when you ask.",
+        "location": "Connection form → Engine picker: note shown for Snowflake, BigQuery, Databricks and Redshift."
+      },
+      "project_placeholder": {
+        "value": "Project ID",
+        "location": "Connection form → Database field: placeholder for BigQuery."
+      },
+      "catalog_placeholder": {
+        "value": "Catalog name",
+        "location": "Connection form → Database field: placeholder for Databricks."
+      },
+      "deployment_label": {
+        "value": "Deployment",
+        "location": "Connection form → cloud warehouse section: label of the Redshift deployment choice."
+      },
+      "deployment": {
+        "detect": {
+          "value": "Detect from host",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice that reads the type from the host."
+        },
+        "provisioned": {
+          "value": "Provisioned cluster",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a provisioned cluster."
+        },
+        "serverless": {
+          "value": "Serverless workgroup",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a serverless workgroup."
+        }
+      },
+      "field": {
+        "warehouse": {
+          "value": "Warehouse",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake warehouse field."
+        },
+        "role": {
+          "value": "Role",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake role field."
+        },
+        "schema": {
+          "value": "Default schema",
+          "location": "Connection form → cloud warehouse section: label of the default schema field."
+        },
+        "billing_project": {
+          "value": "Billing project",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery billing project field."
+        },
+        "default_dataset": {
+          "value": "Default dataset",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery default dataset field."
+        },
+        "extra_projects": {
+          "value": "Other projects to show",
+          "location": "Connection form → cloud warehouse section: label of the field for more BigQuery projects to browse."
+        },
+        "data_location": {
+          "value": "Location",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery location field."
+        },
+        "spend_cap": {
+          "value": "Limit per query (GiB)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery limit field, in GiB."
+        },
+        "price_per_tib": {
+          "value": "Price per TiB (US dollars)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery price field."
+        },
+        "warehouse_id": {
+          "value": "SQL warehouse ID",
+          "location": "Connection form → cloud warehouse section: label of the Databricks SQL warehouse ID field."
+        },
+        "cluster_id": {
+          "value": "Cluster identifier",
+          "location": "Connection form → cloud warehouse section: label of the Redshift cluster field."
+        },
+        "workgroup": {
+          "value": "Workgroup",
+          "location": "Connection form → cloud warehouse section: label of the Redshift Serverless workgroup field."
+        },
+        "region": {
+          "value": "AWS region",
+          "location": "Connection form → cloud warehouse section: label of the AWS region field for Redshift."
+        },
+        "database_user": {
+          "value": "Database user",
+          "location": "Connection form → cloud warehouse section: label of the Redshift database user for AWS IAM sign-in."
+        },
+        "username": {
+          "value": "User name",
+          "location": "Connection form → cloud warehouse section: label of the user name field."
+        },
+        "service_account_file": {
+          "value": "Service account key file",
+          "location": "Connection form → cloud warehouse section: label of the Google key file field."
+        },
+        "private_key_file": {
+          "value": "Private key file",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake private key field."
+        },
+        "client_id": {
+          "value": "OAuth client ID",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it is required."
+        },
+        "service_principal_id": {
+          "value": "Service principal client ID",
+          "location": "Connection form → cloud warehouse section: label of the service principal field."
+        },
+        "client_id_optional": {
+          "value": "OAuth client ID (optional)",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it may be empty."
+        },
+        "redirect_port": {
+          "value": "Redirect port",
+          "location": "Connection form → cloud warehouse section: label of the local port field for browser sign-in."
+        },
+        "impersonate": {
+          "value": "Act as service account (optional)",
+          "location": "Connection form → cloud warehouse section: label of the field for a Google service account to act as."
+        },
+        "aws_profile": {
+          "value": "AWS profile",
+          "location": "Connection form → cloud warehouse section: label of the AWS profile field for Redshift."
+        },
+        "password": {
+          "value": "Password",
+          "location": "Connection form → cloud warehouse section: label of the Redshift password field."
+        },
+        "passphrase": {
+          "value": "Key passphrase (if the key is encrypted)",
+          "location": "Connection form → cloud warehouse section: label of the private key passphrase field."
+        },
+        "client_secret_optional": {
+          "value": "Client secret (optional)",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it may be empty."
+        },
+        "client_secret": {
+          "value": "Client secret",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it is required."
+        },
+        "access_token": {
+          "value": "Access token",
+          "location": "Connection form → cloud warehouse section: label of the access token field."
+        }
+      },
+      "google_default_note": {
+        "value": "SQLly uses the Google sign-in already on this computer, for example from gcloud auth application-default login.",
+        "location": "Connection form → cloud warehouse section: note under the Google default sign-in."
+      },
+      "own_client_note": {
+        "value": "Browser sign-in to {engine_name} needs your company's own OAuth client ID. SQLly does not include one; ask your administrator.",
+        "location": "Connection form → cloud warehouse section: note under browser sign-in for BigQuery and Databricks."
+      },
+      "secret_not_copied_note": {
+        "value": "The saved secret was not copied. Enter it again for this connection.",
+        "location": "Connection form → cloud warehouse section: note shown in a duplicated connection."
+      },
+      "secret_saved_note": {
+        "value": "A secret is saved in this computer's credential store. Leave the field empty to keep it.",
+        "location": "Connection form → cloud warehouse section: note shown when a secret is stored and its field is empty."
+      },
+      "start_without_asking": {
+        "value": "Start a stopped warehouse without asking",
+        "location": "Connection form → cloud warehouse section: Databricks checkbox that skips the question before a run."
+      },
+      "sign_in_label": {
+        "value": "Sign-in method",
+        "location": "Connection form → cloud warehouse section: label of the sign-in method choice."
+      },
+      "sign_in": {
+        "browser": {
+          "value": "Browser",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, browser."
+        },
+        "key_pair": {
+          "value": "Key pair",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, key pair."
+        },
+        "access_token": {
+          "value": "Personal access token",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, access token."
+        },
+        "service_principal": {
+          "value": "Service principal",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, service principal."
+        },
+        "google_default": {
+          "value": "Google default credentials",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google default credentials."
+        },
+        "google_key_file": {
+          "value": "Google service account key",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google service account key file."
+        },
+        "password": {
+          "value": "User name and password",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, user name and password."
+        },
+        "aws_iam": {
+          "value": "AWS IAM",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, AWS IAM."
+        }
+      },
+      "issue": {
+        "host": {
+          "value": "{engine_name} sign-ins are only sent to its own hosts. Enter an address like {example}.",
+          "location": "Connection form → cloud warehouse section: error when the address is not one of the engine's own hosts."
+        },
+        "own_client_id": {
+          "value": "Enter your company's OAuth client ID for {engine_name}, or choose another sign-in method.",
+          "location": "Connection form → cloud warehouse section: error when browser sign-in has no client ID."
+        },
+        "billing_project": {
+          "value": "Enter the project that pays for queries.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery billing project is empty."
+        },
+        "warehouse_id": {
+          "value": "Enter the SQL warehouse ID.",
+          "location": "Connection form → cloud warehouse section: error when the Databricks warehouse ID is empty."
+        },
+        "cluster_id": {
+          "value": "Enter the cluster identifier.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift cluster identifier is missing."
+        },
+        "workgroup": {
+          "value": "Enter the workgroup name.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift workgroup is missing."
+        },
+        "username": {
+          "value": "Enter a user name.",
+          "location": "Connection form → cloud warehouse section: error when the user name is empty."
+        },
+        "key_path": {
+          "value": "Choose the key file.",
+          "location": "Connection form → cloud warehouse section: error when no key file is chosen."
+        },
+        "client_id": {
+          "value": "Enter the client ID.",
+          "location": "Connection form → cloud warehouse section: error when the service principal client ID is empty."
+        },
+        "secret": {
+          "value": "Enter the token, password or client secret for this sign-in.",
+          "location": "Connection form → cloud warehouse section: error when the required secret is empty."
+        },
+        "redirect_port": {
+          "value": "The redirect port must be a number from 1 to 65535.",
+          "location": "Connection form → cloud warehouse section: error when the redirect port is not a port number."
+        },
+        "spend_cap": {
+          "value": "The limit per query must be a number of GiB above zero.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery limit is not a number above zero."
+        },
+        "price": {
+          "value": "The price must be an amount such as 6.25.",
+          "location": "Connection form → cloud warehouse section: error when the price per TiB is not an amount."
+        }
+      },
+      "fields": {
+        "query_tag": {
+          "value": "Query tag",
+          "location": "Connection form → cloud warehouse section: label of the optional Snowflake query tag field."
+        }
+      },
+      "use_query_cache": {
+        "value": "Use BigQuery query cache",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox controlling whether cached query results may be reused."
+      },
+      "include_drive_scope": {
+        "value": "Allow Google Drive access (Google Sheets external tables)",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox requesting read-only Google Drive access for Google Sheets external tables."
+      },
+      "discover_local_profiles": {
+        "value": "Discover local cloud profiles",
+        "location": "Connection import dialog → Local cloud profiles: button that scans local Snowflake, dbt, Databricks, AWS, and Google Cloud configuration files."
+      },
+      "use_session": {
+        "value": "Keep session (temp tables)",
+        "location": "Connection Editor → BigQuery settings: checkbox enabling BigQuery sessions so TEMP tables persist across queries."
+      },
+      "pick_aws_profile": {
+        "value": "Profiles",
+        "location": "Connection Editor → Amazon Redshift IAM sign-in: dropdown button beside the AWS Profile input to pick a profile from ~/.aws/config."
+      },
+      "fetch_warehouses": {
+        "value": "Fetch Warehouses",
+        "location": "Connection Editor → Databricks settings: button beside Warehouse ID that queries the workspace for available SQL warehouses."
+      },
+      "fetch_roles_and_warehouses": {
+        "value": "Fetch Roles & Warehouses",
+        "location": "Connection Editor → Snowflake settings: button beside Warehouse that queries the account for available roles and virtual warehouses."
+      },
+      "fetching_live": {
+        "value": "Fetching…",
+        "location": "Connection Editor → Warehouse live picker: disabled button label while fetching roles or warehouses from the server."
+      },
+      "pick_warehouse": {
+        "value": "Pick",
+        "location": "Connection Editor → Warehouse live picker: dropdown button to choose from the fetched warehouses."
+      },
+      "pick_role": {
+        "value": "Pick",
+        "location": "Connection Editor → Snowflake live picker: dropdown button beside Role to choose from the fetched roles."
+      },
+      "fetched_warehouses_count": {
+        "value": "Fetched {count} SQL warehouses.",
+        "location": "Connection Editor → Databricks settings: inline status note shown after fetching SQL warehouses."
+      },
+      "fetched_snowflake_count": {
+        "value": "Fetched {roles} roles and {warehouses} warehouses.",
+        "location": "Connection Editor → Snowflake settings: inline status note shown after fetching roles and virtual warehouses."
+      },
+      "aws_profile_sso_hint": {
+        "value": "SSO",
+        "location": "Connection editor → Redshift → AWS profile picker: tag after a profile that signs in with IAM Identity Center (SSO)."
+      }
+    },
+    "reason": {
+      "activity": {
+        "value": "The Activity Monitor does not support this warehouse yet.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when the Activity Monitor is off."
+      },
+      "auto_refresh": {
+        "value": "Timed refresh is off for cloud warehouses because every refresh can be billed.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when timed refresh is off."
+      },
+      "database_export": {
+        "value": "Exporting a database as SQL does not support this warehouse yet.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when exporting a database as SQL is off."
+      },
+      "row_editing": {
+        "value": "Editing rows in the grid does not support this warehouse yet.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when editing rows in the grid is off."
+      },
+      "value_search": {
+        "value": "Looking up values is off for cloud warehouses because it can scan, and bill for, whole tables.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when searching or listing column values is off."
+      }
+    },
+    "start": {
+      "title": {
+        "value": "Start the warehouse?",
+        "location": "Databricks run → question before starting a warehouse: dialog title."
+      },
+      "start_and_run": {
+        "value": "Start and run",
+        "location": "Databricks run → question before starting a warehouse: button that runs the query."
+      },
+      "cancel": {
+        "value": "Cancel",
+        "location": "Databricks run → question before starting a warehouse: button that drops the run."
+      },
+      "connection": {
+        "value": "Connection: {connection_name}",
+        "location": "Databricks run → question before starting a warehouse: line naming the connection."
+      },
+      "billing": {
+        "value": "Databricks bills for a running warehouse until it stops again.",
+        "location": "Databricks run → question before starting a warehouse: line about cost."
+      },
+      "stopped": {
+        "value": "This SQL warehouse is stopped. Running the query starts it.",
+        "location": "Databricks run → question before starting a warehouse: reason when the warehouse is stopped."
+      },
+      "unknown_state": {
+        "value": "Databricks reports the state {state}. Running the query may start the warehouse.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state word is not known."
+      },
+      "unreadable": {
+        "value": "SQLly could not check whether the warehouse is running. Running the query may start it.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state could not be read."
+      },
+      "unreadable_because": {
+        "value": "SQLly could not check whether the warehouse is running, and running the query may start it. Databricks said: {error}",
+        "location": "Databricks run → question before starting a warehouse: reason when reading the state failed with an error."
+      },
+      "checking": {
+        "value": "Checking whether the warehouse is running…",
+        "location": "Status bar → Databricks run: shown while SQLly reads the state of a Databricks warehouse before a run."
+      },
+      "waiting": {
+        "value": "The query is waiting for your answer.",
+        "location": "Status bar → Databricks run: shown while the question before starting a Databricks warehouse is open."
+      },
+      "not_run": {
+        "value": "The query was not run.",
+        "location": "Status bar → Databricks run: shown after Cancel in the question before starting a Databricks warehouse."
+      },
+      "multi_target_refused": {
+        "value": "Databricks connections that ask before starting cannot be part of a run on several connections. Nothing was run.",
+        "location": "Status bar → Run on several connections: refused when running on several connections when one is a Databricks warehouse that asks before starting."
+      }
+    },
+    "stats": {
+      "tab_label": {
+        "value": "Stats",
+        "location": "Results → Stats tab: name of the tab with the figures of a cloud warehouse run."
+      },
+      "query_id": {
+        "value": "Query ID",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the query, job or statement ID."
+      },
+      "statement_type": {
+        "value": "Statement type",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the kind of statement."
+      },
+      "duration": {
+        "value": "Duration",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the run time."
+      },
+      "queue_time": {
+        "value": "Queue time",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the time spent waiting."
+      },
+      "slot_time": {
+        "value": "Slot time",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for BigQuery slot time."
+      },
+      "bytes_scanned": {
+        "value": "Bytes scanned",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes read."
+      },
+      "bytes_billed": {
+        "value": "Bytes billed",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes billed."
+      },
+      "partitions": {
+        "value": "Partitions scanned",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for partitions read."
+      },
+      "partitions_value": {
+        "value": "{scanned} of {total}",
+        "location": "Results → Stats tab of a cloud warehouse run: partitions read out of the total."
+      },
+      "cache_hit": {
+        "value": "Answered from cache",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for whether the answer came from a cache."
+      },
+      "bytes_spilled": {
+        "value": "Bytes spilled to disk",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes written to disk for lack of memory."
+      },
+      "compute": {
+        "value": "Compute",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the warehouse or cluster that ran the query."
+      },
+      "not_reported": {
+        "value": "Not reported",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the server did not report a figure."
+      },
+      "yes": {
+        "value": "Yes",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer came from a cache."
+      },
+      "no": {
+        "value": "No",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer did not come from a cache."
+      },
+      "running": {
+        "value": "The query is running. Its figures appear here when the server reports them.",
+        "location": "Results → Stats tab of a cloud warehouse run: text while the query runs."
+      },
+      "nothing_reported": {
+        "value": "The server reported no figures for this run.",
+        "location": "Results → Stats tab of a cloud warehouse run: text when a run ended without figures."
+      },
+      "statement_number": {
+        "value": "Statement {number}",
+        "location": "Results → Stats tab of a cloud warehouse run: heading above each statement of a script."
+      },
+      "older_left_out": {
+        "value": "Only the last {count} statements are shown.",
+        "location": "Results → Stats tab of a cloud warehouse run: note above a long script's figures."
+      },
+      "rows_scanned": {
+        "value": "Rows scanned",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows scanned."
+      },
+      "result_rows": {
+        "value": "Result rows",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows returned."
+      },
+      "bytes_written": {
+        "value": "Bytes written",
+        "location": "Query results → Warehouse Stats tab: row label for bytes written by the query."
+      },
+      "client_duration": {
+        "value": "Client duration",
+        "location": "Query results → Warehouse Stats tab: row label for client-measured end-to-end duration."
+      },
+      "compile_time": {
+        "value": "Compile time",
+        "location": "Query results → Warehouse Stats tab: row label for server query compilation time."
+      },
+      "planning_time": {
+        "value": "Planning time",
+        "location": "Query results → Warehouse Stats tab: row label for server query planning time."
+      },
+      "execution_time": {
+        "value": "Execution time",
+        "location": "Query results → Warehouse Stats tab: row label for server query execution time."
+      },
+      "lock_wait_time": {
+        "value": "Lock wait time",
+        "location": "Query results → Warehouse Stats tab: row label for time spent waiting on locks."
+      },
+      "photon_time": {
+        "value": "Photon time",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks Photon execution time."
+      },
+      "files_pruned": {
+        "value": "Files pruned",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks files pruned versus read."
+      },
+      "estimated_cost": {
+        "value": "Estimated cost",
+        "location": "Query results → Warehouse Stats tab: row label for estimated query cost based on billed bytes and user price."
+      },
+      "bi_engine": {
+        "value": "BI Engine",
+        "location": "Query results → Warehouse Stats tab: row label for BigQuery BI Engine acceleration mode."
+      },
+      "load_query_profile": {
+        "value": "Load Query Profile",
+        "location": "Query results → Warehouse Stats tab: button on Snowflake queries that loads operator-level stats via GET_QUERY_OPERATOR_STATS."
+      },
+      "compute_capacity": {
+        "value": "Compute capacity",
+        "location": "Results → Warehouse Stats tab: Amazon Redshift Serverless row label for compute capacity in RPUs."
+      },
+      "copy_query_id": {
+        "value": "Copy Query ID",
+        "location": "Results → Warehouse Stats tab: button next to Query ID that copies the server query, job, or statement ID to the clipboard."
+      },
+      "query_id_copied_button": {
+        "value": "Copied",
+        "location": "Results → Warehouse Stats tab: brief confirmation label on the Copy Query ID button after copying."
+      },
+      "query_id_copied_status": {
+        "value": "Copied query ID: {query_id}",
+        "location": "Main window → Status bar: info message shown after copying a cloud warehouse Query ID to the clipboard."
+      },
+      "loading_query_profile": {
+        "value": "Loading Profile…",
+        "location": "Results → Warehouse Stats tab: disabled button label while loading Snowflake GET_QUERY_OPERATOR_STATS."
+      },
+      "query_profile_loaded": {
+        "value": "Loaded Snowflake query profile for {query_id}",
+        "location": "Main window → Status bar: info message shown after loading a Snowflake query profile into Stats and Execution Plan."
+      },
+      "profile_summary_title": {
+        "value": "Query Profile Summary",
+        "location": "Results → Warehouse Stats tab: heading for the Snowflake query profile summary card."
+      },
+      "profile_operators": {
+        "value": "{count} operators",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total operator count."
+      },
+      "profile_pruning": {
+        "value": "Partitions: {partitions}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing micro-partition pruning."
+      },
+      "profile_scanned": {
+        "value": "Scanned: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total bytes scanned."
+      },
+      "profile_spill_local": {
+        "value": "Local spill: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to local SSD."
+      },
+      "profile_spill_remote": {
+        "value": "Remote spill: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to remote cloud storage."
+      },
+      "profile_cache": {
+        "value": "Cache: {percent}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing percentage read from local disk cache."
+      }
+    },
+    "toolbar": {
+      "role_label": {
+        "value": "Role: {role}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active Snowflake role. {role} is the role name."
+      },
+      "warehouse_label": {
+        "value": "Warehouse: {warehouse}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active virtual or SQL warehouse. {warehouse} is the warehouse name or ID."
+      },
+      "cache_on": {
+        "value": "Cache: On",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is enabled."
+      },
+      "cache_off": {
+        "value": "Cache: Off",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is disabled."
+      },
+      "resume_warehouse": {
+        "value": "Resume",
+        "location": "Query toolbar → Snowflake compute control: action that resumes a suspended virtual warehouse."
+      },
+      "suspend_warehouse": {
+        "value": "Suspend",
+        "location": "Query toolbar → Snowflake compute control: action that suspends a running virtual warehouse."
+      },
+      "start_warehouse": {
+        "value": "Start",
+        "location": "Query toolbar → Databricks compute control: action that starts a stopped SQL warehouse."
+      },
+      "stop_warehouse": {
+        "value": "Stop",
+        "location": "Query toolbar → Databricks compute control: action that stops a running SQL warehouse."
+      },
+      "default_value": {
+        "value": "Default",
+        "location": "Query toolbar → Cloud warehouse context strip: placeholder value when no explicit role or warehouse is configured."
+      },
+      "refresh_roles": {
+        "value": "Refresh Roles",
+        "location": "Query toolbar → Snowflake Role menu: action that reloads available roles from the server."
+      },
+      "refresh_warehouses": {
+        "value": "Refresh Warehouses",
+        "location": "Query toolbar → Cloud warehouse menu: action that reloads available warehouses and their live states."
+      },
+      "resize_warehouse": {
+        "value": "Resize Warehouse",
+        "location": "Query toolbar → Snowflake Warehouse menu: submenu title for resizing the active virtual warehouse."
+      },
+      "resize_warehouse_to": {
+        "value": "Resizing warehouse to {size}",
+        "location": "Main window → Status bar: status text while resizing a Snowflake virtual warehouse to a chosen size."
+      },
+      "role_switched": {
+        "value": "Switched role to {role}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake role from the toolbar."
+      },
+      "warehouse_switched": {
+        "value": "Switched warehouse to {warehouse}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake or Databricks warehouse from the toolbar."
+      },
+      "billing_project_label": {
+        "value": "Project: {project}",
+        "location": "Query toolbar → BigQuery context strip: pill showing the active billing project ID."
+      },
+      "schema_label": {
+        "value": "Schema: {schema}",
+        "location": "Query toolbar → Databricks context strip: pill showing the active schema name."
+      },
+      "redshift_provisioned": {
+        "value": "Redshift Provisioned",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Provisioned cluster."
+      },
+      "redshift_serverless": {
+        "value": "Redshift Serverless",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Serverless workgroup."
+      },
+      "warehouse_selected": {
+        "value": "Switched warehouse to {warehouse}",
+        "location": "Query toolbar → cloud context strip: status after switching the Databricks SQL warehouse."
+      }
+    },
+    "explorer": {
+      "free_preview_rows": {
+        "value": "Preview Top 100 Rows (Free)",
+        "location": "Server Explorer → BigQuery table context menu: action that previews the top 100 rows using the free tabledata.list API without billing a query."
+      },
+      "time_travel_query": {
+        "value": "Query Historical Version (Time Travel)",
+        "location": "Server Explorer → cloud warehouse table context menu: action that opens a Time Travel query template in a new SQL tab."
+      },
+      "zero_copy_clone": {
+        "value": "Script Zero-Copy Clone",
+        "location": "Server Explorer → Snowflake or BigQuery table context menu: action that scripts a Zero-Copy Clone statement in a new SQL tab."
+      },
+      "delta_history": {
+        "value": "Inspect Delta History",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE HISTORY in a new SQL tab."
+      },
+      "delta_detail": {
+        "value": "Inspect Delta Detail",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE DETAIL in a new SQL tab."
+      },
+      "redshift_table_health": {
+        "value": "Inspect Storage & Vacuum Health",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that queries SVV_TABLE_INFO for distribution, sort keys, skew, and vacuum health."
+      },
+      "redshift_vacuum_analyze": {
+        "value": "Script VACUUM & ANALYZE",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that scripts VACUUM and ANALYZE statements in a new SQL tab."
+      },
+      "snowflake_undrop_table": {
+        "value": "UNDROP Table…",
+        "location": "Object Explorer → Snowflake table menu: action that opens an UNDROP TABLE recovery script in a new query tab."
+      },
+      "databricks_optimize_table": {
+        "value": "Optimize Table (Delta)…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens an OPTIMIZE compaction script in a new query tab."
+      },
+      "databricks_restore_table": {
+        "value": "Restore Table Version…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens a RESTORE TABLE ... TO VERSION AS OF script in a new query tab."
+      },
+      "redshift_copy_from_s3": {
+        "value": "Script COPY from S3…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed COPY from S3 template in a new query tab."
+      },
+      "redshift_unload_to_s3": {
+        "value": "Script UNLOAD to S3…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed UNLOAD to S3 template in a new query tab."
+      }
+    },
+    "discovery": {
+      "title": {
+        "value": "Discover Local Cloud Profiles",
+        "location": "Discover Local Cloud Profiles → Dialog header: heading for the modal that lets users review and import cloud warehouse profiles found in local CLI configs."
+      },
+      "subtitle": {
+        "value": "Review Snowflake, BigQuery, Databricks, and Redshift profiles found in local CLI configs and choose which ones to import.",
+        "location": "Discover Local Cloud Profiles → Dialog header: description below the title explaining which local cloud warehouse profiles are listed."
+      },
+      "empty": {
+        "value": "No local cloud warehouse profiles were found in ~/.snowflake, ~/.snowsql, ~/.dbt, ~/.databrickscfg, ~/.aws, or ~/.config/gcloud.",
+        "location": "Discover Local Cloud Profiles → Profile list: empty state message shown when no local cloud warehouse profiles are found."
+      },
+      "already_saved": {
+        "value": "Already saved",
+        "location": "Discover Local Cloud Profiles → Profile row: badge indicating the connection already exists in the saved connection store."
+      },
+      "selected_summary": {
+        "value": "{selected} of {total} selected",
+        "location": "Discover Local Cloud Profiles → List toolbar: summary counter above the profile list showing how many discovered profiles are checked for import."
+      },
+      "select_all": {
+        "value": "Select All",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that checks all new discovered profiles."
+      },
+      "clear_selection": {
+        "value": "Clear",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that unchecks all discovered profiles."
+      },
+      "import_selected": {
+        "value": "Import Selected",
+        "location": "Discover Local Cloud Profiles → Dialog footer: primary button that imports the checked profiles into saved connections."
+      },
+      "cancel": {
+        "value": "Cancel",
+        "location": "Discover Local Cloud Profiles → Dialog footer: secondary button that closes the modal without importing."
+      },
+      "imported_singular": {
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing one discovered profile.",
+        "value": "Imported {imported} connection, skipped {skipped}"
+      },
+      "imported_plural": {
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing several discovered profiles.",
+        "value": "Imported {imported} connections, skipped {skipped}"
+      },
+      "unavailable_feature": {
+        "value": "Discover Local Cloud Profiles",
+        "location": "Browser preview → status bar: name of the Discover Local Cloud Profiles feature when it is unavailable in the browser."
+      }
+    },
+    "tree": {
+      "discover_local_profiles": {
+        "value": "Discover local cloud profiles",
+        "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
+      }
     }
   }
 }

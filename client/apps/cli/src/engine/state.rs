@@ -51,6 +51,15 @@ pub(crate) struct EngineConnection {
     /// or supplies a credential. Old clients never send it.
     #[serde(default)]
     pub(crate) proxy_profile: Option<uuid::Uuid>,
+    /// Cloud warehouse settings, the sign-in the client used (never with a
+    /// secret) and the database user that goes with a temporary Redshift
+    /// password. Old clients never send them.
+    #[serde(default)]
+    pub(crate) warehouse: Option<sqlly_core::WarehouseSettings>,
+    #[serde(default)]
+    pub(crate) warehouse_auth: Option<sqlly_core::WarehouseAuth>,
+    #[serde(default)]
+    pub(crate) database_user: Option<String>,
 }
 
 impl EngineConnection {
@@ -130,8 +139,25 @@ impl EngineConnection {
         };
         profile.port = self.port;
         profile.database = self.database;
-        if profile.authentication.is_cloud_iam() || profile.authentication.is_pg_oauth() {
+        if self.auth == "warehouse" {
+            let auth = self.warehouse_auth.ok_or_else(|| {
+                EngineError::protocol("warehouse sign-in without its method".to_string())
+            })?;
+            // Without one, this host would sign in with its own cloud identity.
+            if self.access_token.as_deref().is_none_or(str::is_empty) {
+                return Err(EngineError::protocol(
+                    "warehouse sign-in without its access token".to_string(),
+                ));
+            }
+            profile.authentication =
+                sqlly_core::AuthenticationType::Warehouse(auth.without_secrets());
+        }
+        if profile.authentication.is_cloud_iam()
+            || profile.authentication.is_pg_oauth()
+            || profile.authentication.is_warehouse()
+        {
             profile.runtime_cloud_iam_token = self.access_token;
+            profile.runtime_database_user = self.database_user;
         } else {
             profile.runtime_entra_access_token = self.access_token;
         }
@@ -152,7 +178,69 @@ impl EngineConnection {
             profile.database_type = database_type;
         }
         profile.statement_timeout_seconds = self.statement_timeout_seconds;
+        profile.warehouse = self.warehouse;
+        if let Some(problem) = profile.validate_warehouse().into_iter().next() {
+            return Err(EngineError::protocol(format!(
+                "invalid warehouse connection: {problem}"
+            )));
+        }
         Ok(profile)
+    }
+}
+
+#[cfg(test)]
+mod warehouse_payload_tests {
+    use super::*;
+
+    fn payload(server: &str) -> serde_json::Value {
+        serde_json::json!({
+            "server": server, "port": 443, "database": "main",
+            "auth": "warehouse", "username": "", "password": "",
+            "access_token": "minted", "database_type": "Databricks",
+            "warehouse": { "engine": "databricks", "warehouse_id": "abc" },
+            "warehouse_auth": { "method": "client_credentials", "client_id": "app",
+                "secret_ref": { "provider": "MacOsKeychain", "key": "planted" } },
+        })
+    }
+
+    #[test]
+    fn warehouse_payload_becomes_a_profile_with_a_runtime_token() {
+        let connection: EngineConnection =
+            serde_json::from_value(payload("dbc-1.cloud.databricks.com")).unwrap();
+        let profile = connection.into_profile().unwrap();
+        assert_eq!(profile.runtime_cloud_iam_token.as_deref(), Some("minted"));
+        assert_eq!(profile.runtime_entra_access_token, None);
+        assert!(
+            profile
+                .authentication
+                .secret_ref()
+                .unwrap()
+                .is_empty_in_memory()
+        );
+        assert!(matches!(
+            profile.warehouse,
+            Some(sqlly_core::WarehouseSettings::Databricks(_))
+        ));
+    }
+
+    #[test]
+    fn warehouse_payload_for_another_host_is_refused() {
+        let connection: EngineConnection = serde_json::from_value(payload("evil.test")).unwrap();
+        assert!(connection.into_profile().is_err());
+        let mut no_method = payload("dbc-1.cloud.databricks.com");
+        no_method["warehouse_auth"] = serde_json::Value::Null;
+        let connection: EngineConnection = serde_json::from_value(no_method).unwrap();
+        assert!(connection.into_profile().is_err());
+    }
+
+    #[test]
+    fn warehouse_payload_without_a_token_is_refused() {
+        for token in [serde_json::Value::Null, "".into()] {
+            let mut payload = payload("dbc-1.cloud.databricks.com");
+            payload["access_token"] = token;
+            let connection: EngineConnection = serde_json::from_value(payload).unwrap();
+            assert!(connection.into_profile().is_err());
+        }
     }
 }
 
@@ -371,6 +459,7 @@ pub(crate) fn read_only_policy_error(reason: Option<&str>) -> EngineError {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum EngineFrame {
     Ready {
         protocol_version: u32,

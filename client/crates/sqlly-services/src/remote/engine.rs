@@ -687,6 +687,21 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
             };
             ("pg-oauth", username.clone(), String::new(), token)
         }
+        // Only the minted token travels. The far side has neither this
+        // machine's keyring nor its key files, so it could not mint one.
+        AuthenticationType::Warehouse(_) => {
+            let token = profile.runtime_cloud_iam_token.clone().ok_or_else(|| {
+                StudioError::AuthenticationMessage(sqlly_core::DisplayMessage::new(
+                    "services.cloud_auth.iam_token_missing",
+                    "Authentication failed: cloud IAM token missing; connect from SQLLY (or pass --access-token / SQLLY_CLOUD_IAM_TOKEN for the CLI)",
+                ))
+            })?;
+            ("warehouse", String::new(), String::new(), Some(token))
+        }
+    };
+    let warehouse_auth = match &profile.authentication {
+        AuthenticationType::Warehouse(auth) => Some(auth.without_secrets()),
+        _ => None,
     };
 
     let value = serde_json::json!({
@@ -712,6 +727,11 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
         // Opts the engine's validate_sql into unconstrained-mutation warnings
         // (off by default). Old engines ignore the extra field.
         "confirm_data_changes": profile.confirm_data_changes,
+        // Cloud warehouses: settings, sign-in choice (no secret) and the
+        // database user AWS returned with a temporary Redshift password.
+        "warehouse": profile.warehouse,
+        "warehouse_auth": warehouse_auth,
+        "database_user": profile.runtime_database_user,
     });
     Ok(value.to_string())
 }
@@ -808,6 +828,38 @@ mod tests {
             engine_connection_json(&profile).is_err(),
             "normal profiles still resolve"
         );
+    }
+
+    #[test]
+    fn engine_connection_json_sends_the_minted_warehouse_token_and_no_secret() {
+        use sqlly_core::{DatabricksSettings, WarehouseAuth, WarehouseSettings};
+        let mut profile = ConnectionProfile::sql_login(
+            "dbx",
+            "dbc-1.cloud.databricks.com",
+            "",
+            SecretRef::empty_in_memory(),
+        );
+        profile.database_type = sqlly_core::DatabaseType::Databricks;
+        profile.authentication = AuthenticationType::Warehouse(WarehouseAuth::ClientCredentials {
+            client_id: "app".into(),
+            secret_ref: SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "client-secret".into(),
+            },
+        });
+        profile.warehouse = Some(WarehouseSettings::Databricks(DatabricksSettings {
+            warehouse_id: "abc".into(),
+            ..Default::default()
+        }));
+        assert!(engine_connection_json(&profile).is_err(), "no token minted");
+        profile.runtime_cloud_iam_token = Some("minted".into());
+        let text = engine_connection_json(&profile).unwrap();
+        assert!(!text.contains("client-secret"), "{text}");
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["auth"], "warehouse");
+        assert_eq!(json["access_token"], "minted");
+        assert_eq!(json["warehouse"]["warehouse_id"], "abc");
+        assert_eq!(json["warehouse_auth"]["client_id"], "app");
     }
 
     #[test]

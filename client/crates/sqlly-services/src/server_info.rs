@@ -122,7 +122,43 @@ pub fn probe_sql(db: DatabaseType) -> Option<&'static str> {
         ConnectionKind::KustoHttp => Some(
             "print d = current_principal_details() | project product = 'Azure Data Explorer', version = '', charset = '', collation = '', case_flag = 1, current_user_name = coalesce(tostring(d.UserPrincipalName), tostring(d.DisplayName), current_principal()), database_name = current_database(), tls = iff(current_cluster_endpoint() startswith 'http:', 0, 1)",
         ),
+        ConnectionKind::RedshiftWire => Some(
+            "SELECT 'Amazon Redshift' AS product, SUBSTRING(version(), GREATEST(POSITION('Redshift ' IN version()), 1)) AS version, 'UTF-8' AS charset, CAST(NULL AS varchar) AS collation, CAST(NULL AS integer) AS case_flag, current_user AS current_user_name, current_database() AS database_name, CAST(NULL AS integer) AS tls",
+        ),
+        // Answered by the drivers without any compute, in the shape of
+        // `MetadataQuery::ServerCapability` (see `warehouse_info`).
+        ConnectionKind::SnowflakeHttp => Some("SHOW SQLLY CATALOG capability"),
+        ConnectionKind::BigQueryHttp => {
+            Some("/* sqlly:bigquery-catalog */ SELECT '{\"kind\":\"server_capability\"}'")
+        }
+        ConnectionKind::DatabricksHttp => {
+            Some("/* sqlly:databricks-catalog */ SELECT '{\"kind\":\"server_capability\"}'")
+        }
         _ => None,
+    }
+}
+
+/// A stateless warehouse's details: it has no session to ask for a user or a
+/// character set, so those stay unknown.
+fn warehouse_info(profile: &ConnectionProfile, row: &[CellValue]) -> ServerInfo {
+    let db = profile.database_type;
+    let version = row.first().and_then(cell_as_string).unwrap_or_default();
+    ServerInfo {
+        product: db.display_name().to_string(),
+        version: if version == db.display_name() {
+            String::new()
+        } else {
+            version
+        },
+        server_charset: None,
+        server_collation: None,
+        identifier_case: IdentifierCase::Unknown,
+        current_user: None,
+        database: profile.database.clone().filter(|name| !name.is_empty()),
+        // The drivers refuse anything but verified HTTPS.
+        tls_in_use: Some(true),
+        latency_ms: None,
+        capabilities: Vec::new(),
     }
 }
 
@@ -143,7 +179,11 @@ fn probe_sql_minimal(db: DatabaseType) -> Option<&'static str> {
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::OracleNet
         | ConnectionKind::Resp
-        | ConnectionKind::KustoHttp => probe_sql(db),
+        | ConnectionKind::KustoHttp
+        | ConnectionKind::SnowflakeHttp
+        | ConnectionKind::BigQueryHttp
+        | ConnectionKind::DatabricksHttp
+        | ConnectionKind::RedshiftWire => probe_sql(db),
         _ => None,
     }
 }
@@ -269,6 +309,13 @@ pub async fn collect_server_info(
             db.display_name()
         )));
     };
+
+    if db.is_http_warehouse() {
+        return Ok(warehouse_info(
+            profile,
+            &execute_probe_row(queries, profile, sql).await?,
+        ));
+    }
 
     if db.is_kql() {
         let mut info = parse_probe_row(db, &execute_probe_row(queries, profile, sql).await?);
@@ -892,6 +939,28 @@ mod tests {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod warehouse_probe_tests {
+    use sqlly_core::DatabaseType;
+    use sqlly_intel::metadata::MetadataQuery;
+    use sqlly_intel::metadata::dialect::sql_for_engine;
+
+    #[test]
+    fn the_probe_is_the_catalog_request_the_driver_answers() {
+        for db in [
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+        ] {
+            assert_eq!(
+                super::probe_sql(db).unwrap(),
+                sql_for_engine(&MetadataQuery::ServerCapability, db).unwrap(),
+                "{db:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod kusto_probe_tests {
     #[test]
     fn capability_probe_matches_the_driver() {

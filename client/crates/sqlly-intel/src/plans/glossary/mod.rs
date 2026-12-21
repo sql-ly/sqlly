@@ -6,12 +6,15 @@
 //! tests hang off. Descriptions are written per engine on purpose: operators
 //! with similar names do different work on different engines.
 
+mod bigquery;
 mod clickhouse;
 mod cockroachdb;
 mod duckdb;
 mod mysql;
 mod oracle;
 mod postgres;
+mod redshift;
+mod snowflake;
 mod spark;
 mod sqlite;
 mod sqlserver;
@@ -250,6 +253,10 @@ pub fn engine_key(dialect: PlanDialect) -> &'static str {
         PlanDialect::Sqlite => "sqlite",
         PlanDialect::DuckDb => "duckdb",
         PlanDialect::ClickHouse => "clickhouse",
+        PlanDialect::Snowflake => "snowflake",
+        PlanDialect::BigQuery => "bigquery",
+        PlanDialect::Databricks => "spark",
+        PlanDialect::Redshift => "redshift",
     }
 }
 
@@ -259,7 +266,7 @@ pub fn engine_key_for(engine: PlanEngine) -> &'static str {
     match engine {
         PlanEngine::CockroachDb => "cockroachdb",
         PlanEngine::Trino => "trino",
-        PlanEngine::Spark => "spark",
+        PlanEngine::Spark | PlanEngine::Databricks => "spark",
         other => engine_key(other.analysis_dialect()),
     }
 }
@@ -269,7 +276,7 @@ pub fn operator_glossary_for(engine: PlanEngine) -> &'static [OperatorEntry] {
     match engine {
         PlanEngine::CockroachDb => cockroachdb::OPERATORS,
         PlanEngine::Trino => trino::OPERATORS,
-        PlanEngine::Spark => spark::OPERATORS,
+        PlanEngine::Spark | PlanEngine::Databricks => spark::OPERATORS,
         other => operator_glossary(other.analysis_dialect()),
     }
 }
@@ -284,11 +291,15 @@ pub fn operator_glossary(dialect: PlanDialect) -> &'static [OperatorEntry] {
         PlanDialect::Sqlite => sqlite::OPERATORS,
         PlanDialect::DuckDb => duckdb::OPERATORS,
         PlanDialect::ClickHouse => clickhouse::OPERATORS,
+        PlanDialect::Snowflake => snowflake::OPERATORS,
+        PlanDialect::BigQuery => bigquery::OPERATORS,
+        PlanDialect::Databricks => spark::OPERATORS,
+        PlanDialect::Redshift => redshift::OPERATORS,
     }
 }
 
 /// Every glossary table, one per engine vocabulary.
-pub fn all_operator_glossaries() -> [(&'static str, &'static [OperatorEntry]); 10] {
+pub fn all_operator_glossaries() -> [(&'static str, &'static [OperatorEntry]); 13] {
     [
         ("sqlserver", sqlserver::OPERATORS),
         ("postgres", postgres::OPERATORS),
@@ -300,6 +311,9 @@ pub fn all_operator_glossaries() -> [(&'static str, &'static [OperatorEntry]); 1
         ("cockroachdb", cockroachdb::OPERATORS),
         ("trino", trino::OPERATORS),
         ("spark", spark::OPERATORS),
+        ("snowflake", snowflake::OPERATORS),
+        ("bigquery", bigquery::OPERATORS),
+        ("redshift", redshift::OPERATORS),
     ]
 }
 
@@ -323,7 +337,7 @@ struct EngineIndex {
 }
 
 fn engine_index(engine: PlanEngine) -> &'static EngineIndex {
-    static INDEXES: LazyLock<[EngineIndex; 10]> = LazyLock::new(|| {
+    static INDEXES: LazyLock<[EngineIndex; 13]> = LazyLock::new(|| {
         all_operator_glossaries().map(|(_, entries)| {
             let mut by_name = HashMap::with_capacity(entries.len() * 2);
             for entry in entries {
@@ -345,7 +359,10 @@ fn engine_index(engine: PlanEngine) -> &'static EngineIndex {
         PlanEngine::ClickHouse => 6,
         PlanEngine::CockroachDb => 7,
         PlanEngine::Trino => 8,
-        PlanEngine::Spark => 9,
+        PlanEngine::Spark | PlanEngine::Databricks => 9,
+        PlanEngine::Snowflake => 10,
+        PlanEngine::BigQuery => 11,
+        PlanEngine::Redshift => 12,
     };
     &INDEXES[slot]
 }
@@ -484,7 +501,10 @@ fn unknown_key(engine: PlanEngine) -> &'static str {
         PlanEngine::ClickHouse => "clickhouse.unknown",
         PlanEngine::CockroachDb => "cockroachdb.unknown",
         PlanEngine::Trino => "trino.unknown",
-        PlanEngine::Spark => "spark.unknown",
+        PlanEngine::Spark | PlanEngine::Databricks => "spark.unknown",
+        PlanEngine::Snowflake => "snowflake.unknown",
+        PlanEngine::BigQuery => "bigquery.unknown",
+        PlanEngine::Redshift => "redshift.unknown",
     }
 }
 
@@ -594,8 +614,30 @@ fn candidates(
                 out.push(base.to_string());
             }
         }
-        PlanDialect::Oracle | PlanDialect::DuckDb => {
+        PlanDialect::Oracle
+        | PlanDialect::DuckDb
+        | PlanDialect::Snowflake
+        | PlanDialect::Databricks => {
             out.push(base.to_string());
+        }
+        PlanDialect::BigQuery => {
+            if !logical.is_empty() && !logical.eq_ignore_ascii_case(base) {
+                out.push(logical.to_string());
+            }
+            if let Some((_, after)) = base.split_once(':') {
+                let trimmed = after.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+            out.push(base.to_string());
+        }
+        PlanDialect::Redshift => {
+            out.push(base.to_string());
+            let stripped = strip_postgres_decorations(base.strip_prefix("XN ").unwrap_or(base));
+            if !stripped.eq_ignore_ascii_case(base) {
+                out.push(stripped);
+            }
         }
     }
     out
@@ -1024,6 +1066,38 @@ mod tests {
         assert_eq!(
             key(PlanDialect::MariaDb, "Table: c", "Access: eq_ref"),
             key(d, "Single-row index lookup on c using PRIMARY", "")
+        );
+    }
+
+    #[test]
+    fn cloud_warehouse_glossaries_resolve_operators() {
+        assert_eq!(
+            operator_lookup(PlanDialect::Snowflake, "TableScan", "").map(|e| e.key),
+            Some("snowflake.table_scan")
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::Snowflake, "CartesianJoin", "").map(|e| e.category),
+            Some(OperatorCategory::Join)
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::BigQuery, "S00: Input", "Input").map(|e| e.key),
+            Some("bigquery.input")
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::BigQuery, "S01: Join+", "Join+").map(|e| e.category),
+            Some(OperatorCategory::JoinHash)
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::Redshift, "XN Seq Scan", "").map(|e| e.key),
+            Some("redshift.seq_scan")
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::Redshift, "Hash Join", "").map(|e| e.category),
+            Some(OperatorCategory::JoinHash)
+        );
+        assert_eq!(
+            operator_lookup(PlanDialect::Databricks, "Scan parquet", "").map(|e| e.key),
+            Some("spark.scan_parquet")
         );
     }
 

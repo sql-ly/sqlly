@@ -9,11 +9,13 @@ use serde_json::Value;
 
 use super::{PlanEngine, PlanFormat};
 use crate::plans::dialects::{
-    looks_like_clickhouse_explain_estimate, looks_like_clickhouse_explain_pipeline,
-    looks_like_clickhouse_explain_text, looks_like_cockroach_explain_text,
-    looks_like_duckdb_explain_text, looks_like_mysql_explain_table, looks_like_pg_explain_text,
+    looks_like_bigquery_query_plan, looks_like_clickhouse_explain_estimate,
+    looks_like_clickhouse_explain_pipeline, looks_like_clickhouse_explain_text,
+    looks_like_cockroach_explain_text, looks_like_duckdb_explain_text,
+    looks_like_mysql_explain_table, looks_like_pg_explain_text,
     looks_like_pg_explain_text_without_costs, looks_like_pg_explain_xml,
-    looks_like_pg_explain_yaml, looks_like_spark_explain_text, looks_like_sqlite_bytecode,
+    looks_like_pg_explain_yaml, looks_like_snowflake_explain_json,
+    looks_like_snowflake_operator_stats, looks_like_spark_explain_text, looks_like_sqlite_bytecode,
     looks_like_sqlite_query_plan, looks_like_sqlserver_showplan_text,
     looks_like_trino_explain_text,
 };
@@ -91,6 +93,27 @@ pub fn detect_plan_format(text: &str) -> Option<PlanDetection> {
         ));
     }
     if let Some(json) = json_start(t) {
+        if looks_like_snowflake_explain_json(json) {
+            return Some(found(
+                PlanFormat::SnowflakeJson,
+                Certain,
+                "GlobalStats and Operations arrays of Snowflake EXPLAIN USING JSON",
+            ));
+        }
+        if looks_like_snowflake_operator_stats(json) {
+            return Some(found(
+                PlanFormat::SnowflakeOperatorStats,
+                Certain,
+                "OPERATOR_ID and OPERATOR_TYPE rows of GET_QUERY_OPERATOR_STATS",
+            ));
+        }
+        if looks_like_bigquery_query_plan(json) {
+            return Some(found(
+                PlanFormat::BigQueryJson,
+                Certain,
+                "BigQuery statistics.query.queryPlan stage array",
+            ));
+        }
         return match serde_json::Deserializer::from_str(json)
             .into_iter::<Value>()
             .next()
@@ -209,10 +232,19 @@ pub fn detect_plan_format(text: &str) -> Option<PlanDetection> {
     None
 }
 
-/// MariaDB's tabular ANALYZE adds `r_rows` and `r_filtered` columns.
+/// MariaDB's tabular ANALYZE adds `r_rows` and `r_filtered` columns;
+/// Amazon Redshift's EXPLAIN prefixes operators with `XN `.
 fn refine_text_format(format: PlanFormat, text: &str) -> PlanFormat {
     if format == PlanFormat::MySqlTable && text.contains("r_rows") && text.contains("r_filtered") {
         return PlanFormat::MariaDbTable;
+    }
+    if format == PlanFormat::PostgresText
+        && text.lines().any(|line| {
+            let trimmed = line.trim_start().trim_start_matches("->").trim_start();
+            trimmed.starts_with("XN ")
+        })
+    {
+        return PlanFormat::RedshiftText;
     }
     format
 }
@@ -563,6 +595,12 @@ fn detect_broken_json(text: &str) -> Option<PlanDetection> {
         PlanFormat::ClickHouseJson
     } else if has("Node Type") && (has("Plan") || has("Plans")) {
         PlanFormat::PostgresJson
+    } else if has("GlobalStats") && has("Operations") {
+        PlanFormat::SnowflakeJson
+    } else if has("OPERATOR_ID") && has("OPERATOR_TYPE") {
+        PlanFormat::SnowflakeOperatorStats
+    } else if has("queryPlan") {
+        PlanFormat::BigQueryJson
     } else if has("extra_info") && has("children") {
         PlanFormat::DuckDbJson
     } else {
@@ -741,7 +779,10 @@ pub(super) fn error_position(
         | PlanFormat::MySqlJsonV2
         | PlanFormat::MariaDbJson
         | PlanFormat::DuckDbJson
-        | PlanFormat::ClickHouseJson => json_slice(text),
+        | PlanFormat::ClickHouseJson
+        | PlanFormat::SnowflakeJson
+        | PlanFormat::SnowflakeOperatorStats
+        | PlanFormat::BigQueryJson => json_slice(text),
         PlanFormat::SqlServerXml | PlanFormat::PostgresXml => xml_slice(text),
         _ => text,
     };

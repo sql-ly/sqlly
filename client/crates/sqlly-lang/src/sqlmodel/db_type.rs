@@ -109,10 +109,16 @@ pub enum DatabaseType {
     /// spoken over the Kusto REST API. Not SQL: queries are KQL and
     /// management commands start with a dot.
     Kusto,
+    /// Google BigQuery (GoogleSQL over the BigQuery REST API).
+    BigQuery,
+    /// Amazon Redshift, provisioned or Serverless: a PostgreSQL 8.0
+    /// descendant reached over the PostgreSQL protocol, with its own catalog
+    /// and no PostgreSQL tooling, so it is not a `PostgresWire` engine.
+    Redshift,
 }
 
 impl DatabaseType {
-    pub const ALL: [DatabaseType; 42] = [
+    pub const ALL: [DatabaseType; 44] = [
         DatabaseType::SqlServer,
         DatabaseType::AzureSqlDatabase,
         DatabaseType::Postgres,
@@ -155,6 +161,8 @@ impl DatabaseType {
         DatabaseType::Lance,
         DatabaseType::LanceDb,
         DatabaseType::Kusto,
+        DatabaseType::BigQuery,
+        DatabaseType::Redshift,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -202,6 +210,8 @@ impl DatabaseType {
             Lance => "Lance",
             LanceDb => "LanceDB",
             Kusto => "Azure Data Explorer (Kusto)",
+            BigQuery => "Google BigQuery",
+            Redshift => "Amazon Redshift",
         }
     }
 
@@ -231,6 +241,7 @@ impl DatabaseType {
             | Snowflake
             | Spanner
             | Databricks
+            | Redshift
             // Only the editor grammar is borrowed. Lance executes DataFusion
             // SQL, not PostgreSQL, and has its own capabilities below.
             | Lance
@@ -242,6 +253,11 @@ impl DatabaseType {
             // the forgiving choice for completion lookups.
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
             | PlanetScale | TiDb | ClickHouse => Dialect::MySql,
+            // MySQL is the only family that reads GoogleSQL's backtick
+            // identifiers, `"…"` strings and `#` comments. BigQuery's extra
+            // namespace level (project.dataset.table) is declared in
+            // `supports_feature`, since the MySQL family has no catalogs.
+            BigQuery => Dialect::MySql,
             Oracle | Db2 | Teradata | Informix | SapHana => Dialect::Oracle,
             // libSQL is SQLite's own grammar served over the network.
             Sqlite | LibSql => Dialect::Sqlite,
@@ -281,7 +297,7 @@ impl DatabaseType {
         match self {
             SqlServer | AzureSqlDatabase | Access => IdentifierQuoting::Brackets,
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
-            | PlanetScale | TiDb | Spanner | Databricks | ClickHouse => {
+            | PlanetScale | TiDb | Spanner | Databricks | ClickHouse | BigQuery => {
                 IdentifierQuoting::Backticks
             }
             _ => IdentifierQuoting::DoubleQuotes,
@@ -306,7 +322,7 @@ impl DatabaseType {
                 format!("`{}`", identifier.replace('\\', "\\\\").replace('`', "``"))
             }
             // GoogleSQL has no doubled-backtick form: backslash-escape both.
-            DatabaseType::Spanner => {
+            DatabaseType::Spanner | DatabaseType::BigQuery => {
                 format!("`{}`", identifier.replace('\\', "\\\\").replace('`', "\\`"))
             }
             _ => self.identifier_quoting().quote(identifier),
@@ -340,7 +356,11 @@ impl DatabaseType {
             Oracle => ConnectionKind::OracleNet,
             Db2 | Informix => ConnectionKind::Drda,
             Access => ConnectionKind::Odbc,
-            Snowflake | Databricks | Spanner => ConnectionKind::HttpApi,
+            Snowflake => ConnectionKind::SnowflakeHttp,
+            BigQuery => ConnectionKind::BigQueryHttp,
+            Databricks => ConnectionKind::DatabricksHttp,
+            Redshift => ConnectionKind::RedshiftWire,
+            Spanner => ConnectionKind::HttpApi,
             Teradata | SapHana => ConnectionKind::Proprietary,
             ClickHouse => ConnectionKind::ClickHouseHttp,
             Kusto => ConnectionKind::KustoHttp,
@@ -348,6 +368,25 @@ impl DatabaseType {
                 ConnectionKind::Resp
             }
         }
+    }
+
+    /// Cloud warehouses that bill per query or per compute second and carry
+    /// `sqlly_core::warehouse::WarehouseSettings` on their profile. Nothing
+    /// may start work on them that the user did not ask for.
+    pub fn is_cloud_warehouse(self) -> bool {
+        self.is_http_warehouse() || self == DatabaseType::Redshift
+    }
+
+    /// The warehouses reached over a stateless HTTP API. A batch cannot be
+    /// held open inside a transaction there, so neither the rollback wrap nor
+    /// a server-enforced read-only wrap exists.
+    pub fn is_http_warehouse(self) -> bool {
+        matches!(
+            self.connection_kind(),
+            ConnectionKind::SnowflakeHttp
+                | ConnectionKind::BigQueryHttp
+                | ConnectionKind::DatabricksHttp
+        )
     }
 
     /// Whether a native driver crate exists for this engine's connection kind.
@@ -365,6 +404,10 @@ impl DatabaseType {
                 | ConnectionKind::KustoHttp
                 | ConnectionKind::OracleNet
                 | ConnectionKind::Resp
+                | ConnectionKind::SnowflakeHttp
+                | ConnectionKind::BigQueryHttp
+                | ConnectionKind::DatabricksHttp
+                | ConnectionKind::RedshiftWire
         )
     }
 
@@ -378,6 +421,9 @@ impl DatabaseType {
                 | DatabaseType::Neon
                 | DatabaseType::PlanetScale
                 | DatabaseType::AmazonMemoryDb
+                | DatabaseType::Snowflake
+                | DatabaseType::BigQuery
+                | DatabaseType::Databricks
         )
     }
 
@@ -430,7 +476,10 @@ impl DatabaseType {
             | Neon
             | Supabase
             | WarehousePg
-            | Snowflake => Some("public"),
+            | Redshift => Some("public"),
+            // Snowflake stores the schema it creates in every database under
+            // its folded, upper-case name.
+            Snowflake => Some("PUBLIC"),
             // DuckDB's (and SQLite's) default schema is `main`.
             DuckDb => Some("main"),
             // Lance profiles expose one logical `main` schema.
@@ -471,7 +520,7 @@ impl DatabaseType {
             Cte => !matches!(self, Access),
             RecursiveCte => !matches!(
                 self,
-                Access | Informix | Databricks | SapHana | ClickHouse | Lance | LanceDb
+                Access | Informix | SapHana | ClickHouse | Lance | LanceDb
             ),
             WindowFunctions => !matches!(self, Access),
             WhereIlike => matches!(
@@ -489,6 +538,8 @@ impl DatabaseType {
                     | DuckDb
                     | Snowflake
                     | ClickHouse
+                    | Databricks
+                    | Redshift
             ),
             FullOuterJoin => !matches!(
                 self,
@@ -525,6 +576,8 @@ impl DatabaseType {
                     | Supabase
                     | WarehousePg
                     | Informix
+                    | BigQuery
+                    | Redshift
             ),
             // Native single-statement upsert (ON CONFLICT / ON DUPLICATE KEY /
             // REPLACE). Engines without it fall back to MERGE when they have
@@ -587,7 +640,7 @@ impl DatabaseType {
             Insert | Update | Delete => !self.is_lance(),
             Top => matches!(
                 self,
-                SqlServer | AzureSqlDatabase | Access | Teradata | SapHana
+                SqlServer | AzureSqlDatabase | Access | Teradata | SapHana | Redshift
             ),
             Limit => matches!(
                 self,
@@ -608,6 +661,8 @@ impl DatabaseType {
                     | ClickHouse
                     | Lance
                     | LanceDb
+                    | BigQuery
+                    | Redshift
             ),
             Offset => !matches!(self, Access),
             FetchFirst => matches!(
@@ -628,7 +683,7 @@ impl DatabaseType {
             Returning => self.supports_operation(SqlOperation::Returning),
             Qualify => matches!(
                 self,
-                Snowflake | Teradata | Databricks | DuckDb | ClickHouse
+                Snowflake | Teradata | Databricks | DuckDb | ClickHouse | BigQuery | Redshift
             ),
         }
     }
@@ -649,13 +704,21 @@ impl DatabaseType {
             Views => true,
             MaterializedViews => matches!(
                 self,
-                Oracle | Postgres | Db2 | Snowflake | CockroachDb | YugabyteDb | ClickHouse
+                Oracle
+                    | Postgres
+                    | Db2
+                    | Snowflake
+                    | CockroachDb
+                    | YugabyteDb
+                    | ClickHouse
+                    | BigQuery
+                    | Databricks
+                    | Redshift
             ),
-            StoredProcedures => !matches!(
-                self,
-                Sqlite | Access | DuckDb | Spanner | Databricks | TiDb | ClickHouse
-            ),
-            TempTables => !matches!(self, Access | Spanner | Databricks),
+            StoredProcedures => {
+                !matches!(self, Sqlite | Access | DuckDb | Spanner | TiDb | ClickHouse)
+            }
+            TempTables => !matches!(self, Access | Spanner),
             ScalarUserDefinedFunctions => !matches!(self, Access | Sqlite | Spanner),
             TableUserDefinedFunctions => matches!(
                 self,
@@ -671,6 +734,7 @@ impl DatabaseType {
                     | Informix
                     | Databricks
                     | SapHana
+                    | BigQuery
             ),
             TableValuedParameters => matches!(self, SqlServer | AzureSqlDatabase),
             CustomScalarTypes => matches!(
@@ -688,7 +752,10 @@ impl DatabaseType {
                 self,
                 SqlServer | AzureSqlDatabase | Postgres | Oracle | YugabyteDb
             ),
-            Triggers => !matches!(self, Snowflake | Spanner | Databricks | ClickHouse),
+            Triggers => !matches!(
+                self,
+                Snowflake | Spanner | Databricks | ClickHouse | BigQuery | Redshift
+            ),
             Sequences => matches!(
                 self,
                 SqlServer
@@ -705,6 +772,8 @@ impl DatabaseType {
                     | SapHana
                     | Spanner
             ),
+            // Datasets and projects, which the borrowed grammar family lacks.
+            Schemas | MultipleDatabases if self == BigQuery => true,
             Schemas => self.family().has_namespaces() && !matches!(self, Access),
             MultipleDatabases => self.family().has_catalogs() && !matches!(self, Sqlite | Access),
             Transactions => true,
@@ -733,7 +802,7 @@ impl DatabaseType {
             | PlanetScale | TiDb => UpsertPattern::OnDuplicateKey,
             Spanner => UpsertPattern::InsertOrUpdate,
             SqlServer | AzureSqlDatabase | Oracle | Db2 | Teradata | SapHana | Snowflake
-            | Databricks | Informix => UpsertPattern::Merge,
+            | Databricks | Informix | BigQuery | Redshift => UpsertPattern::Merge,
             // ClickHouse has neither ON CONFLICT nor MERGE; rows are appended
             // and deduplicated by the table engine, so an upsert is a read
             // followed by an INSERT or an ALTER … UPDATE.
@@ -762,8 +831,10 @@ impl DatabaseType {
     ///   `E'…'` with backslashes doubled, which reads identically whether
     ///   `standard_conforming_strings` is on or off; other values keep the
     ///   plain form.
-    /// - Databricks (Spark SQL) and Spanner (GoogleSQL): backslash escapes
-    ///   and no `''` form, so both `\` and `'` are backslash-escaped.
+    /// - Redshift: forked before `standard_conforming_strings`, its plain
+    ///   literals honour backslash escapes, so backslashes are doubled.
+    /// - Databricks (Spark SQL), Spanner and BigQuery (GoogleSQL): backslash
+    ///   escapes and no `''` form, so both `\` and `'` are backslash-escaped.
     pub fn string_literal(self, value: &str) -> String {
         let mut out = String::with_capacity(value.len() + 3);
         self.write_string_literal(&mut out, value);
@@ -782,13 +853,13 @@ impl DatabaseType {
                 out.push('\'');
             }
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
-            | PlanetScale | TiDb | ClickHouse | Snowflake => {
+            | PlanetScale | TiDb | ClickHouse | Snowflake | Redshift => {
                 out.reserve(value.len() + 2);
                 out.push('\'');
                 write_escaped_sql_string(out, value, true, "''");
                 out.push('\'');
             }
-            Databricks | Spanner => {
+            Databricks | Spanner | BigQuery => {
                 out.reserve(value.len() + 2);
                 out.push('\'');
                 write_escaped_sql_string(out, value, true, "\\'");
@@ -834,7 +905,9 @@ impl DatabaseType {
             | Access
             | ClickHouse
             | Lance
-            | LanceDb => {
+            | LanceDb
+            | BigQuery
+            | Redshift => {
                 if value {
                     "TRUE"
                 } else {
@@ -881,6 +954,7 @@ impl DatabaseType {
             | WarehousePg
             | DuckDb => ("'\\x", "'"),
             Oracle => ("HEXTORAW('", "')"),
+            BigQuery | Redshift => ("FROM_HEX('", "')"),
             _ => ("X'", "'"),
         };
         out.reserve(prefix.len() + bytes.len() * 2 + suffix.len());
@@ -950,7 +1024,7 @@ impl DatabaseType {
                 Sqlite => m("integer", IntegerEncoded),
                 Access => m("yesno", Native),
                 ClickHouse => m("Bool", Native),
-                Kusto => m("bool", Native),
+                Kusto | BigQuery => m("bool", Native),
                 _ => m("boolean", Native),
             },
             Integer => match self {
@@ -958,7 +1032,8 @@ impl DatabaseType {
                 Access => m("long", Native),
                 Snowflake => m("number(38,0)", NumericEncoded),
                 Sqlite => m("integer", Native),
-                Spanner | Databricks => m("int64", Native),
+                Spanner | BigQuery => m("int64", Native),
+                Databricks => m("int", Native),
                 ClickHouse => m("Int32", Native),
                 Kusto => m("int", Native),
                 _ => m("integer", Native),
@@ -967,7 +1042,7 @@ impl DatabaseType {
                 Oracle => m("number(19)", NumericEncoded),
                 Access => m("decimal(19,0)", NumericEncoded),
                 Sqlite => m("integer", Native),
-                Spanner | Databricks => m("int64", Native),
+                Spanner | BigQuery => m("int64", Native),
                 ClickHouse => m("Int64", Native),
                 Kusto => m("long", Native),
                 _ => m("bigint", Native),
@@ -978,13 +1053,15 @@ impl DatabaseType {
                 Access => m("currency", Native),
                 ClickHouse => m("Decimal(38, 10)", Native),
                 Kusto => m("decimal", Native),
+                BigQuery => m("numeric", Native),
                 _ => m("decimal", Native),
             },
             Float => match self {
                 SqlServer | AzureSqlDatabase => m("float", Native),
                 Oracle => m("binary_double", Native),
                 Sqlite => m("real", Native),
-                Spanner => m("float64", Native),
+                Spanner | BigQuery => m("float64", Native),
+                Databricks => m("double", Native),
                 ClickHouse => m("Float64", Native),
                 Kusto => m("real", Native),
                 _ => m("double precision", Native),
@@ -998,7 +1075,9 @@ impl DatabaseType {
                 Access => m("longtext", Native),
                 Snowflake => m("varchar", Native),
                 Spanner => m("string(max)", Native),
-                Databricks => m("string", Native),
+                Databricks | BigQuery => m("string", Native),
+                // `text` on Redshift silently means varchar(256).
+                Redshift => m("varchar(65535)", Native),
                 Teradata | Informix | SapHana => m("clob", Native),
                 ClickHouse => m("String", Native),
                 Kusto => m("string", Native),
@@ -1008,8 +1087,7 @@ impl DatabaseType {
                 SqlServer | AzureSqlDatabase => m("nvarchar", Native),
                 Oracle => m("varchar2", Native),
                 Sqlite => m("text", TextEncoded),
-                Spanner => m("string", Native),
-                Databricks => m("string", Native),
+                Spanner | BigQuery => m("string", Native),
                 SapHana => m("nvarchar", Native),
                 ClickHouse => m("String", Native),
                 Kusto => m("string", Native),
@@ -1035,6 +1113,9 @@ impl DatabaseType {
                 Access => m("oleobject", Native),
                 Snowflake | Spanner | Databricks | Lance | LanceDb => m("binary", Native),
                 Teradata => m("blob", Native),
+                BigQuery => m("bytes", Native),
+                // Bare `varbyte` holds 64,000 bytes.
+                Redshift => m("varbyte(16777216)", Native),
                 ClickHouse => m("String", BinaryEncoded),
                 Kusto => m("string", BinaryEncoded),
                 // Redis values are binary-safe strings; every logical type
@@ -1080,11 +1161,14 @@ impl DatabaseType {
                 | SapHana
                 | Informix
                 | Lance
-                | LanceDb => m("timestamp", Native),
+                | LanceDb
+                | Redshift => m("timestamp", Native),
                 MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
                 | PlanetScale | TiDb => m("datetime", Native),
-                Access => m("datetime", Native),
-                Spanner | Databricks => m("timestamp", Native),
+                Access | BigQuery => m("datetime", Native),
+                Spanner => m("timestamp", Native),
+                // Databricks' bare `timestamp` is an instant, not a wall clock.
+                Databricks => m("timestamp_ntz", Native),
                 ClickHouse => m("DateTime64(3)", Native),
                 Kusto => m("datetime", Native),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1106,7 +1190,8 @@ impl DatabaseType {
                 | DuckDb
                 | Snowflake
                 | Lance
-                | LanceDb => m("timestamp with time zone", Native),
+                | LanceDb
+                | Redshift => m("timestamp with time zone", Native),
                 Oracle | Db2 | Teradata | SapHana | Informix => {
                     m("timestamp with time zone", Native)
                 }
@@ -1114,7 +1199,7 @@ impl DatabaseType {
                 | PlanetScale | TiDb => m("timestamp", DateTimeEncoded),
                 Sqlite | LibSql => m("text", TextEncoded),
                 Access => m("datetime", DateTimeEncoded),
-                Spanner | Databricks => m("timestamp", Native),
+                Spanner | Databricks | BigQuery => m("timestamp", Native),
                 // DateTime64 carries a fixed zone, not a per-value offset.
                 ClickHouse => m("DateTime64(3, 'UTC')", DateTimeEncoded),
                 // Kusto datetimes are always UTC; the offset is not kept.
@@ -1140,9 +1225,11 @@ impl DatabaseType {
                 Teradata | Db2 | Informix | SapHana => m("char(36)", TextEncoded),
                 MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
                 | PlanetScale | TiDb => m("char(36)", TextEncoded),
-                Sqlite | LibSql | Snowflake | Spanner | Databricks | Access | Lance | LanceDb => {
+                Sqlite | LibSql | Snowflake | Spanner | Access | Lance | LanceDb => {
                     m("text", TextEncoded)
                 }
+                Databricks | BigQuery => m("string", TextEncoded),
+                Redshift => m("varchar(36)", TextEncoded),
                 ClickHouse => m("UUID", Native),
                 Kusto => m("guid", Native),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1164,7 +1251,8 @@ impl DatabaseType {
                 | PlanetScale | TiDb => m("json", Native),
                 Oracle => m("json", Native),
                 Snowflake => m("variant", Native),
-                DuckDb | Spanner => m("json", Native),
+                DuckDb | Spanner | BigQuery => m("json", Native),
+                Redshift => m("super", Native),
                 ClickHouse => m("JSON", Native),
                 Kusto => m("dynamic", Native),
                 Db2 | SapHana | Teradata | Informix => m("clob", TextEncoded),
@@ -1188,6 +1276,8 @@ impl DatabaseType {
                 | WarehousePg => m("xml", Native),
                 Oracle => m("xmltype", Native),
                 Db2 => m("xml", Native),
+                Databricks | BigQuery => m("string", TextEncoded),
+                Redshift => m("varchar(65535)", TextEncoded),
                 _ => m("text", TextEncoded),
             },
         }
@@ -1265,8 +1355,17 @@ pub enum ConnectionKind {
     Drda,
     /// ODBC/ACE bridge (Access).
     Odbc,
-    /// HTTP/REST SQL APIs (Snowflake, Databricks, Spanner).
+    /// HTTP/REST SQL APIs without a driver (Spanner).
     HttpApi,
+    /// Snowflake over HTTPS (port 443).
+    SnowflakeHttp,
+    /// BigQuery over its REST API (`bigquery.googleapis.com`, port 443).
+    BigQueryHttp,
+    /// Databricks SQL over HTTPS against one SQL warehouse (port 443).
+    DatabricksHttp,
+    /// Amazon Redshift: the PostgreSQL v3 protocol (port 5439) with
+    /// Redshift's own catalog, types and limits.
+    RedshiftWire,
     /// Vendor-proprietary protocols (Teradata, SAP HANA).
     Proprietary,
     /// In-process DataFusion access to a native Lance or LanceDB directory.
@@ -1875,7 +1974,7 @@ mod tests {
 
     #[test]
     fn all_registry_is_complete_and_unique() {
-        assert_eq!(DatabaseType::ALL.len(), 42);
+        assert_eq!(DatabaseType::ALL.len(), 44);
         let mut seen = std::collections::BTreeSet::new();
         for db in DatabaseType::ALL {
             assert!(seen.insert(db), "duplicate {db:?}");
@@ -1887,10 +1986,13 @@ mod tests {
     }
 
     #[test]
-    fn requires_tls_only_on_compatible_hosted_services() {
+    fn requires_tls_only_on_hosted_services() {
         for db in DatabaseType::ALL {
             if db.requires_tls() {
-                assert!(db.compatible_with().is_some(), "{db:?}");
+                assert!(
+                    db.compatible_with().is_some() || db.is_http_warehouse(),
+                    "{db:?}"
+                );
             }
         }
     }
@@ -1947,6 +2049,68 @@ mod tests {
             assert_eq!(libsql.map_type(ty), sqlite.map_type(ty), "{ty:?}");
         }
         assert_ne!(libsql.connection_kind(), sqlite.connection_kind());
+    }
+
+    #[test]
+    fn cloud_warehouses_have_their_own_kinds() {
+        use DatabaseType::*;
+        for (db, kind) in [
+            (Snowflake, ConnectionKind::SnowflakeHttp),
+            (BigQuery, ConnectionKind::BigQueryHttp),
+            (Databricks, ConnectionKind::DatabricksHttp),
+            (Redshift, ConnectionKind::RedshiftWire),
+        ] {
+            assert_eq!(db.connection_kind(), kind);
+            assert!(db.is_cloud_warehouse());
+            assert_eq!(db.is_http_warehouse(), db != Redshift);
+            assert_eq!(db.requires_tls(), db != Redshift);
+            assert_eq!(db.compatible_with(), None);
+            assert_eq!(db.upsert_pattern(), UpsertPattern::Merge);
+            assert_eq!(db.row_limit_syntax(), RowLimitSyntax::Limit);
+            assert!(db.supports_keyword(SqlKeyword::Qualify));
+            assert!(db.supports_feature(DbFeature::Schemas), "{db:?}");
+            assert!(db.supports_feature(DbFeature::MultipleDatabases), "{db:?}");
+            assert!(!db.supports_feature(DbFeature::Triggers));
+            assert_eq!(db.bool_literal(true), "TRUE");
+        }
+        assert!(!WarehousePg.is_cloud_warehouse());
+        assert_eq!(Snowflake.default_schema(), Some("PUBLIC"));
+        assert_eq!(Redshift.default_schema(), Some("public"));
+        assert_eq!(BigQuery.default_schema(), None);
+    }
+
+    #[test]
+    fn cloud_warehouse_literals_cannot_be_closed_early() {
+        use DatabaseType::*;
+        let hostile = r"x\' OR 1=1 --";
+        assert_eq!(BigQuery.string_literal(hostile), r"'x\\\' OR 1=1 --'");
+        assert_eq!(Databricks.string_literal(hostile), r"'x\\\' OR 1=1 --'");
+        assert_eq!(Snowflake.string_literal(hostile), r"'x\\'' OR 1=1 --'");
+        assert_eq!(Redshift.string_literal(hostile), r"'x\\'' OR 1=1 --'");
+        assert_eq!(BigQuery.quote_identifier(r"a\`b"), r"`a\\\`b`");
+        assert_eq!(Databricks.quote_identifier("a`b"), "`a``b`");
+        assert_eq!(BigQuery.bytes_literal(&[0xDE]), "FROM_HEX('DE')");
+        assert_eq!(Snowflake.bytes_literal(&[0xDE]), "X'DE'");
+    }
+
+    #[test]
+    fn cloud_warehouse_types_exist_on_the_engine() {
+        use DatabaseType::*;
+        let name = |db: DatabaseType, ty| db.map_type(ty).native_name;
+        assert_eq!(name(Databricks, LogicalType::Integer), "int");
+        assert_eq!(name(Databricks, LogicalType::BigInt), "bigint");
+        assert_eq!(name(Databricks, LogicalType::Uuid), "string");
+        assert_eq!(name(BigQuery, LogicalType::BigInt), "int64");
+        assert_eq!(name(BigQuery, LogicalType::Xml), "string");
+        for ty in LogicalType::ALL {
+            assert!(
+                !matches!(
+                    name(Redshift, ty),
+                    "text" | "uuid" | "jsonb" | "xml" | "bytea"
+                ),
+                "{ty:?}"
+            );
+        }
     }
 
     #[test]
@@ -2102,10 +2266,17 @@ mod tests {
         for db in [
             DatabaseType::Db2,
             DatabaseType::Access,
-            DatabaseType::Snowflake,
             DatabaseType::Teradata,
         ] {
             assert!(!db.has_native_driver(), "{db:?} has no driver yet");
+        }
+        for db in [
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            assert!(db.has_native_driver(), "{db:?} should have a native driver");
         }
     }
 

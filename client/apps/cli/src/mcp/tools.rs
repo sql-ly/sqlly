@@ -38,6 +38,14 @@ pub struct ReadonlyQueryRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct EstimateQueryRequest {
+    pub connection: String,
+    pub database: Option<String>,
+    /// SQL statement to estimate without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).
+    pub sql: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct OpenInAppRequest {
     pub connection: String,
     pub database: Option<String>,

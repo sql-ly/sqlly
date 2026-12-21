@@ -867,6 +867,8 @@ impl Render for ResultsView {
                         self.render_statistics_pane(cx)
                     } else if self.kusto_stats.active && self.has_kusto_results() {
                         self.render_kusto_stats_pane(cx)
+                    } else if self.warehouse_stats.active && self.has_warehouse_results() {
+                        self.render_warehouse_stats_pane(cx)
                     } else if self.show_result_profile && self.result_profile_grid.is_some() {
                         self.render_result_profile_view(cx)
                     } else if self.is_running && self.result_sets.is_empty() {
@@ -1095,7 +1097,7 @@ impl Render for ResultsView {
                                     )
                                 })
                         }))
-                        .when(self.last_sql_is_select_only(), |bar| {
+                        .when(self.last_sql_is_select_only() && !self.has_warehouse_results(), |bar| {
                             let this = cx.entity();
                             let current = self.auto_refresh_secs;
                             bar.child(
@@ -1374,6 +1376,7 @@ impl ResultsView {
             diff: self.track_difference && !self.retained_diff_runs.is_empty(),
             stats: self.statistics_opened,
             kusto_stats: self.results_chrome_visible() && self.has_kusto_results(),
+            warehouse_stats: self.results_chrome_visible() && self.has_warehouse_results(),
         })
     }
 
@@ -1392,6 +1395,7 @@ impl ResultsView {
             OutputPanelTab::Diff => self.render_diff_tab(cx),
             OutputPanelTab::Statistics => self.render_statistics_tab(cx),
             OutputPanelTab::KustoStats => self.render_kusto_stats_tab(cx),
+            OutputPanelTab::WarehouseStats => self.render_warehouse_stats_tab(cx),
         }
     }
 

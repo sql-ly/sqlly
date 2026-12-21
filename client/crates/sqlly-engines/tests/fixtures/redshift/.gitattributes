@@ -1,0 +1,3 @@
+# Redshift results as the wire protocol describes them, built from the
+# documented shapes; keep LF on every platform.
+* text eol=lf

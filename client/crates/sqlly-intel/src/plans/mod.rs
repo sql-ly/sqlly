@@ -44,12 +44,15 @@ pub use diagram::{
 };
 pub use dialects::{
     PlanDialect, capture_executes_statement, estimated_capture_sql, explain_capture_sql,
-    oracle_actual_capture_sql, oracle_capture_sql, oracle_plan_rows_sql, parse_captured_plan,
+    looks_like_bigquery_query_plan, looks_like_snowflake_explain_json,
+    looks_like_snowflake_operator_stats, oracle_actual_capture_sql, oracle_capture_sql,
+    oracle_plan_rows_sql, parse_bigquery_query_plan, parse_captured_plan,
     parse_clickhouse_explain_estimate, parse_clickhouse_explain_json,
     parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text, parse_duckdb_explain_json,
     parse_mysql_explain_analyze_tree, parse_mysql_explain_json, parse_oracle_plan_lines,
-    parse_oracle_xplan_text, parse_pg_explain_json, parse_sqlite_query_plan_any,
-    parse_sqlite_query_plan_rows, parse_sqlite_query_plan_text,
+    parse_oracle_xplan_text, parse_pg_explain_json, parse_snowflake_explain_json,
+    parse_snowflake_operator_stats, parse_sqlite_query_plan_any, parse_sqlite_query_plan_rows,
+    parse_sqlite_query_plan_text,
 };
 pub use error::{PlanError, PlanImportError, PlanResult};
 pub use explain_options::{

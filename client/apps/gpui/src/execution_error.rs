@@ -37,6 +37,10 @@ pub struct LocateInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RawPosition {
     Line(usize),
+    LineCol {
+        line: usize,
+        col_0based: usize,
+    },
     CharIndex(usize),
     ByteOffset {
         tail: String,
@@ -52,6 +56,12 @@ pub fn locate(input: &LocateInput<'_>) -> Option<ErrorLocation> {
     let raw = match input.db_type.connection_kind() {
         ConnectionKind::Tds => parse_tds(input.message)?,
         ConnectionKind::PostgresWire => parse_pg(input.message)?,
+        ConnectionKind::RedshiftWire => {
+            parse_pg(input.message).or_else(|| parse_warehouse(input.message))?
+        }
+        ConnectionKind::SnowflakeHttp
+        | ConnectionKind::BigQueryHttp
+        | ConnectionKind::DatabricksHttp => parse_warehouse(input.message)?,
         ConnectionKind::MySqlWire => parse_mysql(input.message)?,
         ConnectionKind::SqliteFile | ConnectionKind::HranaHttp => parse_sqlite(input.message)?,
         _ => return None,
@@ -138,13 +148,119 @@ fn parse_sqlite(message: &str) -> Option<RawPosition> {
     None
 }
 
+/// Parses line/column positions emitted by Snowflake, BigQuery, Databricks and
+/// Redshift errors:
+/// - BigQuery: `[line:col]` (1-based line and column)
+/// - Generic / SQL: `line X, column Y` / `line X, col Y` (1-based)
+/// - Databricks / Spark: `(line X, pos Y)` / `line X, pos Y` (1-based line, 0-based pos)
+/// - Snowflake: `line X at position Y` (1-based line, 0-based position)
+fn parse_warehouse(message: &str) -> Option<RawPosition> {
+    if let Some(pos) = parse_bracket_line_col(message) {
+        return Some(pos);
+    }
+    parse_line_and_offset(message)
+}
+
+fn parse_bracket_line_col(message: &str) -> Option<RawPosition> {
+    let bytes = message.as_bytes();
+    let mut best: Option<RawPosition> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'['
+            && let Some(rel_close) = message[i + 1..].find(']')
+        {
+            let inner = &message[i + 1..i + 1 + rel_close];
+            if let Some((line_s, col_s)) = inner.split_once(':')
+                && !line_s.is_empty()
+                && !col_s.is_empty()
+                && line_s.bytes().all(|b| b.is_ascii_digit())
+                && col_s.bytes().all(|b| b.is_ascii_digit())
+                && let (Ok(line), Ok(col)) = (line_s.parse::<usize>(), col_s.parse::<usize>())
+                && line > 0
+                && col > 0
+            {
+                best = Some(RawPosition::LineCol {
+                    line,
+                    col_0based: col - 1,
+                });
+            }
+            i += rel_close + 2;
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+fn parse_leading_usize(s: &str) -> Option<(usize, &str)> {
+    let len = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if len == 0 {
+        return None;
+    }
+    let value = s[..len].parse::<usize>().ok()?;
+    Some((value, &s[len..]))
+}
+
+fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn parse_line_and_offset(message: &str) -> Option<RawPosition> {
+    let bytes = message.as_bytes();
+    let mut i = 0;
+    while i + 5 <= bytes.len() {
+        let word_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if word_start
+            && let Some(after_line) = strip_ascii_prefix_ci(&message[i..], "line ")
+            && let Some((line, rest)) = parse_leading_usize(after_line.trim_start())
+            && line > 0
+        {
+            let tail = rest.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+            for prefix in ["column ", "col "] {
+                if let Some(after_col) = strip_ascii_prefix_ci(tail, prefix)
+                    && let Some((col, _)) = parse_leading_usize(after_col.trim_start())
+                    && col > 0
+                {
+                    return Some(RawPosition::LineCol {
+                        line,
+                        col_0based: col - 1,
+                    });
+                }
+            }
+            for prefix in ["at position ", "at pos ", "position ", "pos "] {
+                if let Some(after_pos) = strip_ascii_prefix_ci(tail, prefix)
+                    && let Some((pos, _)) = parse_leading_usize(after_pos.trim_start())
+                {
+                    return Some(RawPosition::LineCol {
+                        line,
+                        col_0based: pos,
+                    });
+                }
+            }
+            if let Some(token) = extract_near_token(message) {
+                return Some(RawPosition::NearToken {
+                    token,
+                    line_hint: Some(line),
+                });
+            }
+            return Some(RawPosition::Line(line));
+        }
+        i += 1;
+    }
+    None
+}
+
 fn adjust_preamble(raw: RawPosition, input: &LocateInput<'_>) -> RawPosition {
     if !input.auto_wrap_rollback {
         return raw;
     }
     match input.db_type.connection_kind() {
         ConnectionKind::Tds => raw,
-        ConnectionKind::PostgresWire => match raw {
+        ConnectionKind::PostgresWire | ConnectionKind::RedshiftWire => match raw {
             RawPosition::CharIndex(n) => {
                 let preamble = "BEGIN;\n".chars().count();
                 let leading =
@@ -192,6 +308,7 @@ fn resolve(raw: RawPosition, input: &LocateInput<'_>) -> Option<ErrorLocation> {
     let sql = input.run_sql;
     let (start, end) = match raw {
         RawPosition::Line(n) => line_span(sql, n)?,
+        RawPosition::LineCol { line, col_0based } => line_col_span(sql, line, col_0based)?,
         RawPosition::CharIndex(n) => {
             let idx_0 = n.saturating_sub(1);
             let start = char_index_to_byte(sql, idx_0)?;
@@ -238,6 +355,28 @@ fn line_span(sql: &str, line_1based: usize) -> Option<(usize, usize)> {
     let lead = line.len() - line.trim_start().len();
     let trimmed_len = line.trim().len();
     Some((idx + lead, idx + lead + trimmed_len))
+}
+
+fn line_col_span(sql: &str, line_1based: usize, col_0based: usize) -> Option<(usize, usize)> {
+    if line_1based == 0 {
+        return None;
+    }
+    let line_start = nth_line_start(sql, line_1based - 1);
+    if line_start >= sql.len() {
+        return None;
+    }
+    let line_end = sql[line_start..]
+        .find('\n')
+        .map(|i| line_start + i)
+        .unwrap_or(sql.len());
+    let line = &sql[line_start..line_end];
+    let rel = char_index_to_byte(line, col_0based).unwrap_or(line.len());
+    let start = line_start + rel;
+    if start >= line_end {
+        return line_span(sql, line_1based);
+    }
+    let end = token_end(sql, start);
+    Some((start, end))
 }
 
 fn char_index_to_byte(sql: &str, char_idx_0: usize) -> Option<usize> {
@@ -586,5 +725,100 @@ mod tests {
     #[test]
     fn sqlite_unrelated_is_none() {
         assert!(locate_for(DatabaseType::Sqlite, "SELECT 1", "Connection reset", false,).is_none());
+    }
+
+    #[test]
+    fn snowflake_line_at_position_underlines_token() {
+        let run_sql = "SELECT 1\n  FORM t";
+        let loc = locate_for(
+            DatabaseType::Snowflake,
+            run_sql,
+            "SQL compilation error: syntax error line 2 at position 2 unexpected 'FORM'.",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &loc), "FORM");
+        assert_eq!(loc.line, 1);
+    }
+
+    #[test]
+    fn bigquery_bracket_line_col_underlines_token() {
+        let run_sql = "SELECT 1\n  FORM t";
+        let loc = locate_for(
+            DatabaseType::BigQuery,
+            run_sql,
+            "Syntax error: Expected end of input but got identifier \"FORM\" at [2:3]",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &loc), "FORM");
+        assert_eq!(loc.line, 1);
+    }
+
+    #[test]
+    fn databricks_line_pos_underlines_token() {
+        let run_sql = "SELECT 1\n  FORM t";
+        let loc = locate_for(
+            DatabaseType::Databricks,
+            run_sql,
+            "[PARSE_SYNTAX_ERROR] Syntax error at or near 'FORM'. SQLSTATE: 42601 (line 2, pos 2)",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &loc), "FORM");
+        assert_eq!(loc.line, 1);
+    }
+
+    #[test]
+    fn warehouse_line_column_format_underlines_token() {
+        let run_sql = "SELECT Id,\n  bad_col\nFROM T";
+        let loc = locate_for(
+            DatabaseType::Snowflake,
+            run_sql,
+            "Error at line 2, column 3: invalid identifier 'bad_col'",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &loc), "bad_col");
+        assert_eq!(loc.line, 1);
+    }
+
+    #[test]
+    fn redshift_supports_pg_position_and_line_column() {
+        let run_sql = "SELECT 1\n  FORM t";
+        let pg_loc = locate_for(
+            DatabaseType::Redshift,
+            run_sql,
+            "ERROR: syntax error at or near \"FORM\"\nPOSITION: 12",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &pg_loc), "FORM");
+        assert_eq!(pg_loc.line, 1);
+
+        let fallback_loc = locate_for(
+            DatabaseType::Redshift,
+            run_sql,
+            "ERROR: syntax error at line 2, column 3",
+            false,
+        )
+        .unwrap();
+        assert_eq!(span(run_sql, &fallback_loc), "FORM");
+        assert_eq!(fallback_loc.line, 1);
+    }
+
+    #[test]
+    fn warehouse_unrelated_message_is_none() {
+        for engine in [
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+            DatabaseType::Redshift,
+        ] {
+            assert!(
+                locate_for(engine, "SELECT 1", "Connection timed out", false).is_none(),
+                "{engine:?}"
+            );
+        }
     }
 }

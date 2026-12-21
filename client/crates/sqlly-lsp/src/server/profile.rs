@@ -52,6 +52,8 @@ fn default_port_for(db: sqlly_lang::sqlmodel::DatabaseType) -> u16 {
         MySql | MariaDb | AmazonAurora | AmazonRds => 3306,
         ClickHouse => 8123,
         Oracle => 1521,
+        Snowflake | BigQuery | Databricks => 443,
+        Redshift => 5439,
         Db2 => 50000,
         // File-based and cloud-native engines have no meaningful default TCP
         // port here; 0 keeps the field honest instead of implying 1433.
@@ -139,6 +141,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         entra_account: None,
         runtime_entra_access_token: None,
         runtime_cloud_iam_token: None,
+        runtime_database_user: None,
         enforce_read_only: false,
         route: Default::default(),
         provenance: sqlly_core::ConnectionProvenance::default(),
@@ -160,6 +163,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         hidden_schemas: Default::default(),
         display_time_zone: None,
         lance_remote: None,
+        warehouse: None,
         masking: sqlly_core::MaskingOverrides::default(),
         tls_trust_os_roots: false,
         tls_direct: false,

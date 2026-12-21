@@ -586,8 +586,15 @@ pub(crate) fn split_qualified(raw: &str) -> Vec<String> {
 fn lex_dialect(dialect: PlanDialect) -> Dialect {
     match dialect {
         PlanDialect::SqlServer => Dialect::SqlServer,
-        PlanDialect::Postgres | PlanDialect::DuckDb => Dialect::Postgres,
-        PlanDialect::MySql | PlanDialect::MariaDb | PlanDialect::ClickHouse => Dialect::MySql,
+        PlanDialect::Postgres
+        | PlanDialect::DuckDb
+        | PlanDialect::Snowflake
+        | PlanDialect::Redshift
+        | PlanDialect::Databricks => Dialect::Postgres,
+        PlanDialect::MySql
+        | PlanDialect::MariaDb
+        | PlanDialect::ClickHouse
+        | PlanDialect::BigQuery => Dialect::MySql,
         PlanDialect::Sqlite => Dialect::Sqlite,
         PlanDialect::Oracle => Dialect::Oracle,
     }
@@ -600,8 +607,10 @@ fn fold_name(dialect: PlanDialect, name: &str, quoted: bool) -> String {
         return name.to_string();
     }
     match dialect {
-        PlanDialect::Postgres | PlanDialect::DuckDb => name.to_ascii_lowercase(),
-        PlanDialect::Oracle => name.to_ascii_uppercase(),
+        PlanDialect::Postgres | PlanDialect::DuckDb | PlanDialect::Redshift => {
+            name.to_ascii_lowercase()
+        }
+        PlanDialect::Oracle | PlanDialect::Snowflake => name.to_ascii_uppercase(),
         _ => name.to_string(),
     }
 }

@@ -2207,6 +2207,7 @@ fn bare_results_view() -> ResultsView {
         elapsed_ms: None,
         server_statistics: None,
         kusto_stats: Default::default(),
+        warehouse_stats: Default::default(),
         result_visualizations: std::collections::BTreeMap::new(),
         query_start: None,
         first_response_ms: None,

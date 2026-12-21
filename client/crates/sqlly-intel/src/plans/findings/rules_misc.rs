@@ -475,6 +475,7 @@ fn partition_pruning(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
                     .ev("estimated_rows", count(rows)),
             );
         }
+        PlanDialect::Snowflake => {}
         _ => {
             // Engines that report how many partitions were read: Oracle's
             // PARTITION ... ALL, or any plan with both counts.

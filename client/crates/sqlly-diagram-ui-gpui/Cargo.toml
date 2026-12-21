@@ -13,7 +13,7 @@ sqlly-diagram-geometry = { path = "../sqlly-diagram-geometry", version = "1.56.0
 sqlly-diagram-scene = { path = "../sqlly-diagram-scene", version = "1.56.0" }
 sqlly-diagram-client = { path = "../sqlly-diagram-client", version = "1.56.0" }
 sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", version = "1.56.0" }
-sqlly-i18n = { path = "../sqlly-i18n", version = "1.43.0" }
+sqlly-i18n = { path = "../sqlly-i18n", version = "1.45.0" }
 # Panels deps (panels agent wave).
 sqlly-diagram-io = { path = "../sqlly-diagram-io", version = "1.57.0" }
 # The same gpui line apps/gpui pins (registry `gpui-pre` under the import

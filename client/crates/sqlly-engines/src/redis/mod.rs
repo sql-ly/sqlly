@@ -619,6 +619,9 @@ fn credentials(profile: &ConnectionProfile) -> StudioResult<(Option<String>, Opt
             "Auth tokens apply to libSQL / Turso; Redis signs in with an ACL user and password"
                 .into(),
         )),
+        AuthenticationType::Warehouse(_) => Err(StudioError::InvalidProfile(
+            "Cloud warehouse sign-in is not available for Redis connections".into(),
+        )),
         AuthenticationType::PostgresOAuth { .. } => Err(StudioError::InvalidProfile(
             "PostgreSQL OAuth sign-in applies to PostgreSQL, not Redis".into(),
         )),

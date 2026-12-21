@@ -186,6 +186,8 @@ pub(crate) fn merge_clickhouse_statistics(
         } else {
             incoming.raw_json
         },
+        // ClickHouse reports none of the warehouse billing figures.
+        ..ServerStatistics::default()
     }
 }
 

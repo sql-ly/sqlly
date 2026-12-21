@@ -2538,7 +2538,19 @@ impl AppView {
             | ExplorerMenuAction::DeleteAllRows
             | ExplorerMenuAction::TruncateTable
             | ExplorerMenuAction::ScriptDrop
-            | ExplorerMenuAction::DropTable => {
+            | ExplorerMenuAction::DropTable
+            | ExplorerMenuAction::WarehouseFreePreviewRows
+            | ExplorerMenuAction::WarehouseTimeTravelQuery
+            | ExplorerMenuAction::WarehouseZeroCopyClone
+            | ExplorerMenuAction::WarehouseSnowflakeUndropTable
+            | ExplorerMenuAction::WarehouseDeltaHistory
+            | ExplorerMenuAction::WarehouseDeltaDetail
+            | ExplorerMenuAction::WarehouseDatabricksOptimizeTable
+            | ExplorerMenuAction::WarehouseDatabricksRestoreTable
+            | ExplorerMenuAction::WarehouseRedshiftTableHealth
+            | ExplorerMenuAction::WarehouseRedshiftVacuumAnalyze
+            | ExplorerMenuAction::WarehouseRedshiftCopyFromS3
+            | ExplorerMenuAction::WarehouseRedshiftUnloadToS3 => {
                 tracing::warn!(
                     "SQL-bearing action reached handle_explorer_action (should have been mapped to InsertSql/ScriptTableAs by action_to_event)"
                 );

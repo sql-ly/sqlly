@@ -157,6 +157,30 @@ pub enum ExplorerMenuAction {
     ClickHouseHealthDoctor,
     /// Open ClickHouse Storage Studio for this server, database, or table.
     ClickHouseStorageStudio,
+    /// BigQuery: run a zero-cost `tabledata.list` preview of the top 100 rows.
+    WarehouseFreePreviewRows,
+    /// Cloud warehouses (Snowflake, BigQuery, Databricks): script a Time Travel query.
+    WarehouseTimeTravelQuery,
+    /// Snowflake / BigQuery: script a Zero-Copy Clone DDL statement.
+    WarehouseZeroCopyClone,
+    /// Snowflake: script `UNDROP TABLE` recovery.
+    WarehouseSnowflakeUndropTable,
+    /// Databricks: script `DESCRIBE HISTORY` for a Delta Lake table.
+    WarehouseDeltaHistory,
+    /// Databricks: script `DESCRIBE DETAIL` for a Delta Lake table.
+    WarehouseDeltaDetail,
+    /// Databricks: script `OPTIMIZE` Delta Lake compaction.
+    WarehouseDatabricksOptimizeTable,
+    /// Databricks: script `RESTORE TABLE ... TO VERSION AS OF` recovery.
+    WarehouseDatabricksRestoreTable,
+    /// Amazon Redshift: query `svv_table_info` for storage & vacuum health.
+    WarehouseRedshiftTableHealth,
+    /// Amazon Redshift: script `VACUUM` + `ANALYZE` for a table.
+    WarehouseRedshiftVacuumAnalyze,
+    /// Amazon Redshift: script reviewed `COPY ... FROM 's3://...'` template.
+    WarehouseRedshiftCopyFromS3,
+    /// Amazon Redshift: script reviewed `UNLOAD (...) TO 's3://...'` template.
+    WarehouseRedshiftUnloadToS3,
     /// Delete every key matching this folder's prefix (or a database's
     /// pattern) after a dry-run count, in confirmed UNLINK batches.
     RedisBulkDelete,
@@ -1356,6 +1380,7 @@ pub(crate) fn menu_entries_for_context(
     }
     insert_pin_to_group(&mut entries, availability);
     insert_extent_xray(&mut entries, ctx, availability);
+    insert_warehouse_table_actions(&mut entries, ctx, availability);
     insert_clickhouse_studios(&mut entries, ctx, availability);
     entries
 }
@@ -1430,6 +1455,117 @@ fn insert_extent_xray(
             availability.has_connection,
         ),
     );
+}
+
+/// Cloud warehouse table nodes expose engine-specific shortcuts (zero-cost
+/// preview, Time Travel, Zero-Copy Clone, Delta Lake inspection, Redshift
+/// storage & vacuum maintenance) right after Count Rows.
+fn insert_warehouse_table_actions(
+    entries: &mut Vec<MenuEntry>,
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) {
+    if !matches!(ctx.kind, NodeKind::Table { .. }) {
+        return;
+    }
+    use ExplorerMenuAction as A;
+    let extra: Vec<MenuEntry> = match availability.db {
+        DatabaseType::BigQuery => vec![
+            localized_action(
+                "warehouse.explorer.free_preview_rows",
+                A::WarehouseFreePreviewRows,
+                availability.has_connection,
+            ),
+            localized_action(
+                "warehouse.explorer.time_travel_query",
+                A::WarehouseTimeTravelQuery,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.zero_copy_clone",
+                A::WarehouseZeroCopyClone,
+                availability.can_mutate,
+            ),
+        ],
+        DatabaseType::Snowflake => vec![
+            localized_action(
+                "warehouse.explorer.time_travel_query",
+                A::WarehouseTimeTravelQuery,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.zero_copy_clone",
+                A::WarehouseZeroCopyClone,
+                availability.can_mutate,
+            ),
+            localized_action(
+                "warehouse.explorer.snowflake_undrop_table",
+                A::WarehouseSnowflakeUndropTable,
+                availability.can_mutate,
+            ),
+        ],
+        DatabaseType::Databricks => vec![
+            localized_action(
+                "warehouse.explorer.time_travel_query",
+                A::WarehouseTimeTravelQuery,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.delta_history",
+                A::WarehouseDeltaHistory,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.delta_detail",
+                A::WarehouseDeltaDetail,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.databricks_optimize_table",
+                A::WarehouseDatabricksOptimizeTable,
+                availability.can_mutate,
+            ),
+            localized_action(
+                "warehouse.explorer.databricks_restore_table",
+                A::WarehouseDatabricksRestoreTable,
+                availability.can_mutate,
+            ),
+        ],
+        DatabaseType::Redshift => vec![
+            localized_action(
+                "warehouse.explorer.redshift_table_health",
+                A::WarehouseRedshiftTableHealth,
+                true,
+            ),
+            localized_action(
+                "warehouse.explorer.redshift_vacuum_analyze",
+                A::WarehouseRedshiftVacuumAnalyze,
+                availability.can_mutate,
+            ),
+            localized_action(
+                "warehouse.explorer.redshift_copy_from_s3",
+                A::WarehouseRedshiftCopyFromS3,
+                availability.can_mutate,
+            ),
+            localized_action(
+                "warehouse.explorer.redshift_unload_to_s3",
+                A::WarehouseRedshiftUnloadToS3,
+                true,
+            ),
+        ],
+        _ => return,
+    };
+    let at = entries
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry,
+                MenuEntry::Action { action, .. } | MenuEntry::ActionOwned { action, .. }
+                    if *action == ExplorerMenuAction::CountRows
+            )
+        })
+        .map_or(0, |at| at + 1);
+    entries.splice(at..at, extra);
 }
 
 /// Pin to Group / Move to Group: Ungrouped, the server's named groups, then
@@ -2576,6 +2712,94 @@ pub(crate) fn action_to_event_for(
         },
         ExplorerMenuAction::ViewData => open_sql(view_data_sql_for(db, &qt)),
         ExplorerMenuAction::CountRows => open_sql(count_rows_sql_for(db, &qt)),
+        ExplorerMenuAction::WarehouseFreePreviewRows => SchemaTreeEvent::RunCommandInNewTab {
+            sql: crate::app::warehouse_controls::bigquery_free_preview_sql(
+                ctx.database.as_deref(),
+                &schema,
+                &name,
+                crate::app::warehouse_controls::BIGQUERY_FREE_PREVIEW_LIMIT,
+            ),
+            title: Some(format!("{name} (Preview)")),
+            server_id: ctx.server_id,
+            database: ctx.database.clone(),
+        },
+        ExplorerMenuAction::WarehouseTimeTravelQuery => {
+            if let Some(sql) = crate::app::warehouse_controls::time_travel_sql(
+                db,
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ) {
+                open_sql(sql)
+            } else {
+                SchemaTreeEvent::ExplorerActionRequested {
+                    context: ctx.clone(),
+                    action: action.clone(),
+                }
+            }
+        }
+        ExplorerMenuAction::WarehouseZeroCopyClone => {
+            if let Some(sql) = crate::app::warehouse_controls::zero_copy_clone_sql(
+                db,
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ) {
+                open_sql(sql)
+            } else {
+                SchemaTreeEvent::ExplorerActionRequested {
+                    context: ctx.clone(),
+                    action: action.clone(),
+                }
+            }
+        }
+        ExplorerMenuAction::WarehouseSnowflakeUndropTable => {
+            open_sql(crate::app::warehouse_controls::snowflake_undrop_table_sql(
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ))
+        }
+        ExplorerMenuAction::WarehouseDeltaHistory => {
+            open_sql(crate::app::warehouse_controls::delta_history_sql(
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ))
+        }
+        ExplorerMenuAction::WarehouseDeltaDetail => {
+            open_sql(crate::app::warehouse_controls::delta_detail_sql(
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ))
+        }
+        ExplorerMenuAction::WarehouseDatabricksOptimizeTable => open_sql(
+            crate::app::warehouse_controls::databricks_optimize_table_sql(
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ),
+        ),
+        ExplorerMenuAction::WarehouseDatabricksRestoreTable => open_sql(
+            crate::app::warehouse_controls::databricks_restore_table_sql(
+                ctx.database.as_deref(),
+                Some(&schema),
+                &name,
+            ),
+        ),
+        ExplorerMenuAction::WarehouseRedshiftTableHealth => open_sql(
+            crate::app::warehouse_controls::redshift_table_health_sql(Some(&schema), &name),
+        ),
+        ExplorerMenuAction::WarehouseRedshiftVacuumAnalyze => open_sql(
+            crate::app::warehouse_controls::redshift_vacuum_analyze_sql(Some(&schema), &name),
+        ),
+        ExplorerMenuAction::WarehouseRedshiftCopyFromS3 => open_sql(
+            crate::app::warehouse_controls::redshift_copy_from_s3_sql(Some(&schema), &name),
+        ),
+        ExplorerMenuAction::WarehouseRedshiftUnloadToS3 => open_sql(
+            crate::app::warehouse_controls::redshift_unload_to_s3_sql(Some(&schema), &name),
+        ),
         ExplorerMenuAction::ScriptInsert => script_as(TableScriptKind::Insert),
         ExplorerMenuAction::ScriptMerge => script_as(TableScriptKind::Merge),
         ExplorerMenuAction::CreateTo { .. } if create_to_uses_catalog_script(db, &ctx.kind) => {

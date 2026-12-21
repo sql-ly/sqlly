@@ -74,7 +74,11 @@ pub(super) async fn collect_plan_documents(
                 | PlanDialect::MySql
                 | PlanDialect::MariaDb
                 | PlanDialect::ClickHouse
-                | PlanDialect::Oracle => {
+                | PlanDialect::Oracle
+                | PlanDialect::Snowflake
+                | PlanDialect::BigQuery
+                | PlanDialect::Databricks
+                | PlanDialect::Redshift => {
                     if let Some(CellValue::String(s)) = row.first() {
                         lines.push(s.clone());
                     }
@@ -1145,6 +1149,10 @@ fn version_probe_sql(dialect: sqlly_services::plans::PlanDialect) -> &'static st
         sqlly_services::plans::PlanDialect::Oracle => {
             "SELECT version FROM product_component_version WHERE product LIKE 'Oracle%' FETCH FIRST 1 ROWS ONLY"
         }
+        sqlly_services::plans::PlanDialect::Snowflake => "SELECT CURRENT_VERSION()",
+        sqlly_services::plans::PlanDialect::BigQuery => "SELECT 'BigQuery'",
+        sqlly_services::plans::PlanDialect::Databricks => "SELECT current_version().dbr_version",
+        sqlly_services::plans::PlanDialect::Redshift => "SELECT version()",
     }
 }
 

@@ -1,0 +1,29 @@
+{
+  "statement_id": "01ef-a",
+  "status": {"state": "SUCCEEDED"},
+  "manifest": {
+    "format": "JSON_ARRAY",
+    "schema": {
+      "column_count": 4,
+      "columns": [
+        {"name": "n", "position": 0, "type_name": "LONG", "type_text": "BIGINT"},
+        {"name": "price", "position": 1, "type_name": "DECIMAL", "type_text": "DECIMAL(38,10)", "type_precision": 38, "type_scale": 10},
+        {"name": "day", "position": 2, "type_name": "DATE", "type_text": "DATE"},
+        {"name": "tags", "position": 3, "type_name": "ARRAY", "type_text": "ARRAY<STRING>"}
+      ]
+    },
+    "total_chunk_count": 1,
+    "total_row_count": 2,
+    "total_byte_count": 90,
+    "truncated": false
+  },
+  "result": {
+    "chunk_index": 0,
+    "row_count": 2,
+    "row_offset": 0,
+    "data_array": [
+      ["9007199254740993", "1234567890123456789012345678.0123456789", "2024-02-29", "[\"a\",\"b\"]"],
+      [null, null, null, null]
+    ]
+  }
+}

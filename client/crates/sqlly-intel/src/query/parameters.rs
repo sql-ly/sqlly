@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sqlly_core::DatabaseType;
 use sqlly_lang::tokenizer::{Token, TokenKind, tokenize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +62,25 @@ pub struct QueryParameterDiagnostic {
 }
 
 pub fn detect_query_parameters(sql: &str) -> QueryParameterSet {
+    detect_query_parameters_for(sql, DatabaseType::SqlServer)
+}
+
+/// Engine-aware query parameter detection:
+/// - **BigQuery**: `@named_param` (excluding `@@system_var`).
+/// - **Snowflake**: `:named_param` (excluding `::cast` and `col:field` /
+///   `arr[0]:field` semi-structured paths) and `$named_var` (excluding `$$…$$`
+///   dollar-quoted strings and `$1` positional references).
+/// - **Databricks**: `:named_param` (excluding `::cast` and `v:field` paths)
+///   and `${named_var}`.
+/// - **All other engines**: T-SQL `@named_param` detection with `DECLARE`
+///   filtering and type inference.
+pub fn detect_query_parameters_for(sql: &str, db_type: DatabaseType) -> QueryParameterSet {
+    if matches!(
+        db_type,
+        DatabaseType::BigQuery | DatabaseType::Snowflake | DatabaseType::Databricks
+    ) {
+        return detect_warehouse_parameters(sql, db_type);
+    }
     let tokens = significant_tokens(sql);
     let declared = declared_assigned_parameters(&tokens);
     let declarations = declared_parameter_types(&tokens);
@@ -99,6 +119,399 @@ pub fn detect_query_parameters(sql: &str) -> QueryParameterSet {
         parameters: by_name.into_values().collect(),
         diagnostics: hints.diagnostics,
     }
+}
+
+struct ScannedParam {
+    name: String,
+    span: ParameterSourceSpan,
+}
+
+fn detect_warehouse_parameters(sql: &str, db_type: DatabaseType) -> QueryParameterSet {
+    let (params, line_comments) = scan_warehouse_sql(sql, db_type);
+    let hints = warehouse_comment_hints(sql, db_type, &line_comments);
+    let mut by_name = std::collections::BTreeMap::<String, QueryParameter>::new();
+
+    for param in params {
+        let entry = by_name
+            .entry(param.name.clone())
+            .or_insert_with(|| QueryParameter {
+                inferred_type: QueryParameterType::Unknown,
+                default_hint: hints.defaults.get(&param.name).cloned(),
+                lookup_hint: hints.lookups.get(&param.name).cloned(),
+                name: param.name,
+                occurrences: Vec::new(),
+            });
+        entry
+            .occurrences
+            .push(ParameterOccurrence { span: param.span });
+    }
+
+    QueryParameterSet {
+        parameters: by_name.into_values().collect(),
+        diagnostics: hints.diagnostics,
+    }
+}
+
+fn warehouse_comment_hints(
+    sql: &str,
+    db_type: DatabaseType,
+    line_comments: &[ParameterSourceSpan],
+) -> ParsedHints {
+    let mut hints = ParsedHints::default();
+    for &span in line_comments {
+        let raw = &sql[span.start..span.end];
+        let Some(rest) = raw.strip_prefix("--") else {
+            continue;
+        };
+        let line_start = sql[..span.start].rfind('\n').map_or(0, |idx| idx + 1);
+        let before = &sql[line_start..span.start];
+        let comment = rest.trim();
+        if let Some((name, expression)) = parse_default_hint(comment) {
+            hints
+                .defaults
+                .insert(name, ParameterDefaultHint { expression, span });
+        }
+        let (before_params, _) = scan_warehouse_sql(before, db_type);
+        if let Some(parameter_name) = before_params.last().map(|p| p.name.clone()) {
+            match parse_lookup_hint(comment, span) {
+                Ok(Some(lookup)) => {
+                    hints.lookups.insert(parameter_name, lookup);
+                }
+                Ok(None) => {}
+                Err(message) => hints.diagnostics.push(QueryParameterDiagnostic {
+                    message,
+                    span: Some(span),
+                }),
+            }
+        }
+    }
+    hints
+}
+
+fn is_param_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_param_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn scan_warehouse_sql(
+    sql: &str,
+    db_type: DatabaseType,
+) -> (Vec<ScannedParam>, Vec<ParameterSourceSpan>) {
+    let bytes = sql.as_bytes();
+    let is_bigquery = db_type == DatabaseType::BigQuery;
+    let is_snowflake = db_type == DatabaseType::Snowflake;
+    let is_databricks = db_type == DatabaseType::Databricks;
+
+    let mut params = Vec::new();
+    let mut line_comments = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let ch = bytes[i];
+
+        // Line comment: `-- ...`
+        if ch == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            line_comments.push(ParameterSourceSpan { start, end: i });
+            continue;
+        }
+
+        // BigQuery `#` line comment
+        if is_bigquery && ch == b'#' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Snowflake `//` line comment
+        if is_snowflake && ch == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Block comment: `/* ... */`
+        if ch == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            if i + 1 == bytes.len() {
+                i = bytes.len();
+            }
+            continue;
+        }
+
+        // Dollar-quoted string `$$...$$` (Snowflake, Databricks)
+        if (is_snowflake || is_databricks) && ch == b'$' && bytes.get(i + 1) == Some(&b'$') {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'$' && bytes[i + 1] == b'$' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                i = bytes.len();
+            }
+            continue;
+        }
+
+        // Raw strings: BigQuery (`r'…'`, `R'…'`, `r"…"`, `rb'…'`, `br'…'`, plus
+        // triple-quoted raw strings) and Databricks (`r'…'`, `R'…'`, `r"…"`).
+        if (is_bigquery || is_databricks)
+            && (i == 0 || !is_param_ident_continue(bytes[i - 1]))
+            && let Some((quote_pos, quote)) = raw_string_prefix(bytes, i, is_bigquery)
+        {
+            if is_bigquery
+                && ((quote == b'\'' && bytes[quote_pos..].starts_with(b"'''"))
+                    || (quote == b'"' && bytes[quote_pos..].starts_with(b"\"\"\"")))
+            {
+                let delim = if quote == b'\'' {
+                    b"'''".as_slice()
+                } else {
+                    b"\"\"\"".as_slice()
+                };
+                i = quote_pos + 3;
+                while i < bytes.len() {
+                    if bytes[i..].starts_with(delim) {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                i = quote_pos + 1;
+                while i < bytes.len() {
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // BigQuery triple-quoted strings `'''…'''` / `"""…"""`
+        if is_bigquery
+            && ((ch == b'\'' && bytes[i..].starts_with(b"'''"))
+                || (ch == b'"' && bytes[i..].starts_with(b"\"\"\"")))
+        {
+            let delim = if ch == b'\'' {
+                b"'''".as_slice()
+            } else {
+                b"\"\"\"".as_slice()
+            };
+            i += 3;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i..].starts_with(delim) {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Single-quoted string literal `'…'` (with `\'` and `''` escaping)
+        if ch == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    if !is_bigquery && bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Double-quoted string literal (BigQuery / Databricks) or quoted identifier (Snowflake)
+        if ch == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if (is_bigquery || is_databricks) && bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    if !is_bigquery && bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Backtick-quoted identifier (BigQuery / Databricks)
+        if (is_bigquery || is_databricks) && ch == b'`' {
+            i += 1;
+            while i < bytes.len() {
+                if is_bigquery && bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'`' {
+                    if is_databricks && bytes.get(i + 1) == Some(&b'`') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // BigQuery `@named_param` (not `@@system_var`)
+        if is_bigquery && ch == b'@' {
+            if bytes.get(i + 1) == Some(&b'@') {
+                i += 2;
+                while i < bytes.len() && is_param_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                continue;
+            }
+            let prev_blocks =
+                i > 0 && (is_param_ident_continue(bytes[i - 1]) || bytes[i - 1] == b'@');
+            if !prev_blocks && bytes.get(i + 1).is_some_and(|&b| is_param_ident_start(b)) {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && is_param_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                params.push(ScannedParam {
+                    name: sql[start + 1..i].to_ascii_lowercase(),
+                    span: ParameterSourceSpan { start, end: i },
+                });
+                continue;
+            }
+        }
+
+        // Snowflake & Databricks `:named_param`
+        // Exclude `::cast` and `col:field` / `arr[0]:field` / `fn():field` / `"col":field` paths.
+        if (is_snowflake || is_databricks) && ch == b':' {
+            if bytes.get(i + 1) == Some(&b':') {
+                i += 2;
+                continue;
+            }
+            let prev_blocks = i > 0
+                && (is_param_ident_continue(bytes[i - 1])
+                    || matches!(bytes[i - 1], b':' | b']' | b')' | b'"' | b'`'));
+            if !prev_blocks && bytes.get(i + 1).is_some_and(|&b| is_param_ident_start(b)) {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && is_param_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                params.push(ScannedParam {
+                    name: sql[start + 1..i].to_ascii_lowercase(),
+                    span: ParameterSourceSpan { start, end: i },
+                });
+                continue;
+            }
+        }
+
+        // Snowflake `$named_var` (not `$$` dollar quotes, not `$1`, not `SYSTEM$TYPEOF`)
+        if is_snowflake && ch == b'$' {
+            let prev_blocks =
+                i > 0 && (is_param_ident_continue(bytes[i - 1]) || bytes[i - 1] == b'$');
+            if !prev_blocks && bytes.get(i + 1).is_some_and(|&b| is_param_ident_start(b)) {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && is_param_ident_continue(bytes[i]) {
+                    i += 1;
+                }
+                params.push(ScannedParam {
+                    name: sql[start + 1..i].to_ascii_lowercase(),
+                    span: ParameterSourceSpan { start, end: i },
+                });
+                continue;
+            }
+        }
+
+        // Databricks `${named_var}`
+        if is_databricks
+            && ch == b'$'
+            && bytes.get(i + 1) == Some(&b'{')
+            && bytes.get(i + 2).is_some_and(|&b| is_param_ident_start(b))
+        {
+            let start = i;
+            let mut j = i + 3;
+            while j < bytes.len() && is_param_ident_continue(bytes[j]) {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'}') {
+                let name = sql[start + 2..j].to_ascii_lowercase();
+                i = j + 1;
+                params.push(ScannedParam {
+                    name,
+                    span: ParameterSourceSpan { start, end: i },
+                });
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    (params, line_comments)
+}
+
+fn raw_string_prefix(bytes: &[u8], start: usize, allow_rb: bool) -> Option<(usize, u8)> {
+    let b0 = *bytes.get(start)?;
+    let b1 = *bytes.get(start + 1)?;
+    if matches!(b0, b'r' | b'R') && matches!(b1, b'\'' | b'"') {
+        return Some((start + 1, b1));
+    }
+    if allow_rb {
+        let b2 = *bytes.get(start + 2)?;
+        let is_rb = (matches!(b0, b'r' | b'R') && matches!(b1, b'b' | b'B'))
+            || (matches!(b0, b'b' | b'B') && matches!(b1, b'r' | b'R'));
+        if is_rb && matches!(b2, b'\'' | b'"') {
+            return Some((start + 2, b2));
+        }
+    }
+    None
 }
 
 fn significant_tokens(sql: &str) -> Vec<Token<'_>> {
@@ -212,7 +625,11 @@ fn comment_hints(sql: &str) -> ParsedHints {
 
 fn parse_default_hint(comment: &str) -> Option<(String, String)> {
     let (name, expression) = comment.split_once('=')?;
-    let name = name.trim().trim_start_matches('@');
+    let name = name.trim();
+    let name = name
+        .strip_prefix("${")
+        .and_then(|inner| inner.strip_suffix('}'))
+        .unwrap_or_else(|| name.trim_start_matches(['@', ':', '$']));
     if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('{') {
         return None;
     }
@@ -399,5 +816,117 @@ mod tests {
         let set = detect_query_parameters("-- @comment\nSELECT '@string', @@spid, @real");
         assert_eq!(set.parameters.len(), 1);
         assert_eq!(set.parameters[0].name, "real");
+    }
+
+    #[test]
+    fn bigquery_detects_named_params_and_ignores_system_vars_and_literals() {
+        let sql = r#"
+            # @in_hash_comment
+            SELECT
+                @@project_id,
+                '@in_single',
+                "@in_double",
+                r'@in_raw\',
+                '''@in_triple''',
+                `@in_backtick`,
+                @start_date,
+                @region -- region = 'US'
+            FROM d.t
+            WHERE region = @region
+        "#;
+        let set = detect_query_parameters_for(sql, DatabaseType::BigQuery);
+        let names: Vec<&str> = set.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["region", "start_date"]);
+        let region = set.parameters.iter().find(|p| p.name == "region").unwrap();
+        assert_eq!(region.occurrences.len(), 2);
+        assert_eq!(region.default_hint.as_ref().unwrap().expression, "'US'");
+        for occ in &region.occurrences {
+            assert_eq!(&sql[occ.span.start..occ.span.end], "@region");
+        }
+    }
+
+    #[test]
+    fn snowflake_detects_colon_and_dollar_params_while_ignoring_paths_casts_and_dollar_quotes() {
+        let sql = r#"
+            // $in_slash_comment :also_comment
+            SELECT
+                payload:user_id::STRING,
+                arr[0]:nested_key,
+                parse_json(x):field,
+                "col":quoted_path,
+                SYSTEM$TYPEOF(x),
+                $1,
+                $$:in_dollar_quote $also_dollar_quote$$,
+                ':in_single_quote\' $still_quote',
+                :start_date,
+                $tenant_id
+            FROM events
+            WHERE dt >= :start_date AND tenant = $tenant_id
+        "#;
+        let set = detect_query_parameters_for(sql, DatabaseType::Snowflake);
+        let names: Vec<&str> = set.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["start_date", "tenant_id"]);
+        let start = set
+            .parameters
+            .iter()
+            .find(|p| p.name == "start_date")
+            .unwrap();
+        assert_eq!(start.occurrences.len(), 2);
+        assert_eq!(
+            &sql[start.occurrences[0].span.start..start.occurrences[0].span.end],
+            ":start_date"
+        );
+        let tenant = set
+            .parameters
+            .iter()
+            .find(|p| p.name == "tenant_id")
+            .unwrap();
+        assert_eq!(tenant.occurrences.len(), 2);
+        assert_eq!(
+            &sql[tenant.occurrences[0].span.start..tenant.occurrences[0].span.end],
+            "$tenant_id"
+        );
+    }
+
+    #[test]
+    fn databricks_detects_colon_and_brace_params_while_ignoring_casts_paths_and_literals() {
+        let sql = r#"
+            -- :in_comment ${in_comment}
+            SELECT
+                val::INT,
+                variant_col:field,
+                arr[0]:elem,
+                `:in_backtick`,
+                r':in_raw\',
+                $$:in_dollar ${in_dollar}$$,
+                ':in_string ${in_string}',
+                :min_amount,
+                ${target_env}
+            FROM main.sales.orders
+            WHERE amount >= :min_amount AND env = ${target_env}
+        "#;
+        let set = detect_query_parameters_for(sql, DatabaseType::Databricks);
+        let names: Vec<&str> = set.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["min_amount", "target_env"]);
+        let min_amount = set
+            .parameters
+            .iter()
+            .find(|p| p.name == "min_amount")
+            .unwrap();
+        assert_eq!(min_amount.occurrences.len(), 2);
+        assert_eq!(
+            &sql[min_amount.occurrences[0].span.start..min_amount.occurrences[0].span.end],
+            ":min_amount"
+        );
+        let env = set
+            .parameters
+            .iter()
+            .find(|p| p.name == "target_env")
+            .unwrap();
+        assert_eq!(env.occurrences.len(), 2);
+        assert_eq!(
+            &sql[env.occurrences[0].span.start..env.occurrences[0].span.end],
+            "${target_env}"
+        );
     }
 }

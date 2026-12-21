@@ -106,6 +106,25 @@ pub trait AdminToolsService: Send + Sync {
         db: sqlly_core::DatabaseType,
         session_id: i32,
     ) -> Option<String>;
+    /// [`Self::activity_kill_sql_for`] for an id as the sessions list shows
+    /// it; also `None` when the text is not an id the engine uses.
+    fn activity_kill_sql_for_id(
+        &self,
+        db: sqlly_core::DatabaseType,
+        session_id: &str,
+    ) -> Option<String> {
+        let dialect = crate::tool_dialects::activity_dialect(db)?;
+        ActivityMonitor::kill_session_sql_for_id(dialect, session_id)
+    }
+    /// [`Self::activity_diagnostic_sql_for`] for an id as the list shows it.
+    fn activity_diagnostic_sql_for_id(
+        &self,
+        db: sqlly_core::DatabaseType,
+        session_id: &str,
+    ) -> Option<String> {
+        let dialect = crate::tool_dialects::activity_dialect(db)?;
+        ActivityMonitor::diagnostic_sql_for_id(dialect, session_id)
+    }
     /// Read-only server-health metric groups, each `(name, sql)`. They are run
     /// independently so one unavailable catalog costs only its own tiles.
     /// `None` when the engine has no dashboard support.

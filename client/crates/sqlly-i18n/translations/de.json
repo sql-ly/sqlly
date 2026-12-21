@@ -10979,6 +10979,10 @@
         "tunnel_profiles": {
           "value": "Tunnelprofile verwalten…",
           "location": "Command Palette → Tools commands: command title that opens the dialog for managing reusable tunnel profiles (proxy and/or SSH bastion hops) that connections can reference."
+        },
+        "discover_cloud_profiles": {
+          "value": "Lokale Cloud-Profile erkennen…",
+          "location": "Command Palette → Tools commands: command title that scans local CLI and tool configs and opens the Discover Local Cloud Profiles review dialog."
         }
       },
       "dbt": {
@@ -12530,6 +12534,10 @@
       "pg_oauth_token": {
         "location": "Connection editor → Authentication: segment for PostgreSQL 18 OAuth with a bearer token the user pastes.",
         "value": "OAuth-Token"
+      },
+      "warehouse": {
+        "value": "Warehouse-Anmeldung",
+        "location": "Connection form → Authentication: choice name for Snowflake, BigQuery, Databricks and Redshift connections."
       }
     },
     "azure": {
@@ -41615,6 +41623,58 @@
         "gcp_token": {
           "value": "Google-Token-Anfrage fehlgeschlagen: {detail}",
           "location": "Cloud IAM connection → Google token error: message shown when the access-token request fails; preserve the provider detail."
+        },
+        "bigquery_sign_in_needed": {
+          "value": "Melden Sie sich im Browser bei Google an, um diese Verbindung zu verwenden.",
+          "location": "Connection error → BigQuery browser sign-in: no sign-in is stored, or Google no longer accepts it."
+        },
+        "bigquery_client_id": {
+          "value": "Die Browser-Anmeldung benötigt eine OAuth-Client-ID aus Ihrem Google-Cloud-Projekt. Geben Sie sie in der Verbindung an oder verwenden Sie die Standardanmeldedaten für Anwendungen.",
+          "location": "Connection error → BigQuery browser sign-in: the OAuth client id field is empty."
+        },
+        "bigquery_reauth": {
+          "value": "Google verlangt eine erneute Anmeldung. Führen Sie `gcloud auth application-default login` aus und versuchen Sie es erneut.",
+          "location": "Connection error → BigQuery credentials file: Google no longer accepts the stored sign-in. Keep the command as it is."
+        },
+        "bigquery_admin_policy": {
+          "value": "Ihr Google-Workspace-Administrator blockiert diese Anmeldung. Bitten Sie ihn, den OAuth-Client zuzulassen, oder verwenden Sie die Standardanmeldedaten für Anwendungen.",
+          "location": "Connection error → BigQuery: the user's Google Workspace administrator blocks the sign-in."
+        },
+        "bigquery_credentials_file": {
+          "value": "Die Google-Anmeldedatendatei {path} kann nicht verwendet werden: {detail}",
+          "location": "Connection error → BigQuery: a Google credentials file cannot be read or is of a kind SQLLY does not support. {path} is the file, {detail} the reason."
+        },
+        "bigquery_refused": {
+          "value": "Google hat SQLLY kein Token ausgestellt: {detail}",
+          "location": "Connection error → BigQuery: Google's sign-in service refused or could not be reached. {detail} is the reason it gave."
+        },
+        "bigquery_sign_in_timeout": {
+          "value": "Die Browser-Anmeldung wurde nicht rechtzeitig abgeschlossen.",
+          "location": "Connection error → BigQuery browser sign-in: the user did not finish within five minutes."
+        },
+        "databricks_sign_in_needed": {
+          "value": "Melden Sie sich im Browser bei Databricks an, um diese Verbindung zu verwenden.",
+          "location": "Connection error → Databricks: no browser sign-in is stored, or it has run out."
+        },
+        "databricks_client_id": {
+          "value": "Die Anmeldung im Browser braucht die Client-ID einer OAuth-App aus Ihrer Databricks-Kontokonsole. Geben Sie sie in der Verbindung ein oder verwenden Sie ein Zugriffstoken.",
+          "location": "Connection error → Databricks browser or service principal sign-in: the client id field is empty."
+        },
+        "databricks_not_a_workspace": {
+          "value": "„{server}“ ist keine Adresse eines Databricks-Arbeitsbereichs. SQLLY hat die Anmeldung daher nicht dorthin gesendet.",
+          "location": "Connection error → Databricks sign-in: the server address is not a Databricks host, so no credential was sent."
+        },
+        "databricks_port_in_use": {
+          "value": "Port {port} ist belegt, der Browser könnte also nicht antworten: {detail}",
+          "location": "Connection error → Databricks browser sign-in: the local port for the browser's answer cannot be opened. {detail} is the system's own text."
+        },
+        "databricks_refused": {
+          "value": "Databricks hat SQLLY kein Token gegeben: {detail}",
+          "location": "Connection error → Databricks sign-in: the token request failed. {detail} is the server's own text."
+        },
+        "databricks_sign_in_timeout": {
+          "value": "Die Anmeldung im Browser wurde nicht rechtzeitig abgeschlossen.",
+          "location": "Connection error → Databricks browser sign-in: the user did not finish in the browser within five minutes."
         }
       },
       "iam_token_missing": {
@@ -42302,6 +42362,34 @@
       "unsupported_capability": {
         "value": "Nicht unterstützte Funktion: {capability}",
         "location": "Feature actions → Capability error: message shown when the requested capability is not implemented, naming the capability."
+      },
+      "bigquery_over_byte_cap": {
+        "value": "{detail} Es wurde nichts berechnet. Erhöhen Sie das Byte-Limit in den Verbindungseinstellungen, um die Abfrage auszuführen.",
+        "location": "Query results → Messages: BigQuery refused a query because it would bill more bytes than the connection allows. {detail} is Google's own sentence."
+      },
+      "bigquery_host": {
+        "value": "{host} ist nicht die BigQuery-API. SQLLY sendet eine Google-Anmeldung nur an {expected}.",
+        "location": "Connection error → BigQuery: the server field holds an address that is not Google's API. {host} is the typed address, {expected} the right one."
+      },
+      "bigquery_not_signed_in": {
+        "value": "Diese Verbindung hat noch keine Google-Anmeldung. Öffnen Sie die Verbindung, wählen Sie eine Anmeldeart und verbinden Sie sich erneut.",
+        "location": "Connection error → BigQuery: the connection has no Google token."
+      },
+      "bigquery_no_billing_project": {
+        "value": "Wählen Sie in den Verbindungseinstellungen das Projekt, das Abfragen ausführt und bezahlt, und führen Sie dies erneut aus.",
+        "location": "Query results → Messages for BigQuery: the connection does not say which Google Cloud project pays."
+      },
+      "bigquery_job_unknown": {
+        "value": "SQLLY hat den BigQuery-Job {job} aus den Augen verloren und BigQuery gebeten, ihn abzubrechen. Er kann trotzdem fertig werden und berechnet werden. Prüfen Sie ihn, bevor Sie dies erneut ausführen. ({detail})",
+        "location": "Query results → Messages: the connection to Google broke while a BigQuery job was running. {job} is the job id, {detail} the technical reason."
+      },
+      "bigquery_not_a_read": {
+        "value": "BigQuery stuft diese Anweisung als {kind} und nicht als SELECT ein, daher führt eine schreibgeschützte Verbindung sie nicht aus.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a statement after Google classified it. {kind} is Google's statement type, such as CREATE_TABLE."
+      },
+      "bigquery_routine_not_allowed": {
+        "value": "Die Abfrage verwendet {routine}. Diese Routine kann Code außerhalb von BigQuery ausführen oder ließ sich nicht prüfen, daher führt eine schreibgeschützte Verbindung die Abfrage nicht aus.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a query because of a function it uses. {routine} is the function's full name."
       }
     },
     "libsql": {
@@ -49997,6 +50085,522 @@
               "value": "Der Optimierer kann nicht in die Benutzerfunktion hineinsehen, daher werden weder Filter noch Column Pruning durch sie hindurchgereicht, und das Umwandeln von Zeilen in Objekte kostet CPU und Garbage Collection. DataFrame-Ausdrücke vermeiden das."
             }
           }
+        },
+        "snowflake": {
+          "result": {
+            "description": {
+              "value": "Gibt die endgültige Ergebnismenge der Abfrage an den Client oder den Ergebnis-Cache aus.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Result` does."
+            },
+            "performance": {
+              "value": "Verursacht selbst kaum Kosten; die eigentliche Arbeit leisten die darunterliegenden Operatoren.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Result` is fine and when it is a problem."
+            }
+          },
+          "table_scan": {
+            "description": {
+              "value": "Liest Spalten aus Mikro-Partitionen einer Snowflake-Tabelle und schließt Partitionen aus, deren Min-/Max-Metadaten die Abfrageprädikate widerlegen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `TableScan` does."
+            },
+            "performance": {
+              "value": "Prüfen Sie partitionsAssigned im Verhältnis zu partitionsTotal: Wenn fast alle Mikro-Partitionen gescannt werden, fügen Sie ein selektives Prädikat auf einem Clustering-Schlüssel hinzu oder definieren Sie einen Clustering-Schlüssel für die Tabelle.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `TableScan` is fine and when it is a problem."
+            }
+          },
+          "external_scan": {
+            "description": {
+              "value": "Liest Dateien aus einer externen Stage oder einer externen Tabelle im Cloud-Objektspeicher.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ExternalScan` does."
+            },
+            "performance": {
+              "value": "Partition Pruning auf pfadabgeleiteten Spalten vermeidet das Auflisten und Lesen jeder Datei in der Stage.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ExternalScan` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "Wertet ein Prädikat für eingehende Zeilen aus und verwirft nicht passende Zeilen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Filter` does."
+            },
+            "performance": {
+              "value": "Ein Filter über einem nicht beschnittenen TableScan bedeutet, dass Snowflake mit diesem Prädikat allein keine Mikro-Partitionen überspringen konnte.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "inner_join": {
+            "description": {
+              "value": "Kombiniert Zeilen aus zwei Eingaben bei übereinstimmender Join-Bedingung, typischerweise über einen verteilten Hash Join.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `InnerJoin` does."
+            },
+            "performance": {
+              "value": "Große Build-Eingaben oder ungleichmäßig verteilte Join-Schlüssel können auf lokale SSD oder Remote-Speicher auslagern; filtern Sie beide Eingaben vor dem Join.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `InnerJoin` is fine and when it is a problem."
+            }
+          },
+          "left_outer_join": {
+            "description": {
+              "value": "Hash Join, der jede Zeile der linken Eingabe behält und nicht passende Spalten der rechten Seite mit NULL füllt.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `LeftOuterJoin` does."
+            },
+            "performance": {
+              "value": "Halten Sie die rechte (Build-)Seite klein und gefiltert, um Speicherauslagerungen zu vermeiden.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `LeftOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "right_outer_join": {
+            "description": {
+              "value": "Hash Join, der jede Zeile der rechten Eingabe behält und nicht passende Spalten der linken Seite mit NULL füllt.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `RightOuterJoin` does."
+            },
+            "performance": {
+              "value": "Halten Sie die Build-Seite klein und gefiltert, um Speicherauslagerungen zu vermeiden.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `RightOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "full_outer_join": {
+            "description": {
+              "value": "Hash Join, der alle Zeilen beider Eingaben behält und NULL ausgibt, wo keine Übereinstimmung besteht.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `FullOuterJoin` does."
+            },
+            "performance": {
+              "value": "Erfordert das Puffern der Build-Seite und das Nachverfolgen übereinstimmender Zeilen; achten Sie bei großen Eingaben auf Auslagerungen.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `FullOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "semi_join": {
+            "description": {
+              "value": "Gibt Zeilen der linken Eingabe zurück, für die mindestens eine Übereinstimmung in der rechten Eingabe existiert (EXISTS oder IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SemiJoin` does."
+            },
+            "performance": {
+              "value": "Vermeidet Duplikate auf der linken Seite und kann nach dem ersten Treffer stoppen, was günstiger ist als ein Inner Join gefolgt von DISTINCT.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SemiJoin` is fine and when it is a problem."
+            }
+          },
+          "anti_join": {
+            "description": {
+              "value": "Gibt Zeilen der linken Eingabe zurück, für die keine passende Zeile in der rechten Eingabe existiert (NOT EXISTS oder NOT IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `AntiJoin` does."
+            },
+            "performance": {
+              "value": "Achten Sie auf NULL-Werte bei NOT IN-Prädikaten und prüfen Sie bei großer rechter Eingabe auf Auslagerungen.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `AntiJoin` is fine and when it is a problem."
+            }
+          },
+          "cartesian_join": {
+            "description": {
+              "value": "Kombiniert jede Zeile der einen Eingabe mit jeder Zeile der anderen (Kreuzprodukt).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `CartesianJoin` does."
+            },
+            "performance": {
+              "value": "Die Zeilenzahl multipliziert beide Eingaben; prüfen Sie, ob eine Join-Bedingung fehlt oder Nicht-Equi-Prädikate ein Kreuzprodukt erzwungen haben.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `CartesianJoin` is fine and when it is a problem."
+            }
+          },
+          "join_filter": {
+            "description": {
+              "value": "Laufzeit-Bloom- oder Min-/Max-Filter, der von der Build-Seite eines Joins nach unten gedrückt wird, um Zeilen auf der Probe-Seite frühzeitig auszuschließen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `JoinFilter` does."
+            },
+            "performance": {
+              "value": "Eine Beschleunigung, die gelesene Zeilen und Mikro-Partitionen auf der Probe-Seite reduziert.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `JoinFilter` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Gruppiert Zeilen nach Schlüsselspalten und berechnet Aggregatfunktionen wie SUM, COUNT oder AVG.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "GROUP BY-Schlüssel mit hoher Kardinalität können auf lokalen oder Remote-Speicher auslagern, wenn die Hash-Tabelle den Arbeitsspeicher des Warehouse-Knotens überschreitet.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Sortiert alle Eingabezeilen nach den Sortierschlüsseln.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Sort` does."
+            },
+            "performance": {
+              "value": "Das Sortieren großer, breiter Ergebnismengen ist speicherintensiv und löst häufig lokale oder Remote-Auslagerungen aus; entfernen Sie unnötige ORDER BY-Klauseln in Unterabfragen.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "sort_with_limit": {
+            "description": {
+              "value": "Findet die obersten N Zeilen in Sortierreihenfolge, ohne die gesamte Eingabe zu sortieren.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SortWithLimit` does."
+            },
+            "performance": {
+              "value": "Deutlich günstiger und verbraucht weit weniger Speicher als ein vollständiges Sort gefolgt von einem Limit.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SortWithLimit` is fine and when it is a problem."
+            }
+          },
+          "window_function": {
+            "description": {
+              "value": "Wertet analytische OVER (...)-Funktionen partitioniert und geordnet über Eingabezeilen aus.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WindowFunction` does."
+            },
+            "performance": {
+              "value": "Große Partitionen oder breite Zeilen können beim Window-Sortieren auslagern; reduzieren Sie die projizierten Spalten vor der Fensterfunktion.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WindowFunction` is fine and when it is a problem."
+            }
+          },
+          "with_clause": {
+            "description": {
+              "value": "Definiert eine Common Table Expression (CTE), die einmal materialisiert und von mehreren Referenzen gelesen werden kann.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithClause` does."
+            },
+            "performance": {
+              "value": "Das Materialisieren einer großen CTE kann auslagern; prüfen Sie, ob jede WithReference wirklich alle Spalten benötigt.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithClause` is fine and when it is a problem."
+            }
+          },
+          "with_reference": {
+            "description": {
+              "value": "Liest Zeilen, die von einer WithClause-Common-Table-Expression erzeugt wurden.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithReference` does."
+            },
+            "performance": {
+              "value": "Günstig bei kleinen CTEs; wenn die CTE groß und nicht beschnitten ist, filtern Sie möglichst früher.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithReference` is fine and when it is a problem."
+            }
+          },
+          "union_all": {
+            "description": {
+              "value": "Verkettet Zeilen aus zwei oder mehr Eingaben, ohne Duplikate zu entfernen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `UnionAll` does."
+            },
+            "performance": {
+              "value": "Streamt Zeilen ohne Hashing oder Sortierung; deutlich günstiger als UNION.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `UnionAll` is fine and when it is a problem."
+            }
+          },
+          "flatten": {
+            "description": {
+              "value": "Zerlegt halbstrukturierte VARIANT-, OBJECT- oder ARRAY-Werte in mehrere relationale Zeilen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Flatten` does."
+            },
+            "performance": {
+              "value": "Kann die Zeilenzahl drastisch vervielfachen; filtern Sie möglichst vor dem Flatten.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Flatten` is fine and when it is a problem."
+            }
+          },
+          "generator": {
+            "description": {
+              "value": "Erzeugt Zeilen mit TABLE(GENERATOR(...)), ohne eine Tabelle zu lesen.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Generator` does."
+            },
+            "performance": {
+              "value": "Schnell für kleine Sequenzen; prüfen Sie die ROWCOUNT-Grenzen, damit kein großes Kreuzprodukt gespeist wird.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Generator` is fine and when it is a problem."
+            }
+          },
+          "values_clause": {
+            "description": {
+              "value": "Erzeugt konstante Inline-Zeilen aus einer VALUES-Klausel.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ValuesClause` does."
+            },
+            "performance": {
+              "value": "Verursacht bei kleinen Literallisten nahezu keine Kosten.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ValuesClause` is fine and when it is a problem."
+            }
+          },
+          "insert": {
+            "description": {
+              "value": "Schreibt, aktualisiert oder löscht Mikro-Partitionen in einer Ziel-Snowflake-Tabelle.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Insert` does."
+            },
+            "performance": {
+              "value": "DML schreibt ganze Mikro-Partitionen neu, die geänderte Zeilen enthalten; Clustering nach dem DML-Filterschlüssel reduziert die Schreibverstärkung.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Insert` is fine and when it is a problem."
+            }
+          }
+        },
+        "bigquery": {
+          "input": {
+            "description": {
+              "value": "Liest Spalten aus dem Capacitor-Speicher von BigQuery unter Anwendung von Partition- und Cluster-Pruning sowie nach unten gedrückten Filtern.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Input` does."
+            },
+            "performance": {
+              "value": "Prüfen Sie abgerechnete Bytes und recordsRead: Vermeiden Sie SELECT * und filtern Sie nach Partitionierungs- und Clustering-Spalten, um gescannte Daten zu minimieren.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Input` is fine and when it is a problem."
+            }
+          },
+          "join": {
+            "description": {
+              "value": "Kombiniert Zeilen aus zwei vorgelagerten Stufen über verteilte Shuffle-Worker.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Join` does."
+            },
+            "performance": {
+              "value": "Achten Sie auf shuffleOutputBytesSpilled, Worker-computeRatio-Schieflage und Cross-Join-Zeilenexplosionen, bei denen recordsWritten weit über recordsRead liegt.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Join` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Gruppiert Zeilen und wertet Aggregatfunktionen über verteilte Slots aus.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "Gruppierungsschlüssel mit hoher Kardinalität erhöhen das Shuffle-Volumen und können auslagern; filtern Sie Zeilen vor dem Aggregieren und vermeiden Sie schiefe Schlüssel.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Sortiert Zeilen nach den ORDER BY-Schlüsseln, oft als Eingabe für LIMIT oder ein analytisches Fenster.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Sort` does."
+            },
+            "performance": {
+              "value": "Ein globales ORDER BY ohne LIMIT zwingt alle Zeilen am Ende durch einen einzigen Worker; fügen Sie LIMIT hinzu oder entfernen Sie unnötige Sortierungen.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "repartition": {
+            "description": {
+              "value": "Verteilt Zeilen zwischen Shuffle-Workern neu, um Daten auszugleichen oder Hash-Schlüssel für einen nachfolgenden Join oder eine Aggregation auszurichten.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Repartition` does."
+            },
+            "performance": {
+              "value": "Hohe shuffleOutputBytes oder ausgelagerte Shuffle-Bytes deuten auf große Zwischendatenbewegungen hin.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Repartition` is fine and when it is a problem."
+            }
+          },
+          "coalesce": {
+            "description": {
+              "value": "Fasst kleine Ausgabepartitionen vorgelagerter Worker zu weniger Shards zusammen.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Coalesce` does."
+            },
+            "performance": {
+              "value": "In der Regel günstig; ein hoher waitRatioMax kann auf einen langsamen vorgelagerten Worker hinweisen.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Coalesce` is fine and when it is a problem."
+            }
+          },
+          "compute": {
+            "description": {
+              "value": "Wertet Ausdrücke, Projektionen, Filter oder analytische Funktionen auf Zeilen einer vorgelagerten Stufe aus.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Compute` does."
+            },
+            "performance": {
+              "value": "Ein hoher computeRatioMax im Vergleich zu computeRatioAvg deutet auf Worker-Schieflage oder teure UDF-/Regex-Auswertung hin.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Compute` is fine and when it is a problem."
+            }
+          },
+          "output": {
+            "description": {
+              "value": "Schreibt das endgültige Abfrageergebnis in eine temporäre oder Zieltabelle zum Abruf durch den Client.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Output` does."
+            },
+            "performance": {
+              "value": "Große Ausgabestufen mit einem einzelnen Worker können bei writeRatioMax zum Engpass werden.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Output` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "Beendet das Lesen, sobald die angeforderte Anzahl an Zeilen erzeugt wurde.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Limit` does."
+            },
+            "performance": {
+              "value": "Das Herunterdrücken von LIMIT reduziert nachfolgende Shuffle- und Sortierarbeit.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Limit` is fine and when it is a problem."
+            }
+          },
+          "analytic": {
+            "description": {
+              "value": "Wertet Fensterfunktionen (OVER PARTITION BY ... ORDER BY ...) auf partitionierten Streams aus.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Analytic` does."
+            },
+            "performance": {
+              "value": "Ein Fenster ohne PARTITION BY oder mit stark schiefem Partitionsschlüssel wird auf einem einzelnen Slot zum Engpass und kann auslagern.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Analytic` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "Filtert Zeilen heraus, die nach dem Speicher-Scan oder Join ausgewertete Prädikate nicht erfüllt haben.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Filter` does."
+            },
+            "performance": {
+              "value": "Stellen Sie sicher, dass selektive Prädikate in die Input-Stufe gedrückt werden können, um das Lesen und Shuffeln verworfener Zeilen zu vermeiden.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "union": {
+            "description": {
+              "value": "Kombiniert Zeilen aus mehreren vorgelagerten Zweigen (UNION ALL oder UNION DISTINCT).",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Union` does."
+            },
+            "performance": {
+              "value": "Bevorzugen Sie UNION ALL gegenüber UNION DISTINCT, wenn keine Deduplizierung nötig ist.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Union` is fine and when it is a problem."
+            }
+          }
+        },
+        "redshift": {
+          "seq_scan": {
+            "description": {
+              "value": "Scannt spaltenorientierte Blöcke einer Redshift-Tabelle über Slices hinweg und überspringt Blöcke, deren Zone Maps den Filterbereich ausschließen.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Seq Scan` does."
+            },
+            "performance": {
+              "value": "Zone Maps beschneiden nur effektiv, wenn der SORTKEY der Tabelle zur Filterspalte passt und die Tabelle per VACUUM sortiert gehalten wird.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Seq Scan` is fine and when it is a problem."
+            }
+          },
+          "hash_join": {
+            "description": {
+              "value": "Erstellt eine Hash-Tabelle aus der inneren Eingabe und prüft sie mit der äußeren Eingabe über Redshift-Slices hinweg.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash Join` does."
+            },
+            "performance": {
+              "value": "Prüfen Sie das Verteilungs-Tag: DS_DIST_NONE ist ideal (kolokalisiert); DS_BCAST_INNER sendet die innere Tabelle an jeden Slice und DS_DIST_BOTH verteilt beide Tabellen über das Netzwerk neu.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash Join` is fine and when it is a problem."
+            }
+          },
+          "merge_join": {
+            "description": {
+              "value": "Verknüpft zwei Eingaben, die bereits nach dem Join-Schlüssel sortiert sind.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge Join` does."
+            },
+            "performance": {
+              "value": "Schnellster Join in Redshift, wenn beide Tabellen denselben DISTKEY und SORTKEY teilen (DS_DIST_NONE) und per VACUUM gepflegt werden.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge Join` is fine and when it is a problem."
+            }
+          },
+          "nested_loop": {
+            "description": {
+              "value": "Wertet die innere Eingabe einmal für jede Zeile der äußeren Eingabe aus, typischerweise bei Nicht-Equi-Joins oder Kreuzprodukten.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Nested Loop` does."
+            },
+            "performance": {
+              "value": "Kann bei großen Tabellen extrem langsam sein; prüfen Sie auf fehlende Join-Prädikate oder DS_BCAST_INNER-Broadcast-Kosten.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Nested Loop` is fine and when it is a problem."
+            }
+          },
+          "hash": {
+            "description": {
+              "value": "Erstellt die Hash-Tabelle im Arbeitsspeicher für einen übergeordneten Hash Join.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash` does."
+            },
+            "performance": {
+              "value": "Wenn die Hash-Tabelle den WLM-Slot-Speicher überschreitet, lagert sie auf Festplatte aus und verlangsamt den Join erheblich.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash` is fine and when it is a problem."
+            }
+          },
+          "hash_aggregate": {
+            "description": {
+              "value": "Gruppiert Zeilen mithilfe einer Hash-Tabelle, um GROUP BY- oder DISTINCT-Aggregate zu berechnen.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN HashAggregate` does."
+            },
+            "performance": {
+              "value": "Gruppierungsschlüssel mit hoher Kardinalität können den WLM-Speicher überschreiten und auf Festplatte auslagern.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN HashAggregate` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "Berechnet skalare oder vorsortierte Stream-Aggregate über Eingabezeilen.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Aggregate` does."
+            },
+            "performance": {
+              "value": "Günstig, wenn die Eingabe bereits nach dem Gruppierungsschlüssel sortiert ist.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "Sortiert Zeilen nach den angegebenen Schlüsselspalten.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Sort` does."
+            },
+            "performance": {
+              "value": "Große Sortierungen lagern auf Festplatte aus, wenn sie den WLM-Slot-Speicher überschreiten; passende Tabellen-SORTKEYs vermeiden explizite Sortierungen.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Sort` is fine and when it is a problem."
+            }
+          },
+          "merge": {
+            "description": {
+              "value": "Führt vorsortierte Streams der Compute-Slices auf dem Leader-Knoten in der endgültigen ORDER BY-Reihenfolge zusammen.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge` does."
+            },
+            "performance": {
+              "value": "Läuft auf dem Leader-Knoten; fügen Sie LIMIT hinzu, wenn große sortierte Ergebnisse zurückgegeben werden.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge` is fine and when it is a problem."
+            }
+          },
+          "network": {
+            "description": {
+              "value": "Überträgt Zeilen zwischen Compute-Slices oder an den Leader-Knoten.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Network` does."
+            },
+            "performance": {
+              "value": "Große Netzwerkübertragungen deuten auf nicht ausgerichtete DISTKEYs oder große unsortierte Ergebnisse hin, die an den Leader gesendet werden.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Network` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "Stoppt die Rückgabe von Zeilen, sobald das LIMIT erreicht ist.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Limit` does."
+            },
+            "performance": {
+              "value": "Reduziert Leader-Node-Merge und Netzwerkübertragung, wenn es unter ein Merge gedrückt wird.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Limit` is fine and when it is a problem."
+            }
+          },
+          "subquery_scan": {
+            "description": {
+              "value": "Liest Zeilen, die von einer Unterabfrage oder abgeleiteten Tabelle erzeugt wurden.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Subquery Scan` does."
+            },
+            "performance": {
+              "value": "Meist günstig, sofern es nicht das Herunterdrücken von Prädikaten in den zugrunde liegenden Tabellenscan blockiert.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Subquery Scan` is fine and when it is a problem."
+            }
+          },
+          "window": {
+            "description": {
+              "value": "Wertet analytische Fensterfunktionen über partitionierte und sortierte Zeilen aus.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Window` does."
+            },
+            "performance": {
+              "value": "Erfordert Sortierung nach PARTITION BY- und ORDER BY-Schlüsseln; kann bei großen Partitionen auslagern.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Window` is fine and when it is a problem."
+            }
+          },
+          "append": {
+            "description": {
+              "value": "Verkettet Zeilen aus mehreren Unterplänen (UNION ALL).",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Append` does."
+            },
+            "performance": {
+              "value": "Streamt Zeilen ohne Deduplizierungs-Overhead.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Append` is fine and when it is a problem."
+            }
+          },
+          "unique": {
+            "description": {
+              "value": "Entfernt doppelte Zeilen aus einem sortierten Eingabestream.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Unique` does."
+            },
+            "performance": {
+              "value": "Erfordert ein vorgelagertes Sort; bevorzugen Sie UNION ALL, wenn Duplikate ausgeschlossen sind.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Unique` is fine and when it is a problem."
+            }
+          },
+          "s3_query_scan": {
+            "description": {
+              "value": "Liest externe Redshift-Spectrum-Tabellen direkt aus Amazon S3.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN S3 Query Scan` does."
+            },
+            "performance": {
+              "value": "Filtern Sie nach Partitionsspalten und verwenden Sie Spaltenformate (Parquet/ORC), um die in S3 gescannten Bytes zu minimieren.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN S3 Query Scan` is fine and when it is a problem."
+            }
+          }
         }
       },
       "group": {
@@ -51684,6 +52288,48 @@
               "location": "Execution Plan → Findings → Spill: action for a spill on an engine without specific advice.",
               "value": "Verringere die Zeilen und Spalten, die dieser Operator verarbeitet, oder gib der Abfrage mehr Arbeitsspeicher."
             }
+          },
+          "snowflake_remote_spill": {
+            "summary": {
+              "value": "{operator} hat {spilled} in den Remote-Cloud-Speicher ausgelagert.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to remote object storage."
+            },
+            "why": {
+              "value": "Auslagerung in den Remote-Speicher tritt auf, wenn sowohl Knoten-RAM als auch lokale SSD voll sind, was hohe Netzwerk-I/O-Latenz verursacht sowie Laufzeit und Credit-Kosten des Warehouses erhöht.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake remote storage spill costs."
+            },
+            "action": {
+              "value": "Skalieren Sie das virtuelle Warehouse hoch für mehr RAM und lokale SSD pro Knoten, oder reduzieren Sie Zwischenvolumen durch früheres Filtern, weniger projizierte Spalten und das Entfernen unnötiger ORDER BY- oder breiter GROUP BY-Schlüssel.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake remote storage spill."
+            }
+          },
+          "snowflake_local_spill": {
+            "summary": {
+              "value": "{operator} hat {spilled} auf die lokale SSD ausgelagert.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to local warehouse SSD."
+            },
+            "why": {
+              "value": "Wenn das Arbeitsvolumen eines Operators das Knoten-RAM des Warehouses überschreitet, lagert Snowflake auf lokale SSD aus und verlangsamt Sortierungen, Joins und Aggregationen mit hoher Kardinalität.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake local SSD spill costs."
+            },
+            "action": {
+              "value": "Reduzieren Sie die an {operator} übergebenen Spalten und filtern Sie Zeilen früher, oder führen Sie die Abfrage auf einem größeren virtuellen Warehouse aus, falls das Arbeitsvolumen nicht verringert werden kann.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake local SSD spill."
+            }
+          },
+          "bigquery_shuffle_spill": {
+            "summary": {
+              "value": "Stufe {operator} hat {spilled} an Shuffle-Daten auf Festplatte ausgelagert.",
+              "location": "Execution Plan → Findings → Spill: summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero."
+            },
+            "why": {
+              "value": "BigQuery-Shuffle-Spill entsteht, wenn Zwischenausgaben einer Stufe die In-Memory-Shuffle-Kapazität überschreiten, was Slot-Zeit und Gesamtlaufzeit erhöht.",
+              "location": "Execution Plan → Findings → Spill: why BigQuery shuffle spill costs."
+            },
+            "action": {
+              "value": "Filtern Sie Zeilen und entfernen Sie ungenutzte Spalten vor dem Join oder der Aggregation, und prüfen Sie auf schiefe Schlüssel oder GROUP BY-Spalten mit hoher Kardinalität.",
+              "location": "Execution Plan → Findings → Spill: action for BigQuery shuffle spill."
+            }
           }
         },
         "spool": {
@@ -52374,6 +53020,62 @@
               "location": "Execution Plan → Findings → Join Fanout: action for a join fan-out hidden by DISTINCT or GROUP BY.",
               "value": "Prüfe die Join-Bedingung. Wenn die zusätzlichen Treffer nicht gewollt sind, fehlt der Bedingung eine Spalte. Wenn es nur darauf ankommt, ob ein Treffer existiert, verwende EXISTS statt eines Joins. Wenn die Summen gewollt sind, aggregiere zuerst die Seite mit den vielen Zeilen und joine dann das Ergebnis."
             }
+          },
+          "bigquery_cartesian_join": {
+            "summary": {
+              "value": "Stufe {operator} hat das Zeilenvolumen vervielfacht ({detail}).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion."
+            },
+            "why": {
+              "value": "Ein Cross Join oder Many-to-Many-Join bläht Zwischenzeilen drastisch auf und erhöht Shuffle-Bytes, Slot-Millisekunden sowie das Risiko von Shuffle-Spills.",
+              "location": "Execution Plan → Findings → Join Fanout: why a BigQuery cartesian or fanout join costs."
+            },
+            "action": {
+              "value": "Prüfen Sie, ob das Join-Prädikat selektive Gleichheitsschlüssel auf beiden Seiten enthält, oder deduplizieren und prä-aggregieren Sie die Eingaben vor dem Join.",
+              "location": "Execution Plan → Findings → Join Fanout: action for a BigQuery cartesian or fanout join."
+            }
+          },
+          "redshift_bcast_inner": {
+            "summary": {
+              "value": "{operator} sendet die innere Tabelle an jeden Slice (DS_BCAST_INNER).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_BCAST_INNER distribution."
+            },
+            "why": {
+              "value": "Beim Broadcast wird das gesamte innere Ergebnis über das Cluster-Netzwerk an jeden Compute-Slice kopiert, was bei großer innerer Seite teuer ist.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_BCAST_INNER costs."
+            },
+            "action": {
+              "value": "Richten Sie DISTKEY auf der Join-Spalte beider Tabellen aus, um einen kolokalisierten DS_DIST_NONE-Join zu erhalten, oder setzen Sie DISTSTYLE ALL, wenn die innere Tabelle eine kleine, selten geänderte Dimension ist.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_BCAST_INNER."
+            }
+          },
+          "redshift_dist_both": {
+            "summary": {
+              "value": "{operator} verteilt beide Join-Eingaben über Slices neu (DS_DIST_BOTH).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_BOTH distribution."
+            },
+            "why": {
+              "value": "Keine der Eingaben ist nach dem Join-Schlüssel verteilt, daher hasht und versendet Redshift vor dem Join beide Seiten über das Netzwerk.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_BOTH costs."
+            },
+            "action": {
+              "value": "Setzen Sie übereinstimmende DISTKEYs auf der Join-Spalte beider Tabellen, damit zusammengehörige Zeilen auf demselben Slice liegen (DS_DIST_NONE).",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_BOTH."
+            }
+          },
+          "redshift_dist_all_none": {
+            "summary": {
+              "value": "{operator} verknüpft eine äußere DISTSTYLE ALL-Tabelle mit einer kolokalisierten inneren Tabelle (DS_DIST_ALL_NONE).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_ALL_NONE distribution."
+            },
+            "why": {
+              "value": "Während des Joins erfolgt keine Netzwerk-Neuverteilung, aber DISTSTYLE ALL dupliziert die äußere Tabelle auf jedem Knoten, was bei großen Tabellen Speicher- und Ladekosten erhöht.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_ALL_NONE matters."
+            },
+            "action": {
+              "value": "Vergewissern Sie sich, dass die äußere Tabelle eine kleine Dimensionstabelle ist; wenn sie groß ist oder häufig aktualisiert wird, wechseln Sie auf DISTSTYLE KEY für die Join-Spalte.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_ALL_NONE."
+            }
           }
         },
         "dependent_subquery": {
@@ -52602,6 +53304,20 @@
               "location": "Execution Plan → Findings → Partition Pruning: action for a ClickHouse read of all granules.",
               "value": "Wenn dieser Filter häufig vorkommt, mache seine Spalte zu einer führenden Spalte des ORDER BY-Schlüssels der Tabelle oder füge einen Data-Skipping-Index oder eine danach sortierte Projektion hinzu. Die Anweisung unten zeigt die aktuellen Sortier- und Partitionsschlüssel."
             }
+          },
+          "snowflake_unpruned_scan": {
+            "summary": {
+              "value": "Der Scan von {table} liest {partitions_scanned} von {partitions_total} Mikro-Partitionen ({pruned_percent} ausgeschlossen).",
+              "location": "Execution Plan → Findings → Partition Pruning: summary: Snowflake TableScan reading almost all or all micro-partitions of a large table."
+            },
+            "why": {
+              "value": "Snowflake schließt Mikro-Partitionen anhand spaltenweiser Min-/Max-Metadaten aus. Das Scannen fast aller Mikro-Partitionen erhöht I/O-Zeit und Credit-Verbrauch des virtuellen Warehouses.",
+              "location": "Execution Plan → Findings → Partition Pruning: why an unpruned Snowflake micro-partition scan costs."
+            },
+            "action": {
+              "value": "Filtern Sie nach einer selektiven führenden Clustering-Spalte, ohne sie in eine Funktion einzuschließen, oder definieren Sie einen Clustering-Schlüssel für {table} (ALTER TABLE {table} CLUSTER BY (...)) passend zu Ihren häufigsten Filterprädikaten.",
+              "location": "Execution Plan → Findings → Partition Pruning: action for an unpruned Snowflake micro-partition scan."
+            }
           }
         },
         "scalar_udf": {
@@ -52649,6 +53365,20 @@
             "action": {
               "location": "Execution Plan → Findings → Parallel Skew: action for parallel skew.",
               "value": "Die Zeilen werden per Hash über die Join- oder Gruppierungsspalte auf die Threads verteilt, daher schickt ein einzelner sehr häufiger Wert (oft NULL) die meisten Zeilen an einen Thread. Prüfe, wie die Werte dieser Spalte verteilt sind. Um zu sehen, ob sich Parallelität für diese Anweisung überhaupt lohnt, vergleiche sie mit einer seriellen Ausführung."
+            }
+          },
+          "bigquery_worker_skew": {
+            "summary": {
+              "value": "Stufe {operator} weist eine schiefe Worker-Ausführung auf ({detail}).",
+              "location": "Execution Plan → Findings → Parallel Skew: summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker."
+            },
+            "why": {
+              "value": "Wenige Nachzügler-Worker verarbeiten deutlich mehr Zeilen als die übrigen, sodass die gesamte Stufe auf den langsamsten Shard wartet.",
+              "location": "Execution Plan → Findings → Parallel Skew: why BigQuery worker skew costs."
+            },
+            "action": {
+              "value": "Prüfen Sie auf Hot Keys (etwa NULL oder Standard-Platzhalterwerte) in JOIN-, GROUP BY- oder PARTITION BY-Klauseln; filtern Sie diese früh heraus oder salzen Sie schiefe Join-Schlüssel.",
+              "location": "Execution Plan → Findings → Parallel Skew: action for BigQuery worker skew."
             }
           }
         },
@@ -54507,6 +55237,10 @@
         "url_unrecognized": {
           "value": "das Format der Verbindungs-URL wird nicht erkannt",
           "location": "File menu → Import From Other Tools → DBeaver import preview: lowercase clause inserted as {reason} after “Skipped {name}:” when a URL-configured DBeaver connection’s URL is not in any connection-string format SQLLY recognizes."
+        },
+        "gcloud_adc_missing": {
+          "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
+          "value": "Application Default Credentials nicht gefunden (führe `gcloud auth application-default login` aus)"
         }
       }
     },
@@ -56594,6 +57328,170 @@
       "use_ended_transaction": {
         "value": "Angehalten: USE {database} hat die Verbindung mit der einzelnen Transaktion geschlossen, daher wurde alles davor zurückgesetzt. Führen Sie Skripte, die die Datenbank wechseln, ohne die Option für eine einzelne Transaktion aus.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
+    },
+    "redshift": {
+      "sign_in": {
+        "sha256": {
+          "value": "Authentifizierung fehlgeschlagen: Dieser Datenbankbenutzer hat ein SHA-256-Passwort, und SQLly kann sich mit dieser Methode noch nicht anmelden. Melden Sie sich mit AWS IAM an oder bitten Sie einen Administrator, das Passwort mit einem MD5-Hash neu zu setzen.",
+          "location": "Connection error → Amazon Redshift: the server asked for SHA-256 password sign-in."
+        },
+        "identity_provider": {
+          "value": "Authentifizierung fehlgeschlagen: Der Server verlangt ein Token eines Identitätsanbieters, und SQLly kann sich mit dieser Methode noch nicht anmelden. Melden Sie sich mit AWS IAM oder einem Datenbankpasswort an.",
+          "location": "Connection error → Amazon Redshift: the server asked for an identity provider token."
+        },
+        "iam_missing": {
+          "value": "Authentifizierung fehlgeschlagen: Für diese Verbindung gibt es kein temporäres Amazon-Redshift-Passwort. Verbinden Sie sich in SQLly erneut, um eines anzufordern.",
+          "location": "Connection error → Amazon Redshift IAM: the connection has no temporary password yet."
+        }
+      },
+      "iam": {
+        "unknown_target": {
+          "value": "SQLly kann nicht erkennen, zu welchem Cluster oder welcher Arbeitsgruppe {host} gehört. Wählen Sie die Bereitstellung und ihren Namen in den Verbindungseinstellungen.",
+          "location": "Connection error → Amazon Redshift IAM: {host} does not show which cluster or workgroup to ask for."
+        },
+        "region": {
+          "value": "Die AWS-Region fehlt oder ist ungültig. Geben Sie sie in den Verbindungseinstellungen ein.",
+          "location": "Connection error → Amazon Redshift IAM: no usable AWS region."
+        },
+        "serverless_user": {
+          "value": "Amazon Redshift Serverless meldet sich immer mit der IAM-Identität an. Leeren Sie den Datenbankbenutzer, um die Verbindung herzustellen.",
+          "location": "Connection error → Amazon Redshift IAM: a database user is set for a Serverless workgroup."
+        },
+        "refused": {
+          "value": "AWS hat kein temporäres Amazon-Redshift-Passwort ausgestellt: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: AWS rejected the request; {detail} is the AWS error."
+        },
+        "unreachable": {
+          "value": "AWS war für ein temporäres Amazon-Redshift-Passwort nicht erreichbar: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS request failed on the network; {detail} is the reason."
+        },
+        "malformed": {
+          "value": "AWS hat eine Antwort gesendet, die SQLly nicht lesen konnte: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS answer could not be parsed; {detail} says what is wrong."
+        }
+      }
+    },
+    "databricks": {
+      "cancel": {
+        "confirmed": {
+          "value": "Abgebrochen: Databricks hat die Anweisung {statement} beendet.",
+          "location": "Databricks query → Messages after Cancel: the server confirmed that it stopped the statement."
+        },
+        "finished_first": {
+          "value": "Die Anweisung {statement} war bereits beendet, als der Abbruch eintraf. Ihre Änderungen bleiben bestehen.",
+          "location": "Databricks query → Messages after Cancel: the statement had ended before the cancel arrived."
+        },
+        "not_confirmed": {
+          "value": "SQLLY wartet nicht mehr, aber Databricks hat den Abbruch nicht bestätigt. Die Anweisung {statement} läuft also möglicherweise noch. Prüfen Sie den Abfrageverlauf in Databricks. ({reason})",
+          "location": "Databricks query → Messages after Cancel: the server did not confirm the cancel. {reason} is a technical detail."
+        }
+      },
+      "catalog": {
+        "cut_off": {
+          "value": "Dieser Katalog ist zu groß, um ihn auf einmal zu lesen, oder Teile davon sind für Sie gesperrt. Die Vervollständigung kennt das Standardschema und bis zu {limit} Tabellen.",
+          "location": "Databricks connection → notice with the completion catalog: the catalog was read only in part."
+        }
+      },
+      "errors": {
+        "cancelled_by_server": {
+          "value": "Databricks hat die Anweisung {statement} abgebrochen, bevor sie fertig war.",
+          "location": "Query results → Messages for Databricks: the server cancelled the statement by itself."
+        },
+        "no_catalog": {
+          "value": "Wählen Sie zuerst einen Katalog: Diese Verbindung nennt keinen, daher weiß SQLLY nicht, welche Schemas aufzulisten sind.",
+          "location": "Server explorer → Databricks connection: error when the connection names no catalog."
+        },
+        "no_transactions": {
+          "value": "{statement} funktioniert hier nicht: Jede Anweisung läuft in einer eigenen Sitzung und wird sofort gespeichert, daher ließe sich nichts zurückrollen. Fassen Sie die Anweisungen in einem Skript BEGIN ATOMIC … END zusammen. Es wurde nichts gesendet.",
+          "location": "Query results → Messages for Databricks: the script uses BEGIN TRANSACTION, COMMIT or ROLLBACK. {statement} is that SQL text."
+        },
+        "no_warehouse": {
+          "value": "Wählen Sie ein SQL-Warehouse für diese Verbindung. Das Durchsuchen geht auch ohne, eine Abfrage braucht eines.",
+          "location": "Query results → Messages for Databricks: the connection names no SQL warehouse."
+        },
+        "not_a_workspace": {
+          "value": "„{server}“ ist keine Adresse eines Databricks-Arbeitsbereichs. Verwenden Sie den Host aus Ihrem Browser, etwa adb-1234567890123456.7.azuredatabricks.net oder dbc-a1b2c3d4.cloud.databricks.com.",
+          "location": "Connection error → Databricks: the server address is not a Databricks host. {server} is what the user typed."
+        },
+        "not_signed_in": {
+          "value": "Diese Verbindung ist noch nicht bei Databricks angemeldet. Fügen Sie ein Zugriffstoken ein, melden Sie sich im Browser an oder geben Sie einen Dienstprinzipal ein.",
+          "location": "Connection error → Databricks: the connection has no token and no finished sign-in."
+        },
+        "result_gone": {
+          "value": "Die Anweisung {statement} ist fertig, aber Databricks hält ihr Ergebnis nicht mehr vor. Führen Sie sie erneut aus, um die Zeilen zu sehen.",
+          "location": "Query results → Messages for Databricks: the statement finished but the server has already deleted its result."
+        },
+        "run_unknown": {
+          "value": "Databricks hat nicht eindeutig geantwortet. Diese Anweisung wurde also vielleicht ausgeführt, vielleicht auch nicht. SQLLY hat sie nicht erneut gesendet. Prüfen Sie den Abfrageverlauf in Databricks, bevor Sie sie wiederholen. ({detail})",
+          "location": "Query results → Messages for Databricks: the reply to the submitted statement was lost. {detail} is a technical detail."
+        },
+        "sign_in_refused": {
+          "value": "Databricks hat die Anmeldung nicht akzeptiert. Das Token ist vielleicht abgelaufen oder wurde widerrufen: Melden Sie sich erneut an oder fügen Sie ein neues Token ein. {detail}",
+          "location": "Query results → Messages, or connection error, for Databricks: the server refused the token. {detail} is the server's own text."
+        },
+        "statement_too_long": {
+          "value": "Diese Anweisung ist größer als die 16 MB, die Databricks annimmt. Teilen Sie sie auf oder laden Sie die Daten mit COPY INTO aus einer Datei.",
+          "location": "Query results → Messages for Databricks: the statement is over the server's size limit; nothing was sent."
+        },
+        "warehouse_gone": {
+          "value": "Das SQL-Warehouse {id} gibt es in diesem Arbeitsbereich nicht mehr. Wählen Sie ein anderes für diese Verbindung.",
+          "location": "Query results → Messages, or connection error, for Databricks: the SQL warehouse was deleted or does not exist. {id} is its id."
+        },
+        "warehouse_stopped": {
+          "value": "Das SQL-Warehouse {warehouse} ({id}) läuft nicht (Status: {state}). Diese Abfrage würde es starten, und Databricks berechnet die Laufzeit. Es wurde nichts gesendet.",
+          "location": "Databricks query → question or error before a run: the SQL warehouse is stopped and running would start it. {state} is the server's state word, such as STOPPED; {id} is the warehouse id."
+        }
+      }
+    },
+    "snowflake": {
+      "errors": {
+        "not_an_account_address": {
+          "value": "„{server}“ ist keine Snowflake-Kontoadresse. Verwenden Sie die Form organization-account.snowflakecomputing.com.",
+          "location": "Snowflake → Connect: error when the server field is not a Snowflake account address"
+        },
+        "access_refused": {
+          "value": "Snowflake hat die Anfrage abgelehnt: {detail}. Eine Netzwerkrichtlinie des Kontos kann die Ursache sein.",
+          "location": "Snowflake → Messages: the server answered HTTP 403"
+        },
+        "sign_in_refused": {
+          "value": "Snowflake hat die Anmeldung abgelehnt: {detail}. Melden Sie sich für diese Verbindung erneut an.",
+          "location": "Snowflake → Messages: the server refused the token during a run"
+        },
+        "run_unknown": {
+          "value": "SQLLY hat beim Senden der Anweisung den Kontakt zu Snowflake verloren ({detail}). Sie wurde möglicherweise ausgeführt. Prüfen Sie den Abfrageverlauf, bevor Sie sie erneut ausführen. Anforderungs-ID {request_id}.",
+          "location": "Snowflake → Messages: no answer came back after sending a statement"
+        },
+        "contact_lost": {
+          "value": "SQLLY hat während der Ausführung der Anweisung den Kontakt zu Snowflake verloren ({detail}) und den Abbruch angefordert. Abfrage-ID {query_id}.",
+          "location": "Snowflake → Messages: status requests kept failing while a statement ran"
+        },
+        "reply_unreadable": {
+          "value": "Die Antwort von Snowflake konnte nicht gelesen werden: {detail}",
+          "location": "Snowflake → Messages: a reply was malformed or incomplete"
+        },
+        "reply_too_large": {
+          "value": "Ein Teil des Ergebnisses ist größer, als SQLLY auf einmal liest ({megabytes} MB). Wählen Sie weniger oder kleinere Spalten.",
+          "location": "Snowflake → Messages: one part of a result exceeds the size limit"
+        }
+      },
+      "auth": {
+        "sign_in_needed": {
+          "value": "Melden Sie sich für diese Verbindung erneut bei Snowflake an.",
+          "location": "Snowflake → Connect: the stored sign-in is missing or no longer valid"
+        },
+        "local_application_unavailable": {
+          "value": "Snowflake akzeptiert die integrierte Desktop-Anmeldung für dieses Konto nicht ({detail}). Snowflake führt sie noch schrittweise ein, und ein Administrator kann sie abschalten. Verwenden Sie stattdessen ein Schlüsselpaar, ein programmatisches Zugriffstoken oder Ihren eigenen OAuth-Client.",
+          "location": "Snowflake → Sign in with browser: the account has no built-in desktop client"
+        },
+        "key_unusable": {
+          "value": "Der private Schlüssel konnte nicht verwendet werden: {detail}",
+          "location": "Snowflake → Connect with key pair: the key file or passphrase does not work"
+        },
+        "key_pair_refused": {
+          "value": "Snowflake hat das Schlüsselpaar abgelehnt. Führen Sie in Snowflake DESC USER {user} aus und vergleichen Sie RSA_PUBLIC_KEY_FP mit {fingerprint}. Prüfen Sie auch das Konto ({account}), den Benutzernamen und die Uhr dieses Computers.",
+          "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
       }
     }
   },
@@ -95919,6 +96817,850 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "Ergebnisse weichen ab (A: {rows_a} Zeilen vs. B: {rows_b} Zeilen)"
+    }
+  },
+  "warehouse": {
+    "sign_in": {
+      "status": {
+        "value": "Anmeldung bei {name}…",
+        "location": "Status bar → Connection sign-in: shown while SQLly signs in to a Snowflake, BigQuery, Databricks or Redshift connection, possibly in the browser. {name} is the connection's name."
+      }
+    },
+    "estimate": {
+      "checking": {
+        "value": "Schätzung läuft…",
+        "location": "Query toolbar → BigQuery estimate beside Run: label while the dry run is in progress."
+      },
+      "unavailable": {
+        "value": "Keine Schätzung",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when there is no estimate."
+      },
+      "no_figure": {
+        "value": "BigQuery hat für diese Abfrage keine Schätzung geliefert.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery answered without a figure."
+      },
+      "cap": {
+        "value": "Limit {cap}",
+        "location": "Query toolbar → BigQuery estimate beside Run: the limit set on the connection, after the estimate."
+      },
+      "no_cap": {
+        "value": "Kein Limit",
+        "location": "Query toolbar → BigQuery estimate beside Run: shown after the estimate when the connection has no limit."
+      },
+      "figure": {
+        "value": "Schätzung: {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label with the estimated bytes."
+      },
+      "at_least": {
+        "value": "Schätzung: mindestens {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave a lower bound."
+      },
+      "at_most": {
+        "value": "Schätzung: höchstens {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave an upper bound."
+      },
+      "over_cap": {
+        "value": "Die Schätzung liegt über dem Limit dieser Verbindung. BigQuery wird die Abfrage daher wahrscheinlich ablehnen.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when the estimate is above the connection's limit."
+      },
+      "zero": {
+        "value": "BigQuery schätzt null Byte. Tabellen mit Sicherheit auf Zeilenebene können null melden, obwohl die Abfrage berechnet wird.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery estimated zero bytes."
+      },
+      "explanation": {
+        "value": "Eine Schätzung aus einem BigQuery-Probelauf, der die Abfrage nicht ausführt. Die berechnete Menge kann abweichen.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip that explains the estimate."
+      }
+    },
+    "form": {
+      "aws_iam_note": {
+        "value": "SQLly fordert mit Ihrem AWS-Profil ein temporäres Passwort bei AWS an. Dieses Passwort wird nie gespeichert.",
+        "location": "Connection form → cloud warehouse section: note under the AWS IAM sign-in."
+      },
+      "browse_button": {
+        "value": "Durchsuchen…",
+        "location": "Connection form → cloud warehouse section: button beside a key file field."
+      },
+      "browse_key_prompt": {
+        "value": "Schlüsseldatei auswählen",
+        "location": "Connection form → cloud warehouse section: title of the file picker for a key file."
+      },
+      "cap_checkbox": {
+        "value": "Abrechenbare Bytes pro Abfrage begrenzen",
+        "location": "Connection form → cloud warehouse section: checkbox that turns on the BigQuery limit."
+      },
+      "no_cap_note": {
+        "value": "Ohne Limit kann eine einzelne Abfrage beliebig hohe Kosten verursachen.",
+        "location": "Connection form → cloud warehouse section: note shown when the BigQuery limit is off."
+      },
+      "price_note": {
+        "value": "Der Preis wird nur für die Schätzung neben „Ausführen“ verwendet. Preise hängen von Region und Vertrag ab.",
+        "location": "Connection form → cloud warehouse section: note under the price field."
+      },
+      "engine_note": {
+        "value": "Abfragen auf dieser Engine können Geld kosten. SQLly führt eine Abfrage nur aus, wenn Sie es verlangen.",
+        "location": "Connection form → Engine picker: note shown for Snowflake, BigQuery, Databricks and Redshift."
+      },
+      "project_placeholder": {
+        "value": "Projekt-ID",
+        "location": "Connection form → Database field: placeholder for BigQuery."
+      },
+      "catalog_placeholder": {
+        "value": "Katalogname",
+        "location": "Connection form → Database field: placeholder for Databricks."
+      },
+      "deployment_label": {
+        "value": "Bereitstellung",
+        "location": "Connection form → cloud warehouse section: label of the Redshift deployment choice."
+      },
+      "deployment": {
+        "detect": {
+          "value": "Anhand des Hosts erkennen",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice that reads the type from the host."
+        },
+        "provisioned": {
+          "value": "Bereitgestellter Cluster",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a provisioned cluster."
+        },
+        "serverless": {
+          "value": "Serverlose Arbeitsgruppe",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a serverless workgroup."
+        }
+      },
+      "field": {
+        "warehouse": {
+          "value": "Warehouse",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake warehouse field."
+        },
+        "role": {
+          "value": "Rolle",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake role field."
+        },
+        "schema": {
+          "value": "Standardschema",
+          "location": "Connection form → cloud warehouse section: label of the default schema field."
+        },
+        "billing_project": {
+          "value": "Abrechnungsprojekt",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery billing project field."
+        },
+        "default_dataset": {
+          "value": "Standard-Dataset",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery default dataset field."
+        },
+        "extra_projects": {
+          "value": "Weitere anzuzeigende Projekte",
+          "location": "Connection form → cloud warehouse section: label of the field for more BigQuery projects to browse."
+        },
+        "data_location": {
+          "value": "Standort",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery location field."
+        },
+        "spend_cap": {
+          "value": "Limit pro Abfrage (GiB)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery limit field, in GiB."
+        },
+        "price_per_tib": {
+          "value": "Preis pro TiB (US-Dollar)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery price field."
+        },
+        "warehouse_id": {
+          "value": "SQL-Warehouse-ID",
+          "location": "Connection form → cloud warehouse section: label of the Databricks SQL warehouse ID field."
+        },
+        "cluster_id": {
+          "value": "Cluster-ID",
+          "location": "Connection form → cloud warehouse section: label of the Redshift cluster field."
+        },
+        "workgroup": {
+          "value": "Arbeitsgruppe",
+          "location": "Connection form → cloud warehouse section: label of the Redshift Serverless workgroup field."
+        },
+        "region": {
+          "value": "AWS-Region",
+          "location": "Connection form → cloud warehouse section: label of the AWS region field for Redshift."
+        },
+        "database_user": {
+          "value": "Datenbankbenutzer",
+          "location": "Connection form → cloud warehouse section: label of the Redshift database user for AWS IAM sign-in."
+        },
+        "username": {
+          "value": "Benutzername",
+          "location": "Connection form → cloud warehouse section: label of the user name field."
+        },
+        "service_account_file": {
+          "value": "Schlüsseldatei des Dienstkontos",
+          "location": "Connection form → cloud warehouse section: label of the Google key file field."
+        },
+        "private_key_file": {
+          "value": "Private Schlüsseldatei",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake private key field."
+        },
+        "client_id": {
+          "value": "OAuth-Client-ID",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it is required."
+        },
+        "service_principal_id": {
+          "value": "Client-ID des Dienstprinzipals",
+          "location": "Connection form → cloud warehouse section: label of the service principal field."
+        },
+        "client_id_optional": {
+          "value": "OAuth-Client-ID (optional)",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it may be empty."
+        },
+        "redirect_port": {
+          "value": "Weiterleitungsport",
+          "location": "Connection form → cloud warehouse section: label of the local port field for browser sign-in."
+        },
+        "impersonate": {
+          "value": "Als Dienstkonto handeln (optional)",
+          "location": "Connection form → cloud warehouse section: label of the field for a Google service account to act as."
+        },
+        "aws_profile": {
+          "value": "AWS-Profil",
+          "location": "Connection form → cloud warehouse section: label of the AWS profile field for Redshift."
+        },
+        "password": {
+          "value": "Passwort",
+          "location": "Connection form → cloud warehouse section: label of the Redshift password field."
+        },
+        "passphrase": {
+          "value": "Schlüsselpassphrase (bei verschlüsseltem Schlüssel)",
+          "location": "Connection form → cloud warehouse section: label of the private key passphrase field."
+        },
+        "client_secret_optional": {
+          "value": "Clientschlüssel (optional)",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it may be empty."
+        },
+        "client_secret": {
+          "value": "Clientschlüssel",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it is required."
+        },
+        "access_token": {
+          "value": "Zugriffstoken",
+          "location": "Connection form → cloud warehouse section: label of the access token field."
+        }
+      },
+      "google_default_note": {
+        "value": "SQLly verwendet die auf diesem Computer vorhandene Google-Anmeldung, zum Beispiel aus gcloud auth application-default login.",
+        "location": "Connection form → cloud warehouse section: note under the Google default sign-in."
+      },
+      "own_client_note": {
+        "value": "Für die Browseranmeldung bei {engine_name} ist die eigene OAuth-Client-ID Ihres Unternehmens nötig. SQLly enthält keine; fragen Sie Ihren Administrator.",
+        "location": "Connection form → cloud warehouse section: note under browser sign-in for BigQuery and Databricks."
+      },
+      "secret_not_copied_note": {
+        "value": "Das gespeicherte Geheimnis wurde nicht kopiert. Geben Sie es für diese Verbindung erneut ein.",
+        "location": "Connection form → cloud warehouse section: note shown in a duplicated connection."
+      },
+      "secret_saved_note": {
+        "value": "Ein Geheimnis ist im Anmeldeinformationsspeicher dieses Computers gespeichert. Lassen Sie das Feld leer, um es zu behalten.",
+        "location": "Connection form → cloud warehouse section: note shown when a secret is stored and its field is empty."
+      },
+      "start_without_asking": {
+        "value": "Angehaltenes Warehouse ohne Rückfrage starten",
+        "location": "Connection form → cloud warehouse section: Databricks checkbox that skips the question before a run."
+      },
+      "sign_in_label": {
+        "value": "Anmeldemethode",
+        "location": "Connection form → cloud warehouse section: label of the sign-in method choice."
+      },
+      "sign_in": {
+        "browser": {
+          "value": "Browser",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, browser."
+        },
+        "key_pair": {
+          "value": "Schlüsselpaar",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, key pair."
+        },
+        "access_token": {
+          "value": "Persönliches Zugriffstoken",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, access token."
+        },
+        "service_principal": {
+          "value": "Dienstprinzipal",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, service principal."
+        },
+        "google_default": {
+          "value": "Google-Standardanmeldedaten",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google default credentials."
+        },
+        "google_key_file": {
+          "value": "Google-Dienstkontoschlüssel",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google service account key file."
+        },
+        "password": {
+          "value": "Benutzername und Passwort",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, user name and password."
+        },
+        "aws_iam": {
+          "value": "AWS IAM",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, AWS IAM."
+        }
+      },
+      "issue": {
+        "host": {
+          "value": "Anmeldedaten für {engine_name} werden nur an dessen eigene Hosts gesendet. Geben Sie eine Adresse wie {example} ein.",
+          "location": "Connection form → cloud warehouse section: error when the address is not one of the engine's own hosts."
+        },
+        "own_client_id": {
+          "value": "Geben Sie die OAuth-Client-ID Ihres Unternehmens für {engine_name} ein oder wählen Sie eine andere Anmeldemethode.",
+          "location": "Connection form → cloud warehouse section: error when browser sign-in has no client ID."
+        },
+        "billing_project": {
+          "value": "Geben Sie das Projekt ein, das für Abfragen bezahlt.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery billing project is empty."
+        },
+        "warehouse_id": {
+          "value": "Geben Sie die SQL-Warehouse-ID ein.",
+          "location": "Connection form → cloud warehouse section: error when the Databricks warehouse ID is empty."
+        },
+        "cluster_id": {
+          "value": "Geben Sie die Cluster-ID ein.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift cluster identifier is missing."
+        },
+        "workgroup": {
+          "value": "Geben Sie den Namen der Arbeitsgruppe ein.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift workgroup is missing."
+        },
+        "username": {
+          "value": "Geben Sie einen Benutzernamen ein.",
+          "location": "Connection form → cloud warehouse section: error when the user name is empty."
+        },
+        "key_path": {
+          "value": "Wählen Sie die Schlüsseldatei aus.",
+          "location": "Connection form → cloud warehouse section: error when no key file is chosen."
+        },
+        "client_id": {
+          "value": "Geben Sie die Client-ID ein.",
+          "location": "Connection form → cloud warehouse section: error when the service principal client ID is empty."
+        },
+        "secret": {
+          "value": "Geben Sie das Token, das Passwort oder den Clientschlüssel für diese Anmeldung ein.",
+          "location": "Connection form → cloud warehouse section: error when the required secret is empty."
+        },
+        "redirect_port": {
+          "value": "Der Weiterleitungsport muss eine Zahl von 1 bis 65535 sein.",
+          "location": "Connection form → cloud warehouse section: error when the redirect port is not a port number."
+        },
+        "spend_cap": {
+          "value": "Das Limit pro Abfrage muss eine Zahl in GiB über null sein.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery limit is not a number above zero."
+        },
+        "price": {
+          "value": "Der Preis muss ein Betrag wie 6.25 sein.",
+          "location": "Connection form → cloud warehouse section: error when the price per TiB is not an amount."
+        }
+      },
+      "fields": {
+        "query_tag": {
+          "value": "Abfrage-Tag",
+          "location": "Connection form → cloud warehouse section: label of the optional Snowflake query tag field."
+        }
+      },
+      "use_query_cache": {
+        "value": "BigQuery-Abfragecache verwenden",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox controlling whether cached query results may be reused."
+      },
+      "include_drive_scope": {
+        "value": "Google Drive-Zugriff zulassen (externe Google Tabellen)",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox requesting read-only Google Drive access for Google Sheets external tables."
+      },
+      "discover_local_profiles": {
+        "value": "Lokale Cloud-Profile erkennen",
+        "location": "Connection import dialog → Local cloud profiles: button that scans local Snowflake, dbt, Databricks, AWS, and Google Cloud configuration files."
+      },
+      "use_session": {
+        "value": "Sitzung beibehalten (temporäre Tabellen)",
+        "location": "Connection Editor → BigQuery settings: checkbox enabling BigQuery sessions so TEMP tables persist across queries."
+      },
+      "pick_aws_profile": {
+        "value": "Profile",
+        "location": "Connection Editor → Amazon Redshift IAM sign-in: dropdown button beside the AWS Profile input to pick a profile from ~/.aws/config."
+      },
+      "fetch_warehouses": {
+        "value": "Warehouses abrufen",
+        "location": "Connection Editor → Databricks settings: button beside Warehouse ID that queries the workspace for available SQL warehouses."
+      },
+      "fetch_roles_and_warehouses": {
+        "value": "Rollen & Warehouses abrufen",
+        "location": "Connection Editor → Snowflake settings: button beside Warehouse that queries the account for available roles and virtual warehouses."
+      },
+      "fetching_live": {
+        "value": "Wird abgerufen…",
+        "location": "Connection Editor → Warehouse live picker: disabled button label while fetching roles or warehouses from the server."
+      },
+      "pick_warehouse": {
+        "value": "Auswählen",
+        "location": "Connection Editor → Warehouse live picker: dropdown button to choose from the fetched warehouses."
+      },
+      "pick_role": {
+        "value": "Auswählen",
+        "location": "Connection Editor → Snowflake live picker: dropdown button beside Role to choose from the fetched roles."
+      },
+      "fetched_warehouses_count": {
+        "value": "{count} SQL-Warehouses abgerufen.",
+        "location": "Connection Editor → Databricks settings: inline status note shown after fetching SQL warehouses."
+      },
+      "fetched_snowflake_count": {
+        "value": "{roles} Rollen und {warehouses} Warehouses abgerufen.",
+        "location": "Connection Editor → Snowflake settings: inline status note shown after fetching roles and virtual warehouses."
+      },
+      "aws_profile_sso_hint": {
+        "value": "SSO",
+        "location": "Connection editor → Redshift → AWS profile picker: tag after a profile that signs in with IAM Identity Center (SSO)."
+      }
+    },
+    "reason": {
+      "activity": {
+        "value": "Der Aktivitätsmonitor unterstützt dieses Warehouse noch nicht.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when the Activity Monitor is off."
+      },
+      "auto_refresh": {
+        "value": "Die zeitgesteuerte Aktualisierung ist für Cloud-Warehouses deaktiviert, weil jede Aktualisierung berechnet werden kann.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when timed refresh is off."
+      },
+      "database_export": {
+        "value": "Der Export einer Datenbank als SQL unterstützt dieses Warehouse noch nicht.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when exporting a database as SQL is off."
+      },
+      "row_editing": {
+        "value": "Das Bearbeiten von Zeilen im Raster unterstützt dieses Warehouse noch nicht.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when editing rows in the grid is off."
+      },
+      "value_search": {
+        "value": "Die Wertesuche ist für Cloud-Warehouses deaktiviert, weil sie ganze Tabellen durchsuchen und Kosten verursachen kann.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when searching or listing column values is off."
+      }
+    },
+    "start": {
+      "title": {
+        "value": "Warehouse starten?",
+        "location": "Databricks run → question before starting a warehouse: dialog title."
+      },
+      "start_and_run": {
+        "value": "Starten und ausführen",
+        "location": "Databricks run → question before starting a warehouse: button that runs the query."
+      },
+      "cancel": {
+        "value": "Abbrechen",
+        "location": "Databricks run → question before starting a warehouse: button that drops the run."
+      },
+      "connection": {
+        "value": "Verbindung: {connection_name}",
+        "location": "Databricks run → question before starting a warehouse: line naming the connection."
+      },
+      "billing": {
+        "value": "Databricks berechnet ein laufendes Warehouse, bis es wieder anhält.",
+        "location": "Databricks run → question before starting a warehouse: line about cost."
+      },
+      "stopped": {
+        "value": "Dieses SQL-Warehouse ist angehalten. Beim Ausführen der Abfrage wird es gestartet.",
+        "location": "Databricks run → question before starting a warehouse: reason when the warehouse is stopped."
+      },
+      "unknown_state": {
+        "value": "Databricks meldet den Status {state}. Beim Ausführen der Abfrage wird das Warehouse möglicherweise gestartet.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state word is not known."
+      },
+      "unreadable": {
+        "value": "SQLly konnte nicht prüfen, ob das Warehouse läuft. Beim Ausführen der Abfrage wird es möglicherweise gestartet.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state could not be read."
+      },
+      "unreadable_because": {
+        "value": "SQLly konnte nicht prüfen, ob das Warehouse läuft, und das Ausführen der Abfrage startet es möglicherweise. Databricks meldete: {error}",
+        "location": "Databricks run → question before starting a warehouse: reason when reading the state failed with an error."
+      },
+      "checking": {
+        "value": "Es wird geprüft, ob das Warehouse läuft…",
+        "location": "Status bar → Databricks run: shown while SQLly reads the state of a Databricks warehouse before a run."
+      },
+      "waiting": {
+        "value": "Die Abfrage wartet auf Ihre Antwort.",
+        "location": "Status bar → Databricks run: shown while the question before starting a Databricks warehouse is open."
+      },
+      "not_run": {
+        "value": "Die Abfrage wurde nicht ausgeführt.",
+        "location": "Status bar → Databricks run: shown after Cancel in the question before starting a Databricks warehouse."
+      },
+      "multi_target_refused": {
+        "value": "Databricks-Verbindungen mit Rückfrage vor dem Start können nicht Teil einer Ausführung auf mehreren Verbindungen sein. Es wurde nichts ausgeführt.",
+        "location": "Status bar → Run on several connections: refused when running on several connections when one is a Databricks warehouse that asks before starting."
+      }
+    },
+    "stats": {
+      "tab_label": {
+        "value": "Statistiken",
+        "location": "Results → Stats tab: name of the tab with the figures of a cloud warehouse run."
+      },
+      "query_id": {
+        "value": "Abfrage-ID",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the query, job or statement ID."
+      },
+      "statement_type": {
+        "value": "Anweisungstyp",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the kind of statement."
+      },
+      "duration": {
+        "value": "Dauer",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the run time."
+      },
+      "queue_time": {
+        "value": "Wartezeit",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the time spent waiting."
+      },
+      "slot_time": {
+        "value": "Slot-Zeit",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for BigQuery slot time."
+      },
+      "bytes_scanned": {
+        "value": "Gelesene Bytes",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes read."
+      },
+      "bytes_billed": {
+        "value": "Berechnete Bytes",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes billed."
+      },
+      "partitions": {
+        "value": "Gelesene Partitionen",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for partitions read."
+      },
+      "partitions_value": {
+        "value": "{scanned} von {total}",
+        "location": "Results → Stats tab of a cloud warehouse run: partitions read out of the total."
+      },
+      "cache_hit": {
+        "value": "Aus dem Cache beantwortet",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for whether the answer came from a cache."
+      },
+      "bytes_spilled": {
+        "value": "Auf Datenträger ausgelagerte Bytes",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes written to disk for lack of memory."
+      },
+      "compute": {
+        "value": "Compute-Ressource",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the warehouse or cluster that ran the query."
+      },
+      "not_reported": {
+        "value": "Nicht gemeldet",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the server did not report a figure."
+      },
+      "yes": {
+        "value": "Ja",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer came from a cache."
+      },
+      "no": {
+        "value": "Nein",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer did not come from a cache."
+      },
+      "running": {
+        "value": "Die Abfrage läuft. Die Werte erscheinen hier, sobald der Server sie meldet.",
+        "location": "Results → Stats tab of a cloud warehouse run: text while the query runs."
+      },
+      "nothing_reported": {
+        "value": "Der Server hat für diese Ausführung keine Werte gemeldet.",
+        "location": "Results → Stats tab of a cloud warehouse run: text when a run ended without figures."
+      },
+      "statement_number": {
+        "value": "Anweisung {number}",
+        "location": "Results → Stats tab of a cloud warehouse run: heading above each statement of a script."
+      },
+      "older_left_out": {
+        "value": "Nur die letzten {count} Anweisungen werden angezeigt.",
+        "location": "Results → Stats tab of a cloud warehouse run: note above a long script's figures."
+      },
+      "rows_scanned": {
+        "value": "Gescannte Zeilen",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows scanned."
+      },
+      "result_rows": {
+        "value": "Ergebniszeilen",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows returned."
+      },
+      "bytes_written": {
+        "value": "Geschriebene Bytes",
+        "location": "Query results → Warehouse Stats tab: row label for bytes written by the query."
+      },
+      "client_duration": {
+        "value": "Client-Dauer",
+        "location": "Query results → Warehouse Stats tab: row label for client-measured end-to-end duration."
+      },
+      "compile_time": {
+        "value": "Kompilierzeit",
+        "location": "Query results → Warehouse Stats tab: row label for server query compilation time."
+      },
+      "planning_time": {
+        "value": "Planungszeit",
+        "location": "Query results → Warehouse Stats tab: row label for server query planning time."
+      },
+      "execution_time": {
+        "value": "Ausführungszeit",
+        "location": "Query results → Warehouse Stats tab: row label for server query execution time."
+      },
+      "lock_wait_time": {
+        "value": "Sperrwartezeit",
+        "location": "Query results → Warehouse Stats tab: row label for time spent waiting on locks."
+      },
+      "photon_time": {
+        "value": "Photon-Zeit",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks Photon execution time."
+      },
+      "files_pruned": {
+        "value": "Ausgesonderte Dateien",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks files pruned versus read."
+      },
+      "estimated_cost": {
+        "value": "Geschätzte Kosten",
+        "location": "Query results → Warehouse Stats tab: row label for estimated query cost based on billed bytes and user price."
+      },
+      "bi_engine": {
+        "value": "BI Engine",
+        "location": "Query results → Warehouse Stats tab: row label for BigQuery BI Engine acceleration mode."
+      },
+      "load_query_profile": {
+        "value": "Abfrageprofil laden",
+        "location": "Query results → Warehouse Stats tab: button on Snowflake queries that loads operator-level stats via GET_QUERY_OPERATOR_STATS."
+      },
+      "compute_capacity": {
+        "value": "Rechenkapazität",
+        "location": "Results → Warehouse Stats tab: Amazon Redshift Serverless row label for compute capacity in RPUs."
+      },
+      "copy_query_id": {
+        "value": "Abfrage-ID kopieren",
+        "location": "Results → Warehouse Stats tab: button next to Query ID that copies the server query, job, or statement ID to the clipboard."
+      },
+      "query_id_copied_button": {
+        "value": "Kopiert",
+        "location": "Results → Warehouse Stats tab: brief confirmation label on the Copy Query ID button after copying."
+      },
+      "query_id_copied_status": {
+        "value": "Abfrage-ID kopiert: {query_id}",
+        "location": "Main window → Status bar: info message shown after copying a cloud warehouse Query ID to the clipboard."
+      },
+      "loading_query_profile": {
+        "value": "Profil wird geladen…",
+        "location": "Results → Warehouse Stats tab: disabled button label while loading Snowflake GET_QUERY_OPERATOR_STATS."
+      },
+      "query_profile_loaded": {
+        "value": "Snowflake-Abfrageprofil für {query_id} geladen",
+        "location": "Main window → Status bar: info message shown after loading a Snowflake query profile into Stats and Execution Plan."
+      },
+      "profile_summary_title": {
+        "value": "Zusammenfassung des Abfrageprofils",
+        "location": "Results → Warehouse Stats tab: heading for the Snowflake query profile summary card."
+      },
+      "profile_operators": {
+        "value": "{count} Operatoren",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total operator count."
+      },
+      "profile_pruning": {
+        "value": "Partitionen: {partitions}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing micro-partition pruning."
+      },
+      "profile_scanned": {
+        "value": "Gescannt: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total bytes scanned."
+      },
+      "profile_spill_local": {
+        "value": "Lokales Spill: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to local SSD."
+      },
+      "profile_spill_remote": {
+        "value": "Remote-Spill: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to remote cloud storage."
+      },
+      "profile_cache": {
+        "value": "Cache: {percent}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing percentage read from local disk cache."
+      }
+    },
+    "toolbar": {
+      "role_label": {
+        "value": "Rolle: {role}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active Snowflake role. {role} is the role name."
+      },
+      "warehouse_label": {
+        "value": "Warehouse: {warehouse}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active virtual or SQL warehouse. {warehouse} is the warehouse name or ID."
+      },
+      "cache_on": {
+        "value": "Cache: Ein",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is enabled."
+      },
+      "cache_off": {
+        "value": "Cache: Aus",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is disabled."
+      },
+      "resume_warehouse": {
+        "value": "Fortsetzen",
+        "location": "Query toolbar → Snowflake compute control: action that resumes a suspended virtual warehouse."
+      },
+      "suspend_warehouse": {
+        "value": "Anhalten",
+        "location": "Query toolbar → Snowflake compute control: action that suspends a running virtual warehouse."
+      },
+      "start_warehouse": {
+        "value": "Starten",
+        "location": "Query toolbar → Databricks compute control: action that starts a stopped SQL warehouse."
+      },
+      "stop_warehouse": {
+        "value": "Stoppen",
+        "location": "Query toolbar → Databricks compute control: action that stops a running SQL warehouse."
+      },
+      "default_value": {
+        "value": "Standard",
+        "location": "Query toolbar → Cloud warehouse context strip: placeholder value when no explicit role or warehouse is configured."
+      },
+      "refresh_roles": {
+        "value": "Rollen aktualisieren",
+        "location": "Query toolbar → Snowflake Role menu: action that reloads available roles from the server."
+      },
+      "refresh_warehouses": {
+        "value": "Warehouses aktualisieren",
+        "location": "Query toolbar → Cloud warehouse menu: action that reloads available warehouses and their live states."
+      },
+      "resize_warehouse": {
+        "value": "Warehouse-Größe ändern",
+        "location": "Query toolbar → Snowflake Warehouse menu: submenu title for resizing the active virtual warehouse."
+      },
+      "resize_warehouse_to": {
+        "value": "Warehouse-Größe wird auf {size} geändert",
+        "location": "Main window → Status bar: status text while resizing a Snowflake virtual warehouse to a chosen size."
+      },
+      "role_switched": {
+        "value": "Rolle gewechselt zu {role}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake role from the toolbar."
+      },
+      "warehouse_switched": {
+        "value": "Warehouse gewechselt zu {warehouse}",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake or Databricks warehouse from the toolbar."
+      },
+      "billing_project_label": {
+        "value": "Projekt: {project}",
+        "location": "Query toolbar → BigQuery context strip: pill showing the active billing project ID."
+      },
+      "schema_label": {
+        "value": "Schema: {schema}",
+        "location": "Query toolbar → Databricks context strip: pill showing the active schema name."
+      },
+      "redshift_provisioned": {
+        "value": "Redshift Provisioned",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Provisioned cluster."
+      },
+      "redshift_serverless": {
+        "value": "Redshift Serverless",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Serverless workgroup."
+      },
+      "warehouse_selected": {
+        "value": "Warehouse gewechselt zu {warehouse}",
+        "location": "Query toolbar → cloud context strip: status after switching the Databricks SQL warehouse."
+      }
+    },
+    "explorer": {
+      "free_preview_rows": {
+        "value": "Erste 100 Zeilen anzeigen (Kostenlos)",
+        "location": "Server Explorer → BigQuery table context menu: action that previews the top 100 rows using the free tabledata.list API without billing a query."
+      },
+      "time_travel_query": {
+        "value": "Historische Version abfragen (Time Travel)",
+        "location": "Server Explorer → cloud warehouse table context menu: action that opens a Time Travel query template in a new SQL tab."
+      },
+      "zero_copy_clone": {
+        "value": "Zero-Copy-Klon skripten",
+        "location": "Server Explorer → Snowflake or BigQuery table context menu: action that scripts a Zero-Copy Clone statement in a new SQL tab."
+      },
+      "delta_history": {
+        "value": "Delta-Verlauf prüfen",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE HISTORY in a new SQL tab."
+      },
+      "delta_detail": {
+        "value": "Delta-Details prüfen",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE DETAIL in a new SQL tab."
+      },
+      "redshift_table_health": {
+        "value": "Speicher- & VACUUM-Zustand prüfen",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that queries SVV_TABLE_INFO for distribution, sort keys, skew, and vacuum health."
+      },
+      "redshift_vacuum_analyze": {
+        "value": "VACUUM & ANALYZE skripten",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that scripts VACUUM and ANALYZE statements in a new SQL tab."
+      },
+      "snowflake_undrop_table": {
+        "value": "UNDROP Table…",
+        "location": "Object Explorer → Snowflake table menu: action that opens an UNDROP TABLE recovery script in a new query tab."
+      },
+      "databricks_optimize_table": {
+        "value": "Tabelle optimieren (Delta)…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens an OPTIMIZE compaction script in a new query tab."
+      },
+      "databricks_restore_table": {
+        "value": "Tabellenversion wiederherstellen…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens a RESTORE TABLE ... TO VERSION AS OF script in a new query tab."
+      },
+      "redshift_copy_from_s3": {
+        "value": "COPY aus S3 als Skript…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed COPY from S3 template in a new query tab."
+      },
+      "redshift_unload_to_s3": {
+        "value": "UNLOAD nach S3 als Skript…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed UNLOAD to S3 template in a new query tab."
+      }
+    },
+    "discovery": {
+      "title": {
+        "value": "Lokale Cloud-Profile erkennen",
+        "location": "Discover Local Cloud Profiles → Dialog header: heading for the modal that lets users review and import cloud warehouse profiles found in local CLI configs."
+      },
+      "subtitle": {
+        "value": "Prüfen Sie in lokalen CLI-Konfigurationen gefundene Snowflake-, BigQuery-, Databricks- und Redshift-Profile und wählen Sie aus, welche importiert werden sollen.",
+        "location": "Discover Local Cloud Profiles → Dialog header: description below the title explaining which local cloud warehouse profiles are listed."
+      },
+      "empty": {
+        "value": "In ~/.snowflake, ~/.snowsql, ~/.dbt, ~/.databrickscfg, ~/.aws oder ~/.config/gcloud wurden keine lokalen Cloud-Warehouse-Profile gefunden.",
+        "location": "Discover Local Cloud Profiles → Profile list: empty state message shown when no local cloud warehouse profiles are found."
+      },
+      "already_saved": {
+        "value": "Bereits gespeichert",
+        "location": "Discover Local Cloud Profiles → Profile row: badge indicating the connection already exists in the saved connection store."
+      },
+      "selected_summary": {
+        "value": "{selected} von {total} ausgewählt",
+        "location": "Discover Local Cloud Profiles → List toolbar: summary counter above the profile list showing how many discovered profiles are checked for import."
+      },
+      "select_all": {
+        "value": "Alle auswählen",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that checks all new discovered profiles."
+      },
+      "clear_selection": {
+        "value": "Auswahl aufheben",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that unchecks all discovered profiles."
+      },
+      "import_selected": {
+        "value": "Ausgewählte importieren",
+        "location": "Discover Local Cloud Profiles → Dialog footer: primary button that imports the checked profiles into saved connections."
+      },
+      "cancel": {
+        "value": "Abbrechen",
+        "location": "Discover Local Cloud Profiles → Dialog footer: secondary button that closes the modal without importing."
+      },
+      "imported_singular": {
+        "value": "{imported} Verbindung importiert, {skipped} übersprungen",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing one discovered profile."
+      },
+      "imported_plural": {
+        "value": "{imported} Verbindungen importiert, {skipped} übersprungen",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing several discovered profiles."
+      },
+      "unavailable_feature": {
+        "value": "Lokale Cloud-Profile erkennen",
+        "location": "Browser preview → status bar: name of the Discover Local Cloud Profiles feature when it is unavailable in the browser."
+      }
+    },
+    "tree": {
+      "discover_local_profiles": {
+        "value": "Lokale Cloud-Profile erkennen",
+        "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
+      }
     }
   }
 }

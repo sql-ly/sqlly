@@ -3,7 +3,7 @@ use sqlly_core::{AuthenticationType, DatabaseType};
 /// Engines the desktop app can connect to with its bundled native drivers. The
 /// first thirteen are first-party; the rest are wire-compatible labels grouped
 /// by family (see `DatabaseType::compatible_with`).
-pub const SELECTABLE_ENGINES: [DatabaseType; 34] = [
+pub const SELECTABLE_ENGINES: [DatabaseType; 38] = [
     DatabaseType::SqlServer,
     DatabaseType::AzureSqlDatabase,
     DatabaseType::Postgres,
@@ -18,6 +18,10 @@ pub const SELECTABLE_ENGINES: [DatabaseType; 34] = [
     DatabaseType::Oracle,
     DatabaseType::Kusto,
     DatabaseType::Redis,
+    DatabaseType::Snowflake,
+    DatabaseType::BigQuery,
+    DatabaseType::Databricks,
+    DatabaseType::Redshift,
     DatabaseType::CockroachDb,
     DatabaseType::YugabyteDb,
     DatabaseType::AmazonAuroraPostgres,
@@ -174,7 +178,11 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         | DatabaseType::Lance
         | DatabaseType::LanceDb => 0,
         // The cluster URI carries the address; HTTPS is implied.
-        DatabaseType::Kusto => 443,
+        DatabaseType::Kusto
+        | DatabaseType::Snowflake
+        | DatabaseType::BigQuery
+        | DatabaseType::Databricks => 443,
+        DatabaseType::Redshift => 5439,
         other => match other.compatible_with().unwrap_or(other) {
             DatabaseType::Postgres => 5432,
             DatabaseType::MySql | DatabaseType::MariaDb => 3306,
@@ -182,6 +190,22 @@ pub fn default_port(engine: DatabaseType) -> u16 {
             _ => 1433,
         },
     }
+}
+
+/// Cloud warehouses that bill for running compute or scanned data. They sign
+/// in through [`crate::connection_editor_warehouse`], and nothing in the app
+/// may query them on a timer or behind the user's back.
+pub fn is_warehouse(engine: DatabaseType) -> bool {
+    is_http_warehouse(engine) || engine == DatabaseType::Redshift
+}
+
+/// The warehouses reached over HTTPS at a fixed port. Redshift is the one
+/// that speaks a wire protocol.
+pub fn is_http_warehouse(engine: DatabaseType) -> bool {
+    matches!(
+        engine,
+        DatabaseType::Snowflake | DatabaseType::BigQuery | DatabaseType::Databricks
+    )
 }
 
 /// Engines that open a local file or directory instead of dialing a server:
@@ -271,7 +295,27 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
     } else if engine == DatabaseType::ClickHouse {
         "service.region.clickhouse.cloud"
     } else {
-        "server.example.com"
+        match engine {
+            DatabaseType::Snowflake => "myorg-account.snowflakecomputing.com",
+            DatabaseType::BigQuery => BIGQUERY_HOST,
+            DatabaseType::Databricks => "dbc-a1b2.cloud.databricks.com",
+            DatabaseType::Redshift => "my-cluster.abc123.us-east-1.redshift.amazonaws.com",
+            _ => "server.example.com",
+        }
+    }
+}
+
+/// The one host BigQuery's API has; the forms fill it in.
+pub const BIGQUERY_HOST: &str = "bigquery.googleapis.com";
+
+/// The Server text after the engine changes: BigQuery's only host is filled
+/// in, and cleared again when leaving. `None` keeps the text.
+pub fn server_after_engine_change(current: &str, next: DatabaseType) -> Option<&'static str> {
+    let current = current.trim();
+    if next == DatabaseType::BigQuery {
+        (current != BIGQUERY_HOST).then_some(BIGQUERY_HOST)
+    } else {
+        (current == BIGQUERY_HOST).then_some("")
     }
 }
 
@@ -280,7 +324,7 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
 /// cluster URI and none of them apply, so the sections are left out rather
 /// than shown as "not available".
 pub fn shows_transport_sections(engine: DatabaseType) -> bool {
-    !uses_cluster_uri(engine) && !engine.is_lance()
+    !uses_cluster_uri(engine) && !engine.is_lance() && !is_http_warehouse(engine)
 }
 
 /// Whether the Database field offers the "all databases" tick. Azure Data
@@ -325,6 +369,8 @@ pub fn database_placeholder(engine: DatabaseType) -> String {
     crate::localization::text(match engine {
         DatabaseType::Oracle => "connections.editor.oracle_database_placeholder",
         DatabaseType::Kusto => "connections.editor.kusto_database_placeholder",
+        DatabaseType::BigQuery => "warehouse.form.project_placeholder",
+        DatabaseType::Databricks => "warehouse.form.catalog_placeholder",
         _ => "connections.editor.optional_database_placeholder",
     })
 }
@@ -374,6 +420,7 @@ pub fn uses_tls_modes(engine: DatabaseType) -> bool {
             | ConnectionKind::ClickHouseHttp
             | ConnectionKind::HranaHttp
             | ConnectionKind::Resp
+            | ConnectionKind::RedshiftWire
     )
 }
 
@@ -452,8 +499,14 @@ pub fn encrypt_after_engine_change(current: bool, next: DatabaseType) -> bool {
 
 pub fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType) -> bool {
     match auth {
-        AuthenticationType::SqlLogin { .. } => !is_file_engine(engine) && !uses_auth_token(engine),
-        AuthenticationType::AuthToken { .. } => uses_auth_token(engine),
+        AuthenticationType::SqlLogin { .. } => {
+            !is_file_engine(engine) && !uses_auth_token(engine) && !is_http_warehouse(engine)
+        }
+        AuthenticationType::AuthToken { .. } => {
+            uses_auth_token(engine)
+                || matches!(engine, DatabaseType::Snowflake | DatabaseType::Databricks)
+        }
+        AuthenticationType::Warehouse(auth) => auth.supports(engine),
         AuthenticationType::Integrated => engine == DatabaseType::SqlServer,
         // Redis: Azure Cache for Redis and Azure Managed Redis accept Entra
         // access tokens (they are Redis-typed profiles on Azure hosts).
@@ -759,6 +812,81 @@ mod tests {
         assert!(shows_transport_sections(DatabaseType::SqlServer));
         assert!(!offers_all_databases(DatabaseType::Kusto));
         assert!(offers_all_databases(DatabaseType::SqlServer));
+    }
+
+    #[test]
+    fn warehouses_get_their_own_address_rows() {
+        for (engine, port, transports) in [
+            (DatabaseType::Snowflake, 443, false),
+            (DatabaseType::BigQuery, 443, false),
+            (DatabaseType::Databricks, 443, false),
+            (DatabaseType::Redshift, 5439, true),
+        ] {
+            assert!(is_warehouse(engine));
+            assert_eq!(default_port(engine), port, "{engine:?}");
+            assert_eq!(shows_transport_sections(engine), transports, "{engine:?}");
+            assert_eq!(is_http_warehouse(engine), !transports, "{engine:?}");
+            assert_eq!(uses_tls_modes(engine), transports, "{engine:?}");
+            assert!(
+                sqlly_core::warehouse::is_warehouse_host(engine, server_placeholder(engine)),
+                "{engine:?}: the example must be an address the engine accepts"
+            );
+        }
+        assert!(!is_warehouse(DatabaseType::Postgres));
+        assert!(!is_warehouse(DatabaseType::Kusto));
+    }
+
+    #[test]
+    fn warehouse_sign_ins_never_cross_engines() {
+        assert!(authentication_supported(
+            DatabaseType::Redshift,
+            &sql_login()
+        ));
+        let token = AuthenticationType::AuthToken {
+            secret_ref: SecretRef::empty_in_memory(),
+        };
+        for (engine, accepts_token) in [
+            (DatabaseType::Snowflake, true),
+            (DatabaseType::Databricks, true),
+            (DatabaseType::BigQuery, false),
+            (DatabaseType::Redshift, false),
+        ] {
+            assert_eq!(
+                authentication_supported(engine, &token),
+                accepts_token,
+                "{engine:?}"
+            );
+            if engine != DatabaseType::Redshift {
+                assert!(!authentication_supported(engine, &sql_login()));
+            }
+        }
+        let google =
+            AuthenticationType::Warehouse(sqlly_core::warehouse::WarehouseAuth::GoogleDefault {
+                impersonate: None,
+            });
+        assert!(authentication_supported(DatabaseType::BigQuery, &google));
+        assert!(!authentication_supported(DatabaseType::Snowflake, &google));
+        assert!(!authentication_supported(DatabaseType::Postgres, &google));
+    }
+
+    #[test]
+    fn bigquery_fills_in_its_only_host_and_takes_it_away_again() {
+        assert_eq!(
+            server_after_engine_change("db.example.com", DatabaseType::BigQuery),
+            Some(BIGQUERY_HOST)
+        );
+        assert_eq!(
+            server_after_engine_change(BIGQUERY_HOST, DatabaseType::BigQuery),
+            None
+        );
+        assert_eq!(
+            server_after_engine_change(BIGQUERY_HOST, DatabaseType::Postgres),
+            Some("")
+        );
+        assert_eq!(
+            server_after_engine_change("db.example.com", DatabaseType::Postgres),
+            None
+        );
     }
 
     #[test]

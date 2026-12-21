@@ -10979,6 +10979,10 @@
         "tunnel_profiles": {
           "value": "터널 프로필 관리…",
           "location": "Command Palette → Tools commands: command title that opens the dialog for managing reusable tunnel profiles (proxy and/or SSH bastion hops) that connections can reference."
+        },
+        "discover_cloud_profiles": {
+          "value": "로컬 클라우드 프로필 검색…",
+          "location": "Command Palette → Tools commands: command title that scans local CLI and tool configs and opens the Discover Local Cloud Profiles review dialog."
         }
       },
       "dbt": {
@@ -12530,6 +12534,10 @@
       "pg_oauth_token": {
         "location": "Connection editor → Authentication: segment for PostgreSQL 18 OAuth with a bearer token the user pastes.",
         "value": "OAuth 토큰"
+      },
+      "warehouse": {
+        "value": "웨어하우스 로그인",
+        "location": "Connection form → Authentication: choice name for Snowflake, BigQuery, Databricks and Redshift connections."
       }
     },
     "azure": {
@@ -41615,6 +41623,58 @@
         "gcp_token": {
           "value": "Google 토큰 요청 실패: {detail}",
           "location": "Cloud IAM connection → Google token error: message shown when the access-token request fails; preserve the provider detail."
+        },
+        "bigquery_sign_in_needed": {
+          "value": "이 연결을 사용하려면 브라우저에서 Google에 로그인하세요.",
+          "location": "Connection error → BigQuery browser sign-in: no sign-in is stored, or Google no longer accepts it."
+        },
+        "bigquery_client_id": {
+          "value": "브라우저 로그인에는 Google Cloud 프로젝트의 OAuth 클라이언트 ID가 필요합니다. 연결에 입력하거나 애플리케이션 기본 사용자 인증 정보를 사용하세요.",
+          "location": "Connection error → BigQuery browser sign-in: the OAuth client id field is empty."
+        },
+        "bigquery_reauth": {
+          "value": "Google에서 다시 로그인하도록 요구합니다. `gcloud auth application-default login`을 실행한 다음 다시 시도하세요.",
+          "location": "Connection error → BigQuery credentials file: Google no longer accepts the stored sign-in. Keep the command as it is."
+        },
+        "bigquery_admin_policy": {
+          "value": "Google Workspace 관리자가 이 로그인을 차단했습니다. OAuth 클라이언트를 허용하도록 요청하거나 애플리케이션 기본 사용자 인증 정보를 사용하세요.",
+          "location": "Connection error → BigQuery: the user's Google Workspace administrator blocks the sign-in."
+        },
+        "bigquery_credentials_file": {
+          "value": "Google 사용자 인증 정보 파일 {path}을(를) 사용할 수 없습니다: {detail}",
+          "location": "Connection error → BigQuery: a Google credentials file cannot be read or is of a kind SQLLY does not support. {path} is the file, {detail} the reason."
+        },
+        "bigquery_refused": {
+          "value": "Google에서 SQLLY에 토큰을 발급하지 않았습니다: {detail}",
+          "location": "Connection error → BigQuery: Google's sign-in service refused or could not be reached. {detail} is the reason it gave."
+        },
+        "bigquery_sign_in_timeout": {
+          "value": "브라우저 로그인이 제시간에 완료되지 않았습니다.",
+          "location": "Connection error → BigQuery browser sign-in: the user did not finish within five minutes."
+        },
+        "databricks_sign_in_needed": {
+          "value": "이 연결을 사용하려면 브라우저에서 Databricks에 로그인하세요.",
+          "location": "Connection error → Databricks: no browser sign-in is stored, or it has run out."
+        },
+        "databricks_client_id": {
+          "value": "브라우저 로그인에는 Databricks 계정 콘솔의 OAuth 앱 클라이언트 ID가 필요합니다. 연결에 입력하거나 액세스 토큰을 사용하세요.",
+          "location": "Connection error → Databricks browser or service principal sign-in: the client id field is empty."
+        },
+        "databricks_not_a_workspace": {
+          "value": "\"{server}\"은(는) Databricks 작업 영역 주소가 아니므로 SQLLY가 로그인 정보를 보내지 않았습니다.",
+          "location": "Connection error → Databricks sign-in: the server address is not a Databricks host, so no credential was sent."
+        },
+        "databricks_port_in_use": {
+          "value": "포트 {port}이(가) 사용 중이어서 브라우저의 응답을 받을 수 없습니다: {detail}",
+          "location": "Connection error → Databricks browser sign-in: the local port for the browser's answer cannot be opened. {detail} is the system's own text."
+        },
+        "databricks_refused": {
+          "value": "Databricks가 SQLLY에 토큰을 발급하지 않았습니다: {detail}",
+          "location": "Connection error → Databricks sign-in: the token request failed. {detail} is the server's own text."
+        },
+        "databricks_sign_in_timeout": {
+          "value": "브라우저 로그인이 제시간에 완료되지 않았습니다.",
+          "location": "Connection error → Databricks browser sign-in: the user did not finish in the browser within five minutes."
         }
       },
       "iam_token_missing": {
@@ -42302,6 +42362,34 @@
       "unsupported_capability": {
         "value": "지원되지 않는 기능: {capability}",
         "location": "Feature actions → Capability error: message shown when the requested capability is not implemented, naming the capability."
+      },
+      "bigquery_over_byte_cap": {
+        "value": "{detail} 청구된 금액은 없습니다. 실행하려면 연결 설정에서 바이트 한도를 높이세요.",
+        "location": "Query results → Messages: BigQuery refused a query because it would bill more bytes than the connection allows. {detail} is Google's own sentence."
+      },
+      "bigquery_host": {
+        "value": "{host}은(는) BigQuery API가 아닙니다. SQLLY는 Google 로그인 정보를 {expected}에만 보냅니다.",
+        "location": "Connection error → BigQuery: the server field holds an address that is not Google's API. {host} is the typed address, {expected} the right one."
+      },
+      "bigquery_not_signed_in": {
+        "value": "이 연결에는 아직 Google 로그인이 없습니다. 연결을 열고 로그인 방법을 선택한 다음 다시 연결하세요.",
+        "location": "Connection error → BigQuery: the connection has no Google token."
+      },
+      "bigquery_no_billing_project": {
+        "value": "연결 설정에서 쿼리를 실행하고 비용을 지불할 프로젝트를 선택한 다음 다시 실행하세요.",
+        "location": "Query results → Messages for BigQuery: the connection does not say which Google Cloud project pays."
+      },
+      "bigquery_job_unknown": {
+        "value": "SQLLY가 BigQuery 작업 {job}의 상태를 확인할 수 없게 되어 BigQuery에 취소를 요청했습니다. 작업이 완료되어 요금이 청구될 수 있으므로 다시 실행하기 전에 확인하세요. ({detail})",
+        "location": "Query results → Messages: the connection to Google broke while a BigQuery job was running. {job} is the job id, {detail} the technical reason."
+      },
+      "bigquery_not_a_read": {
+        "value": "BigQuery가 이 문을 SELECT가 아닌 {kind}(으)로 분류하므로 읽기 전용 연결에서는 실행하지 않습니다.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a statement after Google classified it. {kind} is Google's statement type, such as CREATE_TABLE."
+      },
+      "bigquery_routine_not_allowed": {
+        "value": "이 쿼리가 사용하는 {routine}은(는) BigQuery 외부에서 코드를 실행할 수 있거나 확인할 수 없으므로 읽기 전용 연결에서는 실행하지 않습니다.",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a query because of a function it uses. {routine} is the function's full name."
       }
     },
     "libsql": {
@@ -49997,6 +50085,522 @@
               "value": "옵티마이저는 사용자 함수 내부를 들여다볼 수 없으므로 필터나 열 프루닝이 이를 통과하지 못하며, 행을 객체로 변환하는 데 CPU와 가비지 컬렉션 비용이 듭니다. DataFrame 식을 쓰면 이를 피할 수 있습니다."
             }
           }
+        },
+        "snowflake": {
+          "result": {
+            "description": {
+              "value": "쿼리의 최종 결과 집합을 클라이언트 또는 결과 캐시로 출력합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Result` does."
+            },
+            "performance": {
+              "value": "자체 비용은 거의 없으며 실제 작업은 하위 연산자에서 수행됩니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Result` is fine and when it is a problem."
+            }
+          },
+          "table_scan": {
+            "description": {
+              "value": "Snowflake 테이블의 마이크로 파티션에서 열을 읽으며, 최소/최대 메타데이터상 쿼리 조건과 맞지 않는 파티션을 프루닝합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `TableScan` does."
+            },
+            "performance": {
+              "value": "partitionsAssigned와 partitionsTotal을 비교하세요. 거의 모든 마이크로 파티션이 스캔된다면 클러스터링 키에 선택적인 조건을 추가하거나 테이블에 클러스터링 키를 정의하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `TableScan` is fine and when it is a problem."
+            }
+          },
+          "external_scan": {
+            "description": {
+              "value": "클라우드 객체 스토리지의 외부 스테이지 또는 외부 테이블에서 파일을 읽습니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ExternalScan` does."
+            },
+            "performance": {
+              "value": "경로 파생 열에 대한 파티션 프루닝을 사용하면 스테이지의 모든 파일을 나열하고 읽는 작업을 피할 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ExternalScan` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "들어오는 행에 대해 조건을 평가하고 일치하지 않는 행을 제외합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Filter` does."
+            },
+            "performance": {
+              "value": "프루닝되지 않은 TableScan 위의 필터는 해당 조건만으로 Snowflake가 마이크로 파티션을 건너뛰지 못했음을 의미합니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "inner_join": {
+            "description": {
+              "value": "조인 조건이 일치하는 두 입력의 행을 일반적으로 분산 해시 조인으로 결합합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `InnerJoin` does."
+            },
+            "performance": {
+              "value": "큰 빌드 입력이나 편향된 조인 키는 로컬 SSD나 원격 스토리지로 스필될 수 있습니다. 조인 전에 양쪽 입력을 필터링하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `InnerJoin` is fine and when it is a problem."
+            }
+          },
+          "left_outer_join": {
+            "description": {
+              "value": "왼쪽 입력의 모든 행을 유지하고 오른쪽에서 일치하지 않는 열을 NULL로 채우는 해시 조인입니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `LeftOuterJoin` does."
+            },
+            "performance": {
+              "value": "메모리 스필을 피하려면 오른쪽(빌드) 측을 작게 유지하고 필터링하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `LeftOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "right_outer_join": {
+            "description": {
+              "value": "오른쪽 입력의 모든 행을 유지하고 왼쪽에서 일치하지 않는 열을 NULL로 채우는 해시 조인입니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `RightOuterJoin` does."
+            },
+            "performance": {
+              "value": "메모리 스필을 피하려면 빌드 측을 작게 유지하고 필터링하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `RightOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "full_outer_join": {
+            "description": {
+              "value": "양쪽 입력의 모든 행을 유지하고 일치 항목이 없는 곳에 NULL을 출력하는 해시 조인입니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `FullOuterJoin` does."
+            },
+            "performance": {
+              "value": "빌드 측 버퍼링과 일치 행 추적이 필요하므로 큰 입력에서는 스필 여부를 확인하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `FullOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "semi_join": {
+            "description": {
+              "value": "오른쪽 입력에 하나 이상 일치하는 항목이 있는 왼쪽 입력의 행을 반환합니다(EXISTS 또는 IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SemiJoin` does."
+            },
+            "performance": {
+              "value": "왼쪽 행의 중복을 피하고 첫 번째 일치 후 중단할 수 있어 내부 조인 후 DISTINCT를 수행하는 것보다 저렴합니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SemiJoin` is fine and when it is a problem."
+            }
+          },
+          "anti_join": {
+            "description": {
+              "value": "오른쪽 입력에 일치하는 행이 없는 왼쪽 입력의 행을 반환합니다(NOT EXISTS 또는 NOT IN).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `AntiJoin` does."
+            },
+            "performance": {
+              "value": "NOT IN 조건의 NULL 값에 유의하고 오른쪽 입력이 큰 경우 스필 여부를 확인하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `AntiJoin` is fine and when it is a problem."
+            }
+          },
+          "cartesian_join": {
+            "description": {
+              "value": "한 입력의 모든 행을 다른 입력의 모든 행과 짝짓습니다(카티션 곱).",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `CartesianJoin` does."
+            },
+            "performance": {
+              "value": "행 수가 두 입력의 곱으로 증가합니다. 조인 조건이 누락되었거나 비동등 조건으로 인해 카티션 곱이 발생했는지 확인하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `CartesianJoin` is fine and when it is a problem."
+            }
+          },
+          "join_filter": {
+            "description": {
+              "value": "조인의 빌드 측에서 푸시다운되는 런타임 블룸 또는 최소/최대 필터로, 프로브 측의 행을 조기에 프루닝합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `JoinFilter` does."
+            },
+            "performance": {
+              "value": "프로브 측에서 읽는 행과 마이크로 파티션 수를 줄여 주는 최적화입니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `JoinFilter` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "키 열별로 행을 그룹화하고 SUM, COUNT, AVG 같은 집계 함수를 계산합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "카디널리티가 높은 GROUP BY 키는 해시 테이블이 웨어하우스 노드 메모리를 초과할 경우 로컬 또는 원격 스토리지로 스필될 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "정렬 키에 따라 모든 입력 행을 정렬합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Sort` does."
+            },
+            "performance": {
+              "value": "크고 넓은 결과 집합의 정렬은 메모리를 많이 사용하며 로컬 또는 원격 디스크 스필을 자주 유발합니다. 서브쿼리의 불필요한 ORDER BY 절을 제거하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "sort_with_limit": {
+            "description": {
+              "value": "전체 입력을 정렬하지 않고 정렬 순서상 상위 N개 행을 찾습니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SortWithLimit` does."
+            },
+            "performance": {
+              "value": "전체 Sort 후 제한을 적용하는 것보다 훨씬 저렴하고 메모리도 적게 사용합니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SortWithLimit` is fine and when it is a problem."
+            }
+          },
+          "window_function": {
+            "description": {
+              "value": "입력 행에 대해 파티션 및 정렬된 OVER (...) 분석 함수를 평가합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WindowFunction` does."
+            },
+            "performance": {
+              "value": "큰 파티션이나 넓은 행은 윈도우 정렬 중 스필될 수 있습니다. 윈도우 함수 전에 프로젝션 열을 줄이세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WindowFunction` is fine and when it is a problem."
+            }
+          },
+          "with_clause": {
+            "description": {
+              "value": "한 번 구체화되어 여러 참조에서 읽을 수 있는 공통 테이블 식(CTE)을 정의합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithClause` does."
+            },
+            "performance": {
+              "value": "큰 CTE를 구체화하면 스필이 발생할 수 있습니다. 각 WithReference가 정말 모든 열을 필요로 하는지 확인하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithClause` is fine and when it is a problem."
+            }
+          },
+          "with_reference": {
+            "description": {
+              "value": "WithClause 공통 테이블 식이 생성한 행을 읽습니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithReference` does."
+            },
+            "performance": {
+              "value": "CTE가 작으면 비용이 낮습니다. CTE가 크고 프루닝되지 않았다면 더 이른 단계에서 필터링하는 것을 고려하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithReference` is fine and when it is a problem."
+            }
+          },
+          "union_all": {
+            "description": {
+              "value": "중복을 제거하지 않고 둘 이상의 입력 행을 연결합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `UnionAll` does."
+            },
+            "performance": {
+              "value": "해싱이나 정렬 없이 행을 스트리밍하므로 UNION보다 훨씬 저렴합니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `UnionAll` is fine and when it is a problem."
+            }
+          },
+          "flatten": {
+            "description": {
+              "value": "반정형 VARIANT, OBJECT 또는 ARRAY 값을 여러 관계형 행으로 전개합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Flatten` does."
+            },
+            "performance": {
+              "value": "행 수가 급격히 늘어날 수 있으므로 가능하면 전개 전에 필터링하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Flatten` is fine and when it is a problem."
+            }
+          },
+          "generator": {
+            "description": {
+              "value": "테이블을 읽지 않고 TABLE(GENERATOR(...))를 사용해 행을 생성합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Generator` does."
+            },
+            "performance": {
+              "value": "작은 시퀀스에서는 빠릅니다. 대규모 크로스 조인으로 이어지지 않도록 ROWCOUNT 한도를 확인하세요.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Generator` is fine and when it is a problem."
+            }
+          },
+          "values_clause": {
+            "description": {
+              "value": "VALUES 절에서 인라인 상수 행을 생성합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ValuesClause` does."
+            },
+            "performance": {
+              "value": "작은 리터럴 목록에서는 비용이 거의 들지 않습니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ValuesClause` is fine and when it is a problem."
+            }
+          },
+          "insert": {
+            "description": {
+              "value": "대상 Snowflake 테이블의 마이크로 파티션을 쓰거나 수정하거나 삭제합니다.",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Insert` does."
+            },
+            "performance": {
+              "value": "DML은 수정된 행이 포함된 마이크로 파티션 전체를 다시 씁니다. DML 필터 키로 클러스터링하면 쓰기 증폭을 줄일 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Insert` is fine and when it is a problem."
+            }
+          }
+        },
+        "bigquery": {
+          "input": {
+            "description": {
+              "value": "BigQuery Capacitor 스토리지에서 열을 읽으며 파티션·클러스터 프루닝과 푸시다운된 필터를 적용합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Input` does."
+            },
+            "performance": {
+              "value": "과금 바이트와 recordsRead를 확인하세요. SELECT *를 피하고 파티셔닝 및 클러스터링 열로 필터링해 스캔 데이터를 최소화하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Input` is fine and when it is a problem."
+            }
+          },
+          "join": {
+            "description": {
+              "value": "분산 셔플 워커 전반에서 두 상위 스테이지의 행을 결합합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Join` does."
+            },
+            "performance": {
+              "value": "shuffleOutputBytesSpilled, 워커 computeRatio 편향, 그리고 recordsWritten이 recordsRead를 크게 초과하는 크로스 조인 행 폭증에 유의하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Join` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "분산 슬롯에서 행을 그룹화하고 집계 함수를 평가합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "카디널리티가 높은 그룹화 키는 셔플 양을 늘리고 스필을 유발할 수 있습니다. 집계 전에 행을 필터링하고 편향된 키를 피하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "ORDER BY 키로 행을 정렬하며 주로 LIMIT 또는 분석 윈도우로 전달됩니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Sort` does."
+            },
+            "performance": {
+              "value": "LIMIT 없는 전역 ORDER BY는 마지막에 모든 행이 단일 워커를 거치도록 강제합니다. LIMIT을 추가하거나 불필요한 정렬을 제거하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "repartition": {
+            "description": {
+              "value": "데이터 균형을 맞추거나 하위 조인·집계용 해시 키를 정렬하기 위해 셔플 워커 간에 행을 재분배합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Repartition` does."
+            },
+            "performance": {
+              "value": "높은 shuffleOutputBytes 또는 스필된 셔플 바이트는 대량의 중간 데이터 이동을 나타냅니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Repartition` is fine and when it is a problem."
+            }
+          },
+          "coalesce": {
+            "description": {
+              "value": "상위 워커의 작은 출력 파티션을 더 적은 샤드로 합칩니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Coalesce` does."
+            },
+            "performance": {
+              "value": "보통 비용이 낮으며, waitRatioMax가 높으면 느린 상위 워커가 있음을 시사합니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Coalesce` is fine and when it is a problem."
+            }
+          },
+          "compute": {
+            "description": {
+              "value": "상위 스테이지의 행에 대해 식, 프로젝션, 필터 또는 분석 함수를 평가합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Compute` does."
+            },
+            "performance": {
+              "value": "computeRatioAvg 대비 높은 computeRatioMax는 워커 편향이나 비용이 큰 UDF/정규식 평가를 나타냅니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Compute` is fine and when it is a problem."
+            }
+          },
+          "output": {
+            "description": {
+              "value": "클라이언트가 가져갈 수 있도록 최종 쿼리 결과를 임시 테이블이나 대상 테이블에 씁니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Output` does."
+            },
+            "performance": {
+              "value": "단일 워커를 사용하는 큰 출력 스테이지는 writeRatioMax에서 병목이 생길 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Output` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "요청된 수만큼 행이 생성되면 읽기를 중단합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Limit` does."
+            },
+            "performance": {
+              "value": "LIMIT을 아래로 푸시하면 하위 셔플 및 정렬 작업을 줄일 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Limit` is fine and when it is a problem."
+            }
+          },
+          "analytic": {
+            "description": {
+              "value": "파티션된 스트림에서 윈도우 함수(OVER PARTITION BY ... ORDER BY ...)를 평가합니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Analytic` does."
+            },
+            "performance": {
+              "value": "PARTITION BY가 없거나 파티션 키가 심하게 편향된 윈도우는 단일 슬롯에 병목을 만들고 스필될 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Analytic` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "스토리지 스캔 또는 조인 이후 평가된 조건과 일치하지 않는 행을 걸러냅니다.",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Filter` does."
+            },
+            "performance": {
+              "value": "버려질 행을 읽고 셔플하지 않도록 선택적인 조건이 Input 스테이지로 푸시다운될 수 있게 하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "union": {
+            "description": {
+              "value": "여러 상위 분기의 행을 합칩니다(UNION ALL 또는 UNION DISTINCT).",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Union` does."
+            },
+            "performance": {
+              "value": "중복 제거가 필요하지 않다면 UNION DISTINCT보다 UNION ALL을 우선 사용하세요.",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Union` is fine and when it is a problem."
+            }
+          }
+        },
+        "redshift": {
+          "seq_scan": {
+            "description": {
+              "value": "슬라이스 전반에서 Redshift 테이블의 컬럼형 블록을 스캔하며 존 맵이 필터 범위를 제외하는 블록을 건너뜁니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Seq Scan` does."
+            },
+            "performance": {
+              "value": "존 맵 프루닝은 테이블의 SORTKEY가 필터 열과 일치하고 VACUUM을 통해 정렬 상태가 유지될 때만 효과적입니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Seq Scan` is fine and when it is a problem."
+            }
+          },
+          "hash_join": {
+            "description": {
+              "value": "내부 입력으로 해시 테이블을 만들고 Redshift 슬라이스에서 외부 입력으로 프로브합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash Join` does."
+            },
+            "performance": {
+              "value": "분산 태그를 확인하세요. DS_DIST_NONE이 이상적(동일 위치)이며, DS_BCAST_INNER는 내부 테이블을 모든 슬라이스로 브로드캐스트하고 DS_DIST_BOTH는 양쪽 테이블을 네트워크로 재분배합니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash Join` is fine and when it is a problem."
+            }
+          },
+          "merge_join": {
+            "description": {
+              "value": "조인 키로 이미 정렬된 두 입력을 조인합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge Join` does."
+            },
+            "performance": {
+              "value": "두 테이블이 동일한 DISTKEY와 SORTKEY를 공유하고(DS_DIST_NONE) VACUUM이 유지될 때 Redshift에서 가장 빠른 조인입니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge Join` is fine and when it is a problem."
+            }
+          },
+          "nested_loop": {
+            "description": {
+              "value": "외부 입력의 각 행마다 내부 입력을 한 번씩 평가하며, 보통 비동등 조인이나 카티션 곱에 사용됩니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Nested Loop` does."
+            },
+            "performance": {
+              "value": "큰 테이블에서는 매우 느릴 수 있습니다. 누락된 조인 조건이나 DS_BCAST_INNER 브로드캐스트 비용을 확인하세요.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Nested Loop` is fine and when it is a problem."
+            }
+          },
+          "hash": {
+            "description": {
+              "value": "상위 Hash Join을 위해 메모리 내 해시 테이블을 생성합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash` does."
+            },
+            "performance": {
+              "value": "해시 테이블이 WLM 슬롯 메모리를 초과하면 디스크로 스필되어 조인이 크게 느려집니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash` is fine and when it is a problem."
+            }
+          },
+          "hash_aggregate": {
+            "description": {
+              "value": "해시 테이블을 사용해 행을 그룹화하여 GROUP BY 또는 DISTINCT 집계를 계산합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN HashAggregate` does."
+            },
+            "performance": {
+              "value": "카디널리티가 높은 그룹화 키는 WLM 메모리를 초과해 디스크로 스필될 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN HashAggregate` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "입력 행에 대해 스칼라 집계 또는 정렬된 스트림 집계를 계산합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Aggregate` does."
+            },
+            "performance": {
+              "value": "입력이 이미 그룹화 키로 정렬되어 있으면 비용이 낮습니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "지정된 키 열에 따라 행을 정렬합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Sort` does."
+            },
+            "performance": {
+              "value": "큰 정렬은 WLM 슬롯 메모리를 초과하면 디스크로 스필됩니다. 테이블의 SORTKEY를 맞추면 명시적 정렬을 피할 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Sort` is fine and when it is a problem."
+            }
+          },
+          "merge": {
+            "description": {
+              "value": "컴퓨팅 슬라이스의 사전 정렬된 스트림을 리더 노드에서 최종 ORDER BY 순서로 병합합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge` does."
+            },
+            "performance": {
+              "value": "리더 노드에서 실행됩니다. 큰 정렬 결과를 반환할 때는 LIMIT을 추가하세요.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge` is fine and when it is a problem."
+            }
+          },
+          "network": {
+            "description": {
+              "value": "컴퓨팅 슬라이스 간 또는 리더 노드로 행을 전송합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Network` does."
+            },
+            "performance": {
+              "value": "대규모 네트워크 전송은 정렬되지 않은 DISTKEY 또는 리더로 보내는 큰 미정렬 결과를 의미합니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Network` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "LIMIT 개수에 도달하면 행 반환을 중단합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Limit` does."
+            },
+            "performance": {
+              "value": "Merge 아래로 푸시되면 리더 노드 병합과 네트워크 전송을 줄입니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Limit` is fine and when it is a problem."
+            }
+          },
+          "subquery_scan": {
+            "description": {
+              "value": "서브쿼리 또는 파생 테이블이 생성한 행을 읽습니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Subquery Scan` does."
+            },
+            "performance": {
+              "value": "하위 테이블 스캔으로의 조건 푸시다운을 막지 않는 한 보통 비용이 낮습니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Subquery Scan` is fine and when it is a problem."
+            }
+          },
+          "window": {
+            "description": {
+              "value": "파티션 및 정렬된 행에 대해 분석 윈도우 함수를 평가합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Window` does."
+            },
+            "performance": {
+              "value": "PARTITION BY 및 ORDER BY 키 정렬이 필요하며 큰 파티션에서는 스필될 수 있습니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Window` is fine and when it is a problem."
+            }
+          },
+          "append": {
+            "description": {
+              "value": "여러 서브플랜의 행을 연결합니다(UNION ALL).",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Append` does."
+            },
+            "performance": {
+              "value": "중복 제거 오버헤드 없이 행을 스트리밍합니다.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Append` is fine and when it is a problem."
+            }
+          },
+          "unique": {
+            "description": {
+              "value": "정렬된 입력 스트림에서 중복 행을 제거합니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Unique` does."
+            },
+            "performance": {
+              "value": "상위 Sort가 필요합니다. 중복 가능성이 없다면 UNION ALL을 사용하세요.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Unique` is fine and when it is a problem."
+            }
+          },
+          "s3_query_scan": {
+            "description": {
+              "value": "Amazon S3에서 Redshift Spectrum 외부 테이블을 직접 읽습니다.",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN S3 Query Scan` does."
+            },
+            "performance": {
+              "value": "S3 스캔 바이트를 최소화하려면 파티션 열로 필터링하고 컬럼형 포맷(Parquet/ORC)을 사용하세요.",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN S3 Query Scan` is fine and when it is a problem."
+            }
+          }
         }
       },
       "group": {
@@ -51684,6 +52288,48 @@
               "location": "Execution Plan → Findings → Spill: action for a spill on an engine without specific advice.",
               "value": "이 연산자가 처리하는 행과 열을 줄이거나 쿼리에 작업 메모리를 더 주세요."
             }
+          },
+          "snowflake_remote_spill": {
+            "summary": {
+              "value": "{operator} 연산자가 원격 클라우드 스토리지로 {spilled}를 스필했습니다.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to remote object storage."
+            },
+            "why": {
+              "value": "노드 메모리와 로컬 SSD가 모두 가득 차면 원격 스토리지 스필이 발생해 심각한 네트워크 I/O 지연이 추가되고 웨어하우스 실행 시간과 크레딧 비용이 증가합니다.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake remote storage spill costs."
+            },
+            "action": {
+              "value": "노드당 메모리와 로컬 SSD를 늘리기 위해 가상 웨어하우스를 스케일 업하거나, 더 이른 필터링, 프로젝션 열 축소, 불필요한 ORDER BY나 넓은 GROUP BY 키 제거로 중간 데이터 양을 줄이세요.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake remote storage spill."
+            }
+          },
+          "snowflake_local_spill": {
+            "summary": {
+              "value": "{operator} 연산자가 로컬 SSD 스토리지로 {spilled}를 스필했습니다.",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to local warehouse SSD."
+            },
+            "why": {
+              "value": "연산자의 작업 집합이 웨어하우스 노드 RAM을 초과하면 Snowflake는 로컬 SSD로 스필하며 정렬, 조인 및 고카디널리티 집계가 느려집니다.",
+              "location": "Execution Plan → Findings → Spill: why Snowflake local SSD spill costs."
+            },
+            "action": {
+              "value": "{operator}로 전달되는 열을 줄이고 행을 더 일찍 필터링하거나, 작업 집합을 줄일 수 없다면 더 큰 가상 웨어하우스에서 쿼리를 실행하세요.",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake local SSD spill."
+            }
+          },
+          "bigquery_shuffle_spill": {
+            "summary": {
+              "value": "{operator} 스테이지가 셔플 데이터 {spilled}를 디스크로 스필했습니다.",
+              "location": "Execution Plan → Findings → Spill: summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero."
+            },
+            "why": {
+              "value": "BigQuery 셔플 스필은 스테이지의 중간 출력이 메모리 내 셔플 용량을 초과할 때 발생하며 슬롯 시간과 전체 지연을 늘립니다.",
+              "location": "Execution Plan → Findings → Spill: why BigQuery shuffle spill costs."
+            },
+            "action": {
+              "value": "조인이나 집계 전에 행을 필터링하고 사용하지 않는 열을 제거하며, 편향된 키나 고카디널리티 GROUP BY 열이 있는지 확인하세요.",
+              "location": "Execution Plan → Findings → Spill: action for BigQuery shuffle spill."
+            }
           }
         },
         "spool": {
@@ -52374,6 +53020,62 @@
               "location": "Execution Plan → Findings → Join Fanout: action for a join fan-out hidden by DISTINCT or GROUP BY.",
               "value": "조인 조건을 확인하세요. 추가로 일치하는 행이 필요 없다면 조건에 열이 하나 빠진 것입니다. 일치하는 행이 있는지만 중요하다면 조인 대신 EXISTS를 사용하세요. 합계가 필요하다면 행이 많은 쪽을 먼저 집계한 뒤 그 결과를 조인하세요."
             }
+          },
+          "bigquery_cartesian_join": {
+            "summary": {
+              "value": "{operator} 스테이지가 행 수량을 배로 증폭시켰습니다({detail}).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion."
+            },
+            "why": {
+              "value": "크로스 조인이나 다대다 조인은 중간 행을 급격히 늘려 셔플 바이트, 슬롯 밀리초 및 셔플 스필 위험을 높입니다.",
+              "location": "Execution Plan → Findings → Join Fanout: why a BigQuery cartesian or fanout join costs."
+            },
+            "action": {
+              "value": "조인 조건 양쪽에 선택적인 동등 키가 포함되어 있는지 확인하거나, 조인 전에 입력을 중복 제거하고 사전 집계하세요.",
+              "location": "Execution Plan → Findings → Join Fanout: action for a BigQuery cartesian or fanout join."
+            }
+          },
+          "redshift_bcast_inner": {
+            "summary": {
+              "value": "{operator} 연산자가 내부 테이블을 모든 슬라이스로 브로드캐스트합니다(DS_BCAST_INNER).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_BCAST_INNER distribution."
+            },
+            "why": {
+              "value": "브로드캐스트는 클러스터 네트워크를 통해 전체 내부 결과를 모든 컴퓨팅 슬라이스로 복사하므로 내부 측이 크면 비용이 큽니다.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_BCAST_INNER costs."
+            },
+            "action": {
+              "value": "두 테이블의 조인 열에 DISTKEY를 맞춰 동일 위치 조인(DS_DIST_NONE)을 유도하거나, 내부 테이블이 작고 변경이 적은 차원 테이블이라면 DISTSTYLE ALL을 설정하세요.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_BCAST_INNER."
+            }
+          },
+          "redshift_dist_both": {
+            "summary": {
+              "value": "{operator} 연산자가 양쪽 조인 입력을 슬라이스 간에 재분배합니다(DS_DIST_BOTH).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_BOTH distribution."
+            },
+            "why": {
+              "value": "어느 입력도 조인 키로 분산되어 있지 않아 Redshift가 조인 전에 양쪽을 해시해 네트워크로 전송합니다.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_BOTH costs."
+            },
+            "action": {
+              "value": "일치하는 행이 같은 슬라이스에 위치하도록(DS_DIST_NONE) 두 테이블의 조인 열에 동일한 DISTKEY를 설정하세요.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_BOTH."
+            }
+          },
+          "redshift_dist_all_none": {
+            "summary": {
+              "value": "{operator} 연산자가 DISTSTYLE ALL 외부 테이블과 동일 위치 내부 테이블을 조인합니다(DS_DIST_ALL_NONE).",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_ALL_NONE distribution."
+            },
+            "why": {
+              "value": "조인 중 네트워크 재분배는 일어나지 않지만 DISTSTYLE ALL은 모든 노드에 외부 테이블을 복제하므로 해당 테이블이 크면 스토리지 및 적재 비용이 증가합니다.",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_ALL_NONE matters."
+            },
+            "action": {
+              "value": "외부 테이블이 작은 차원 테이블인지 확인하세요. 크거나 자주 갱신된다면 조인 열의 DISTSTYLE KEY로 전환하세요.",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_ALL_NONE."
+            }
           }
         },
         "dependent_subquery": {
@@ -52602,6 +53304,20 @@
               "location": "Execution Plan → Findings → Partition Pruning: action for a ClickHouse read of all granules.",
               "value": "이 필터가 자주 쓰인다면 해당 열을 테이블 ORDER BY 키의 선행 열로 만들거나, 데이터 스키핑 인덱스 또는 그 열로 정렬된 프로젝션을 추가하세요. 아래 문은 현재의 정렬 키와 파티션 키를 보여 줍니다."
             }
+          },
+          "snowflake_unpruned_scan": {
+            "summary": {
+              "value": "{table} 스캔이 전체 {partitions_total}개 중 {partitions_scanned}개의 마이크로 파티션을 읽었습니다({pruned_percent} 프루닝됨).",
+              "location": "Execution Plan → Findings → Partition Pruning: summary: Snowflake TableScan reading almost all or all micro-partitions of a large table."
+            },
+            "why": {
+              "value": "Snowflake는 열별 최소/최대 메타데이터로 마이크로 파티션을 프루닝합니다. 거의 모든 마이크로 파티션을 스캔하면 I/O 시간과 가상 웨어하우스 크레딧 사용량이 증가합니다.",
+              "location": "Execution Plan → Findings → Partition Pruning: why an unpruned Snowflake micro-partition scan costs."
+            },
+            "action": {
+              "value": "선행 클러스터링 열을 함수로 감싸지 않고 선택적으로 필터링하거나, 자주 쓰는 필터 조건에 맞춰 {table}에 클러스터링 키(ALTER TABLE {table} CLUSTER BY (...))를 정의하세요.",
+              "location": "Execution Plan → Findings → Partition Pruning: action for an unpruned Snowflake micro-partition scan."
+            }
           }
         },
         "scalar_udf": {
@@ -52649,6 +53365,20 @@
             "action": {
               "location": "Execution Plan → Findings → Parallel Skew: action for parallel skew.",
               "value": "행은 조인 열이나 그룹화 열을 해시해 스레드에 나뉘므로, 매우 흔한 값 하나(흔히 NULL)가 있으면 대부분의 행이 한 스레드로 갑니다. 그 열의 값이 어떻게 분포되어 있는지 확인하세요. 이 문에서 병렬 처리가 조금이라도 이득이 되는지 보려면 직렬 실행과 비교하세요."
+            }
+          },
+          "bigquery_worker_skew": {
+            "summary": {
+              "value": "{operator} 스테이지에 워커 실행 편향이 있습니다({detail}).",
+              "location": "Execution Plan → Findings → Parallel Skew: summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker."
+            },
+            "why": {
+              "value": "소수의 느린 워커가 나머지보다 훨씬 많은 행을 처리해 전체 스테이지가 가장 느린 샤드를 기다리게 됩니다.",
+              "location": "Execution Plan → Findings → Parallel Skew: why BigQuery worker skew costs."
+            },
+            "action": {
+              "value": "JOIN, GROUP BY 또는 PARTITION BY 절의 핫 키(NULL 또는 기본 센티넬 값 등)를 확인해 조기에 걸러내거나 편향된 조인 키에 솔팅을 적용하세요.",
+              "location": "Execution Plan → Findings → Parallel Skew: action for BigQuery worker skew."
             }
           }
         },
@@ -54507,6 +55237,10 @@
         "url_unrecognized": {
           "value": "연결 URL 형식을 인식할 수 없습니다",
           "location": "File menu → Import From Other Tools → DBeaver import preview: lowercase clause inserted as {reason} after “Skipped {name}:” when a URL-configured DBeaver connection’s URL is not in any connection-string format SQLLY recognizes."
+        },
+        "gcloud_adc_missing": {
+          "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
+          "value": "Application Default Credentials를 찾을 수 없습니다(`gcloud auth application-default login` 실행)"
         }
       }
     },
@@ -56594,6 +57328,170 @@
       "use_ended_transaction": {
         "value": "중지됨: USE {database}가 단일 트랜잭션을 유지하던 연결을 닫아 그 이전의 모든 작업이 롤백되었습니다. 데이터베이스를 전환하는 스크립트는 단일 트랜잭션 옵션 없이 실행하세요.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
+    },
+    "redshift": {
+      "sign_in": {
+        "sha256": {
+          "value": "인증 실패: 이 데이터베이스 사용자는 SHA-256 암호를 사용하며 SQLly는 아직 이 방식으로 로그인할 수 없습니다. AWS IAM으로 로그인하거나 관리자에게 MD5 해시로 암호를 다시 설정해 달라고 요청하세요.",
+          "location": "Connection error → Amazon Redshift: the server asked for SHA-256 password sign-in."
+        },
+        "identity_provider": {
+          "value": "인증 실패: 서버가 ID 공급자 토큰을 요청했지만 SQLly는 아직 이 방식으로 로그인할 수 없습니다. AWS IAM 또는 데이터베이스 암호로 로그인하세요.",
+          "location": "Connection error → Amazon Redshift: the server asked for an identity provider token."
+        },
+        "iam_missing": {
+          "value": "인증 실패: 이 연결에 Amazon Redshift 임시 암호가 없습니다. SQLly에서 다시 연결하여 요청하세요.",
+          "location": "Connection error → Amazon Redshift IAM: the connection has no temporary password yet."
+        }
+      },
+      "iam": {
+        "unknown_target": {
+          "value": "{host}이(가) 어느 클러스터 또는 작업 그룹에 속하는지 SQLly가 알 수 없습니다. 연결 설정에서 배포 유형과 이름을 선택하세요.",
+          "location": "Connection error → Amazon Redshift IAM: {host} does not show which cluster or workgroup to ask for."
+        },
+        "region": {
+          "value": "AWS 리전이 없거나 올바르지 않습니다. 연결 설정에서 입력하세요.",
+          "location": "Connection error → Amazon Redshift IAM: no usable AWS region."
+        },
+        "serverless_user": {
+          "value": "Amazon Redshift Serverless는 항상 IAM 자격 증명으로 로그인합니다. 연결하려면 데이터베이스 사용자를 비우세요.",
+          "location": "Connection error → Amazon Redshift IAM: a database user is set for a Serverless workgroup."
+        },
+        "refused": {
+          "value": "AWS가 Amazon Redshift 임시 암호 발급을 거부했습니다: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: AWS rejected the request; {detail} is the AWS error."
+        },
+        "unreachable": {
+          "value": "Amazon Redshift 임시 암호를 받기 위해 AWS에 연결할 수 없습니다: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS request failed on the network; {detail} is the reason."
+        },
+        "malformed": {
+          "value": "AWS가 보낸 응답을 SQLly가 읽을 수 없습니다: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS answer could not be parsed; {detail} says what is wrong."
+        }
+      }
+    },
+    "databricks": {
+      "cancel": {
+        "confirmed": {
+          "value": "취소됨: Databricks가 문 {statement}을(를) 중지했습니다.",
+          "location": "Databricks query → Messages after Cancel: the server confirmed that it stopped the statement."
+        },
+        "finished_first": {
+          "value": "취소 요청이 도착했을 때 문 {statement}은(는) 이미 끝났으므로 변경한 내용은 그대로 유지됩니다.",
+          "location": "Databricks query → Messages after Cancel: the statement had ended before the cancel arrived."
+        },
+        "not_confirmed": {
+          "value": "SQLLY는 대기를 중단했지만 Databricks가 취소를 확인하지 않아 문 {statement}이(가) 아직 실행 중일 수 있습니다. Databricks의 쿼리 기록을 확인하세요. ({reason})",
+          "location": "Databricks query → Messages after Cancel: the server did not confirm the cancel. {reason} is a technical detail."
+        }
+      },
+      "catalog": {
+        "cut_off": {
+          "value": "이 카탈로그는 한 번에 읽기에 너무 크거나 일부에 대한 액세스 권한이 없습니다. 자동 완성은 기본 스키마와 최대 {limit}개의 테이블을 인식합니다.",
+          "location": "Databricks connection → notice with the completion catalog: the catalog was read only in part."
+        }
+      },
+      "errors": {
+        "cancelled_by_server": {
+          "value": "Databricks가 문 {statement}이(가) 완료되기 전에 취소했습니다.",
+          "location": "Query results → Messages for Databricks: the server cancelled the statement by itself."
+        },
+        "no_catalog": {
+          "value": "먼저 카탈로그를 선택하세요. 이 연결에 카탈로그가 지정되지 않아 SQLLY가 어떤 스키마를 나열할지 알 수 없습니다.",
+          "location": "Server explorer → Databricks connection: error when the connection names no catalog."
+        },
+        "no_transactions": {
+          "value": "여기서는 {statement}을(를) 사용할 수 없습니다. 각 문은 별도의 세션에서 실행되고 즉시 저장되므로 롤백할 수 없습니다. 문을 하나의 BEGIN ATOMIC … END 스크립트에 넣으세요. 아무것도 전송되지 않았습니다.",
+          "location": "Query results → Messages for Databricks: the script uses BEGIN TRANSACTION, COMMIT or ROLLBACK. {statement} is that SQL text."
+        },
+        "no_warehouse": {
+          "value": "이 연결에 사용할 SQL 웨어하우스를 선택하세요. 탐색에는 필요하지 않지만 쿼리에는 필요합니다.",
+          "location": "Query results → Messages for Databricks: the connection names no SQL warehouse."
+        },
+        "not_a_workspace": {
+          "value": "\"{server}\"은(는) Databricks 작업 영역 주소가 아닙니다. 브라우저에 표시되는 호스트(예: adb-1234567890123456.7.azuredatabricks.net 또는 dbc-a1b2c3d4.cloud.databricks.com)를 사용하세요.",
+          "location": "Connection error → Databricks: the server address is not a Databricks host. {server} is what the user typed."
+        },
+        "not_signed_in": {
+          "value": "이 연결은 아직 Databricks에 로그인하지 않았습니다. 액세스 토큰을 붙여넣거나 브라우저로 로그인하거나 서비스 주체를 입력하세요.",
+          "location": "Connection error → Databricks: the connection has no token and no finished sign-in."
+        },
+        "result_gone": {
+          "value": "문 {statement}은(는) 완료되었지만 Databricks에 결과가 더 이상 남아 있지 않습니다. 행을 보려면 다시 실행하세요.",
+          "location": "Query results → Messages for Databricks: the statement finished but the server has already deleted its result."
+        },
+        "run_unknown": {
+          "value": "Databricks가 명확히 응답하지 않아 이 문이 실행되었는지 알 수 없습니다. SQLLY는 다시 보내지 않았습니다. 다시 실행하기 전에 Databricks의 쿼리 기록을 확인하세요. ({detail})",
+          "location": "Query results → Messages for Databricks: the reply to the submitted statement was lost. {detail} is a technical detail."
+        },
+        "sign_in_refused": {
+          "value": "Databricks가 로그인을 수락하지 않았습니다. 토큰이 만료되었거나 취소되었을 수 있습니다. 다시 로그인하거나 새 토큰을 붙여넣으세요. {detail}",
+          "location": "Query results → Messages, or connection error, for Databricks: the server refused the token. {detail} is the server's own text."
+        },
+        "statement_too_long": {
+          "value": "이 문은 Databricks가 허용하는 16MB보다 큽니다. 문을 나누거나 COPY INTO로 파일에서 데이터를 로드하세요.",
+          "location": "Query results → Messages for Databricks: the statement is over the server's size limit; nothing was sent."
+        },
+        "warehouse_gone": {
+          "value": "SQL 웨어하우스 {id}이(가) 이 작업 영역에 더 이상 없습니다. 이 연결에 사용할 다른 웨어하우스를 선택하세요.",
+          "location": "Query results → Messages, or connection error, for Databricks: the SQL warehouse was deleted or does not exist. {id} is its id."
+        },
+        "warehouse_stopped": {
+          "value": "SQL 웨어하우스 {warehouse} ({id})이(가) 실행 중이 아닙니다(상태: {state}). 이 쿼리를 실행하면 웨어하우스가 시작되며 Databricks는 실행 시간에 대해 요금을 청구합니다. 아무것도 전송되지 않았습니다.",
+          "location": "Databricks query → question or error before a run: the SQL warehouse is stopped and running would start it. {state} is the server's state word, such as STOPPED; {id} is the warehouse id."
+        }
+      }
+    },
+    "snowflake": {
+      "errors": {
+        "not_an_account_address": {
+          "value": "\"{server}\"은(는) Snowflake 계정 주소가 아닙니다. organization-account.snowflakecomputing.com 형식을 사용하세요.",
+          "location": "Snowflake → Connect: error when the server field is not a Snowflake account address"
+        },
+        "access_refused": {
+          "value": "Snowflake가 요청을 거부했습니다: {detail}. 계정의 네트워크 정책이 원인일 수 있습니다.",
+          "location": "Snowflake → Messages: the server answered HTTP 403"
+        },
+        "sign_in_refused": {
+          "value": "Snowflake가 로그인을 거부했습니다: {detail}. 이 연결에 다시 로그인하세요.",
+          "location": "Snowflake → Messages: the server refused the token during a run"
+        },
+        "run_unknown": {
+          "value": "문을 보내는 동안 SQLLY와 Snowflake의 연결이 끊겼습니다({detail}). 실행되었는지 알 수 없습니다. 다시 실행하기 전에 쿼리 기록을 확인하세요. 요청 ID {request_id}.",
+          "location": "Snowflake → Messages: no answer came back after sending a statement"
+        },
+        "contact_lost": {
+          "value": "문이 실행되는 동안 SQLLY와 Snowflake의 연결이 끊겨({detail}) 취소를 요청했습니다. 쿼리 ID {query_id}.",
+          "location": "Snowflake → Messages: status requests kept failing while a statement ran"
+        },
+        "reply_unreadable": {
+          "value": "Snowflake의 응답을 읽을 수 없습니다: {detail}",
+          "location": "Snowflake → Messages: a reply was malformed or incomplete"
+        },
+        "reply_too_large": {
+          "value": "결과의 한 부분이 SQLLY가 한 번에 읽는 크기({megabytes}MB)보다 큽니다. 더 적거나 작은 열을 선택하세요.",
+          "location": "Snowflake → Messages: one part of a result exceeds the size limit"
+        }
+      },
+      "auth": {
+        "sign_in_needed": {
+          "value": "이 연결에 대해 Snowflake에 다시 로그인하세요.",
+          "location": "Snowflake → Connect: the stored sign-in is missing or no longer valid"
+        },
+        "local_application_unavailable": {
+          "value": "Snowflake가 이 계정에서 기본 제공 데스크톱 로그인을 허용하지 않습니다({detail}). Snowflake는 이 기능을 계정에 순차적으로 추가하고 있으며 관리자가 끌 수도 있습니다. 대신 키 쌍, 프로그래밍 방식 액세스 토큰 또는 자체 OAuth 클라이언트를 사용하세요.",
+          "location": "Snowflake → Sign in with browser: the account has no built-in desktop client"
+        },
+        "key_unusable": {
+          "value": "개인 키를 사용할 수 없습니다: {detail}",
+          "location": "Snowflake → Connect with key pair: the key file or passphrase does not work"
+        },
+        "key_pair_refused": {
+          "value": "Snowflake가 키 쌍을 거부했습니다. Snowflake에서 DESC USER {user}을(를) 실행하고 RSA_PUBLIC_KEY_FP를 {fingerprint}와(과) 비교하세요. 계정({account}), 사용자 이름, 이 컴퓨터의 시계도 확인하세요.",
+          "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
       }
     }
   },
@@ -95919,6 +96817,850 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "결과 불일치 (A: {rows_a}개 행 vs B: {rows_b}개 행)"
+    }
+  },
+  "warehouse": {
+    "sign_in": {
+      "status": {
+        "value": "{name}에 로그인하는 중…",
+        "location": "Status bar → Connection sign-in: shown while SQLly signs in to a Snowflake, BigQuery, Databricks or Redshift connection, possibly in the browser. {name} is the connection's name."
+      }
+    },
+    "estimate": {
+      "checking": {
+        "value": "추정 중…",
+        "location": "Query toolbar → BigQuery estimate beside Run: label while the dry run is in progress."
+      },
+      "unavailable": {
+        "value": "추정치 없음",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when there is no estimate."
+      },
+      "no_figure": {
+        "value": "BigQuery가 이 쿼리의 추정치를 제공하지 않았습니다.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery answered without a figure."
+      },
+      "cap": {
+        "value": "한도 {cap}",
+        "location": "Query toolbar → BigQuery estimate beside Run: the limit set on the connection, after the estimate."
+      },
+      "no_cap": {
+        "value": "한도 없음",
+        "location": "Query toolbar → BigQuery estimate beside Run: shown after the estimate when the connection has no limit."
+      },
+      "figure": {
+        "value": "추정치: {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label with the estimated bytes."
+      },
+      "at_least": {
+        "value": "추정치: 최소 {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave a lower bound."
+      },
+      "at_most": {
+        "value": "추정치: 최대 {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave an upper bound."
+      },
+      "over_cap": {
+        "value": "추정치가 이 연결의 한도를 넘으므로 BigQuery가 쿼리를 거부할 가능성이 높습니다.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when the estimate is above the connection's limit."
+      },
+      "zero": {
+        "value": "BigQuery의 추정치는 0바이트입니다. 행 수준 보안이 있는 테이블은 요금이 청구되더라도 0으로 보고될 수 있습니다.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery estimated zero bytes."
+      },
+      "explanation": {
+        "value": "쿼리를 실행하지 않는 BigQuery 테스트 실행의 추정치입니다. 실제 청구량은 다를 수 있습니다.",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip that explains the estimate."
+      }
+    },
+    "form": {
+      "aws_iam_note": {
+        "value": "SQLly는 AWS 프로필로 AWS에 임시 비밀번호를 요청합니다. 이 비밀번호는 저장되지 않습니다.",
+        "location": "Connection form → cloud warehouse section: note under the AWS IAM sign-in."
+      },
+      "browse_button": {
+        "value": "찾아보기…",
+        "location": "Connection form → cloud warehouse section: button beside a key file field."
+      },
+      "browse_key_prompt": {
+        "value": "키 파일 선택",
+        "location": "Connection form → cloud warehouse section: title of the file picker for a key file."
+      },
+      "cap_checkbox": {
+        "value": "쿼리 하나가 청구할 수 있는 바이트 제한",
+        "location": "Connection form → cloud warehouse section: checkbox that turns on the BigQuery limit."
+      },
+      "no_cap_note": {
+        "value": "한도가 없으면 쿼리 하나에 얼마든지 청구될 수 있습니다.",
+        "location": "Connection form → cloud warehouse section: note shown when the BigQuery limit is off."
+      },
+      "price_note": {
+        "value": "가격은 실행 버튼 옆 추정치에만 사용됩니다. 가격은 리전과 계약에 따라 다릅니다.",
+        "location": "Connection form → cloud warehouse section: note under the price field."
+      },
+      "engine_note": {
+        "value": "이 엔진의 쿼리에는 비용이 발생할 수 있습니다. SQLly는 요청할 때만 쿼리를 실행합니다.",
+        "location": "Connection form → Engine picker: note shown for Snowflake, BigQuery, Databricks and Redshift."
+      },
+      "project_placeholder": {
+        "value": "프로젝트 ID",
+        "location": "Connection form → Database field: placeholder for BigQuery."
+      },
+      "catalog_placeholder": {
+        "value": "카탈로그 이름",
+        "location": "Connection form → Database field: placeholder for Databricks."
+      },
+      "deployment_label": {
+        "value": "배포 유형",
+        "location": "Connection form → cloud warehouse section: label of the Redshift deployment choice."
+      },
+      "deployment": {
+        "detect": {
+          "value": "호스트에서 감지",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice that reads the type from the host."
+        },
+        "provisioned": {
+          "value": "프로비저닝된 클러스터",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a provisioned cluster."
+        },
+        "serverless": {
+          "value": "서버리스 작업 그룹",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a serverless workgroup."
+        }
+      },
+      "field": {
+        "warehouse": {
+          "value": "웨어하우스",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake warehouse field."
+        },
+        "role": {
+          "value": "역할",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake role field."
+        },
+        "schema": {
+          "value": "기본 스키마",
+          "location": "Connection form → cloud warehouse section: label of the default schema field."
+        },
+        "billing_project": {
+          "value": "결제 프로젝트",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery billing project field."
+        },
+        "default_dataset": {
+          "value": "기본 데이터 세트",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery default dataset field."
+        },
+        "extra_projects": {
+          "value": "표시할 다른 프로젝트",
+          "location": "Connection form → cloud warehouse section: label of the field for more BigQuery projects to browse."
+        },
+        "data_location": {
+          "value": "위치",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery location field."
+        },
+        "spend_cap": {
+          "value": "쿼리당 한도 (GiB)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery limit field, in GiB."
+        },
+        "price_per_tib": {
+          "value": "TiB당 가격 (미국 달러)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery price field."
+        },
+        "warehouse_id": {
+          "value": "SQL 웨어하우스 ID",
+          "location": "Connection form → cloud warehouse section: label of the Databricks SQL warehouse ID field."
+        },
+        "cluster_id": {
+          "value": "클러스터 식별자",
+          "location": "Connection form → cloud warehouse section: label of the Redshift cluster field."
+        },
+        "workgroup": {
+          "value": "작업 그룹",
+          "location": "Connection form → cloud warehouse section: label of the Redshift Serverless workgroup field."
+        },
+        "region": {
+          "value": "AWS 리전",
+          "location": "Connection form → cloud warehouse section: label of the AWS region field for Redshift."
+        },
+        "database_user": {
+          "value": "데이터베이스 사용자",
+          "location": "Connection form → cloud warehouse section: label of the Redshift database user for AWS IAM sign-in."
+        },
+        "username": {
+          "value": "사용자 이름",
+          "location": "Connection form → cloud warehouse section: label of the user name field."
+        },
+        "service_account_file": {
+          "value": "서비스 계정 키 파일",
+          "location": "Connection form → cloud warehouse section: label of the Google key file field."
+        },
+        "private_key_file": {
+          "value": "개인 키 파일",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake private key field."
+        },
+        "client_id": {
+          "value": "OAuth 클라이언트 ID",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it is required."
+        },
+        "service_principal_id": {
+          "value": "서비스 주체 클라이언트 ID",
+          "location": "Connection form → cloud warehouse section: label of the service principal field."
+        },
+        "client_id_optional": {
+          "value": "OAuth 클라이언트 ID(선택 사항)",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it may be empty."
+        },
+        "redirect_port": {
+          "value": "리디렉션 포트",
+          "location": "Connection form → cloud warehouse section: label of the local port field for browser sign-in."
+        },
+        "impersonate": {
+          "value": "다음 서비스 계정으로 작업(선택 사항)",
+          "location": "Connection form → cloud warehouse section: label of the field for a Google service account to act as."
+        },
+        "aws_profile": {
+          "value": "AWS 프로필",
+          "location": "Connection form → cloud warehouse section: label of the AWS profile field for Redshift."
+        },
+        "password": {
+          "value": "비밀번호",
+          "location": "Connection form → cloud warehouse section: label of the Redshift password field."
+        },
+        "passphrase": {
+          "value": "키 암호(키가 암호화된 경우)",
+          "location": "Connection form → cloud warehouse section: label of the private key passphrase field."
+        },
+        "client_secret_optional": {
+          "value": "클라이언트 비밀 키(선택 사항)",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it may be empty."
+        },
+        "client_secret": {
+          "value": "클라이언트 비밀 키",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it is required."
+        },
+        "access_token": {
+          "value": "액세스 토큰",
+          "location": "Connection form → cloud warehouse section: label of the access token field."
+        }
+      },
+      "google_default_note": {
+        "value": "SQLly는 gcloud auth application-default login 등으로 만든 이 컴퓨터의 기존 Google 로그인을 사용합니다.",
+        "location": "Connection form → cloud warehouse section: note under the Google default sign-in."
+      },
+      "own_client_note": {
+        "value": "{engine_name} 브라우저 로그인에는 회사 자체의 OAuth 클라이언트 ID가 필요합니다. SQLly에는 포함되어 있지 않으므로 관리자에게 문의하세요.",
+        "location": "Connection form → cloud warehouse section: note under browser sign-in for BigQuery and Databricks."
+      },
+      "secret_not_copied_note": {
+        "value": "저장된 비밀 정보는 복사되지 않았습니다. 이 연결에 다시 입력하세요.",
+        "location": "Connection form → cloud warehouse section: note shown in a duplicated connection."
+      },
+      "secret_saved_note": {
+        "value": "비밀 정보가 이 컴퓨터의 자격 증명 저장소에 저장되어 있습니다. 유지하려면 필드를 비워 두세요.",
+        "location": "Connection form → cloud warehouse section: note shown when a secret is stored and its field is empty."
+      },
+      "start_without_asking": {
+        "value": "중지된 웨어하우스를 묻지 않고 시작",
+        "location": "Connection form → cloud warehouse section: Databricks checkbox that skips the question before a run."
+      },
+      "sign_in_label": {
+        "value": "로그인 방법",
+        "location": "Connection form → cloud warehouse section: label of the sign-in method choice."
+      },
+      "sign_in": {
+        "browser": {
+          "value": "브라우저",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, browser."
+        },
+        "key_pair": {
+          "value": "키 페어",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, key pair."
+        },
+        "access_token": {
+          "value": "개인용 액세스 토큰",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, access token."
+        },
+        "service_principal": {
+          "value": "서비스 주체",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, service principal."
+        },
+        "google_default": {
+          "value": "Google 기본 사용자 인증 정보",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google default credentials."
+        },
+        "google_key_file": {
+          "value": "Google 서비스 계정 키",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google service account key file."
+        },
+        "password": {
+          "value": "사용자 이름과 비밀번호",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, user name and password."
+        },
+        "aws_iam": {
+          "value": "AWS IAM",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, AWS IAM."
+        }
+      },
+      "issue": {
+        "host": {
+          "value": "{engine_name} 로그인 정보는 해당 서비스의 자체 호스트로만 전송됩니다. {example} 같은 주소를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the address is not one of the engine's own hosts."
+        },
+        "own_client_id": {
+          "value": "{engine_name}용 회사 OAuth 클라이언트 ID를 입력하거나 다른 로그인 방법을 선택하세요.",
+          "location": "Connection form → cloud warehouse section: error when browser sign-in has no client ID."
+        },
+        "billing_project": {
+          "value": "쿼리 비용을 지불할 프로젝트를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery billing project is empty."
+        },
+        "warehouse_id": {
+          "value": "SQL 웨어하우스 ID를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the Databricks warehouse ID is empty."
+        },
+        "cluster_id": {
+          "value": "클러스터 식별자를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift cluster identifier is missing."
+        },
+        "workgroup": {
+          "value": "작업 그룹 이름을 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the Redshift workgroup is missing."
+        },
+        "username": {
+          "value": "사용자 이름을 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the user name is empty."
+        },
+        "key_path": {
+          "value": "키 파일을 선택하세요.",
+          "location": "Connection form → cloud warehouse section: error when no key file is chosen."
+        },
+        "client_id": {
+          "value": "클라이언트 ID를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the service principal client ID is empty."
+        },
+        "secret": {
+          "value": "이 로그인에 필요한 토큰, 비밀번호 또는 클라이언트 비밀 키를 입력하세요.",
+          "location": "Connection form → cloud warehouse section: error when the required secret is empty."
+        },
+        "redirect_port": {
+          "value": "리디렉션 포트는 1에서 65535 사이의 숫자여야 합니다.",
+          "location": "Connection form → cloud warehouse section: error when the redirect port is not a port number."
+        },
+        "spend_cap": {
+          "value": "쿼리당 한도는 0보다 큰 숫자(GiB)여야 합니다.",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery limit is not a number above zero."
+        },
+        "price": {
+          "value": "가격은 6.25와 같은 금액이어야 합니다.",
+          "location": "Connection form → cloud warehouse section: error when the price per TiB is not an amount."
+        }
+      },
+      "fields": {
+        "query_tag": {
+          "value": "쿼리 태그",
+          "location": "Connection form → cloud warehouse section: label of the optional Snowflake query tag field."
+        }
+      },
+      "use_query_cache": {
+        "value": "BigQuery 쿼리 캐시 사용",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox controlling whether cached query results may be reused."
+      },
+      "include_drive_scope": {
+        "value": "Google Drive 액세스 허용(Google Sheets 외부 테이블)",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox requesting read-only Google Drive access for Google Sheets external tables."
+      },
+      "discover_local_profiles": {
+        "value": "로컬 클라우드 프로필 검색",
+        "location": "Connection import dialog → Local cloud profiles: button that scans local Snowflake, dbt, Databricks, AWS, and Google Cloud configuration files."
+      },
+      "use_session": {
+        "value": "세션 유지(임시 테이블)",
+        "location": "Connection Editor → BigQuery settings: checkbox enabling BigQuery sessions so TEMP tables persist across queries."
+      },
+      "pick_aws_profile": {
+        "value": "프로필",
+        "location": "Connection Editor → Amazon Redshift IAM sign-in: dropdown button beside the AWS Profile input to pick a profile from ~/.aws/config."
+      },
+      "fetch_warehouses": {
+        "value": "웨어하우스 가져오기",
+        "location": "Connection Editor → Databricks settings: button beside Warehouse ID that queries the workspace for available SQL warehouses."
+      },
+      "fetch_roles_and_warehouses": {
+        "value": "역할 및 웨어하우스 가져오기",
+        "location": "Connection Editor → Snowflake settings: button beside Warehouse that queries the account for available roles and virtual warehouses."
+      },
+      "fetching_live": {
+        "value": "가져오는 중…",
+        "location": "Connection Editor → Warehouse live picker: disabled button label while fetching roles or warehouses from the server."
+      },
+      "pick_warehouse": {
+        "value": "선택",
+        "location": "Connection Editor → Warehouse live picker: dropdown button to choose from the fetched warehouses."
+      },
+      "pick_role": {
+        "value": "선택",
+        "location": "Connection Editor → Snowflake live picker: dropdown button beside Role to choose from the fetched roles."
+      },
+      "fetched_warehouses_count": {
+        "value": "SQL 웨어하우스 {count}개를 가져왔습니다.",
+        "location": "Connection Editor → Databricks settings: inline status note shown after fetching SQL warehouses."
+      },
+      "fetched_snowflake_count": {
+        "value": "역할 {roles}개와 웨어하우스 {warehouses}개를 가져왔습니다.",
+        "location": "Connection Editor → Snowflake settings: inline status note shown after fetching roles and virtual warehouses."
+      },
+      "aws_profile_sso_hint": {
+        "value": "SSO",
+        "location": "Connection editor → Redshift → AWS profile picker: tag after a profile that signs in with IAM Identity Center (SSO)."
+      }
+    },
+    "reason": {
+      "activity": {
+        "value": "활동 모니터는 아직 이 웨어하우스를 지원하지 않습니다.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when the Activity Monitor is off."
+      },
+      "auto_refresh": {
+        "value": "클라우드 웨어하우스에서는 새로 고칠 때마다 요금이 청구될 수 있어 자동 새로 고침이 꺼져 있습니다.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when timed refresh is off."
+      },
+      "database_export": {
+        "value": "데이터베이스를 SQL로 내보내는 기능은 아직 이 웨어하우스를 지원하지 않습니다.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when exporting a database as SQL is off."
+      },
+      "row_editing": {
+        "value": "그리드의 행 편집은 아직 이 웨어하우스를 지원하지 않습니다.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when editing rows in the grid is off."
+      },
+      "value_search": {
+        "value": "클라우드 웨어하우스에서는 테이블 전체를 스캔하고 요금이 청구될 수 있어 값 조회가 꺼져 있습니다.",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when searching or listing column values is off."
+      }
+    },
+    "start": {
+      "title": {
+        "value": "웨어하우스를 시작할까요?",
+        "location": "Databricks run → question before starting a warehouse: dialog title."
+      },
+      "start_and_run": {
+        "value": "시작하고 실행",
+        "location": "Databricks run → question before starting a warehouse: button that runs the query."
+      },
+      "cancel": {
+        "value": "취소",
+        "location": "Databricks run → question before starting a warehouse: button that drops the run."
+      },
+      "connection": {
+        "value": "연결: {connection_name}",
+        "location": "Databricks run → question before starting a warehouse: line naming the connection."
+      },
+      "billing": {
+        "value": "Databricks는 웨어하우스가 다시 중지될 때까지 실행 시간에 대해 요금을 청구합니다.",
+        "location": "Databricks run → question before starting a warehouse: line about cost."
+      },
+      "stopped": {
+        "value": "이 SQL 웨어하우스는 중지되어 있습니다. 쿼리를 실행하면 시작됩니다.",
+        "location": "Databricks run → question before starting a warehouse: reason when the warehouse is stopped."
+      },
+      "unknown_state": {
+        "value": "Databricks가 보고한 상태는 {state}입니다. 쿼리를 실행하면 웨어하우스가 시작될 수 있습니다.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state word is not known."
+      },
+      "unreadable": {
+        "value": "SQLly가 웨어하우스의 실행 여부를 확인하지 못했습니다. 쿼리를 실행하면 시작될 수 있습니다.",
+        "location": "Databricks run → question before starting a warehouse: reason when the state could not be read."
+      },
+      "unreadable_because": {
+        "value": "SQLly가 웨어하우스의 실행 여부를 확인하지 못했으며, 쿼리를 실행하면 시작될 수 있습니다. Databricks 응답: {error}",
+        "location": "Databricks run → question before starting a warehouse: reason when reading the state failed with an error."
+      },
+      "checking": {
+        "value": "웨어하우스 실행 여부 확인 중…",
+        "location": "Status bar → Databricks run: shown while SQLly reads the state of a Databricks warehouse before a run."
+      },
+      "waiting": {
+        "value": "쿼리가 사용자의 응답을 기다리고 있습니다.",
+        "location": "Status bar → Databricks run: shown while the question before starting a Databricks warehouse is open."
+      },
+      "not_run": {
+        "value": "쿼리를 실행하지 않았습니다.",
+        "location": "Status bar → Databricks run: shown after Cancel in the question before starting a Databricks warehouse."
+      },
+      "multi_target_refused": {
+        "value": "시작 전에 확인하는 Databricks 연결은 여러 연결 동시 실행에 포함할 수 없습니다. 아무것도 실행하지 않았습니다.",
+        "location": "Status bar → Run on several connections: refused when running on several connections when one is a Databricks warehouse that asks before starting."
+      }
+    },
+    "stats": {
+      "tab_label": {
+        "value": "통계",
+        "location": "Results → Stats tab: name of the tab with the figures of a cloud warehouse run."
+      },
+      "query_id": {
+        "value": "쿼리 ID",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the query, job or statement ID."
+      },
+      "statement_type": {
+        "value": "문 유형",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the kind of statement."
+      },
+      "duration": {
+        "value": "소요 시간",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the run time."
+      },
+      "queue_time": {
+        "value": "대기 시간",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the time spent waiting."
+      },
+      "slot_time": {
+        "value": "슬롯 시간",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for BigQuery slot time."
+      },
+      "bytes_scanned": {
+        "value": "스캔한 바이트",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes read."
+      },
+      "bytes_billed": {
+        "value": "청구된 바이트",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes billed."
+      },
+      "partitions": {
+        "value": "스캔한 파티션",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for partitions read."
+      },
+      "partitions_value": {
+        "value": "{scanned} / {total}",
+        "location": "Results → Stats tab of a cloud warehouse run: partitions read out of the total."
+      },
+      "cache_hit": {
+        "value": "캐시에서 응답",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for whether the answer came from a cache."
+      },
+      "bytes_spilled": {
+        "value": "디스크로 넘친 바이트",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes written to disk for lack of memory."
+      },
+      "compute": {
+        "value": "컴퓨팅",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the warehouse or cluster that ran the query."
+      },
+      "not_reported": {
+        "value": "보고되지 않음",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the server did not report a figure."
+      },
+      "yes": {
+        "value": "예",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer came from a cache."
+      },
+      "no": {
+        "value": "아니요",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer did not come from a cache."
+      },
+      "running": {
+        "value": "쿼리를 실행 중입니다. 서버가 보고하면 수치가 여기에 표시됩니다.",
+        "location": "Results → Stats tab of a cloud warehouse run: text while the query runs."
+      },
+      "nothing_reported": {
+        "value": "서버가 이 실행의 수치를 보고하지 않았습니다.",
+        "location": "Results → Stats tab of a cloud warehouse run: text when a run ended without figures."
+      },
+      "statement_number": {
+        "value": "문 {number}",
+        "location": "Results → Stats tab of a cloud warehouse run: heading above each statement of a script."
+      },
+      "older_left_out": {
+        "value": "마지막 {count}개 문만 표시됩니다.",
+        "location": "Results → Stats tab of a cloud warehouse run: note above a long script's figures."
+      },
+      "rows_scanned": {
+        "value": "스캔된 행 수",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows scanned."
+      },
+      "result_rows": {
+        "value": "결과 행 수",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows returned."
+      },
+      "bytes_written": {
+        "value": "기록된 바이트",
+        "location": "Query results → Warehouse Stats tab: row label for bytes written by the query."
+      },
+      "client_duration": {
+        "value": "클라이언트 소요 시간",
+        "location": "Query results → Warehouse Stats tab: row label for client-measured end-to-end duration."
+      },
+      "compile_time": {
+        "value": "컴파일 시간",
+        "location": "Query results → Warehouse Stats tab: row label for server query compilation time."
+      },
+      "planning_time": {
+        "value": "계획 수립 시간",
+        "location": "Query results → Warehouse Stats tab: row label for server query planning time."
+      },
+      "execution_time": {
+        "value": "실행 시간",
+        "location": "Query results → Warehouse Stats tab: row label for server query execution time."
+      },
+      "lock_wait_time": {
+        "value": "잠금 대기 시간",
+        "location": "Query results → Warehouse Stats tab: row label for time spent waiting on locks."
+      },
+      "photon_time": {
+        "value": "Photon 시간",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks Photon execution time."
+      },
+      "files_pruned": {
+        "value": "프루닝된 파일",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks files pruned versus read."
+      },
+      "estimated_cost": {
+        "value": "예상 비용",
+        "location": "Query results → Warehouse Stats tab: row label for estimated query cost based on billed bytes and user price."
+      },
+      "bi_engine": {
+        "value": "BI Engine",
+        "location": "Query results → Warehouse Stats tab: row label for BigQuery BI Engine acceleration mode."
+      },
+      "load_query_profile": {
+        "value": "쿼리 프로필 불러오기",
+        "location": "Query results → Warehouse Stats tab: button on Snowflake queries that loads operator-level stats via GET_QUERY_OPERATOR_STATS."
+      },
+      "compute_capacity": {
+        "value": "컴퓨팅 용량",
+        "location": "Results → Warehouse Stats tab: Amazon Redshift Serverless row label for compute capacity in RPUs."
+      },
+      "copy_query_id": {
+        "value": "쿼리 ID 복사",
+        "location": "Results → Warehouse Stats tab: button next to Query ID that copies the server query, job, or statement ID to the clipboard."
+      },
+      "query_id_copied_button": {
+        "value": "복사됨",
+        "location": "Results → Warehouse Stats tab: brief confirmation label on the Copy Query ID button after copying."
+      },
+      "query_id_copied_status": {
+        "value": "쿼리 ID 복사됨: {query_id}",
+        "location": "Main window → Status bar: info message shown after copying a cloud warehouse Query ID to the clipboard."
+      },
+      "loading_query_profile": {
+        "value": "프로필 불러오는 중…",
+        "location": "Results → Warehouse Stats tab: disabled button label while loading Snowflake GET_QUERY_OPERATOR_STATS."
+      },
+      "query_profile_loaded": {
+        "value": "{query_id}의 Snowflake 쿼리 프로필을 불러왔습니다",
+        "location": "Main window → Status bar: info message shown after loading a Snowflake query profile into Stats and Execution Plan."
+      },
+      "profile_summary_title": {
+        "value": "쿼리 프로필 요약",
+        "location": "Results → Warehouse Stats tab: heading for the Snowflake query profile summary card."
+      },
+      "profile_operators": {
+        "value": "연산자 {count}개",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total operator count."
+      },
+      "profile_pruning": {
+        "value": "파티션: {partitions}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing micro-partition pruning."
+      },
+      "profile_scanned": {
+        "value": "스캔됨: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total bytes scanned."
+      },
+      "profile_spill_local": {
+        "value": "로컬 스필: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to local SSD."
+      },
+      "profile_spill_remote": {
+        "value": "원격 스필: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to remote cloud storage."
+      },
+      "profile_cache": {
+        "value": "캐시: {percent}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing percentage read from local disk cache."
+      }
+    },
+    "toolbar": {
+      "role_label": {
+        "value": "역할: {role}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active Snowflake role. {role} is the role name."
+      },
+      "warehouse_label": {
+        "value": "웨어하우스: {warehouse}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active virtual or SQL warehouse. {warehouse} is the warehouse name or ID."
+      },
+      "cache_on": {
+        "value": "캐시: 켜짐",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is enabled."
+      },
+      "cache_off": {
+        "value": "캐시: 꺼짐",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is disabled."
+      },
+      "resume_warehouse": {
+        "value": "재개",
+        "location": "Query toolbar → Snowflake compute control: action that resumes a suspended virtual warehouse."
+      },
+      "suspend_warehouse": {
+        "value": "일시 중지",
+        "location": "Query toolbar → Snowflake compute control: action that suspends a running virtual warehouse."
+      },
+      "start_warehouse": {
+        "value": "시작",
+        "location": "Query toolbar → Databricks compute control: action that starts a stopped SQL warehouse."
+      },
+      "stop_warehouse": {
+        "value": "중지",
+        "location": "Query toolbar → Databricks compute control: action that stops a running SQL warehouse."
+      },
+      "default_value": {
+        "value": "기본값",
+        "location": "Query toolbar → Cloud warehouse context strip: placeholder value when no explicit role or warehouse is configured."
+      },
+      "refresh_roles": {
+        "value": "역할 새로 고침",
+        "location": "Query toolbar → Snowflake Role menu: action that reloads available roles from the server."
+      },
+      "refresh_warehouses": {
+        "value": "웨어하우스 새로 고침",
+        "location": "Query toolbar → Cloud warehouse menu: action that reloads available warehouses and their live states."
+      },
+      "resize_warehouse": {
+        "value": "웨어하우스 크기 조정",
+        "location": "Query toolbar → Snowflake Warehouse menu: submenu title for resizing the active virtual warehouse."
+      },
+      "resize_warehouse_to": {
+        "value": "웨어하우스 크기를 {size}(으)로 조정 중",
+        "location": "Main window → Status bar: status text while resizing a Snowflake virtual warehouse to a chosen size."
+      },
+      "role_switched": {
+        "value": "역할을 {role}(으)로 전환했습니다",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake role from the toolbar."
+      },
+      "warehouse_switched": {
+        "value": "웨어하우스를 {warehouse}(으)로 전환했습니다",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake or Databricks warehouse from the toolbar."
+      },
+      "billing_project_label": {
+        "value": "프로젝트: {project}",
+        "location": "Query toolbar → BigQuery context strip: pill showing the active billing project ID."
+      },
+      "schema_label": {
+        "value": "스키마: {schema}",
+        "location": "Query toolbar → Databricks context strip: pill showing the active schema name."
+      },
+      "redshift_provisioned": {
+        "value": "Redshift 프로비저닝됨",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Provisioned cluster."
+      },
+      "redshift_serverless": {
+        "value": "Redshift 서버리스",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Serverless workgroup."
+      },
+      "warehouse_selected": {
+        "value": "웨어하우스를 {warehouse}(으)로 전환했습니다",
+        "location": "Query toolbar → cloud context strip: status after switching the Databricks SQL warehouse."
+      }
+    },
+    "explorer": {
+      "free_preview_rows": {
+        "value": "상위 100행 미리보기(무료)",
+        "location": "Server Explorer → BigQuery table context menu: action that previews the top 100 rows using the free tabledata.list API without billing a query."
+      },
+      "time_travel_query": {
+        "value": "이전 버전 쿼리(Time Travel)",
+        "location": "Server Explorer → cloud warehouse table context menu: action that opens a Time Travel query template in a new SQL tab."
+      },
+      "zero_copy_clone": {
+        "value": "제로 카피 복제 스크립트",
+        "location": "Server Explorer → Snowflake or BigQuery table context menu: action that scripts a Zero-Copy Clone statement in a new SQL tab."
+      },
+      "delta_history": {
+        "value": "Delta 기록 검사",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE HISTORY in a new SQL tab."
+      },
+      "delta_detail": {
+        "value": "Delta 세부 정보 검사",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE DETAIL in a new SQL tab."
+      },
+      "redshift_table_health": {
+        "value": "스토리지 및 VACUUM 상태 검사",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that queries SVV_TABLE_INFO for distribution, sort keys, skew, and vacuum health."
+      },
+      "redshift_vacuum_analyze": {
+        "value": "VACUUM 및 ANALYZE 스크립트",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that scripts VACUUM and ANALYZE statements in a new SQL tab."
+      },
+      "snowflake_undrop_table": {
+        "value": "UNDROP Table…",
+        "location": "Object Explorer → Snowflake table menu: action that opens an UNDROP TABLE recovery script in a new query tab."
+      },
+      "databricks_optimize_table": {
+        "value": "테이블 최적화 (Delta)…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens an OPTIMIZE compaction script in a new query tab."
+      },
+      "databricks_restore_table": {
+        "value": "테이블 버전 복원…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens a RESTORE TABLE ... TO VERSION AS OF script in a new query tab."
+      },
+      "redshift_copy_from_s3": {
+        "value": "S3에서 COPY 스크립트 생성…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed COPY from S3 template in a new query tab."
+      },
+      "redshift_unload_to_s3": {
+        "value": "S3로 UNLOAD 스크립트 생성…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed UNLOAD to S3 template in a new query tab."
+      }
+    },
+    "discovery": {
+      "title": {
+        "value": "로컬 클라우드 프로필 검색",
+        "location": "Discover Local Cloud Profiles → Dialog header: heading for the modal that lets users review and import cloud warehouse profiles found in local CLI configs."
+      },
+      "subtitle": {
+        "value": "로컬 CLI 설정에서 발견된 Snowflake, BigQuery, Databricks 및 Redshift 프로필을 검토하고 가져올 항목을 선택하세요.",
+        "location": "Discover Local Cloud Profiles → Dialog header: description below the title explaining which local cloud warehouse profiles are listed."
+      },
+      "empty": {
+        "value": "~/.snowflake, ~/.snowsql, ~/.dbt, ~/.databrickscfg, ~/.aws 또는 ~/.config/gcloud에서 로컬 클라우드 웨어하우스 프로필을 찾지 못했습니다.",
+        "location": "Discover Local Cloud Profiles → Profile list: empty state message shown when no local cloud warehouse profiles are found."
+      },
+      "already_saved": {
+        "value": "이미 저장됨",
+        "location": "Discover Local Cloud Profiles → Profile row: badge indicating the connection already exists in the saved connection store."
+      },
+      "selected_summary": {
+        "value": "{total}개 중 {selected}개 선택됨",
+        "location": "Discover Local Cloud Profiles → List toolbar: summary counter above the profile list showing how many discovered profiles are checked for import."
+      },
+      "select_all": {
+        "value": "모두 선택",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that checks all new discovered profiles."
+      },
+      "clear_selection": {
+        "value": "선택 해제",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that unchecks all discovered profiles."
+      },
+      "import_selected": {
+        "value": "선택 항목 가져오기",
+        "location": "Discover Local Cloud Profiles → Dialog footer: primary button that imports the checked profiles into saved connections."
+      },
+      "cancel": {
+        "value": "취소",
+        "location": "Discover Local Cloud Profiles → Dialog footer: secondary button that closes the modal without importing."
+      },
+      "imported_singular": {
+        "value": "가져온 연결 {imported}개, 건너뛴 연결 {skipped}개",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing one discovered profile."
+      },
+      "imported_plural": {
+        "value": "가져온 연결 {imported}개, 건너뛴 연결 {skipped}개",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing several discovered profiles."
+      },
+      "unavailable_feature": {
+        "value": "로컬 클라우드 프로필 검색",
+        "location": "Browser preview → status bar: name of the Discover Local Cloud Profiles feature when it is unavailable in the browser."
+      }
+    },
+    "tree": {
+      "discover_local_profiles": {
+        "value": "로컬 클라우드 프로필 검색",
+        "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
+      }
     }
   }
 }

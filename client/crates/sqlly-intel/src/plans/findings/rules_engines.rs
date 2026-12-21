@@ -95,6 +95,147 @@ pub(super) const TEMPLATES: &[Template] = &[
         "Check the joins above this scan: the build side of a hash join, its right-hand input in DuckDB's own plan output, should be the smaller one. If it is not, write the filtered rows to a temporary table first and join that, so the real row count is known when the join is planned.",
         "action for a wrong DuckDB scan estimate",
     ),
+    // ---- partition_pruning (Snowflake)
+    (
+        "partition_pruning.snowflake_unpruned_scan.summary",
+        "The scan of {table} reads {partitions_scanned} of {partitions_total} micro-partitions ({pruned_percent} pruned).",
+        "summary: Snowflake TableScan reading almost all or all micro-partitions of a large table",
+    ),
+    (
+        "partition_pruning.snowflake_unpruned_scan.why",
+        "Snowflake prunes micro-partitions using per-column min/max metadata. Scanning nearly every micro-partition drives up I/O time and virtual warehouse credit usage.",
+        "why an unpruned Snowflake micro-partition scan costs",
+    ),
+    (
+        "partition_pruning.snowflake_unpruned_scan.action",
+        "Filter on a selective leading clustering column without wrapping it in a function, or define a clustering key on {table} (ALTER TABLE {table} CLUSTER BY (...)) matching your most common filter predicates.",
+        "action for an unpruned Snowflake micro-partition scan",
+    ),
+    // ---- spill (Snowflake remote & local)
+    (
+        "spill.snowflake_remote_spill.summary",
+        "{operator} spilled {spilled} to remote cloud storage.",
+        "summary: Snowflake operator spilling intermediate data to remote object storage",
+    ),
+    (
+        "spill.snowflake_remote_spill.why",
+        "Remote storage spill happens after both node memory and local SSD fill up, adding severe network I/O latency and inflating warehouse runtime and credit cost.",
+        "why Snowflake remote storage spill costs",
+    ),
+    (
+        "spill.snowflake_remote_spill.action",
+        "Scale up the virtual warehouse for more per-node memory and local SSD, or reduce intermediate volume by filtering earlier, projecting fewer columns, and removing unneeded ORDER BY or wide GROUP BY keys.",
+        "action for Snowflake remote storage spill",
+    ),
+    (
+        "spill.snowflake_local_spill.summary",
+        "{operator} spilled {spilled} to local SSD storage.",
+        "summary: Snowflake operator spilling intermediate data to local warehouse SSD",
+    ),
+    (
+        "spill.snowflake_local_spill.why",
+        "When an operator's working set exceeds warehouse node RAM, Snowflake spills to local SSD, slowing sorts, joins, and high-cardinality aggregations.",
+        "why Snowflake local SSD spill costs",
+    ),
+    (
+        "spill.snowflake_local_spill.action",
+        "Narrow the columns carried into {operator} and filter rows earlier, or run the query on a larger virtual warehouse if the working set cannot be reduced.",
+        "action for Snowflake local SSD spill",
+    ),
+    // ---- spill (BigQuery shuffle)
+    (
+        "spill.bigquery_shuffle_spill.summary",
+        "Stage {operator} spilled {spilled} of shuffle data to disk.",
+        "summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero",
+    ),
+    (
+        "spill.bigquery_shuffle_spill.why",
+        "BigQuery shuffle spill occurs when intermediate stage output exceeds in-memory shuffle capacity, increasing slot time and wall-clock latency.",
+        "why BigQuery shuffle spill costs",
+    ),
+    (
+        "spill.bigquery_shuffle_spill.action",
+        "Filter rows and drop unused columns before the join or aggregation, and check for skewed keys or high-cardinality GROUP BY columns.",
+        "action for BigQuery shuffle spill",
+    ),
+    // ---- parallel_skew (BigQuery worker skew)
+    (
+        "parallel_skew.bigquery_worker_skew.summary",
+        "Stage {operator} has skewed worker execution ({detail}).",
+        "summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker",
+    ),
+    (
+        "parallel_skew.bigquery_worker_skew.why",
+        "A few straggler workers process far more rows than the rest, keeping the entire stage waiting on the slowest shard.",
+        "why BigQuery worker skew costs",
+    ),
+    (
+        "parallel_skew.bigquery_worker_skew.action",
+        "Check for hot keys (such as NULL or default sentinel values) in JOIN, GROUP BY, or PARTITION BY clauses; filter them out early or salt skewed join keys.",
+        "action for BigQuery worker skew",
+    ),
+    // ---- join_fanout (BigQuery cartesian / row explosion)
+    (
+        "join_fanout.bigquery_cartesian_join.summary",
+        "Stage {operator} multiplied row volume ({detail}).",
+        "summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion",
+    ),
+    (
+        "join_fanout.bigquery_cartesian_join.why",
+        "A cross join or many-to-many join expands intermediate rows dramatically, inflating shuffle bytes, slot milliseconds, and risk of shuffle spill.",
+        "why a BigQuery cartesian or fanout join costs",
+    ),
+    (
+        "join_fanout.bigquery_cartesian_join.action",
+        "Verify the join predicate includes selective equality keys on both sides, or deduplicate and pre-aggregate the inputs before joining.",
+        "action for a BigQuery cartesian or fanout join",
+    ),
+    // ---- join_fanout (Redshift distribution tags)
+    (
+        "join_fanout.redshift_bcast_inner.summary",
+        "{operator} broadcasts the inner table to every slice (DS_BCAST_INNER).",
+        "summary: Redshift join with DS_BCAST_INNER distribution",
+    ),
+    (
+        "join_fanout.redshift_bcast_inner.why",
+        "Broadcasting copies the entire inner result across the cluster network to every compute slice, which is expensive when the inner side is large.",
+        "why Redshift DS_BCAST_INNER costs",
+    ),
+    (
+        "join_fanout.redshift_bcast_inner.action",
+        "Align DISTKEY on the join column for both tables to get a co-located DS_DIST_NONE join, or set DISTSTYLE ALL if the inner table is a small, slowly changing dimension.",
+        "action for Redshift DS_BCAST_INNER",
+    ),
+    (
+        "join_fanout.redshift_dist_both.summary",
+        "{operator} redistributes both join inputs across slices (DS_DIST_BOTH).",
+        "summary: Redshift join with DS_DIST_BOTH distribution",
+    ),
+    (
+        "join_fanout.redshift_dist_both.why",
+        "Neither input is distributed on the join key, so Redshift hashes and ships both sides over the network before joining.",
+        "why Redshift DS_DIST_BOTH costs",
+    ),
+    (
+        "join_fanout.redshift_dist_both.action",
+        "Set matching DISTKEYs on the join column for both tables so matching rows live on the same slice (DS_DIST_NONE).",
+        "action for Redshift DS_DIST_BOTH",
+    ),
+    (
+        "join_fanout.redshift_dist_all_none.summary",
+        "{operator} joins a DISTSTYLE ALL outer table with a co-located inner table (DS_DIST_ALL_NONE).",
+        "summary: Redshift join with DS_DIST_ALL_NONE distribution",
+    ),
+    (
+        "join_fanout.redshift_dist_all_none.why",
+        "No network redistribution occurs during the join, but DISTSTYLE ALL duplicates the outer table on every node, increasing storage and load cost if that table is large.",
+        "why Redshift DS_DIST_ALL_NONE matters",
+    ),
+    (
+        "join_fanout.redshift_dist_all_none.action",
+        "Confirm the outer table is a small dimension table; if it is large or frequently updated, switch it to DISTSTYLE KEY on the join column.",
+        "action for Redshift DS_DIST_ALL_NONE",
+    ),
 ];
 
 pub(super) fn run(ctx: &Ctx<'_>, drafts: &mut Vec<Draft>) {
@@ -105,11 +246,23 @@ pub(super) fn run(ctx: &Ctx<'_>, drafts: &mut Vec<Draft>) {
         match ctx.engine {
             PlanEngine::CockroachDb => cockroach_full_scan(ctx, position, drafts),
             PlanEngine::Trino => trino_scan_filter(ctx, position, drafts),
-            PlanEngine::Spark => {
+            PlanEngine::Spark | PlanEngine::Databricks => {
                 spark_cross_join(ctx, position, drafts);
                 spark_filter_not_pushed(ctx, position, drafts);
             }
             PlanEngine::DuckDb => duckdb_scan_estimate(ctx, position, drafts),
+            PlanEngine::Snowflake => {
+                snowflake_unpruned_scan(ctx, position, drafts);
+                snowflake_disk_spill(ctx, position, drafts);
+            }
+            PlanEngine::BigQuery => {
+                bigquery_shuffle_spill(ctx, position, drafts);
+                bigquery_worker_skew(ctx, position, drafts);
+                bigquery_cartesian_join(ctx, position, drafts);
+            }
+            PlanEngine::Redshift | PlanEngine::Postgres => {
+                redshift_distribution(ctx, position, drafts);
+            }
             _ => {}
         }
     }
@@ -416,4 +569,210 @@ fn duckdb_scan_estimate(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>)
             .ev("estimated_rows", count(estimated))
             .ev("actual_rows", count(actual)),
     );
+}
+
+/// Snowflake micro-partition scan reading all or nearly all partitions on a
+/// table with more than 100 micro-partitions.
+fn snowflake_unpruned_scan(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    let (Some(scanned), Some(total)) = (node.partitions_scanned, node.partitions_total) else {
+        return;
+    };
+    if total <= 100 || (scanned as f64 / total as f64) < 0.90 {
+        return;
+    }
+    let table = ctx
+        .rel(position)
+        .map(|rel| rel.display())
+        .or_else(|| node.relation.clone())
+        .unwrap_or_else(|| ctx.title(position));
+    let pruned_pct = (total.saturating_sub(scanned) as f64 / total as f64) * 100.0;
+    let severity = if scanned >= total || total >= 1_000 {
+        S::Warning
+    } else {
+        S::Info
+    };
+    let confidence = if ctx.plan.has_actuals {
+        C::High
+    } else {
+        C::Medium
+    };
+    let args: Args = vec![
+        ("table", table.clone()),
+        ("partitions_scanned", scanned.to_string()),
+        ("partitions_total", total.to_string()),
+        ("pruned_percent", format!("{pruned_pct:.1}%")),
+    ];
+    let mut draft = Draft::new(
+        K::PartitionPruning,
+        severity,
+        confidence,
+        "snowflake_unpruned_scan",
+        args,
+    )
+    .at(position)
+    .ev("table", table)
+    .ev("partitions", format!("{scanned} / {total}"));
+    if !ctx.plan.has_actuals {
+        draft = draft.note("common.note.estimated_only", &[]);
+    }
+    drafts.push(draft);
+}
+
+/// Snowflake operator spilling intermediate data to remote cloud storage
+/// (critical) or local warehouse SSD (warning).
+fn snowflake_disk_spill(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    if let Some(remote) = node.property("spilledRemoteBytes") {
+        let args: Args = vec![
+            ("operator", ctx.title(position)),
+            ("spilled", remote.to_string()),
+        ];
+        drafts.push(
+            Draft::new(
+                K::Spill,
+                S::Critical,
+                C::High,
+                "snowflake_remote_spill",
+                args,
+            )
+            .at(position)
+            .ev("disk", remote.to_string()),
+        );
+        return;
+    }
+    if let Some(local) = node.property("spilledLocalBytes") {
+        let args: Args = vec![
+            ("operator", ctx.title(position)),
+            ("spilled", local.to_string()),
+        ];
+        drafts.push(
+            Draft::new(K::Spill, S::Warning, C::High, "snowflake_local_spill", args)
+                .at(position)
+                .ev("disk", local.to_string()),
+        );
+    }
+}
+
+/// BigQuery stage with non-zero `shuffleOutputBytesSpilled`.
+fn bigquery_shuffle_spill(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    let Some(spill) = node.spill.as_ref() else {
+        return;
+    };
+    let spilled = node
+        .property("shuffleOutputBytesSpilled")
+        .map(str::to_string)
+        .or_else(|| spill.written_kb.map(super::facts::mem_kb))
+        .unwrap_or_else(|| "data".to_string());
+    let args: Args = vec![
+        ("operator", ctx.title(position)),
+        ("spilled", spilled.clone()),
+    ];
+    drafts.push(
+        Draft::new(
+            K::Spill,
+            S::Warning,
+            C::High,
+            "bigquery_shuffle_spill",
+            args,
+        )
+        .at(position)
+        .ev("disk", spilled),
+    );
+}
+
+/// BigQuery stage whose worker max-to-avg compute or wait ratio indicates skew.
+fn bigquery_worker_skew(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    let skew_msg = node.warnings.iter().find_map(|w| match w {
+        PlanWarning::Other(msg) if msg.to_ascii_lowercase().contains("skew") => Some(msg.as_str()),
+        _ => None,
+    });
+    let Some(detail) = skew_msg else {
+        return;
+    };
+    let args: Args = vec![
+        ("operator", ctx.title(position)),
+        ("detail", detail.to_string()),
+    ];
+    let mut draft = Draft::new(
+        K::ParallelSkew,
+        S::Warning,
+        C::High,
+        "bigquery_worker_skew",
+        args,
+    )
+    .at(position);
+    if let (Some(planned), Some(launched)) = (node.workers_planned, node.workers_launched) {
+        draft = draft.ev("workers", format!("{launched} / {planned}"));
+    }
+    drafts.push(draft);
+}
+
+/// BigQuery stage with a cross join or large `recordsWritten` vs `recordsRead`
+/// row explosion.
+fn bigquery_cartesian_join(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    let explosion_msg = node.warnings.iter().find_map(|w| match w {
+        PlanWarning::Other(msg)
+            if msg.to_ascii_lowercase().contains("explosion")
+                || msg.to_ascii_lowercase().contains("cross join") =>
+        {
+            Some(msg.as_str())
+        }
+        _ => None,
+    });
+    let has_no_join_pred = node
+        .warnings
+        .iter()
+        .any(|w| matches!(w, PlanWarning::NoJoinPredicate));
+    if explosion_msg.is_none() && !has_no_join_pred {
+        return;
+    }
+    let detail = explosion_msg
+        .unwrap_or("cross join with no join predicate")
+        .to_string();
+    let severity = if has_no_join_pred {
+        S::Critical
+    } else {
+        S::Warning
+    };
+    let args: Args = vec![("operator", ctx.title(position)), ("detail", detail)];
+    let mut draft = Draft::new(
+        K::JoinFanout,
+        severity,
+        C::High,
+        "bigquery_cartesian_join",
+        args,
+    )
+    .at(position);
+    if let Some(read) = node.rows_read {
+        draft = draft.ev("rows_read", count(read));
+    }
+    if let Some(written) = node.actual_rows_total() {
+        draft = draft.ev("rows_returned", count(written));
+    }
+    drafts.push(draft);
+}
+
+/// Amazon Redshift join distribution tags: `DS_BCAST_INNER`, `DS_DIST_BOTH`,
+/// and `DS_DIST_ALL_NONE`.
+fn redshift_distribution(ctx: &Ctx<'_>, position: usize, drafts: &mut Vec<Draft>) {
+    let node = ctx.node(position);
+    let Some(dist) = node.property("Distribution") else {
+        return;
+    };
+    let (variant, severity, confidence) = match dist {
+        "DS_BCAST_INNER" => ("redshift_bcast_inner", S::Warning, C::High),
+        "DS_DIST_BOTH" => ("redshift_dist_both", S::Warning, C::High),
+        "DS_DIST_ALL_NONE" => ("redshift_dist_all_none", S::Info, C::Medium),
+        _ => return,
+    };
+    let args: Args = vec![("operator", ctx.title(position))];
+    let mut draft = Draft::new(K::JoinFanout, severity, confidence, variant, args).at(position);
+    if let Some(pred) = ctx.a(position).join_predicate.as_ref() {
+        draft = draft.ev("join_condition", pred.text.clone());
+    }
+    drafts.push(draft);
 }

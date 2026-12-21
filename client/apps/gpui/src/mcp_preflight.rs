@@ -168,6 +168,17 @@ pub fn summarise_plan(
                 None => node_type.to_string(),
             })
         }
+        PlanDialect::Snowflake
+        | PlanDialect::BigQuery
+        | PlanDialect::Databricks
+        | PlanDialect::Redshift => {
+            let text = first_row.first().and_then(|cell| match cell {
+                CellValue::String(s) => Some(s.trim()),
+                _ => None,
+            })?;
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            Some(line.chars().take(120).collect())
+        }
     }
 }
 

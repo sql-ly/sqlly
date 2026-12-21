@@ -76,7 +76,11 @@ pub fn flag_rows(dialect: PlanDialect, version: Option<ServerVersion>) -> Vec<Fl
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::Oracle => Vec::new(),
+        | PlanDialect::Oracle
+        | PlanDialect::Snowflake
+        | PlanDialect::BigQuery
+        | PlanDialect::Databricks
+        | PlanDialect::Redshift => Vec::new(),
     }
 }
 
@@ -154,7 +158,11 @@ pub fn options_summary(opts: &ExplainOptions, dialect: PlanDialect) -> String {
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::Oracle => String::new(),
+        | PlanDialect::Oracle
+        | PlanDialect::Snowflake
+        | PlanDialect::BigQuery
+        | PlanDialect::Databricks
+        | PlanDialect::Redshift => String::new(),
     }
 }
 
@@ -184,6 +192,10 @@ fn dialect_product(dialect: PlanDialect) -> &'static str {
         PlanDialect::DuckDb => "DuckDB",
         PlanDialect::ClickHouse => "ClickHouse",
         PlanDialect::Oracle => "Oracle Database",
+        PlanDialect::Snowflake => "Snowflake",
+        PlanDialect::BigQuery => "BigQuery",
+        PlanDialect::Databricks => "Databricks",
+        PlanDialect::Redshift => "Amazon Redshift",
     }
 }
 
@@ -212,7 +224,11 @@ fn flag_checked(opts: &ExplainOptions, dialect: PlanDialect, key: &str) -> bool 
         PlanDialect::SqlServer
         | PlanDialect::Sqlite
         | PlanDialect::DuckDb
-        | PlanDialect::Oracle => false,
+        | PlanDialect::Oracle
+        | PlanDialect::Snowflake
+        | PlanDialect::BigQuery
+        | PlanDialect::Databricks
+        | PlanDialect::Redshift => false,
     }
 }
 

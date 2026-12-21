@@ -251,6 +251,8 @@ fn add_entry(
 struct EnvRefs {
     password: Option<String>,
     token: Option<String>,
+    /// `authentication.secret`: a client secret or key passphrase.
+    secret: Option<String>,
     sentinel_password: Option<String>,
 }
 
@@ -270,6 +272,7 @@ fn build_entry(
     if let Some(Value::Object(auth)) = object.get_mut("authentication") {
         refs.password = take_secret_ref(auth, "password");
         refs.token = take_secret_ref(auth, "token");
+        refs.secret = take_secret_ref(auth, "secret");
     }
     refs.sentinel_password = take_secret_ref(&mut object, "redis_sentinel_password");
     let url = object.remove("url");
@@ -287,6 +290,7 @@ fn build_entry(
     if let Some(Value::Object(auth)) = object.get_mut("authentication") {
         resolve_placeholder(auth, "password", &refs.password, vars)?;
         resolve_placeholder(auth, "token", &refs.token, vars)?;
+        resolve_placeholder(auth, "secret", &refs.secret, vars)?;
     }
     resolve_placeholder(
         &mut object,
@@ -306,6 +310,11 @@ fn build_entry(
         key: name.clone(),
     };
     match &mut profile.authentication {
+        AuthenticationType::Warehouse(auth) => {
+            if let (Some(name), Some(secret_ref)) = (&refs.secret, auth.secret_ref_mut()) {
+                *secret_ref = env_ref(name);
+            }
+        }
         AuthenticationType::SqlLogin { secret_ref, .. } => {
             if let Some(name) = &refs.password {
                 *secret_ref = env_ref(name);
@@ -597,9 +606,16 @@ fn fill_from_parsed(
     }
     let file_engine = matches!(parsed.engine, DatabaseType::Sqlite | DatabaseType::DuckDb)
         || parsed.engine.is_lance();
+    let token_engine = parsed.engine == DatabaseType::LibSql || parsed.engine.is_http_warehouse();
     let authentication = if parsed.integrated_security {
         serde_json::json!({ "type": "integrated" })
-    } else if parsed.engine == DatabaseType::LibSql {
+    } else if let Some(sign_in) = &parsed.warehouse_auth {
+        let mut auth = serde_json::json!({ "type": "warehouse", "sign_in": sign_in });
+        if let Some(secret) = &password {
+            auth["secret"] = Value::String(secret.clone());
+        }
+        auth
+    } else if token_engine {
         let mut auth = serde_json::json!({ "type": "auth-token" });
         if let Some(token) = &password {
             auth["token"] = Value::String(token.clone());
@@ -618,7 +634,9 @@ fn fill_from_parsed(
         auth
     };
     if !object.contains_key("authentication") {
-        if parsed.engine == DatabaseType::LibSql {
+        if parsed.warehouse_auth.is_some() {
+            refs.secret = refs.secret.take().or(password_ref);
+        } else if token_engine {
             refs.token = refs.token.take().or(password_ref);
         } else {
             refs.password = refs.password.take().or(password_ref);
@@ -660,6 +678,12 @@ fn fill_from_parsed(
             tls.insert("direct".into(), Value::Bool(direct));
         }
         object.insert("tls".to_string(), Value::Object(tls));
+    }
+    if let Some(settings) = &parsed.warehouse
+        && !object.contains_key("warehouse")
+    {
+        let value = serde_json::to_value(settings).map_err(|e| format!("url: {e}"))?;
+        object.insert("warehouse".to_string(), value);
     }
     if let Some(sentinel) = &parsed.redis_sentinel
         && !object.contains_key("redis_sentinel")

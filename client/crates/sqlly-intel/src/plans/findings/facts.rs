@@ -703,6 +703,84 @@ fn classify(dialect: PlanDialect, node: &PlanNode) -> Op {
                 Op::Other
             }
         }
+        PlanDialect::Snowflake => {
+            if u == "TABLESCAN" || u == "EXTERNALSCAN" {
+                Op::FullScan
+            } else if u == "CARTESIANJOIN" {
+                Op::CrossJoin
+            } else if u.contains("JOIN") && u != "JOINFILTER" {
+                Op::HashJoin
+            } else if u.starts_with("SORTWITHLIMIT") {
+                Op::Limit
+            } else if u.starts_with("SORT") {
+                Op::Sort
+            } else if u == "AGGREGATE" || u == "GROUPINGSETS" {
+                Op::Aggregate
+            } else if u == "FILTER" || u == "JOINFILTER" {
+                Op::Filter
+            } else {
+                Op::Other
+            }
+        }
+        PlanDialect::BigQuery => {
+            let stage = u.split_once(':').map(|(_, rhs)| rhs.trim()).unwrap_or(u);
+            if stage.starts_with("INPUT") {
+                Op::FullScan
+            } else if stage.starts_with("JOIN") {
+                Op::HashJoin
+            } else if stage.starts_with("AGGREGATE") {
+                Op::Aggregate
+            } else if stage.starts_with("SORT") {
+                Op::Sort
+            } else if stage.starts_with("LIMIT") {
+                Op::Limit
+            } else if stage.starts_with("FILTER") {
+                Op::Filter
+            } else {
+                Op::Other
+            }
+        }
+        PlanDialect::Databricks => {
+            if u.starts_with("SCAN") || u.starts_with("FILESCAN") || u.starts_with("BATCHSCAN") {
+                Op::FullScan
+            } else if u.starts_with("CARTESIANPRODUCT") {
+                Op::CrossJoin
+            } else if u.starts_with("BROADCASTHASHJOIN") || u.starts_with("SHUFFLEDHASHJOIN") {
+                Op::HashJoin
+            } else if u.starts_with("SORTMERGEJOIN") {
+                Op::MergeJoin
+            } else if u.starts_with("BROADCASTNESTEDLOOPJOIN") {
+                Op::NestedLoop
+            } else if u.starts_with("SORT") {
+                Op::Sort
+            } else if u.starts_with("HASHAGGREGATE") || u.starts_with("SORTAGGREGATE") {
+                Op::Aggregate
+            } else if u.starts_with("FILTER") {
+                Op::Filter
+            } else {
+                Op::Other
+            }
+        }
+        PlanDialect::Redshift => {
+            let stripped = u.strip_prefix("XN ").unwrap_or(u);
+            if stripped.starts_with("SEQ SCAN") || stripped.starts_with("S3 QUERY SCAN") {
+                Op::FullScan
+            } else if stripped.starts_with("HASH") && stripped.contains("JOIN") {
+                Op::HashJoin
+            } else if stripped.starts_with("MERGE") && stripped.contains("JOIN") {
+                Op::MergeJoin
+            } else if stripped.starts_with("NESTED LOOP") {
+                Op::NestedLoop
+            } else if stripped.starts_with("SORT") {
+                Op::Sort
+            } else if stripped.starts_with("HASHAGGREGATE") || stripped.starts_with("AGGREGATE") {
+                Op::Aggregate
+            } else if stripped.starts_with("LIMIT") {
+                Op::Limit
+            } else {
+                Op::Other
+            }
+        }
     }
 }
 

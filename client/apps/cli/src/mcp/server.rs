@@ -16,7 +16,7 @@ use sqlly_services::mcp::proposals::{ProposalKind, sweep_expired};
 
 use super::fabric;
 use super::tools::{
-    DescribeTableRequest, FabricBpaRequest, FabricCapacityMetricsRequest,
+    DescribeTableRequest, EstimateQueryRequest, FabricBpaRequest, FabricCapacityMetricsRequest,
     FabricColumnImpactRequest, FabricDeltaHistoryRequest, FabricDirectLakeRequest,
     FabricEffectiveAccessRequest, FabricFreshnessSlaRequest, FabricHotspotsRequest,
     FabricInventoryRequest, FabricLineageRequest, FabricMaintenancePlanRequest,
@@ -182,13 +182,43 @@ impl SqllyMcp {
             )
             .await
         {
-            Ok(windowed) => Self::success(format!(
-                "{}\nrows_shown={} truncated_rows={} truncated_cells={}",
-                windowed.text,
-                windowed.rows_shown,
-                windowed.truncated_rows,
-                windowed.truncated_cells
-            )),
+            Ok(windowed) => {
+                let mut text = format!(
+                    "{}\nrows_shown={} truncated_rows={} truncated_cells={}",
+                    windowed.text,
+                    windowed.rows_shown,
+                    windowed.truncated_rows,
+                    windowed.truncated_cells
+                );
+                if let Some(stats) = &windowed.warehouse_stats
+                    && let Ok(json) = serde_json::to_string(stats)
+                {
+                    text.push_str(&format!("\nwarehouse_stats={json}"));
+                }
+                Self::success(text)
+            }
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Estimate query scan size and cost without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).",
+        annotations(read_only_hint = true)
+    )]
+    async fn estimate_query(
+        &self,
+        Parameters(req): Parameters<EstimateQueryRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .estimate_query(&req.connection, req.database.as_deref(), &req.sql)
+            .await
+        {
+            Ok(estimate) => match serde_json::to_string_pretty(&estimate) {
+                Ok(text) => Self::success(text),
+                Err(err) => Self::tool_error(format!("failed to serialize estimate: {err}")),
+            },
             Err(message) => Self::tool_error(message),
         }
     }

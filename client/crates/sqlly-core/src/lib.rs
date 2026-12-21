@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod capability;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cloud_profile_discovery;
 pub mod command;
 pub mod connect_url;
 pub mod connection;
@@ -37,6 +39,8 @@ pub mod servers_explorer;
 pub mod session;
 pub mod spatial;
 pub mod startup_sql;
+pub mod warehouse;
+mod warehouse_url;
 // Spill-to-disk. On wasm only the storage-generic constructors work (the
 // browser backs them with OPFS); the `File` ones need a real filesystem.
 pub mod spill;
@@ -112,4 +116,8 @@ pub use tool_import::{
     ImportedConnection, SkippedConnection, ToolFileKind, ToolImportPreview, dedupe_key,
     detect_kind, parse_tableplus_groups_plist, parse_tableplus_plist_with_groups, parse_tool_file,
     parse_tool_file_bytes, preview_to_bundle, tool_file_text,
+};
+pub use warehouse::{
+    BigQuerySettings, DatabricksSettings, RedshiftDeployment, RedshiftSettings, SnowflakeSettings,
+    WarehouseAuth, WarehouseSettings, is_warehouse_host,
 };

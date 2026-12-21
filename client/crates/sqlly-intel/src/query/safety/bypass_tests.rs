@@ -582,3 +582,162 @@ fn policy_never_injects_session_sets_around_a_batch() {
         select
     );
 }
+
+const HTTP_WAREHOUSES: [(DatabaseType, &str); 3] = [
+    (DatabaseType::Snowflake, "Snowflake"),
+    (DatabaseType::BigQuery, "BigQuery"),
+    (DatabaseType::Databricks, "Databricks"),
+];
+
+/// Nothing holds a batch open on these engines, so the wrap must refuse
+/// rather than send BEGIN/ROLLBACK text that undoes nothing.
+#[test]
+fn http_warehouses_refuse_the_rollback_wrap() {
+    for (db, name) in HTTP_WAREHOUSES {
+        let message = refused(db, "DELETE FROM t");
+        assert!(message.contains("could not be undone"), "{db:?}: {message}");
+        assert!(message.contains(name), "{db:?}: {message}");
+        assert!(!crate::query::safety::rollback_wrap_supported(db));
+        let text = crate::query::safety::wrap_in_rollback_transaction_for(db, "DELETE FROM t");
+        assert_eq!(text, "DELETE FROM t", "{db:?}");
+    }
+}
+
+#[test]
+fn warehouse_read_only_runs_only_what_is_recognised_as_a_read() {
+    let warehouses = [
+        DatabaseType::Snowflake,
+        DatabaseType::BigQuery,
+        DatabaseType::Databricks,
+        DatabaseType::Redshift,
+    ];
+    for db in warehouses {
+        let mut read_only = profile(db);
+        read_only.enforce_read_only = true;
+        let mut select_only = profile(db);
+        select_only.block_all_but_select = true;
+        let sql = "SELECT a FROM t WHERE b = 1";
+        let sent = apply_connection_policy_for(&read_only, sql).unwrap();
+        if db == DatabaseType::Redshift {
+            assert!(sent.starts_with("BEGIN READ ONLY;"), "{sent}");
+            assert!(sent.ends_with("ROLLBACK;"), "{sent}");
+        } else {
+            assert_eq!(sent, sql, "{db:?}");
+        }
+        assert_eq!(apply_connection_policy_for(&select_only, sql).unwrap(), sql);
+        for sql in [
+            "DELETE FROM t",
+            "SELECT 1; DELETE FROM t",
+            "INSERT INTO t SELECT 1",
+            "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DELETE",
+            "CALL p()",
+            "EXECUTE IMMEDIATE 'DROP TABLE t'",
+            "BEGIN DELETE FROM t; END",
+            "COPY INTO t FROM @stage",
+            "PUT file:///tmp/x @stage",
+            "REMOVE @stage",
+            "EXPORT DATA OPTIONS(uri='gs://b/*') AS SELECT 1",
+            "UNLOAD ('SELECT 1') TO 's3://b/x'",
+            "OPTIMIZE t",
+            "VACUUM t",
+            "UNDROP TABLE t",
+            "DECLARE x INT64; SELECT 1",
+            "SELECT * INTO t2 FROM t",
+            "frobnicate t",
+            // `"…"` is a name or a string on every one of them.
+            "SELECT \"it's\"; DROP TABLE t; SELECT \"it's\"",
+        ] {
+            for p in [&read_only, &select_only] {
+                assert!(
+                    apply_connection_policy_for(p, sql).is_err(),
+                    "{db:?} must refuse {sql:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Text whose quote closes before the `DROP` on some engines and after it on
+/// others. Each engine listed runs the `DROP`, or is not documented well
+/// enough to rule that out.
+#[test]
+fn warehouse_read_only_refuses_a_write_behind_an_early_closing_quote() {
+    use DatabaseType::{Databricks, Redshift, Snowflake};
+    for (sql, engines) in [
+        // Snowflake and BigQuery read `\'` as part of the string.
+        (
+            r"SELECT r'\'; DROP TABLE t; --'",
+            &[Databricks, Redshift][..],
+        ),
+        // BigQuery reads one triple-quoted string.
+        (
+            "SELECT '''a'; DROP TABLE t; --'''",
+            &[Snowflake, Databricks, Redshift],
+        ),
+        // `$$` quotes nothing on BigQuery, so the `'` opens the string there.
+        (
+            "SELECT $$ ' $$; DROP TABLE t; SELECT $$ ' $$",
+            &[Snowflake, Databricks, Redshift],
+        ),
+    ] {
+        for &db in engines {
+            let mut read_only = profile(db);
+            read_only.enforce_read_only = true;
+            let mut select_only = profile(db);
+            select_only.block_all_but_select = true;
+            for p in [&read_only, &select_only] {
+                assert!(
+                    apply_connection_policy_for(p, sql).is_err(),
+                    "{db:?} must refuse {sql:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn warehouse_reads_that_act_through_a_function_are_refused() {
+    for (db, sql) in [
+        (
+            DatabaseType::Snowflake,
+            "SELECT SYSTEM$CANCEL_ALL_QUERIES(1)",
+        ),
+        (DatabaseType::Snowflake, "SELECT system$abort_session(1)"),
+        (
+            DatabaseType::BigQuery,
+            "SELECT * FROM EXTERNAL_QUERY('c', 'x')",
+        ),
+        (DatabaseType::Databricks, "SELECT ai_query('m', 'x')"),
+        (DatabaseType::Databricks, "SELECT http_request(conn => 'c')"),
+        (DatabaseType::Redshift, "SELECT pg_terminate_backend(1)"),
+    ] {
+        let mut p = profile(db);
+        p.enforce_read_only = true;
+        assert!(
+            apply_connection_policy_for(&p, sql).is_err(),
+            "{db:?} {sql}"
+        );
+        if db.is_http_warehouse() {
+            let mut p = profile(db);
+            p.block_all_but_select = true;
+            assert!(
+                apply_connection_policy_for(&p, sql).is_err(),
+                "{db:?} {sql}"
+            );
+        }
+    }
+}
+
+#[test]
+fn redshift_wrap_rolls_back_and_refuses_truncate() {
+    let db = DatabaseType::Redshift;
+    let sent = apply_connection_policy_for(&wrapped(db), "DELETE FROM t").unwrap();
+    assert!(sent.starts_with("BEGIN;"), "{sent}");
+    assert!(sent.ends_with("ROLLBACK;"), "{sent}");
+    let message = refused(db, "TRUNCATE t; DELETE FROM u");
+    assert!(
+        message.contains("cannot undo TRUNCATE on Amazon Redshift"),
+        "{message}"
+    );
+    assert!(refused(db, "DELETE FROM t; COMMIT").contains("COMMIT"));
+}

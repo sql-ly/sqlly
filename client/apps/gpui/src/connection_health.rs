@@ -471,7 +471,8 @@ fn route_label(route: &sqlly_core::connection::ConnectionRoute) -> String {
 }
 
 /// Interactive sign-in profiles are not testable from here: dialing them
-/// could pop sign-in windows mid-pass.
+/// could pop sign-in windows mid-pass. Warehouses are skipped too: a test
+/// query can start billed compute nobody asked for.
 fn is_testable(profile: &ConnectionProfile) -> bool {
     !matches!(
         profile.authentication,
@@ -479,7 +480,7 @@ fn is_testable(profile: &ConnectionProfile) -> bool {
             | AuthenticationType::EntraDeviceCode
             | AuthenticationType::AwsRdsIam { .. }
             | AuthenticationType::GcpCloudSqlIam { .. }
-    )
+    ) && !crate::engine_form::is_warehouse(profile.database_type)
 }
 
 impl gpui::Focusable for ConnectionHealthDashboard {

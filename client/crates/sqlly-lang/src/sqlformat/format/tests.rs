@@ -2544,3 +2544,77 @@ fn auto_detect_recognizes_clickhouse_markers_and_array_literals() {
         }
     }
 }
+
+#[test]
+fn databricks_dialect_serde_and_parsing() {
+    assert_eq!(SqlDialect::Databricks.display_title(), "Databricks");
+    assert_eq!(SqlDialect::Databricks.to_string(), "Databricks");
+    assert_eq!(SqlDialect::Databricks.as_str(), "databricks");
+    assert_eq!(
+        serde_json::to_string(&SqlDialect::Databricks).unwrap(),
+        "\"databricks\""
+    );
+    assert_eq!(
+        serde_json::from_str::<SqlDialect>("\"databricks\"").unwrap(),
+        SqlDialect::Databricks
+    );
+    for raw in ["databricks", "Databricks", "spark", "sparksql"] {
+        assert_eq!(
+            SqlDialect::parse(raw),
+            Some(SqlDialect::Databricks),
+            "{raw}"
+        );
+    }
+    assert!(SqlDialect::all().contains(&SqlDialect::Databricks));
+}
+
+#[test]
+fn databricks_formats_backticks_raw_strings_pipes_functions_and_hash() {
+    let mut p = shouting_prefs(SqlDialect::Databricks);
+    p.identifier_quoting = IdentifierQuoting::AlwaysQuote;
+    let out = format_sql("select my_col from my_cat.my_db.my_tbl", &p, None);
+    assert!(out.contains("`my_col`"), "expected backtick quoting: {out}");
+    assert!(out.contains("`my_tbl`"), "expected backtick quoting: {out}");
+
+    // Built-in Spark/Databricks functions take function casing.
+    let p_fn = SqlFormattingPreferences {
+        dialect: SqlDialect::Databricks,
+        function_case: FunctionCase::Uppercase,
+        ..Default::default()
+    };
+    let fn_out = format_sql(
+        "select explode(items), collect_list(x), from_json(payload, 'a INT') from events",
+        &p_fn,
+        None,
+    );
+    assert!(fn_out.contains("EXPLODE("), "{fn_out}");
+    assert!(fn_out.contains("COLLECT_LIST("), "{fn_out}");
+    assert!(fn_out.contains("FROM_JSON("), "{fn_out}");
+
+    // Raw strings r'...' with trailing backslash do not fail lexing or eat following SQL.
+    let raw_sql = r"select r'C:\path\', 1 from t";
+    let raw_report = format_sql_report(raw_sql, &p_fn, None);
+    assert_eq!(raw_report.declined, None, "{raw_report:?}");
+    assert!(
+        raw_report.output.contains(r"r'C:\path\'"),
+        "{}",
+        raw_report.output
+    );
+    assert!(raw_report.output.contains("FROM"), "{}", raw_report.output);
+
+    // Pipe syntax `|>` stays intact as one operator.
+    let pipe_sql = "from t |> where x > 1 |> select x";
+    let pipe_report = format_sql_report(pipe_sql, &p_fn, None);
+    assert_eq!(pipe_report.declined, None, "{pipe_report:?}");
+    assert!(pipe_report.output.contains("|>"), "{}", pipe_report.output);
+
+    // `#` is not treated as a MySQL line comment on Databricks.
+    let hash_sql = "select a # b from t";
+    let hash_report = format_sql_report(hash_sql, &p_fn, None);
+    assert_eq!(hash_report.declined, None, "{hash_report:?}");
+    assert!(
+        hash_report.output.contains("FROM"),
+        "{}",
+        hash_report.output
+    );
+}

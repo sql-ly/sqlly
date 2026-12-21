@@ -1,0 +1,10 @@
+{
+  "statement_id": "01ef-a",
+  "status": {
+    "state": "FAILED",
+    "error": {
+      "error_code": "BAD_REQUEST",
+      "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column with name `nme` cannot be resolved. SQLSTATE: 42703; line 1 pos 7"
+    }
+  }
+}

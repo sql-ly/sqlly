@@ -17,13 +17,14 @@ mod clean;
 mod detect;
 
 use crate::plans::dialects::{
-    PlanDialect, extract_sqlserver_message_stats, parse_clickhouse_explain_estimate,
-    parse_clickhouse_explain_json, parse_clickhouse_explain_pipeline,
-    parse_clickhouse_explain_text, parse_cockroach_explain_text, parse_duckdb_explain_json,
-    parse_duckdb_explain_text, parse_mysql_explain_analyze_tree, parse_mysql_explain_json,
-    parse_mysql_explain_json_v2, parse_mysql_explain_table, parse_oracle_plan_lines,
-    parse_oracle_xplan_plans, parse_pg_explain_json_multi, parse_pg_explain_text,
-    parse_pg_explain_xml, parse_pg_explain_yaml, parse_spark_explain_text,
+    PlanDialect, extract_sqlserver_message_stats, parse_bigquery_query_plan,
+    parse_clickhouse_explain_estimate, parse_clickhouse_explain_json,
+    parse_clickhouse_explain_pipeline, parse_clickhouse_explain_text, parse_cockroach_explain_text,
+    parse_duckdb_explain_json, parse_duckdb_explain_text, parse_mysql_explain_analyze_tree,
+    parse_mysql_explain_json, parse_mysql_explain_json_v2, parse_mysql_explain_table,
+    parse_oracle_plan_lines, parse_oracle_xplan_plans, parse_pg_explain_json_multi,
+    parse_pg_explain_text, parse_pg_explain_xml, parse_pg_explain_yaml,
+    parse_snowflake_explain_json, parse_snowflake_operator_stats, parse_spark_explain_text,
     parse_sqlite_query_plan_any, parse_sqlserver_showplan_text, parse_trino_explain_text,
 };
 use crate::plans::error::{PlanError, PlanImportError, PlanResult};
@@ -47,10 +48,14 @@ pub enum PlanEngine {
     CockroachDb,
     Trino,
     Spark,
+    Snowflake,
+    BigQuery,
+    Databricks,
+    Redshift,
 }
 
 impl PlanEngine {
-    pub const ALL: [PlanEngine; 11] = [
+    pub const ALL: [PlanEngine; 15] = [
         PlanEngine::SqlServer,
         PlanEngine::Postgres,
         PlanEngine::MySql,
@@ -62,6 +67,10 @@ impl PlanEngine {
         PlanEngine::CockroachDb,
         PlanEngine::Trino,
         PlanEngine::Spark,
+        PlanEngine::Snowflake,
+        PlanEngine::BigQuery,
+        PlanEngine::Databricks,
+        PlanEngine::Redshift,
     ];
 
     /// Stable id, also the id of the online viewer's format picker entry.
@@ -78,6 +87,10 @@ impl PlanEngine {
             PlanEngine::CockroachDb => "cockroachdb",
             PlanEngine::Trino => "trino",
             PlanEngine::Spark => "spark",
+            PlanEngine::Snowflake => "snowflake",
+            PlanEngine::BigQuery => "bigquery",
+            PlanEngine::Databricks => "databricks",
+            PlanEngine::Redshift => "redshift",
         }
     }
 
@@ -101,6 +114,10 @@ impl PlanEngine {
             PlanEngine::CockroachDb => "CockroachDB",
             PlanEngine::Trino => "Trino",
             PlanEngine::Spark => "Spark SQL",
+            PlanEngine::Snowflake => "Snowflake",
+            PlanEngine::BigQuery => "BigQuery",
+            PlanEngine::Databricks => "Databricks",
+            PlanEngine::Redshift => "Amazon Redshift",
         }
     }
 
@@ -115,6 +132,10 @@ impl PlanEngine {
             PlanEngine::DuckDb => PlanDialect::DuckDb,
             PlanEngine::ClickHouse => PlanDialect::ClickHouse,
             PlanEngine::Oracle => PlanDialect::Oracle,
+            PlanEngine::Snowflake => PlanDialect::Snowflake,
+            PlanEngine::BigQuery => PlanDialect::BigQuery,
+            PlanEngine::Databricks => PlanDialect::Databricks,
+            PlanEngine::Redshift => PlanDialect::Redshift,
             PlanEngine::CockroachDb | PlanEngine::Trino | PlanEngine::Spark => return None,
         })
     }
@@ -137,6 +158,10 @@ impl PlanEngine {
             PlanDialect::DuckDb => PlanEngine::DuckDb,
             PlanDialect::ClickHouse => PlanEngine::ClickHouse,
             PlanDialect::Oracle => PlanEngine::Oracle,
+            PlanDialect::Snowflake => PlanEngine::Snowflake,
+            PlanDialect::BigQuery => PlanEngine::BigQuery,
+            PlanDialect::Databricks => PlanEngine::Databricks,
+            PlanDialect::Redshift => PlanEngine::Redshift,
         }
     }
 
@@ -176,6 +201,18 @@ impl PlanEngine {
             PlanEngine::Spark => {
                 "Run EXPLAIN FORMATTED in front of the query, or call df.explain(\"formatted\"), and paste the text. Plain EXPLAIN and EXPLAIN EXTENDED work too."
             }
+            PlanEngine::Snowflake => {
+                "Run EXPLAIN USING JSON in front of the query for the estimated plan, or export rows from SELECT * FROM TABLE(GET_QUERY_OPERATOR_STATS('<query_id>')) as JSON for runtime statistics."
+            }
+            PlanEngine::BigQuery => {
+                "Export the finished job JSON (or its statistics.query.queryPlan array) from the BigQuery API, bq show --format=prettyjson -j <job_id>, or the console."
+            }
+            PlanEngine::Databricks => {
+                "Run EXPLAIN FORMATTED in front of the query in Databricks SQL and paste the text. Plain EXPLAIN and EXPLAIN EXTENDED work too."
+            }
+            PlanEngine::Redshift => {
+                "Run EXPLAIN in front of the query in Amazon Redshift and paste the XN operator lines it prints."
+            }
         }
     }
 }
@@ -207,10 +244,14 @@ pub enum PlanFormat {
     CockroachText,
     TrinoText,
     SparkText,
+    SnowflakeJson,
+    SnowflakeOperatorStats,
+    BigQueryJson,
+    RedshiftText,
 }
 
 impl PlanFormat {
-    pub const ALL: [PlanFormat; 24] = [
+    pub const ALL: [PlanFormat; 28] = [
         PlanFormat::SqlServerXml,
         PlanFormat::SqlServerText,
         PlanFormat::PostgresText,
@@ -235,6 +276,10 @@ impl PlanFormat {
         PlanFormat::CockroachText,
         PlanFormat::TrinoText,
         PlanFormat::SparkText,
+        PlanFormat::SnowflakeJson,
+        PlanFormat::SnowflakeOperatorStats,
+        PlanFormat::BigQueryJson,
+        PlanFormat::RedshiftText,
     ];
 
     /// Stable id; parsers write the same string to
@@ -265,6 +310,10 @@ impl PlanFormat {
             PlanFormat::CockroachText => "cockroachdb-text",
             PlanFormat::TrinoText => "trino-text",
             PlanFormat::SparkText => "spark-text",
+            PlanFormat::SnowflakeJson => "snowflake-json",
+            PlanFormat::SnowflakeOperatorStats => "snowflake-operator-stats",
+            PlanFormat::BigQueryJson => "bigquery-query-plan",
+            PlanFormat::RedshiftText => "redshift-text",
         }
     }
 
@@ -301,6 +350,10 @@ impl PlanFormat {
             PlanFormat::CockroachText => "CockroachDB EXPLAIN text",
             PlanFormat::TrinoText => "Trino EXPLAIN text",
             PlanFormat::SparkText => "Spark SQL EXPLAIN text",
+            PlanFormat::SnowflakeJson => "Snowflake EXPLAIN USING JSON",
+            PlanFormat::SnowflakeOperatorStats => "Snowflake GET_QUERY_OPERATOR_STATS",
+            PlanFormat::BigQueryJson => "BigQuery queryPlan JSON",
+            PlanFormat::RedshiftText => "Amazon Redshift EXPLAIN text",
         }
     }
 
@@ -326,6 +379,9 @@ impl PlanFormat {
             PlanFormat::CockroachText => PlanEngine::CockroachDb,
             PlanFormat::TrinoText => PlanEngine::Trino,
             PlanFormat::SparkText => PlanEngine::Spark,
+            PlanFormat::SnowflakeJson | PlanFormat::SnowflakeOperatorStats => PlanEngine::Snowflake,
+            PlanFormat::BigQueryJson => PlanEngine::BigQuery,
+            PlanFormat::RedshiftText => PlanEngine::Redshift,
         }
     }
 
@@ -437,7 +493,9 @@ pub fn import_plan_document_as(engine: PlanEngine, text: &str) -> PlanResult<Imp
 
 fn same_family(a: PlanEngine, b: PlanEngine) -> bool {
     let mysql = |engine| matches!(engine, PlanEngine::MySql | PlanEngine::MariaDb);
-    a == b || (mysql(a) && mysql(b))
+    let spark = |engine| matches!(engine, PlanEngine::Spark | PlanEngine::Databricks);
+    let pg = |engine| matches!(engine, PlanEngine::Postgres | PlanEngine::Redshift);
+    a == b || (mysql(a) && mysql(b)) || (spark(a) && spark(b)) || (pg(a) && pg(b))
 }
 
 fn imported(
@@ -530,6 +588,18 @@ fn parse_format(format: PlanFormat, text: &str) -> PlanResult<Vec<ExecutionPlan>
         PlanFormat::CockroachText => one(parse_cockroach_explain_text(text)),
         PlanFormat::TrinoText => one(parse_trino_explain_text(text)),
         PlanFormat::SparkText => one(parse_spark_explain_text(text)),
+        PlanFormat::SnowflakeJson => one(parse_snowflake_explain_json(detect::json_slice(text))),
+        PlanFormat::SnowflakeOperatorStats => {
+            one(parse_snowflake_operator_stats(detect::json_slice(text)))
+        }
+        PlanFormat::BigQueryJson => one(parse_bigquery_query_plan(detect::json_slice(text))),
+        PlanFormat::RedshiftText => parse_pg_explain_text(text).map(|mut plans| {
+            for plan in &mut plans {
+                plan.dialect = Some(PlanDialect::Redshift);
+                plan.source_format = Some("redshift-text".to_string());
+            }
+            plans
+        }),
     };
     // An EXPLAIN ESTIMATE capture prints a table of numbers and no
     // operators: the numbers are the payload.

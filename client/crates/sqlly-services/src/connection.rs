@@ -34,6 +34,10 @@ pub struct DefaultConnectionManager {
     oracle: sqlly_engines::oracle::OracleTransport,
     redis: sqlly_engines::redis::RedisTransport,
     kusto: sqlly_engines::kusto::KustoTransport,
+    snowflake: sqlly_engines::snowflake::SnowflakeTransport,
+    bigquery: sqlly_engines::bigquery::BigQueryTransport,
+    databricks: sqlly_engines::databricks::DatabricksTransport,
+    redshift: sqlly_engines::redshift::RedshiftTransport,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +50,7 @@ impl DefaultConnectionManager {
     /// unsupported error for kinds without a native driver — mirroring the
     /// dispatch the query executor performs.
     fn transport_for(&self, profile: &ConnectionProfile) -> StudioResult<&dyn SqlTransport> {
+        crate::cloud_auth::warehouse::require_driver(profile.database_type)?;
         match profile.database_type.connection_kind() {
             ConnectionKind::Tds => Ok(&self.tds),
             ConnectionKind::PostgresWire => Ok(&self.pg),
@@ -58,6 +63,10 @@ impl DefaultConnectionManager {
             ConnectionKind::OracleNet => Ok(&self.oracle),
             ConnectionKind::Resp => Ok(&self.redis),
             ConnectionKind::KustoHttp => Ok(&self.kusto),
+            ConnectionKind::SnowflakeHttp => Ok(&self.snowflake),
+            ConnectionKind::BigQueryHttp => Ok(&self.bigquery),
+            ConnectionKind::DatabricksHttp => Ok(&self.databricks),
+            ConnectionKind::RedshiftWire => Ok(&self.redshift),
             other => Err(StudioError::CapabilityNotSupported(format!(
                 "no driver yet for {} ({other:?} connections)",
                 profile.database_type.display_name()
@@ -70,14 +79,43 @@ impl DefaultConnectionManager {
 #[async_trait]
 impl ConnectionManager for DefaultConnectionManager {
     async fn test_connection(&self, profile: &ConnectionProfile) -> StudioResult<()> {
-        self.transport_for(profile)?.test_connection(profile).await
+        let transport = self.transport_for(profile)?;
+        let ready = crate::cloud_auth::warehouse::signed_in(profile).await?;
+        let outcome = transport.test_connection(&ready.profile).await;
+        if let Err(error) = &outcome {
+            forget_refused_redshift_iam(profile, ready.minted_here, error).await;
+        }
+        outcome
     }
 
     async fn list_databases(
         &self,
         profile: &ConnectionProfile,
     ) -> StudioResult<Vec<DatabaseSummary>> {
-        self.transport_for(profile)?.list_databases(profile).await
+        let transport = self.transport_for(profile)?;
+        let ready = crate::cloud_auth::warehouse::signed_in(profile).await?;
+        let outcome = transport.list_databases(&ready.profile).await;
+        if let Err(error) = &outcome {
+            forget_refused_redshift_iam(profile, ready.minted_here, error).await;
+        }
+        outcome
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn forget_refused_redshift_iam(
+    profile: &ConnectionProfile,
+    minted_here: bool,
+    error: &StudioError,
+) {
+    if profile.database_type == sqlly_core::DatabaseType::Redshift
+        && minted_here
+        && matches!(
+            error,
+            StudioError::Authentication(_) | StudioError::AuthenticationMessage(_)
+        )
+    {
+        crate::cloud_auth::redshift::forget_credentials(profile).await;
     }
 }
 
@@ -111,6 +149,54 @@ mod tests {
         manager.test_connection(&profile).await.unwrap();
         let dbs = manager.list_databases(&profile).await.unwrap();
         assert!(!dbs.is_empty());
+    }
+
+    /// Most per-engine choices end in a `_` arm that compiles for a new engine
+    /// and quietly gives it SQL Server's or PostgreSQL's answer. An engine
+    /// offered to users must have had each of these decided.
+    #[test]
+    fn every_engine_with_a_driver_is_fully_wired() {
+        use sqlly_core::ConnectionKind;
+        use sqlly_intel::metadata::dialect::MetadataDialect;
+        let manager = DefaultConnectionManager::new();
+        for db in DatabaseType::ALL {
+            if !db.has_native_driver() {
+                continue;
+            }
+            let kind = db.connection_kind();
+            assert!(
+                manager.transport_for(&profile_for(db)).is_ok(),
+                "{db:?} has no transport"
+            );
+            // Redis has no SQL catalog, and the Lance driver lists its own.
+            if !matches!(kind, ConnectionKind::Resp | ConnectionKind::LanceLocal) {
+                assert!(
+                    MetadataDialect::for_database_type(db).is_some(),
+                    "{db:?} has no metadata dialect"
+                );
+            }
+            if kind != ConnectionKind::LanceLocal {
+                assert!(
+                    crate::server_info::probe_sql(db).is_some(),
+                    "{db:?} has no server-info probe"
+                );
+            }
+            let port = sqlly_core::credential_proxy::default_port(db);
+            let file = matches!(
+                kind,
+                ConnectionKind::SqliteFile
+                    | ConnectionKind::DuckDbFile
+                    | ConnectionKind::LanceLocal
+            );
+            assert_eq!(port == 1433, kind == ConnectionKind::Tds, "{db:?}: {port}");
+            assert_eq!(port == 0, file, "{db:?}: {port}");
+            if db.is_http_warehouse() {
+                assert!(
+                    !sqlly_intel::query::safety::rollback_wrap_supported(db),
+                    "{db:?} cannot undo a run"
+                );
+            }
+        }
     }
 
     #[tokio::test]

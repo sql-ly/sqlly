@@ -70,6 +70,21 @@ impl EffectiveSql {
     }
 }
 
+/// The policy verdict for a warehouse whose requests stand alone, or `None`
+/// for every other engine.
+fn http_warehouse_policy(profile: &ConnectionProfile, sql: &str) -> Option<StudioResult<()>> {
+    match profile.database_type.connection_kind() {
+        ConnectionKind::SnowflakeHttp => {
+            Some(super::snowflake::apply_snowflake_policy(profile, sql))
+        }
+        ConnectionKind::BigQueryHttp => Some(super::bigquery::apply_bigquery_policy(profile, sql)),
+        ConnectionKind::DatabricksHttp => {
+            Some(super::databricks::apply_databricks_policy(profile, sql))
+        }
+        _ => None,
+    }
+}
+
 pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> EffectiveSql {
     let refused = |reason: String| EffectiveSql {
         allowed: false,
@@ -79,6 +94,17 @@ pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> Effectiv
     };
     if profile.database_type.is_kql() {
         return match super::kusto::apply_kusto_policy(profile, sql) {
+            Ok(()) => EffectiveSql {
+                allowed: true,
+                reason: None,
+                wrapped_in_rollback: false,
+                sql: sql.to_string(),
+            },
+            Err(error) => refused(error.to_string()),
+        };
+    }
+    if let Some(verdict) = http_warehouse_policy(profile, sql) {
+        return match verdict {
             Ok(()) => EffectiveSql {
                 allowed: true,
                 reason: None,
@@ -200,6 +226,12 @@ pub(super) fn terminated_for_wrap(db: DatabaseType, sql: &str) -> String {
 /// engine's transaction syntax. Falls back to ANSI `BEGIN`/`ROLLBACK` for
 /// engines without a distinct form.
 pub fn wrap_in_rollback_transaction_for(db: DatabaseType, sql: &str) -> String {
+    // A BEGIN/ROLLBACK around a batch sent to a stateless API would promise
+    // an undo that does not happen. `apply_connection_policy_for` refuses
+    // these engines; nothing that reaches here may look wrapped.
+    if db.is_http_warehouse() {
+        return sql.trim().to_string();
+    }
     let body = terminated_for_wrap(db, sql);
     match db.connection_kind() {
         ConnectionKind::Tds => wrap_in_rollback_transaction(sql),
@@ -215,6 +247,34 @@ pub fn wrap_in_rollback_transaction_for(db: DatabaseType, sql: &str) -> String {
         ConnectionKind::OracleNet => format!("{body}\nROLLBACK;"),
         // Postgres wire, SQLite, DuckDB and the ANSI-ish rest.
         _ => format!("BEGIN;\n{body}\nROLLBACK;"),
+    }
+}
+
+/// Whether the rollback wrap can keep its promise on `db`, decided per
+/// connection kind with no default: a new kind does not compile until someone
+/// has answered this for it.
+pub fn rollback_wrap_supported(db: DatabaseType) -> bool {
+    match db.connection_kind() {
+        ConnectionKind::Tds
+        | ConnectionKind::PostgresWire
+        | ConnectionKind::MySqlWire
+        | ConnectionKind::SqliteFile
+        | ConnectionKind::HranaHttp
+        | ConnectionKind::DuckDbFile
+        | ConnectionKind::OracleNet
+        | ConnectionKind::RedshiftWire => true,
+        // No transactions, or not SQL: refused, or judged by their own policy.
+        ConnectionKind::ClickHouseHttp | ConnectionKind::KustoHttp | ConnectionKind::Resp => false,
+        // Each request stands alone, so a BEGIN cannot hold the batch open.
+        ConnectionKind::SnowflakeHttp
+        | ConnectionKind::BigQueryHttp
+        | ConnectionKind::DatabricksHttp => false,
+        // The local adapter is read-only: there is nothing to undo.
+        ConnectionKind::LanceLocal => true,
+        ConnectionKind::Drda
+        | ConnectionKind::Odbc
+        | ConnectionKind::HttpApi
+        | ConnectionKind::Proprietary => true,
     }
 }
 
@@ -239,10 +299,25 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
         return super::kusto::apply_kusto_policy(profile, sql).map(|()| sql.to_string());
     }
 
+    // Nothing wraps a batch on these engines either; each has its own policy.
+    if let Some(verdict) = http_warehouse_policy(profile, sql) {
+        return verdict.map(|()| sql.to_string());
+    }
+
     let db = profile.database_type;
     let dest = Destination::Engine(db);
     if profile.block_all_but_select {
         select_only_gate(sql, dest)?;
+        // The gate reads statement verbs; a Redshift query can also act
+        // through a function it calls.
+        if db.connection_kind() == ConnectionKind::RedshiftWire
+            && let Some(violation) = super::redshift::first_side_effect(sql)
+        {
+            return Err(StudioError::PermissionDenied(format!(
+                "connection policy allows SELECT statements only: {} is not allowed because {}",
+                violation.name, violation.reason
+            )));
+        }
     }
 
     if profile.enforce_read_only {
@@ -298,6 +373,11 @@ fn select_only_gate(sql: &str, dest: Destination) -> StudioResult<()> {
 /// - MySQL/Oracle: a statement commits implicitly (DDL, grants, LOCK
 ///   TABLES, …).
 fn wrap_hazard(db: DatabaseType, sql: &str, what: &str) -> Option<String> {
+    if db.connection_kind() == ConnectionKind::RedshiftWire
+        && let Some(reason) = super::redshift::rollback_hazard(sql, what)
+    {
+        return Some(reason);
+    }
     for unit in unit_views(sql, Destination::Engine(db)) {
         // A T-SQL routine definition runs to the end of its batch and deploys
         // without executing its body, so COMMIT/ROLLBACK inside the body end
@@ -322,10 +402,10 @@ fn wrap_hazard(db: DatabaseType, sql: &str, what: &str) -> Option<String> {
                 ));
             }
             if let Some(verb) = implicit_commit_verb(db, view) {
-                let engine = if db.connection_kind() == ConnectionKind::OracleNet {
-                    "Oracle"
-                } else {
-                    "MySQL"
+                let engine = match db.connection_kind() {
+                    ConnectionKind::OracleNet => "Oracle",
+                    ConnectionKind::RedshiftWire => "Amazon Redshift",
+                    _ => "MySQL",
                 };
                 return Some(format!(
                     "{engine} implicitly commits {verb} statements — the change could not be undone"
@@ -397,6 +477,14 @@ fn transaction_control_verb(db: DatabaseType, view: &View) -> Option<&'static st
 fn implicit_commit_verb(db: DatabaseType, view: &View) -> Option<&'static str> {
     let kind = db.connection_kind();
     let mysql = kind == ConnectionKind::MySqlWire;
+    if kind == ConnectionKind::RedshiftWire {
+        // Unlike PostgreSQL's, Redshift's TRUNCATE commits the transaction it
+        // runs in. Other DDL is transactional there.
+        return statement_words(view)
+            .iter()
+            .any(|words| words.first().is_some_and(|w| w == "TRUNCATE"))
+            .then_some("TRUNCATE");
+    }
     if !mysql && kind != ConnectionKind::OracleNet {
         return None;
     }

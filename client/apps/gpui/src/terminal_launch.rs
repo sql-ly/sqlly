@@ -326,7 +326,9 @@ fn credentials(profile: &ConnectionProfile) -> (Option<String>, Option<String>) 
         AuthenticationType::AuthToken { secret_ref } => (None, resolved(secret_ref)),
         // psql runs its own OAuth sign-in; only the role travels.
         AuthenticationType::PostgresOAuth { username, .. } => (Some(username.clone()), None),
-        AuthenticationType::Integrated
+        // No warehouse CLI is launched from here.
+        AuthenticationType::Warehouse(_)
+        | AuthenticationType::Integrated
         | AuthenticationType::EntraDeviceCode
         | AuthenticationType::EntraBrowser => (None, None),
     }

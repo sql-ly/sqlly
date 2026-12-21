@@ -1,0 +1,6 @@
+{"kind":"bigquery#jobList","jobs":[
+{"id":"bill:EU.c4","jobReference":{"projectId":"bill","jobId":"c4","location":"EU"},"state":"DONE","status":{"state":"DONE"},"statistics":{"parentJobId":"job_x","scriptStatistics":{"evaluationKind":"STATEMENT"},"query":{"statementType":"SELECT"}}},
+{"id":"bill:EU.c3","jobReference":{"projectId":"bill","jobId":"c3","location":"EU"},"state":"DONE","status":{"state":"DONE"},"statistics":{"parentJobId":"job_x","scriptStatistics":{"evaluationKind":"EXPRESSION"},"query":{"statementType":"SELECT"}}},
+{"id":"bill:EU.c2","jobReference":{"projectId":"bill","jobId":"c2","location":"EU"},"state":"DONE","status":{"state":"DONE"},"statistics":{"parentJobId":"job_x","scriptStatistics":{"evaluationKind":"STATEMENT"},"query":{"statementType":"UPDATE","numDmlAffectedRows":"7"}}},
+{"id":"bill:EU.c1","jobReference":{"projectId":"bill","jobId":"c1","location":"EU"},"state":"DONE","status":{"state":"DONE"},"statistics":{"parentJobId":"job_x","scriptStatistics":{"evaluationKind":"STATEMENT"},"query":{"statementType":"SELECT"}}}
+]}

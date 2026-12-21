@@ -256,6 +256,8 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
             limit,
             timeout,
             allow_writes,
+            dry_run,
+            max_bytes_billed,
         } => {
             query::run(
                 query::QueryArgs {
@@ -267,6 +269,8 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
                     limit: *limit,
                     timeout: *timeout,
                     allow_writes: *allow_writes,
+                    dry_run: *dry_run,
+                    max_bytes_billed: *max_bytes_billed,
                 },
                 cli.json,
             )

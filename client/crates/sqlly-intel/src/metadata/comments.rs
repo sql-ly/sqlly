@@ -57,6 +57,11 @@ pub fn object_comments_sql(
     search: Option<&str>,
 ) -> String {
     let f = Filters::new(schema, table, search);
+    let query = || crate::metadata::MetadataQuery::ObjectComments {
+        schema: schema.map(str::to_string),
+        table: table.map(str::to_string),
+        search: search.map(str::to_string),
+    };
     match dialect {
         MetadataDialect::SqlServer => sql_server(&f),
         MetadataDialect::Postgres => postgres(&f),
@@ -65,13 +70,15 @@ pub fn object_comments_sql(
         MetadataDialect::DuckDb => duckdb(&f),
         MetadataDialect::ClickHouse => clickhouse(&f),
         MetadataDialect::Oracle => oracle(&f),
-        MetadataDialect::Kusto => crate::metadata::kusto_dialect::kusto_sql(
-            &crate::metadata::MetadataQuery::ObjectComments {
-                schema: schema.map(str::to_string),
-                table: table.map(str::to_string),
-                search: search.map(str::to_string),
-            },
-        ),
+        MetadataDialect::Kusto => crate::metadata::kusto_dialect::kusto_sql(&query()),
+        MetadataDialect::Snowflake => {
+            crate::metadata::snowflake_dialect::snowflake_sql(&query())
+        }
+        MetadataDialect::BigQuery => crate::metadata::bigquery_dialect::bigquery_sql(&query()),
+        MetadataDialect::Databricks => {
+            crate::metadata::databricks_dialect::databricks_sql(&query())
+        }
+        MetadataDialect::Redshift => crate::metadata::redshift_dialect::redshift_sql(&query()),
     }
 }
 

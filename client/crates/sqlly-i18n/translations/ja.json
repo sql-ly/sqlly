@@ -10979,6 +10979,10 @@
         "tunnel_profiles": {
           "value": "トンネルプロファイルの管理…",
           "location": "Command Palette → Tools commands: command title that opens the dialog for managing reusable tunnel profiles (proxy and/or SSH bastion hops) that connections can reference."
+        },
+        "discover_cloud_profiles": {
+          "value": "ローカルのクラウドプロファイルを検出…",
+          "location": "Command Palette → Tools commands: command title that scans local CLI and tool configs and opens the Discover Local Cloud Profiles review dialog."
         }
       },
       "dbt": {
@@ -12530,6 +12534,10 @@
       "pg_oauth_token": {
         "location": "Connection editor → Authentication: segment for PostgreSQL 18 OAuth with a bearer token the user pastes.",
         "value": "OAuth トークン"
+      },
+      "warehouse": {
+        "value": "ウェアハウスのサインイン",
+        "location": "Connection form → Authentication: choice name for Snowflake, BigQuery, Databricks and Redshift connections."
       }
     },
     "azure": {
@@ -41615,6 +41623,58 @@
         "gcp_token": {
           "value": "Googleトークンリクエストに失敗しました：{detail}",
           "location": "Cloud IAM connection → Google token error: message shown when the access-token request fails; preserve the provider detail."
+        },
+        "bigquery_sign_in_needed": {
+          "value": "この接続を使用するには、ブラウザーで Google にサインインしてください。",
+          "location": "Connection error → BigQuery browser sign-in: no sign-in is stored, or Google no longer accepts it."
+        },
+        "bigquery_client_id": {
+          "value": "ブラウザーでのサインインには、Google Cloud プロジェクトの OAuth クライアント ID が必要です。接続に入力するか、アプリケーションのデフォルト認証情報を使用してください。",
+          "location": "Connection error → BigQuery browser sign-in: the OAuth client id field is empty."
+        },
+        "bigquery_reauth": {
+          "value": "Google が再度のサインインを求めています。`gcloud auth application-default login` を実行して、もう一度お試しください。",
+          "location": "Connection error → BigQuery credentials file: Google no longer accepts the stored sign-in. Keep the command as it is."
+        },
+        "bigquery_admin_policy": {
+          "value": "Google Workspace の管理者がこのサインインをブロックしています。OAuth クライアントの許可を依頼するか、アプリケーションのデフォルト認証情報を使用してください。",
+          "location": "Connection error → BigQuery: the user's Google Workspace administrator blocks the sign-in."
+        },
+        "bigquery_credentials_file": {
+          "value": "Google 認証情報ファイル {path} を使用できません: {detail}",
+          "location": "Connection error → BigQuery: a Google credentials file cannot be read or is of a kind SQLLY does not support. {path} is the file, {detail} the reason."
+        },
+        "bigquery_refused": {
+          "value": "Google から SQLLY にトークンが発行されませんでした: {detail}",
+          "location": "Connection error → BigQuery: Google's sign-in service refused or could not be reached. {detail} is the reason it gave."
+        },
+        "bigquery_sign_in_timeout": {
+          "value": "ブラウザーでのサインインが時間内に完了しませんでした。",
+          "location": "Connection error → BigQuery browser sign-in: the user did not finish within five minutes."
+        },
+        "databricks_sign_in_needed": {
+          "value": "この接続を使用するには、ブラウザーで Databricks にサインインしてください。",
+          "location": "Connection error → Databricks: no browser sign-in is stored, or it has run out."
+        },
+        "databricks_client_id": {
+          "value": "ブラウザーでのサインインには、Databricks アカウントコンソールの OAuth アプリのクライアント ID が必要です。接続に入力するか、アクセストークンを使用してください。",
+          "location": "Connection error → Databricks browser or service principal sign-in: the client id field is empty."
+        },
+        "databricks_not_a_workspace": {
+          "value": "「{server}」は Databricks ワークスペースのアドレスではないため、SQLLY はサインイン情報を送信しませんでした。",
+          "location": "Connection error → Databricks sign-in: the server address is not a Databricks host, so no credential was sent."
+        },
+        "databricks_port_in_use": {
+          "value": "ポート {port} は使用中のため、ブラウザーから応答を受け取れません: {detail}",
+          "location": "Connection error → Databricks browser sign-in: the local port for the browser's answer cannot be opened. {detail} is the system's own text."
+        },
+        "databricks_refused": {
+          "value": "Databricks から SQLLY にトークンが発行されませんでした: {detail}",
+          "location": "Connection error → Databricks sign-in: the token request failed. {detail} is the server's own text."
+        },
+        "databricks_sign_in_timeout": {
+          "value": "ブラウザーでのサインインが時間内に完了しませんでした。",
+          "location": "Connection error → Databricks browser sign-in: the user did not finish in the browser within five minutes."
         }
       },
       "iam_token_missing": {
@@ -42302,6 +42362,34 @@
       "unsupported_capability": {
         "value": "対応していない機能：{capability}",
         "location": "Feature actions → Capability error: message shown when the requested capability is not implemented, naming the capability."
+      },
+      "bigquery_over_byte_cap": {
+        "value": "{detail} 課金は発生していません。実行するには、接続設定でバイト数の上限を引き上げてください。",
+        "location": "Query results → Messages: BigQuery refused a query because it would bill more bytes than the connection allows. {detail} is Google's own sentence."
+      },
+      "bigquery_host": {
+        "value": "{host} は BigQuery API ではありません。SQLLY が Google のサインイン情報を送信するのは {expected} だけです。",
+        "location": "Connection error → BigQuery: the server field holds an address that is not Google's API. {host} is the typed address, {expected} the right one."
+      },
+      "bigquery_not_signed_in": {
+        "value": "この接続はまだ Google にサインインしていません。接続を開いてサインイン方法を選び、もう一度接続してください。",
+        "location": "Connection error → BigQuery: the connection has no Google token."
+      },
+      "bigquery_no_billing_project": {
+        "value": "接続設定で、クエリを実行して料金を支払うプロジェクトを選び、もう一度実行してください。",
+        "location": "Query results → Messages for BigQuery: the connection does not say which Google Cloud project pays."
+      },
+      "bigquery_job_unknown": {
+        "value": "SQLLY は BigQuery ジョブ {job} の状態を確認できなくなり、BigQuery にキャンセルを要求しました。ジョブが完了して課金される可能性があるため、再実行する前に確認してください。（{detail}）",
+        "location": "Query results → Messages: the connection to Google broke while a BigQuery job was running. {job} is the job id, {detail} the technical reason."
+      },
+      "bigquery_not_a_read": {
+        "value": "BigQuery はこのステートメントを SELECT ではなく {kind} と分類したため、読み取り専用接続では実行しません。",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a statement after Google classified it. {kind} is Google's statement type, such as CREATE_TABLE."
+      },
+      "bigquery_routine_not_allowed": {
+        "value": "このクエリが使用する {routine} は BigQuery の外部でコードを実行する可能性があるか、確認できなかったため、読み取り専用接続では実行しません。",
+        "location": "Query results → Messages: a read-only BigQuery connection refused a query because of a function it uses. {routine} is the function's full name."
       }
     },
     "libsql": {
@@ -49997,6 +50085,522 @@
               "value": "オプティマイザーはユーザー関数の中身を見られないため、フィルターや列のプルーニングはこれを通過できません。また、行からオブジェクトへの変換には CPU とガベージコレクションのコストがかかります。DataFrame の式を使えば、これを避けられます。"
             }
           }
+        },
+        "snowflake": {
+          "result": {
+            "description": {
+              "value": "クエリの最終結果セットをクライアントまたは結果キャッシュに出力します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Result` does."
+            },
+            "performance": {
+              "value": "単体でのコストはほとんどなく、実際の処理はその下にある演算子で行われます。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Result` is fine and when it is a problem."
+            }
+          },
+          "table_scan": {
+            "description": {
+              "value": "Snowflake テーブルのマイクロパーティションから列を読み取り、最小/最大メタデータがクエリの述語を満たさないパーティションをプルーニングします。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `TableScan` does."
+            },
+            "performance": {
+              "value": "partitionsAssigned と partitionsTotal を比較してください。ほぼすべてのマイクロパーティションがスキャンされている場合は、クラスタリングキーに選択性の高い述語を追加するか、テーブルにクラスタリングキーを定義してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `TableScan` is fine and when it is a problem."
+            }
+          },
+          "external_scan": {
+            "description": {
+              "value": "クラウドオブジェクトストレージ上の外部ステージまたは外部テーブルからファイルを読み取ります。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ExternalScan` does."
+            },
+            "performance": {
+              "value": "パス由来の列でパーティションプルーニングを行うと、ステージ内のすべてのファイルを一覧表示して読み取るのを防げます。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ExternalScan` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "入力行に対して述語を評価し、一致しない行を破棄します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Filter` does."
+            },
+            "performance": {
+              "value": "プルーニングされていない TableScan の上にあるフィルターは、その述語だけでは Snowflake がマイクロパーティションをスキップできなかったことを示します。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "inner_join": {
+            "description": {
+              "value": "結合条件が一致する 2 つの入力の行を、通常は分散ハッシュ結合で結合します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `InnerJoin` does."
+            },
+            "performance": {
+              "value": "大きなビルド側入力や偏りのある結合キーはローカル SSD やリモートストレージへのスピルを引き起こすことがあります。結合前に両側の入力を絞り込んでください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `InnerJoin` is fine and when it is a problem."
+            }
+          },
+          "left_outer_join": {
+            "description": {
+              "value": "左入力のすべての行を保持し、右入力で一致しない列を NULL で埋めるハッシュ結合です。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `LeftOuterJoin` does."
+            },
+            "performance": {
+              "value": "メモリスピルを避けるため、右側（ビルド側）を小さく絞り込んでください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `LeftOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "right_outer_join": {
+            "description": {
+              "value": "右入力のすべての行を保持し、左入力で一致しない列を NULL で埋めるハッシュ結合です。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `RightOuterJoin` does."
+            },
+            "performance": {
+              "value": "メモリスピルを避けるため、ビルド側を小さく絞り込んでください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `RightOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "full_outer_join": {
+            "description": {
+              "value": "両方の入力のすべての行を保持し、一致しない箇所には NULL を出力するハッシュ結合です。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `FullOuterJoin` does."
+            },
+            "performance": {
+              "value": "ビルド側のバッファリングと一致行の追跡が必要です。大規模な入力ではスピルに注意してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `FullOuterJoin` is fine and when it is a problem."
+            }
+          },
+          "semi_join": {
+            "description": {
+              "value": "右入力に少なくとも 1 件一致する行がある左入力の行を返します（EXISTS または IN）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SemiJoin` does."
+            },
+            "performance": {
+              "value": "左側の行を重複させず最初の一致で停止できるため、内部結合の後に DISTINCT を実行するより低コストです。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SemiJoin` is fine and when it is a problem."
+            }
+          },
+          "anti_join": {
+            "description": {
+              "value": "右入力に一致する行がない左入力の行を返します（NOT EXISTS または NOT IN）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `AntiJoin` does."
+            },
+            "performance": {
+              "value": "NOT IN 述語の NULL 値に注意し、右入力が大きい場合はスピルを確認してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `AntiJoin` is fine and when it is a problem."
+            }
+          },
+          "cartesian_join": {
+            "description": {
+              "value": "一方の入力のすべての行をもう一方のすべての行と組み合わせます（直積）。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `CartesianJoin` does."
+            },
+            "performance": {
+              "value": "行数が両入力の積になります。結合条件の漏れや非等価述語による直積が発生していないか確認してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `CartesianJoin` is fine and when it is a problem."
+            }
+          },
+          "join_filter": {
+            "description": {
+              "value": "結合のビルド側からプッシュダウンされる実行時ブルームフィルターまたは最小/最大フィルターで、プローブ側の行を早期にプルーニングします。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `JoinFilter` does."
+            },
+            "performance": {
+              "value": "プローブ側で読み取る行数とマイクロパーティション数を削減する高速化手法です。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `JoinFilter` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "キー列で行をグループ化し、SUM、COUNT、AVG などの集計関数を計算します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "高カーディナリティの GROUP BY キーでは、ハッシュテーブルがウェアハウスノードのメモリを超えるとローカルまたはリモートストレージへスピルすることがあります。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "すべての入力行をソートキー順に並べ替えます。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Sort` does."
+            },
+            "performance": {
+              "value": "大きく幅の広い結果セットのソートはメモリを大量に消費し、ローカルまたはリモートディスクへのスピルを頻繁に引き起こします。サブクエリ内の不要な ORDER BY を削除してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "sort_with_limit": {
+            "description": {
+              "value": "入力全体をソートせずにソート順の上位 N 行を見つけます。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `SortWithLimit` does."
+            },
+            "performance": {
+              "value": "完全な Sort の後に件数制限を行うよりもはるかに低コストでメモリ消費も少なくなります。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `SortWithLimit` is fine and when it is a problem."
+            }
+          },
+          "window_function": {
+            "description": {
+              "value": "入力行に対してパーティション分割および並べ替えされた OVER (...) 分析関数を評価します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WindowFunction` does."
+            },
+            "performance": {
+              "value": "大きなパーティションや幅の広い行はウィンドウのソート中にスピルすることがあります。ウィンドウ処理の前に射影列を絞ってください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WindowFunction` is fine and when it is a problem."
+            }
+          },
+          "with_clause": {
+            "description": {
+              "value": "1 回マテリアライズして複数箇所から参照できる共通テーブル式（CTE）を定義します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithClause` does."
+            },
+            "performance": {
+              "value": "大規模な CTE のマテリアライズはスピルを引き起こすことがあります。各 WithReference が本当にすべての列を必要としているか確認してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithClause` is fine and when it is a problem."
+            }
+          },
+          "with_reference": {
+            "description": {
+              "value": "WithClause の共通テーブル式によって生成された行を読み取ります。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `WithReference` does."
+            },
+            "performance": {
+              "value": "CTE が小さい場合は低コストですが、大きくプルーニングされていない場合はより早い段階で絞り込むことを検討してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `WithReference` is fine and when it is a problem."
+            }
+          },
+          "union_all": {
+            "description": {
+              "value": "重複を除去せずに 2 つ以上の入力の行を連結します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `UnionAll` does."
+            },
+            "performance": {
+              "value": "ハッシュ化やソートなしでストリーミング出力するため、UNION よりはるかに低コストです。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `UnionAll` is fine and when it is a problem."
+            }
+          },
+          "flatten": {
+            "description": {
+              "value": "半構造化の VARIANT、OBJECT、または ARRAY 値を複数のリレーショナル行に展開します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Flatten` does."
+            },
+            "performance": {
+              "value": "行数が大幅に増える可能性があるため、可能な限り展開前にフィルターを適用してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Flatten` is fine and when it is a problem."
+            }
+          },
+          "generator": {
+            "description": {
+              "value": "テーブルを読み取らずに TABLE(GENERATOR(...)) で行を生成します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Generator` does."
+            },
+            "performance": {
+              "value": "小さなシーケンスでは高速です。大きな直積に流れないよう ROWCOUNT の上限を確認してください。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Generator` is fine and when it is a problem."
+            }
+          },
+          "values_clause": {
+            "description": {
+              "value": "VALUES 句からインラインの定数行を生成します。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `ValuesClause` does."
+            },
+            "performance": {
+              "value": "小さなリテラル一覧であればほとんどコストはかかりません。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `ValuesClause` is fine and when it is a problem."
+            }
+          },
+          "insert": {
+            "description": {
+              "value": "対象の Snowflake テーブルのマイクロパーティションに対して書き込み、更新、または削除を行います。",
+              "location": "Execution Plan → Operator details: one line on what the snowflake operator `Insert` does."
+            },
+            "performance": {
+              "value": "DML は変更行を含むマイクロパーティション全体を書き換えます。DML のフィルターキーでクラスタリングすると書き込み増幅を抑えられます。",
+              "location": "Execution Plan → Operator details: when the snowflake operator `Insert` is fine and when it is a problem."
+            }
+          }
+        },
+        "bigquery": {
+          "input": {
+            "description": {
+              "value": "BigQuery Capacitor ストレージから列を読み取り、パーティション/クラスタプルーニングおよびプッシュダウンされたフィルターを適用します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Input` does."
+            },
+            "performance": {
+              "value": "課金バイト数と recordsRead を確認してください。SELECT * を避け、パーティション列とクラスタリング列で絞り込むことでスキャン量を最小化できます。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Input` is fine and when it is a problem."
+            }
+          },
+          "join": {
+            "description": {
+              "value": "分散シャッフルワーカー間で 2 つの上流ステージの行を結合します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Join` does."
+            },
+            "performance": {
+              "value": "shuffleOutputBytesSpilled、ワーカーの computeRatio の偏り、および recordsWritten が recordsRead を大きく上回るクロス結合の行爆発に注意してください。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Join` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "分散スロット上でグループ化と集計関数の評価を行います。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Aggregate` does."
+            },
+            "performance": {
+              "value": "高カーディナリティのグループ化キーはシャッフル量を増やしスピルの原因になります。集計前に行を絞り込み、偏りのあるキーを避けてください。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "ORDER BY キーで行を並べ替えます。多くの場合 LIMIT や分析ウィンドウへ渡されます。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Sort` does."
+            },
+            "performance": {
+              "value": "LIMIT のないグローバル ORDER BY は最後にすべての行を単一ワーカーへ集中させます。LIMIT を追加するか不要なソートを削除してください。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Sort` is fine and when it is a problem."
+            }
+          },
+          "repartition": {
+            "description": {
+              "value": "データ負荷を均一化するため、または下流の結合・集計に向けてハッシュキーを揃えるため、シャッフルワーカー間で行を再分配します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Repartition` does."
+            },
+            "performance": {
+              "value": "shuffleOutputBytes やシャッフルスピル量が多い場合は、大量の中間データ移動が発生しています。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Repartition` is fine and when it is a problem."
+            }
+          },
+          "coalesce": {
+            "description": {
+              "value": "上流ワーカーからの小さな出力パーティションを少数のシャードにまとめます。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Coalesce` does."
+            },
+            "performance": {
+              "value": "通常は低コストですが、waitRatioMax が高い場合は遅延している上流ワーカーの存在を示唆します。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Coalesce` is fine and when it is a problem."
+            }
+          },
+          "compute": {
+            "description": {
+              "value": "上流ステージの行に対して式、射影、フィルター、または分析関数を評価します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Compute` does."
+            },
+            "performance": {
+              "value": "computeRatioAvg に対して computeRatioMax が高い場合は、ワーカーの偏りや高コストな UDF/正規表現評価が起きています。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Compute` is fine and when it is a problem."
+            }
+          },
+          "output": {
+            "description": {
+              "value": "クライアントが取得できるよう、最終クエリ結果を一時テーブルまたは出力先テーブルに書き込みます。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Output` does."
+            },
+            "performance": {
+              "value": "単一ワーカーの大規模な出力ステージは writeRatioMax がボトルネックになることがあります。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Output` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "要求された行数が生成された時点で読み取りを停止します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Limit` does."
+            },
+            "performance": {
+              "value": "LIMIT を下流へ押し下げると、後続のシャッフルとソートの負荷を削減できます。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Limit` is fine and when it is a problem."
+            }
+          },
+          "analytic": {
+            "description": {
+              "value": "パーティション分割されたストリーム上でウィンドウ関数（OVER PARTITION BY ... ORDER BY ...）を評価します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Analytic` does."
+            },
+            "performance": {
+              "value": "PARTITION BY のないウィンドウや偏りの大きいパーティションキーは単一スロットに集中し、スピルの原因になります。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Analytic` is fine and when it is a problem."
+            }
+          },
+          "filter": {
+            "description": {
+              "value": "ストレージスキャンまたは結合の後に評価された述語に一致しなかった行を除外します。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Filter` does."
+            },
+            "performance": {
+              "value": "破棄される行の読み取りやシャッフルを避けるため、選択性の高い述語が Input ステージにプッシュダウンされるようにしてください。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Filter` is fine and when it is a problem."
+            }
+          },
+          "union": {
+            "description": {
+              "value": "複数の上流ブランチの行を結合します（UNION ALL または UNION DISTINCT）。",
+              "location": "Execution Plan → Operator details: one line on what the bigquery operator `Union` does."
+            },
+            "performance": {
+              "value": "重複排除が不要な場合は UNION DISTINCT より UNION ALL を優先してください。",
+              "location": "Execution Plan → Operator details: when the bigquery operator `Union` is fine and when it is a problem."
+            }
+          }
+        },
+        "redshift": {
+          "seq_scan": {
+            "description": {
+              "value": "スライス全体で Redshift テーブルの列指向ブロックをスキャンし、ゾーンマップがフィルター範囲を除外するブロックをスキップします。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Seq Scan` does."
+            },
+            "performance": {
+              "value": "ゾーンマップによるプルーニングは、テーブルの SORTKEY がフィルター列と一致し、VACUUM でソート状態が維持されている場合にのみ効果を発揮します。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Seq Scan` is fine and when it is a problem."
+            }
+          },
+          "hash_join": {
+            "description": {
+              "value": "内部入力からハッシュテーブルを構築し、Redshift スライス上で外部入力を用いてプローブします。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash Join` does."
+            },
+            "performance": {
+              "value": "分散タグを確認してください。DS_DIST_NONE が理想（コロケーション）です。DS_BCAST_INNER は内部テーブルを全スライスへブロードキャストし、DS_DIST_BOTH は両テーブルをネットワーク経由で再分散します。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash Join` is fine and when it is a problem."
+            }
+          },
+          "merge_join": {
+            "description": {
+              "value": "すでに結合キーでソート済みの 2 つの入力を結合します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge Join` does."
+            },
+            "performance": {
+              "value": "両テーブルが同じ DISTKEY と SORTKEY を共有し（DS_DIST_NONE）、VACUUM 済みの場合に Redshift で最速の結合です。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge Join` is fine and when it is a problem."
+            }
+          },
+          "nested_loop": {
+            "description": {
+              "value": "外部入力の各行に対して内部入力を 1 回ずつ評価します。通常は非等価結合や直積で使われます。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Nested Loop` does."
+            },
+            "performance": {
+              "value": "大規模テーブルでは非常に遅くなることがあります。結合述語の欠落や DS_BCAST_INNER のブロードキャストコストを確認してください。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Nested Loop` is fine and when it is a problem."
+            }
+          },
+          "hash": {
+            "description": {
+              "value": "親の Hash Join 向けにインメモリハッシュテーブルを構築します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Hash` does."
+            },
+            "performance": {
+              "value": "ハッシュテーブルが WLM スロットメモリを超えるとディスクへスピルし、結合が大幅に遅延します。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Hash` is fine and when it is a problem."
+            }
+          },
+          "hash_aggregate": {
+            "description": {
+              "value": "ハッシュテーブルで行をグループ化し、GROUP BY または DISTINCT の集計を計算します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN HashAggregate` does."
+            },
+            "performance": {
+              "value": "高カーディナリティのグループ化キーは WLM メモリを超えてディスクへスピルすることがあります。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN HashAggregate` is fine and when it is a problem."
+            }
+          },
+          "aggregate": {
+            "description": {
+              "value": "入力行に対してスカラー集計またはソート済みストリーム集計を計算します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Aggregate` does."
+            },
+            "performance": {
+              "value": "入力がすでにグループ化キーでソートされている場合は低コストです。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Aggregate` is fine and when it is a problem."
+            }
+          },
+          "sort": {
+            "description": {
+              "value": "指定されたキー列で行を並べ替えます。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Sort` does."
+            },
+            "performance": {
+              "value": "大規模なソートは WLM スロットメモリを超えるとディスクへスピルします。テーブルの SORTKEY を揃えることで明示的なソートを回避できます。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Sort` is fine and when it is a problem."
+            }
+          },
+          "merge": {
+            "description": {
+              "value": "コンピュートスライスからの事前ソート済みストリームをリーダーノードで最終的な ORDER BY 順にマージします。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Merge` does."
+            },
+            "performance": {
+              "value": "リーダーノードで実行されます。大きなソート結果を返す場合は LIMIT を追加してください。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Merge` is fine and when it is a problem."
+            }
+          },
+          "network": {
+            "description": {
+              "value": "コンピュートスライス間、またはリーダーノードへ行を転送します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Network` does."
+            },
+            "performance": {
+              "value": "大量のネットワーク転送は、DISTKEY の不一致や未ソートの大規模結果がリーダーに送られている兆候です。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Network` is fine and when it is a problem."
+            }
+          },
+          "limit": {
+            "description": {
+              "value": "LIMIT 件数に達した時点で結果の返却を停止します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Limit` does."
+            },
+            "performance": {
+              "value": "Merge の下にプッシュダウンされるとリーダーノードのマージとネットワーク転送を削減します。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Limit` is fine and when it is a problem."
+            }
+          },
+          "subquery_scan": {
+            "description": {
+              "value": "サブクエリまたは派生テーブルから生成された行を読み取ります。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Subquery Scan` does."
+            },
+            "performance": {
+              "value": "通常は低コストですが、下位のテーブルスキャンへの述語プッシュダウンを妨げる場合は注意が必要です。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Subquery Scan` is fine and when it is a problem."
+            }
+          },
+          "window": {
+            "description": {
+              "value": "パーティション分割およびソートされた行に対して分析ウィンドウ関数を評価します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Window` does."
+            },
+            "performance": {
+              "value": "PARTITION BY および ORDER BY キーでのソートが必要であり、大きなパーティションではスピルする可能性があります。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Window` is fine and when it is a problem."
+            }
+          },
+          "append": {
+            "description": {
+              "value": "複数のサブプランからの行を連結します（UNION ALL）。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Append` does."
+            },
+            "performance": {
+              "value": "重複排除のオーバーヘッドなしで行をストリーミングします。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Append` is fine and when it is a problem."
+            }
+          },
+          "unique": {
+            "description": {
+              "value": "ソート済み入力ストリームから重複行を除去します。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN Unique` does."
+            },
+            "performance": {
+              "value": "上流の Sort が必要です。重複が発生しない場合は UNION ALL を優先してください。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN Unique` is fine and when it is a problem."
+            }
+          },
+          "s3_query_scan": {
+            "description": {
+              "value": "Amazon S3 から Redshift Spectrum の外部テーブルを直接読み取ります。",
+              "location": "Execution Plan → Operator details: one line on what the redshift operator `XN S3 Query Scan` does."
+            },
+            "performance": {
+              "value": "S3 のスキャンバイト数を最小化するため、パーティション列で絞り込み、列指向フォーマット（Parquet/ORC）を使用してください。",
+              "location": "Execution Plan → Operator details: when the redshift operator `XN S3 Query Scan` is fine and when it is a problem."
+            }
+          }
         }
       },
       "group": {
@@ -51684,6 +52288,48 @@
               "location": "Execution Plan → Findings → Spill: action for a spill on an engine without specific advice.",
               "value": "この演算子が扱う行と列を減らすか、クエリに割り当てる作業メモリを増やしてください。"
             }
+          },
+          "snowflake_remote_spill": {
+            "summary": {
+              "value": "{operator} はリモートクラウドストレージに {spilled} をスピルしました。",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to remote object storage."
+            },
+            "why": {
+              "value": "ノードメモリとローカル SSD の両方が埋まるとリモートストレージへのスピルが発生し、大きなネットワーク I/O 遅延とウェアハウス実行時間・クレジットコストの増加を招きます。",
+              "location": "Execution Plan → Findings → Spill: why Snowflake remote storage spill costs."
+            },
+            "action": {
+              "value": "ノードあたりのメモリとローカル SSD を増やすため仮想ウェアハウスをスケールアップするか、早期のフィルタリング・射影列の削減・不要な ORDER BY や幅広な GROUP BY キーの削除で中間データ量を減らしてください。",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake remote storage spill."
+            }
+          },
+          "snowflake_local_spill": {
+            "summary": {
+              "value": "{operator} はローカル SSD ストレージに {spilled} をスピルしました。",
+              "location": "Execution Plan → Findings → Spill: summary: Snowflake operator spilling intermediate data to local warehouse SSD."
+            },
+            "why": {
+              "value": "演算子の作業領域がウェアハウスノードの RAM を超えると、Snowflake はローカル SSD にスピルし、ソート・結合・高カーディナリティ集計が遅くなります。",
+              "location": "Execution Plan → Findings → Spill: why Snowflake local SSD spill costs."
+            },
+            "action": {
+              "value": "{operator} に渡す列を絞り込み早期に行をフィルタリングするか、作業領域を減らせない場合はより大きな仮想ウェアハウスで実行してください。",
+              "location": "Execution Plan → Findings → Spill: action for Snowflake local SSD spill."
+            }
+          },
+          "bigquery_shuffle_spill": {
+            "summary": {
+              "value": "ステージ {operator} はシャッフルデータの {spilled} をディスクへスピルしました。",
+              "location": "Execution Plan → Findings → Spill: summary: BigQuery stage whose shuffleOutputBytesSpilled is greater than zero."
+            },
+            "why": {
+              "value": "BigQuery のシャッフルスピルは、ステージの中間出力がインメモリシャッフル容量を超えたときに発生し、スロット時間と実行遅延を増加させます。",
+              "location": "Execution Plan → Findings → Spill: why BigQuery shuffle spill costs."
+            },
+            "action": {
+              "value": "結合や集計の前に行を絞り込み未使用列を削除するとともに、偏りのあるキーや高カーディナリティの GROUP BY 列を確認してください。",
+              "location": "Execution Plan → Findings → Spill: action for BigQuery shuffle spill."
+            }
           }
         },
         "spool": {
@@ -52374,6 +53020,62 @@
               "location": "Execution Plan → Findings → Join Fanout: action for a join fan-out hidden by DISTINCT or GROUP BY.",
               "value": "結合条件を確認してください。余分な一致が不要であれば、条件に列が不足しています。一致する行が存在するかどうかだけが必要であれば、結合の代わりに EXISTS を使用してください。合計が必要であれば、行が多い側を先に集計してから、その結果を結合してください。"
             }
+          },
+          "bigquery_cartesian_join": {
+            "summary": {
+              "value": "ステージ {operator} で行数が大幅に増加しました（{detail}）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: BigQuery stage with a cross join or large recordsWritten-to-recordsRead explosion."
+            },
+            "why": {
+              "value": "クロス結合や多対多結合は中間行を急増させ、シャッフルバイト数、スロットミリ秒、シャッフルスピルのリスクを押し上げます。",
+              "location": "Execution Plan → Findings → Join Fanout: why a BigQuery cartesian or fanout join costs."
+            },
+            "action": {
+              "value": "結合述語の両側に選択性の高い等価キーが含まれているか確認するか、結合前に入力を重複排除・事前集計してください。",
+              "location": "Execution Plan → Findings → Join Fanout: action for a BigQuery cartesian or fanout join."
+            }
+          },
+          "redshift_bcast_inner": {
+            "summary": {
+              "value": "{operator} は内部テーブルをすべてのスライスにブロードキャストしています（DS_BCAST_INNER）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_BCAST_INNER distribution."
+            },
+            "why": {
+              "value": "ブロードキャストはクラスタネットワーク経由で内部結果全体を各コンピュートスライスへ複製するため、内部側が大きいと高コストです。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_BCAST_INNER costs."
+            },
+            "action": {
+              "value": "両テーブルの結合列に同じ DISTKEY を設定してコロケーション結合（DS_DIST_NONE）にするか、内部テーブルが小さく変更頻度の低いディメンションであれば DISTSTYLE ALL を設定してください。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_BCAST_INNER."
+            }
+          },
+          "redshift_dist_both": {
+            "summary": {
+              "value": "{operator} は結合の両入力をスライス間で再分散しています（DS_DIST_BOTH）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_BOTH distribution."
+            },
+            "why": {
+              "value": "どちらの入力も結合キーで分散されていないため、Redshift は結合前に両側をハッシュしてネットワーク転送しています。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_BOTH costs."
+            },
+            "action": {
+              "value": "一致する行が同じスライスに配置されるよう（DS_DIST_NONE）、両テーブルの結合列に一致する DISTKEY を設定してください。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_BOTH."
+            }
+          },
+          "redshift_dist_all_none": {
+            "summary": {
+              "value": "{operator} は DISTSTYLE ALL の外部テーブルとコロケーションされた内部テーブルを結合しています（DS_DIST_ALL_NONE）。",
+              "location": "Execution Plan → Findings → Join Fanout: summary: Redshift join with DS_DIST_ALL_NONE distribution."
+            },
+            "why": {
+              "value": "結合時のネットワーク再分散は発生しませんが、DISTSTYLE ALL は外部テーブルを全ノードに複製するため、大きいテーブルではストレージとロードのコストが増えます。",
+              "location": "Execution Plan → Findings → Join Fanout: why Redshift DS_DIST_ALL_NONE matters."
+            },
+            "action": {
+              "value": "外部テーブルが小さなディメンションテーブルであることを確認してください。大きいか頻繁に更新される場合は、結合列の DISTSTYLE KEY に切り替えてください。",
+              "location": "Execution Plan → Findings → Join Fanout: action for Redshift DS_DIST_ALL_NONE."
+            }
           }
         },
         "dependent_subquery": {
@@ -52602,6 +53304,20 @@
               "location": "Execution Plan → Findings → Partition Pruning: action for a ClickHouse read of all granules.",
               "value": "このフィルターをよく使う場合は、その列をテーブルの ORDER BY キーの先頭列にするか、データスキッピングインデックス、またはその列でソートされたプロジェクションを追加してください。以下のステートメントで、現在のソートキーとパーティションキーを確認できます。"
             }
+          },
+          "snowflake_unpruned_scan": {
+            "summary": {
+              "value": "{table} のスキャンは {partitions_total} 個中 {partitions_scanned} 個のマイクロパーティションを読み取っています（{pruned_percent} をプルーニング）。",
+              "location": "Execution Plan → Findings → Partition Pruning: summary: Snowflake TableScan reading almost all or all micro-partitions of a large table."
+            },
+            "why": {
+              "value": "Snowflake は列ごとの最小/最大メタデータを使ってマイクロパーティションをプルーニングします。ほぼすべてをスキャンすると I/O 時間と仮想ウェアハウスのクレジット消費が増大します。",
+              "location": "Execution Plan → Findings → Partition Pruning: why an unpruned Snowflake micro-partition scan costs."
+            },
+            "action": {
+              "value": "選択性の高い先頭クラスタリング列を関数で包まずに絞り込むか、頻出のフィルター述語に合わせて {table} にクラスタリングキー（ALTER TABLE {table} CLUSTER BY (...)）を定義してください。",
+              "location": "Execution Plan → Findings → Partition Pruning: action for an unpruned Snowflake micro-partition scan."
+            }
           }
         },
         "scalar_udf": {
@@ -52649,6 +53365,20 @@
             "action": {
               "location": "Execution Plan → Findings → Parallel Skew: action for parallel skew.",
               "value": "行は結合列またはグループ化列のハッシュによってスレッドに振り分けられるため、非常に頻度の高い値 (多くの場合 NULL) が 1 つあると、大半の行が 1 つのスレッドに送られます。その列の値の分布を確認してください。このステートメントで並列処理にそもそも効果があるかどうかを確認するには、シリアル実行と比較してください。"
+            }
+          },
+          "bigquery_worker_skew": {
+            "summary": {
+              "value": "ステージ {operator} でワーカー実行の偏りが発生しています（{detail}）。",
+              "location": "Execution Plan → Findings → Parallel Skew: summary: BigQuery stage where one worker's compute or wait ratio is much higher than the average worker."
+            },
+            "why": {
+              "value": "一部の遅延ワーカーが他よりはるかに多くの行を処理しており、ステージ全体が最も遅いシャードの完了待ちになっています。",
+              "location": "Execution Plan → Findings → Parallel Skew: why BigQuery worker skew costs."
+            },
+            "action": {
+              "value": "JOIN、GROUP BY、PARTITION BY 句のホットキー（NULL や既定の番兵値など）を確認し、早期に除外するか偏りのある結合キーにソルトを適用してください。",
+              "location": "Execution Plan → Findings → Parallel Skew: action for BigQuery worker skew."
             }
           }
         },
@@ -54507,6 +55237,10 @@
         "url_unrecognized": {
           "value": "接続URL形式が認識されません",
           "location": "File menu → Import From Other Tools → DBeaver import preview: lowercase clause inserted as {reason} after “Skipped {name}:” when a URL-configured DBeaver connection’s URL is not in any connection-string format SQLLY recognizes."
+        },
+        "gcloud_adc_missing": {
+          "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
+          "value": "Application Default Credentials が見つかりません(`gcloud auth application-default login` を実行してください)"
         }
       }
     },
@@ -56594,6 +57328,170 @@
       "use_ended_transaction": {
         "value": "停止しました: USE {database} が単一トランザクションを保持していた接続を閉じたため、それまでの処理はすべてロールバックされました。データベースを切り替えるスクリプトは単一トランザクションのオプションなしで実行してください。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      }
+    },
+    "redshift": {
+      "sign_in": {
+        "sha256": {
+          "value": "認証に失敗しました: このデータベースユーザーのパスワードは SHA-256 で、SQLly はまだこの方式でサインインできません。AWS IAM でサインインするか、MD5 ハッシュでパスワードを再設定するよう管理者に依頼してください。",
+          "location": "Connection error → Amazon Redshift: the server asked for SHA-256 password sign-in."
+        },
+        "identity_provider": {
+          "value": "認証に失敗しました: サーバーが ID プロバイダーのトークンを要求しましたが、SQLly はまだこの方式でサインインできません。AWS IAM またはデータベースのパスワードでサインインしてください。",
+          "location": "Connection error → Amazon Redshift: the server asked for an identity provider token."
+        },
+        "iam_missing": {
+          "value": "認証に失敗しました: この接続には Amazon Redshift の一時パスワードがありません。SQLly から再接続して取得してください。",
+          "location": "Connection error → Amazon Redshift IAM: the connection has no temporary password yet."
+        }
+      },
+      "iam": {
+        "unknown_target": {
+          "value": "{host} がどのクラスターまたはワークグループのものか SQLly では判別できません。接続設定でデプロイの種類と名前を選択してください。",
+          "location": "Connection error → Amazon Redshift IAM: {host} does not show which cluster or workgroup to ask for."
+        },
+        "region": {
+          "value": "AWS リージョンが未入力か無効です。接続設定で入力してください。",
+          "location": "Connection error → Amazon Redshift IAM: no usable AWS region."
+        },
+        "serverless_user": {
+          "value": "Amazon Redshift Serverless は常に IAM の ID でサインインします。接続するにはデータベースユーザーを空にしてください。",
+          "location": "Connection error → Amazon Redshift IAM: a database user is set for a Serverless workgroup."
+        },
+        "refused": {
+          "value": "AWS が Amazon Redshift の一時パスワードの発行を拒否しました: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: AWS rejected the request; {detail} is the AWS error."
+        },
+        "unreachable": {
+          "value": "Amazon Redshift の一時パスワードを取得するために AWS に接続できませんでした: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS request failed on the network; {detail} is the reason."
+        },
+        "malformed": {
+          "value": "AWS から SQLly が読み取れない応答が返されました: {detail}",
+          "location": "Connection error → Amazon Redshift IAM: the AWS answer could not be parsed; {detail} says what is wrong."
+        }
+      }
+    },
+    "databricks": {
+      "cancel": {
+        "confirmed": {
+          "value": "キャンセルしました: Databricks がステートメント {statement} を停止しました。",
+          "location": "Databricks query → Messages after Cancel: the server confirmed that it stopped the statement."
+        },
+        "finished_first": {
+          "value": "キャンセルが届いたとき、ステートメント {statement} はすでに終了していたため、行われた変更はそのまま残ります。",
+          "location": "Databricks query → Messages after Cancel: the statement had ended before the cancel arrived."
+        },
+        "not_confirmed": {
+          "value": "SQLLY は待機を終了しましたが、Databricks からキャンセルの確認がないため、ステートメント {statement} はまだ実行中の可能性があります。Databricks のクエリ履歴を確認してください。({reason})",
+          "location": "Databricks query → Messages after Cancel: the server did not confirm the cancel. {reason} is a technical detail."
+        }
+      },
+      "catalog": {
+        "cut_off": {
+          "value": "このカタログは一度に読み取るには大きすぎるか、一部にアクセス権がありません。補完の対象は既定のスキーマと最大 {limit} 個のテーブルです。",
+          "location": "Databricks connection → notice with the completion catalog: the catalog was read only in part."
+        }
+      },
+      "errors": {
+        "cancelled_by_server": {
+          "value": "Databricks は完了前にステートメント {statement} をキャンセルしました。",
+          "location": "Query results → Messages for Databricks: the server cancelled the statement by itself."
+        },
+        "no_catalog": {
+          "value": "先にカタログを選択してください。この接続にはカタログが指定されていないため、どのスキーマを一覧表示するか判断できません。",
+          "location": "Server explorer → Databricks connection: error when the connection names no catalog."
+        },
+        "no_transactions": {
+          "value": "{statement} はここでは機能しません。各ステートメントは個別のセッションで実行され、すぐに保存されるため、ロールバックできません。1 つの BEGIN ATOMIC … END スクリプトにまとめてください。何も送信されていません。",
+          "location": "Query results → Messages for Databricks: the script uses BEGIN TRANSACTION, COMMIT or ROLLBACK. {statement} is that SQL text."
+        },
+        "no_warehouse": {
+          "value": "この接続の SQL ウェアハウスを選択してください。閲覧には不要ですが、クエリの実行には必要です。",
+          "location": "Query results → Messages for Databricks: the connection names no SQL warehouse."
+        },
+        "not_a_workspace": {
+          "value": "「{server}」は Databricks ワークスペースのアドレスではありません。ブラウザーに表示されるホスト名 (例: adb-1234567890123456.7.azuredatabricks.net、dbc-a1b2c3d4.cloud.databricks.com) を使用してください。",
+          "location": "Connection error → Databricks: the server address is not a Databricks host. {server} is what the user typed."
+        },
+        "not_signed_in": {
+          "value": "この接続はまだ Databricks にサインインしていません。アクセストークンを貼り付けるか、ブラウザーでサインインするか、サービスプリンシパルを入力してください。",
+          "location": "Connection error → Databricks: the connection has no token and no finished sign-in."
+        },
+        "result_gone": {
+          "value": "ステートメント {statement} は完了しましたが、結果は Databricks に残っていません。行を表示するには再実行してください。",
+          "location": "Query results → Messages for Databricks: the statement finished but the server has already deleted its result."
+        },
+        "run_unknown": {
+          "value": "Databricks から明確な応答がなかったため、このステートメントが実行されたかどうかは不明です。SQLLY は再送信していません。再実行する前に Databricks のクエリ履歴を確認してください。({detail})",
+          "location": "Query results → Messages for Databricks: the reply to the submitted statement was lost. {detail} is a technical detail."
+        },
+        "sign_in_refused": {
+          "value": "Databricks がサインインを受け付けませんでした。トークンの期限切れまたは取り消しの可能性があります。もう一度サインインするか、新しいトークンを貼り付けてください。{detail}",
+          "location": "Query results → Messages, or connection error, for Databricks: the server refused the token. {detail} is the server's own text."
+        },
+        "statement_too_long": {
+          "value": "このステートメントは Databricks が受け付ける 16 MB を超えています。分割するか、COPY INTO でファイルからデータを読み込んでください。",
+          "location": "Query results → Messages for Databricks: the statement is over the server's size limit; nothing was sent."
+        },
+        "warehouse_gone": {
+          "value": "SQL ウェアハウス {id} はこのワークスペースに存在しません。この接続に別のウェアハウスを選択してください。",
+          "location": "Query results → Messages, or connection error, for Databricks: the SQL warehouse was deleted or does not exist. {id} is its id."
+        },
+        "warehouse_stopped": {
+          "value": "SQL ウェアハウス {warehouse} ({id}) は実行されていません (状態: {state})。このクエリを実行するとウェアハウスが起動し、稼働時間に応じて Databricks から課金されます。何も送信されていません。",
+          "location": "Databricks query → question or error before a run: the SQL warehouse is stopped and running would start it. {state} is the server's state word, such as STOPPED; {id} is the warehouse id."
+        }
+      }
+    },
+    "snowflake": {
+      "errors": {
+        "not_an_account_address": {
+          "value": "「{server}」は Snowflake のアカウントアドレスではありません。organization-account.snowflakecomputing.com の形式で入力してください。",
+          "location": "Snowflake → Connect: error when the server field is not a Snowflake account address"
+        },
+        "access_refused": {
+          "value": "Snowflake が要求を拒否しました: {detail}。アカウントのネットワークポリシーが原因の可能性があります。",
+          "location": "Snowflake → Messages: the server answered HTTP 403"
+        },
+        "sign_in_refused": {
+          "value": "Snowflake がサインインを拒否しました: {detail}。この接続でもう一度サインインしてください。",
+          "location": "Snowflake → Messages: the server refused the token during a run"
+        },
+        "run_unknown": {
+          "value": "ステートメントの送信中に SQLLY と Snowflake の通信が途切れました ({detail})。実行されたかどうかは不明です。再実行する前にクエリ履歴を確認してください。リクエスト ID {request_id}。",
+          "location": "Snowflake → Messages: no answer came back after sending a statement"
+        },
+        "contact_lost": {
+          "value": "ステートメントの実行中に SQLLY と Snowflake の通信が途切れたため ({detail})、キャンセルを要求しました。クエリ ID {query_id}。",
+          "location": "Snowflake → Messages: status requests kept failing while a statement ran"
+        },
+        "reply_unreadable": {
+          "value": "Snowflake の応答を読み取れませんでした: {detail}",
+          "location": "Snowflake → Messages: a reply was malformed or incomplete"
+        },
+        "reply_too_large": {
+          "value": "結果の一部が SQLLY で一度に読み取れるサイズ ({megabytes} MB) を超えています。列を減らすか、小さい列を選択してください。",
+          "location": "Snowflake → Messages: one part of a result exceeds the size limit"
+        }
+      },
+      "auth": {
+        "sign_in_needed": {
+          "value": "この接続で Snowflake にもう一度サインインしてください。",
+          "location": "Snowflake → Connect: the stored sign-in is missing or no longer valid"
+        },
+        "local_application_unavailable": {
+          "value": "このアカウントでは、Snowflake の組み込みデスクトップサインインを使用できません ({detail})。この機能は順次アカウントに追加されており、管理者が無効にすることもできます。代わりにキーペア、プログラムアクセストークン、または独自の OAuth クライアントを使用してください。",
+          "location": "Snowflake → Sign in with browser: the account has no built-in desktop client"
+        },
+        "key_unusable": {
+          "value": "秘密鍵を使用できませんでした: {detail}",
+          "location": "Snowflake → Connect with key pair: the key file or passphrase does not work"
+        },
+        "key_pair_refused": {
+          "value": "Snowflake がキーペアを拒否しました。Snowflake で DESC USER {user} を実行し、RSA_PUBLIC_KEY_FP を {fingerprint} と比較してください。アカウント ({account})、ユーザー名、このコンピューターの時計も確認してください。",
+          "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
       }
     }
   },
@@ -95919,6 +96817,850 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "結果の不一致 (A: {rows_a} 行 vs B: {rows_b} 行)"
+    }
+  },
+  "warehouse": {
+    "sign_in": {
+      "status": {
+        "value": "{name} にサインインしています…",
+        "location": "Status bar → Connection sign-in: shown while SQLly signs in to a Snowflake, BigQuery, Databricks or Redshift connection, possibly in the browser. {name} is the connection's name."
+      }
+    },
+    "estimate": {
+      "checking": {
+        "value": "見積もり中…",
+        "location": "Query toolbar → BigQuery estimate beside Run: label while the dry run is in progress."
+      },
+      "unavailable": {
+        "value": "見積もりなし",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when there is no estimate."
+      },
+      "no_figure": {
+        "value": "BigQuery はこのクエリの見積もりを返しませんでした。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery answered without a figure."
+      },
+      "cap": {
+        "value": "上限 {cap}",
+        "location": "Query toolbar → BigQuery estimate beside Run: the limit set on the connection, after the estimate."
+      },
+      "no_cap": {
+        "value": "上限なし",
+        "location": "Query toolbar → BigQuery estimate beside Run: shown after the estimate when the connection has no limit."
+      },
+      "figure": {
+        "value": "見積もり: {bytes}",
+        "location": "Query toolbar → BigQuery estimate beside Run: label with the estimated bytes."
+      },
+      "at_least": {
+        "value": "見積もり: {bytes} 以上",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave a lower bound."
+      },
+      "at_most": {
+        "value": "見積もり: {bytes} 以下",
+        "location": "Query toolbar → BigQuery estimate beside Run: label when BigQuery gave an upper bound."
+      },
+      "over_cap": {
+        "value": "見積もりがこの接続の上限を超えているため、BigQuery はクエリを拒否する可能性があります。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when the estimate is above the connection's limit."
+      },
+      "zero": {
+        "value": "BigQuery の見積もりは 0 バイトです。行レベルのセキュリティがあるテーブルは、課金される場合でも 0 と報告されることがあります。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip when BigQuery estimated zero bytes."
+      },
+      "explanation": {
+        "value": "BigQuery のドライランによる見積もりです。クエリは実行されません。実際の課金量は異なる場合があります。",
+        "location": "Query toolbar → BigQuery estimate beside Run: tooltip that explains the estimate."
+      }
+    },
+    "form": {
+      "aws_iam_note": {
+        "value": "SQLly は AWS プロファイルを使って AWS に一時パスワードを要求します。このパスワードは保存されません。",
+        "location": "Connection form → cloud warehouse section: note under the AWS IAM sign-in."
+      },
+      "browse_button": {
+        "value": "参照…",
+        "location": "Connection form → cloud warehouse section: button beside a key file field."
+      },
+      "browse_key_prompt": {
+        "value": "キーファイルを選択",
+        "location": "Connection form → cloud warehouse section: title of the file picker for a key file."
+      },
+      "cap_checkbox": {
+        "value": "1 つのクエリで課金されるバイト数を制限する",
+        "location": "Connection form → cloud warehouse section: checkbox that turns on the BigQuery limit."
+      },
+      "no_cap_note": {
+        "value": "上限がない場合、1 つのクエリで課金額がいくらにでもなり得ます。",
+        "location": "Connection form → cloud warehouse section: note shown when the BigQuery limit is off."
+      },
+      "price_note": {
+        "value": "価格は実行ボタン横の見積もりにのみ使われます。価格はリージョンと契約によって異なります。",
+        "location": "Connection form → cloud warehouse section: note under the price field."
+      },
+      "engine_note": {
+        "value": "このエンジンでのクエリには料金がかかる場合があります。SQLly は指示されたときだけクエリを実行します。",
+        "location": "Connection form → Engine picker: note shown for Snowflake, BigQuery, Databricks and Redshift."
+      },
+      "project_placeholder": {
+        "value": "プロジェクト ID",
+        "location": "Connection form → Database field: placeholder for BigQuery."
+      },
+      "catalog_placeholder": {
+        "value": "カタログ名",
+        "location": "Connection form → Database field: placeholder for Databricks."
+      },
+      "deployment_label": {
+        "value": "デプロイの種類",
+        "location": "Connection form → cloud warehouse section: label of the Redshift deployment choice."
+      },
+      "deployment": {
+        "detect": {
+          "value": "ホストから判別",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice that reads the type from the host."
+        },
+        "provisioned": {
+          "value": "プロビジョニング済みクラスター",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a provisioned cluster."
+        },
+        "serverless": {
+          "value": "サーバーレスワークグループ",
+          "location": "Connection form → cloud warehouse section: Redshift deployment choice for a serverless workgroup."
+        }
+      },
+      "field": {
+        "warehouse": {
+          "value": "ウェアハウス",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake warehouse field."
+        },
+        "role": {
+          "value": "ロール",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake role field."
+        },
+        "schema": {
+          "value": "既定のスキーマ",
+          "location": "Connection form → cloud warehouse section: label of the default schema field."
+        },
+        "billing_project": {
+          "value": "課金プロジェクト",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery billing project field."
+        },
+        "default_dataset": {
+          "value": "既定のデータセット",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery default dataset field."
+        },
+        "extra_projects": {
+          "value": "表示するその他のプロジェクト",
+          "location": "Connection form → cloud warehouse section: label of the field for more BigQuery projects to browse."
+        },
+        "data_location": {
+          "value": "ロケーション",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery location field."
+        },
+        "spend_cap": {
+          "value": "クエリごとの上限 (GiB)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery limit field, in GiB."
+        },
+        "price_per_tib": {
+          "value": "TiB あたりの価格 (米ドル)",
+          "location": "Connection form → cloud warehouse section: label of the BigQuery price field."
+        },
+        "warehouse_id": {
+          "value": "SQL ウェアハウス ID",
+          "location": "Connection form → cloud warehouse section: label of the Databricks SQL warehouse ID field."
+        },
+        "cluster_id": {
+          "value": "クラスター識別子",
+          "location": "Connection form → cloud warehouse section: label of the Redshift cluster field."
+        },
+        "workgroup": {
+          "value": "ワークグループ",
+          "location": "Connection form → cloud warehouse section: label of the Redshift Serverless workgroup field."
+        },
+        "region": {
+          "value": "AWS リージョン",
+          "location": "Connection form → cloud warehouse section: label of the AWS region field for Redshift."
+        },
+        "database_user": {
+          "value": "データベースユーザー",
+          "location": "Connection form → cloud warehouse section: label of the Redshift database user for AWS IAM sign-in."
+        },
+        "username": {
+          "value": "ユーザー名",
+          "location": "Connection form → cloud warehouse section: label of the user name field."
+        },
+        "service_account_file": {
+          "value": "サービスアカウントキーファイル",
+          "location": "Connection form → cloud warehouse section: label of the Google key file field."
+        },
+        "private_key_file": {
+          "value": "秘密鍵ファイル",
+          "location": "Connection form → cloud warehouse section: label of the Snowflake private key field."
+        },
+        "client_id": {
+          "value": "OAuth クライアント ID",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it is required."
+        },
+        "service_principal_id": {
+          "value": "サービスプリンシパルのクライアント ID",
+          "location": "Connection form → cloud warehouse section: label of the service principal field."
+        },
+        "client_id_optional": {
+          "value": "OAuth クライアント ID (省略可)",
+          "location": "Connection form → cloud warehouse section: label of the client ID field when it may be empty."
+        },
+        "redirect_port": {
+          "value": "リダイレクトポート",
+          "location": "Connection form → cloud warehouse section: label of the local port field for browser sign-in."
+        },
+        "impersonate": {
+          "value": "代理するサービスアカウント (省略可)",
+          "location": "Connection form → cloud warehouse section: label of the field for a Google service account to act as."
+        },
+        "aws_profile": {
+          "value": "AWS プロファイル",
+          "location": "Connection form → cloud warehouse section: label of the AWS profile field for Redshift."
+        },
+        "password": {
+          "value": "パスワード",
+          "location": "Connection form → cloud warehouse section: label of the Redshift password field."
+        },
+        "passphrase": {
+          "value": "キーのパスフレーズ (暗号化されている場合)",
+          "location": "Connection form → cloud warehouse section: label of the private key passphrase field."
+        },
+        "client_secret_optional": {
+          "value": "クライアントシークレット (省略可)",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it may be empty."
+        },
+        "client_secret": {
+          "value": "クライアントシークレット",
+          "location": "Connection form → cloud warehouse section: label of the client secret field when it is required."
+        },
+        "access_token": {
+          "value": "アクセストークン",
+          "location": "Connection form → cloud warehouse section: label of the access token field."
+        }
+      },
+      "google_default_note": {
+        "value": "SQLly は、gcloud auth application-default login などで作成された、このコンピューターの既存の Google サインインを使用します。",
+        "location": "Connection form → cloud warehouse section: note under the Google default sign-in."
+      },
+      "own_client_note": {
+        "value": "{engine_name} へのブラウザーサインインには、自社の OAuth クライアント ID が必要です。SQLly には含まれていないため、管理者にお問い合わせください。",
+        "location": "Connection form → cloud warehouse section: note under browser sign-in for BigQuery and Databricks."
+      },
+      "secret_not_copied_note": {
+        "value": "保存済みのシークレットはコピーされませんでした。この接続用に再入力してください。",
+        "location": "Connection form → cloud warehouse section: note shown in a duplicated connection."
+      },
+      "secret_saved_note": {
+        "value": "シークレットはこのコンピューターの資格情報ストアに保存されています。保持するには空欄のままにしてください。",
+        "location": "Connection form → cloud warehouse section: note shown when a secret is stored and its field is empty."
+      },
+      "start_without_asking": {
+        "value": "停止中のウェアハウスを確認なしで起動する",
+        "location": "Connection form → cloud warehouse section: Databricks checkbox that skips the question before a run."
+      },
+      "sign_in_label": {
+        "value": "サインイン方法",
+        "location": "Connection form → cloud warehouse section: label of the sign-in method choice."
+      },
+      "sign_in": {
+        "browser": {
+          "value": "ブラウザー",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, browser."
+        },
+        "key_pair": {
+          "value": "キーペア",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, key pair."
+        },
+        "access_token": {
+          "value": "個人用アクセストークン",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, access token."
+        },
+        "service_principal": {
+          "value": "サービスプリンシパル",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, service principal."
+        },
+        "google_default": {
+          "value": "Google の既定の認証情報",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google default credentials."
+        },
+        "google_key_file": {
+          "value": "Google サービスアカウントキー",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, Google service account key file."
+        },
+        "password": {
+          "value": "ユーザー名とパスワード",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, user name and password."
+        },
+        "aws_iam": {
+          "value": "AWS IAM",
+          "location": "Connection form → cloud warehouse section: sign-in method choice, AWS IAM."
+        }
+      },
+      "issue": {
+        "host": {
+          "value": "{engine_name} のサインイン情報は専用ホストにのみ送信されます。{example} のようなアドレスを入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the address is not one of the engine's own hosts."
+        },
+        "own_client_id": {
+          "value": "{engine_name} 用の自社の OAuth クライアント ID を入力するか、別のサインイン方法を選択してください。",
+          "location": "Connection form → cloud warehouse section: error when browser sign-in has no client ID."
+        },
+        "billing_project": {
+          "value": "クエリの料金を支払うプロジェクトを入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery billing project is empty."
+        },
+        "warehouse_id": {
+          "value": "SQL ウェアハウス ID を入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the Databricks warehouse ID is empty."
+        },
+        "cluster_id": {
+          "value": "クラスター識別子を入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the Redshift cluster identifier is missing."
+        },
+        "workgroup": {
+          "value": "ワークグループ名を入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the Redshift workgroup is missing."
+        },
+        "username": {
+          "value": "ユーザー名を入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the user name is empty."
+        },
+        "key_path": {
+          "value": "キーファイルを選択してください。",
+          "location": "Connection form → cloud warehouse section: error when no key file is chosen."
+        },
+        "client_id": {
+          "value": "クライアント ID を入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the service principal client ID is empty."
+        },
+        "secret": {
+          "value": "このサインインに必要なトークン、パスワード、またはクライアントシークレットを入力してください。",
+          "location": "Connection form → cloud warehouse section: error when the required secret is empty."
+        },
+        "redirect_port": {
+          "value": "リダイレクトポートは 1 から 65535 までの数値にしてください。",
+          "location": "Connection form → cloud warehouse section: error when the redirect port is not a port number."
+        },
+        "spend_cap": {
+          "value": "クエリごとの上限は、0 より大きい数値 (GiB) にしてください。",
+          "location": "Connection form → cloud warehouse section: error when the BigQuery limit is not a number above zero."
+        },
+        "price": {
+          "value": "価格は 6.25 のような金額にしてください。",
+          "location": "Connection form → cloud warehouse section: error when the price per TiB is not an amount."
+        }
+      },
+      "fields": {
+        "query_tag": {
+          "value": "クエリタグ",
+          "location": "Connection form → cloud warehouse section: label of the optional Snowflake query tag field."
+        }
+      },
+      "use_query_cache": {
+        "value": "BigQuery クエリキャッシュを使用",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox controlling whether cached query results may be reused."
+      },
+      "include_drive_scope": {
+        "value": "Google ドライブへのアクセスを許可（Google スプレッドシート外部テーブル）",
+        "location": "Connection form → cloud warehouse section: BigQuery checkbox requesting read-only Google Drive access for Google Sheets external tables."
+      },
+      "discover_local_profiles": {
+        "value": "ローカルのクラウドプロファイルを検出",
+        "location": "Connection import dialog → Local cloud profiles: button that scans local Snowflake, dbt, Databricks, AWS, and Google Cloud configuration files."
+      },
+      "use_session": {
+        "value": "セッションを維持（一時テーブル）",
+        "location": "Connection Editor → BigQuery settings: checkbox enabling BigQuery sessions so TEMP tables persist across queries."
+      },
+      "pick_aws_profile": {
+        "value": "プロファイル",
+        "location": "Connection Editor → Amazon Redshift IAM sign-in: dropdown button beside the AWS Profile input to pick a profile from ~/.aws/config."
+      },
+      "fetch_warehouses": {
+        "value": "ウェアハウスを取得",
+        "location": "Connection Editor → Databricks settings: button beside Warehouse ID that queries the workspace for available SQL warehouses."
+      },
+      "fetch_roles_and_warehouses": {
+        "value": "ロールとウェアハウスを取得",
+        "location": "Connection Editor → Snowflake settings: button beside Warehouse that queries the account for available roles and virtual warehouses."
+      },
+      "fetching_live": {
+        "value": "取得中…",
+        "location": "Connection Editor → Warehouse live picker: disabled button label while fetching roles or warehouses from the server."
+      },
+      "pick_warehouse": {
+        "value": "選択",
+        "location": "Connection Editor → Warehouse live picker: dropdown button to choose from the fetched warehouses."
+      },
+      "pick_role": {
+        "value": "選択",
+        "location": "Connection Editor → Snowflake live picker: dropdown button beside Role to choose from the fetched roles."
+      },
+      "fetched_warehouses_count": {
+        "value": "{count} 件の SQL ウェアハウスを取得しました。",
+        "location": "Connection Editor → Databricks settings: inline status note shown after fetching SQL warehouses."
+      },
+      "fetched_snowflake_count": {
+        "value": "{roles} 件のロールと {warehouses} 件のウェアハウスを取得しました。",
+        "location": "Connection Editor → Snowflake settings: inline status note shown after fetching roles and virtual warehouses."
+      },
+      "aws_profile_sso_hint": {
+        "value": "SSO",
+        "location": "Connection editor → Redshift → AWS profile picker: tag after a profile that signs in with IAM Identity Center (SSO)."
+      }
+    },
+    "reason": {
+      "activity": {
+        "value": "アクティビティモニターはこのウェアハウスにまだ対応していません。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when the Activity Monitor is off."
+      },
+      "auto_refresh": {
+        "value": "クラウドウェアハウスでは更新のたびに課金される可能性があるため、自動更新は無効です。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when timed refresh is off."
+      },
+      "database_export": {
+        "value": "データベースの SQL エクスポートは、このウェアハウスにまだ対応していません。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when exporting a database as SQL is off."
+      },
+      "row_editing": {
+        "value": "グリッドでの行編集は、このウェアハウスにまだ対応していません。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when editing rows in the grid is off."
+      },
+      "value_search": {
+        "value": "クラウドウェアハウスでは、テーブル全体がスキャンされ課金される可能性があるため、値の検索は無効です。",
+        "location": "Cloud warehouse connection → Unavailable feature: reason shown when searching or listing column values is off."
+      }
+    },
+    "start": {
+      "title": {
+        "value": "ウェアハウスを起動しますか?",
+        "location": "Databricks run → question before starting a warehouse: dialog title."
+      },
+      "start_and_run": {
+        "value": "起動して実行",
+        "location": "Databricks run → question before starting a warehouse: button that runs the query."
+      },
+      "cancel": {
+        "value": "キャンセル",
+        "location": "Databricks run → question before starting a warehouse: button that drops the run."
+      },
+      "connection": {
+        "value": "接続: {connection_name}",
+        "location": "Databricks run → question before starting a warehouse: line naming the connection."
+      },
+      "billing": {
+        "value": "Databricks は、ウェアハウスが再び停止するまで稼働時間に対して課金します。",
+        "location": "Databricks run → question before starting a warehouse: line about cost."
+      },
+      "stopped": {
+        "value": "この SQL ウェアハウスは停止しています。クエリを実行すると起動します。",
+        "location": "Databricks run → question before starting a warehouse: reason when the warehouse is stopped."
+      },
+      "unknown_state": {
+        "value": "Databricks が報告した状態は {state} です。クエリを実行するとウェアハウスが起動する可能性があります。",
+        "location": "Databricks run → question before starting a warehouse: reason when the state word is not known."
+      },
+      "unreadable": {
+        "value": "SQLly はウェアハウスが稼働中か確認できませんでした。クエリを実行すると起動する可能性があります。",
+        "location": "Databricks run → question before starting a warehouse: reason when the state could not be read."
+      },
+      "unreadable_because": {
+        "value": "SQLly はウェアハウスが稼働中か確認できず、クエリを実行すると起動する可能性があります。Databricks の応答: {error}",
+        "location": "Databricks run → question before starting a warehouse: reason when reading the state failed with an error."
+      },
+      "checking": {
+        "value": "ウェアハウスが稼働中か確認しています…",
+        "location": "Status bar → Databricks run: shown while SQLly reads the state of a Databricks warehouse before a run."
+      },
+      "waiting": {
+        "value": "クエリは回答を待っています。",
+        "location": "Status bar → Databricks run: shown while the question before starting a Databricks warehouse is open."
+      },
+      "not_run": {
+        "value": "クエリは実行されませんでした。",
+        "location": "Status bar → Databricks run: shown after Cancel in the question before starting a Databricks warehouse."
+      },
+      "multi_target_refused": {
+        "value": "起動前に確認する Databricks 接続は、複数接続での実行に含められません。何も実行されませんでした。",
+        "location": "Status bar → Run on several connections: refused when running on several connections when one is a Databricks warehouse that asks before starting."
+      }
+    },
+    "stats": {
+      "tab_label": {
+        "value": "統計",
+        "location": "Results → Stats tab: name of the tab with the figures of a cloud warehouse run."
+      },
+      "query_id": {
+        "value": "クエリ ID",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the query, job or statement ID."
+      },
+      "statement_type": {
+        "value": "ステートメントの種類",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the kind of statement."
+      },
+      "duration": {
+        "value": "所要時間",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the run time."
+      },
+      "queue_time": {
+        "value": "キュー待ち時間",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the time spent waiting."
+      },
+      "slot_time": {
+        "value": "スロット時間",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for BigQuery slot time."
+      },
+      "bytes_scanned": {
+        "value": "スキャンしたバイト数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes read."
+      },
+      "bytes_billed": {
+        "value": "課金対象のバイト数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes billed."
+      },
+      "partitions": {
+        "value": "スキャンしたパーティション数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for partitions read."
+      },
+      "partitions_value": {
+        "value": "{scanned} / {total}",
+        "location": "Results → Stats tab of a cloud warehouse run: partitions read out of the total."
+      },
+      "cache_hit": {
+        "value": "キャッシュから応答",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for whether the answer came from a cache."
+      },
+      "bytes_spilled": {
+        "value": "ディスクに退避したバイト数",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for bytes written to disk for lack of memory."
+      },
+      "compute": {
+        "value": "コンピューティング",
+        "location": "Results → Stats tab of a cloud warehouse run: row label for the warehouse or cluster that ran the query."
+      },
+      "not_reported": {
+        "value": "報告なし",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the server did not report a figure."
+      },
+      "yes": {
+        "value": "はい",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer came from a cache."
+      },
+      "no": {
+        "value": "いいえ",
+        "location": "Results → Stats tab of a cloud warehouse run: value when the answer did not come from a cache."
+      },
+      "running": {
+        "value": "クエリを実行中です。サーバーから報告されると、ここに数値が表示されます。",
+        "location": "Results → Stats tab of a cloud warehouse run: text while the query runs."
+      },
+      "nothing_reported": {
+        "value": "この実行について、サーバーから数値は報告されませんでした。",
+        "location": "Results → Stats tab of a cloud warehouse run: text when a run ended without figures."
+      },
+      "statement_number": {
+        "value": "ステートメント {number}",
+        "location": "Results → Stats tab of a cloud warehouse run: heading above each statement of a script."
+      },
+      "older_left_out": {
+        "value": "最後の {count} 件のステートメントのみ表示しています。",
+        "location": "Results → Stats tab of a cloud warehouse run: note above a long script's figures."
+      },
+      "rows_scanned": {
+        "value": "スキャン行数",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows scanned."
+      },
+      "result_rows": {
+        "value": "結果行数",
+        "location": "Query results → Warehouse Stats tab: row label for the number of rows returned."
+      },
+      "bytes_written": {
+        "value": "書き込みバイト数",
+        "location": "Query results → Warehouse Stats tab: row label for bytes written by the query."
+      },
+      "client_duration": {
+        "value": "クライアント所要時間",
+        "location": "Query results → Warehouse Stats tab: row label for client-measured end-to-end duration."
+      },
+      "compile_time": {
+        "value": "コンパイル時間",
+        "location": "Query results → Warehouse Stats tab: row label for server query compilation time."
+      },
+      "planning_time": {
+        "value": "プランニング時間",
+        "location": "Query results → Warehouse Stats tab: row label for server query planning time."
+      },
+      "execution_time": {
+        "value": "実行時間",
+        "location": "Query results → Warehouse Stats tab: row label for server query execution time."
+      },
+      "lock_wait_time": {
+        "value": "ロック待機時間",
+        "location": "Query results → Warehouse Stats tab: row label for time spent waiting on locks."
+      },
+      "photon_time": {
+        "value": "Photon 時間",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks Photon execution time."
+      },
+      "files_pruned": {
+        "value": "プルーニングされたファイル",
+        "location": "Query results → Warehouse Stats tab: row label for Databricks files pruned versus read."
+      },
+      "estimated_cost": {
+        "value": "推定コスト",
+        "location": "Query results → Warehouse Stats tab: row label for estimated query cost based on billed bytes and user price."
+      },
+      "bi_engine": {
+        "value": "BI Engine",
+        "location": "Query results → Warehouse Stats tab: row label for BigQuery BI Engine acceleration mode."
+      },
+      "load_query_profile": {
+        "value": "クエリプロファイルを読み込む",
+        "location": "Query results → Warehouse Stats tab: button on Snowflake queries that loads operator-level stats via GET_QUERY_OPERATOR_STATS."
+      },
+      "compute_capacity": {
+        "value": "コンピュート容量",
+        "location": "Results → Warehouse Stats tab: Amazon Redshift Serverless row label for compute capacity in RPUs."
+      },
+      "copy_query_id": {
+        "value": "クエリ ID をコピー",
+        "location": "Results → Warehouse Stats tab: button next to Query ID that copies the server query, job, or statement ID to the clipboard."
+      },
+      "query_id_copied_button": {
+        "value": "コピーしました",
+        "location": "Results → Warehouse Stats tab: brief confirmation label on the Copy Query ID button after copying."
+      },
+      "query_id_copied_status": {
+        "value": "クエリ ID をコピーしました: {query_id}",
+        "location": "Main window → Status bar: info message shown after copying a cloud warehouse Query ID to the clipboard."
+      },
+      "loading_query_profile": {
+        "value": "プロファイルを読み込み中…",
+        "location": "Results → Warehouse Stats tab: disabled button label while loading Snowflake GET_QUERY_OPERATOR_STATS."
+      },
+      "query_profile_loaded": {
+        "value": "{query_id} の Snowflake クエリプロファイルを読み込みました",
+        "location": "Main window → Status bar: info message shown after loading a Snowflake query profile into Stats and Execution Plan."
+      },
+      "profile_summary_title": {
+        "value": "クエリプロファイルの概要",
+        "location": "Results → Warehouse Stats tab: heading for the Snowflake query profile summary card."
+      },
+      "profile_operators": {
+        "value": "{count} 演算子",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total operator count."
+      },
+      "profile_pruning": {
+        "value": "パーティション: {partitions}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing micro-partition pruning."
+      },
+      "profile_scanned": {
+        "value": "スキャン: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing total bytes scanned."
+      },
+      "profile_spill_local": {
+        "value": "ローカルスピル: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to local SSD."
+      },
+      "profile_spill_remote": {
+        "value": "リモートスピル: {bytes}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing bytes spilled to remote cloud storage."
+      },
+      "profile_cache": {
+        "value": "キャッシュ: {percent}",
+        "location": "Results → Warehouse Stats tab: Snowflake query profile summary item showing percentage read from local disk cache."
+      }
+    },
+    "toolbar": {
+      "role_label": {
+        "value": "ロール: {role}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active Snowflake role. {role} is the role name."
+      },
+      "warehouse_label": {
+        "value": "ウェアハウス: {warehouse}",
+        "location": "Query toolbar → cloud warehouse context strip: pill showing the active virtual or SQL warehouse. {warehouse} is the warehouse name or ID."
+      },
+      "cache_on": {
+        "value": "キャッシュ: オン",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is enabled."
+      },
+      "cache_off": {
+        "value": "キャッシュ: オフ",
+        "location": "Query toolbar → BigQuery context strip: indicator showing that BigQuery query caching is disabled."
+      },
+      "resume_warehouse": {
+        "value": "再開",
+        "location": "Query toolbar → Snowflake compute control: action that resumes a suspended virtual warehouse."
+      },
+      "suspend_warehouse": {
+        "value": "一時停止",
+        "location": "Query toolbar → Snowflake compute control: action that suspends a running virtual warehouse."
+      },
+      "start_warehouse": {
+        "value": "開始",
+        "location": "Query toolbar → Databricks compute control: action that starts a stopped SQL warehouse."
+      },
+      "stop_warehouse": {
+        "value": "停止",
+        "location": "Query toolbar → Databricks compute control: action that stops a running SQL warehouse."
+      },
+      "default_value": {
+        "value": "既定",
+        "location": "Query toolbar → Cloud warehouse context strip: placeholder value when no explicit role or warehouse is configured."
+      },
+      "refresh_roles": {
+        "value": "ロールを更新",
+        "location": "Query toolbar → Snowflake Role menu: action that reloads available roles from the server."
+      },
+      "refresh_warehouses": {
+        "value": "ウェアハウスを更新",
+        "location": "Query toolbar → Cloud warehouse menu: action that reloads available warehouses and their live states."
+      },
+      "resize_warehouse": {
+        "value": "ウェアハウスのサイズ変更",
+        "location": "Query toolbar → Snowflake Warehouse menu: submenu title for resizing the active virtual warehouse."
+      },
+      "resize_warehouse_to": {
+        "value": "ウェアハウスを {size} にサイズ変更中",
+        "location": "Main window → Status bar: status text while resizing a Snowflake virtual warehouse to a chosen size."
+      },
+      "role_switched": {
+        "value": "ロールを {role} に切り替えました",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake role from the toolbar."
+      },
+      "warehouse_switched": {
+        "value": "ウェアハウスを {warehouse} に切り替えました",
+        "location": "Main window → Status bar: confirmation shown after switching the active Snowflake or Databricks warehouse from the toolbar."
+      },
+      "billing_project_label": {
+        "value": "プロジェクト: {project}",
+        "location": "Query toolbar → BigQuery context strip: pill showing the active billing project ID."
+      },
+      "schema_label": {
+        "value": "スキーマ: {schema}",
+        "location": "Query toolbar → Databricks context strip: pill showing the active schema name."
+      },
+      "redshift_provisioned": {
+        "value": "Redshift プロビジョニング済み",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Provisioned cluster."
+      },
+      "redshift_serverless": {
+        "value": "Redshift Serverless",
+        "location": "Query toolbar → Redshift context strip: deployment badge shown when connected to a Serverless workgroup."
+      },
+      "warehouse_selected": {
+        "value": "ウェアハウスを {warehouse} に切り替えました",
+        "location": "Query toolbar → cloud context strip: status after switching the Databricks SQL warehouse."
+      }
+    },
+    "explorer": {
+      "free_preview_rows": {
+        "value": "上位 100 行をプレビュー（無料）",
+        "location": "Server Explorer → BigQuery table context menu: action that previews the top 100 rows using the free tabledata.list API without billing a query."
+      },
+      "time_travel_query": {
+        "value": "過去のバージョンをクエリ（Time Travel）",
+        "location": "Server Explorer → cloud warehouse table context menu: action that opens a Time Travel query template in a new SQL tab."
+      },
+      "zero_copy_clone": {
+        "value": "ゼロコピークローンをスクリプト化",
+        "location": "Server Explorer → Snowflake or BigQuery table context menu: action that scripts a Zero-Copy Clone statement in a new SQL tab."
+      },
+      "delta_history": {
+        "value": "Delta 履歴を確認",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE HISTORY in a new SQL tab."
+      },
+      "delta_detail": {
+        "value": "Delta 詳細を確認",
+        "location": "Server Explorer → Databricks table context menu: action that opens DESCRIBE DETAIL in a new SQL tab."
+      },
+      "redshift_table_health": {
+        "value": "ストレージと VACUUM の状態を確認",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that queries SVV_TABLE_INFO for distribution, sort keys, skew, and vacuum health."
+      },
+      "redshift_vacuum_analyze": {
+        "value": "VACUUM と ANALYZE をスクリプト化",
+        "location": "Server Explorer → Amazon Redshift table context menu: action that scripts VACUUM and ANALYZE statements in a new SQL tab."
+      },
+      "snowflake_undrop_table": {
+        "value": "UNDROP Table…",
+        "location": "Object Explorer → Snowflake table menu: action that opens an UNDROP TABLE recovery script in a new query tab."
+      },
+      "databricks_optimize_table": {
+        "value": "テーブルを最適化 (Delta)…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens an OPTIMIZE compaction script in a new query tab."
+      },
+      "databricks_restore_table": {
+        "value": "テーブルのバージョンを復元…",
+        "location": "Object Explorer → Databricks Delta table menu: action that opens a RESTORE TABLE ... TO VERSION AS OF script in a new query tab."
+      },
+      "redshift_copy_from_s3": {
+        "value": "S3 からの COPY をスクリプト化…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed COPY from S3 template in a new query tab."
+      },
+      "redshift_unload_to_s3": {
+        "value": "S3 への UNLOAD をスクリプト化…",
+        "location": "Object Explorer → Amazon Redshift table menu: action that opens a reviewed UNLOAD to S3 template in a new query tab."
+      }
+    },
+    "discovery": {
+      "title": {
+        "value": "ローカルのクラウドプロファイルを検出",
+        "location": "Discover Local Cloud Profiles → Dialog header: heading for the modal that lets users review and import cloud warehouse profiles found in local CLI configs."
+      },
+      "subtitle": {
+        "value": "ローカルの CLI 設定から見つかった Snowflake、BigQuery、Databricks、Redshift のプロファイルを確認し、インポートする項目を選択します。",
+        "location": "Discover Local Cloud Profiles → Dialog header: description below the title explaining which local cloud warehouse profiles are listed."
+      },
+      "empty": {
+        "value": "~/.snowflake、~/.snowsql、~/.dbt、~/.databrickscfg、~/.aws、~/.config/gcloud にローカルのクラウドウェアハウスプロファイルが見つかりませんでした。",
+        "location": "Discover Local Cloud Profiles → Profile list: empty state message shown when no local cloud warehouse profiles are found."
+      },
+      "already_saved": {
+        "value": "保存済み",
+        "location": "Discover Local Cloud Profiles → Profile row: badge indicating the connection already exists in the saved connection store."
+      },
+      "selected_summary": {
+        "value": "{total} 件中 {selected} 件を選択",
+        "location": "Discover Local Cloud Profiles → List toolbar: summary counter above the profile list showing how many discovered profiles are checked for import."
+      },
+      "select_all": {
+        "value": "すべて選択",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that checks all new discovered profiles."
+      },
+      "clear_selection": {
+        "value": "クリア",
+        "location": "Discover Local Cloud Profiles → List toolbar: button above the list that unchecks all discovered profiles."
+      },
+      "import_selected": {
+        "value": "選択項目をインポート",
+        "location": "Discover Local Cloud Profiles → Dialog footer: primary button that imports the checked profiles into saved connections."
+      },
+      "cancel": {
+        "value": "キャンセル",
+        "location": "Discover Local Cloud Profiles → Dialog footer: secondary button that closes the modal without importing."
+      },
+      "imported_singular": {
+        "value": "{imported}件の接続をインポートし、{skipped}件をスキップしました",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing one discovered profile."
+      },
+      "imported_plural": {
+        "value": "{imported}件の接続をインポートし、{skipped}件をスキップしました",
+        "location": "Discover Local Cloud Profiles → Import: status bar message after importing several discovered profiles."
+      },
+      "unavailable_feature": {
+        "value": "ローカルのクラウドプロファイルを検出",
+        "location": "Browser preview → status bar: name of the Discover Local Cloud Profiles feature when it is unavailable in the browser."
+      }
+    },
+    "tree": {
+      "discover_local_profiles": {
+        "value": "ローカルのクラウドプロファイルを検出",
+        "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
+      }
     }
   }
 }

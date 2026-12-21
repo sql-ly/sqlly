@@ -249,6 +249,7 @@ fn strip_password(mut parsed: ParsedConnectionUrl) -> (ParsedConnectionUrl, bool
 fn provider_to_engine(provider: &str, driver: &str) -> Option<DatabaseType> {
     let driver = driver.to_ascii_lowercase();
     match provider.to_ascii_lowercase().as_str() {
+        "postgresql" if driver.contains("redshift") => Some(DatabaseType::Redshift),
         "postgresql" => Some(DatabaseType::Postgres),
         // DBeaver files MariaDB under the MySQL provider with its own driver.
         "mysql" if driver.contains("maria") => Some(DatabaseType::MariaDb),
@@ -257,7 +258,15 @@ fn provider_to_engine(provider: &str, driver: &str) -> Option<DatabaseType> {
         "sqlserver" => Some(DatabaseType::SqlServer),
         "sqlite" => Some(DatabaseType::Sqlite),
         "clickhouse" => Some(DatabaseType::ClickHouse),
+        "snowflake" => Some(DatabaseType::Snowflake),
+        "bigquery" | "google_bigquery" => Some(DatabaseType::BigQuery),
+        "databricks" => Some(DatabaseType::Databricks),
+        "redshift" => Some(DatabaseType::Redshift),
         "generic" if driver.contains("clickhouse") => Some(DatabaseType::ClickHouse),
+        "generic" if driver.contains("snowflake") => Some(DatabaseType::Snowflake),
+        "generic" if driver.contains("bigquery") => Some(DatabaseType::BigQuery),
+        "generic" if driver.contains("databricks") => Some(DatabaseType::Databricks),
+        "generic" if driver.contains("redshift") => Some(DatabaseType::Redshift),
         "generic" | "duckdb" if driver.contains("duckdb") => Some(DatabaseType::DuckDb),
         _ => None,
     }
@@ -522,6 +531,10 @@ fn tableplus_driver_to_engine(driver: &str) -> Option<DatabaseType> {
         "sqlite" => Some(DatabaseType::Sqlite),
         "cockroachdb" => Some(DatabaseType::CockroachDb),
         "clickhouse" => Some(DatabaseType::ClickHouse),
+        "snowflake" => Some(DatabaseType::Snowflake),
+        "bigquery" | "googlebigquery" | "google_bigquery" => Some(DatabaseType::BigQuery),
+        "databricks" => Some(DatabaseType::Databricks),
+        "redshift" | "amazonredshift" | "amazon_redshift" => Some(DatabaseType::Redshift),
         _ => None,
     }
 }
@@ -606,6 +619,10 @@ fn tableplus_record_to_connection(
         let server = rec
             .host
             .filter(|host| !host.is_empty())
+            .or_else(|| {
+                (engine == DatabaseType::BigQuery)
+                    .then(|| crate::warehouse_url::BIGQUERY_HOST.to_string())
+            })
             .ok_or_else(|| SkippedConnection {
                 name: name.clone(),
                 reason: skip_reason("services.tool_import.skip_reasons.no_host", "no host"),
@@ -1253,12 +1270,15 @@ fn parse_dbeaver_json(contents: &str) -> Result<ToolImportPreview, String> {
                 })
             }
         } else {
-            let host = config
+            let mut host = config
                 .get("host")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            if host.is_empty() && engine == DatabaseType::BigQuery {
+                host = crate::warehouse_url::BIGQUERY_HOST.to_string();
+            }
             if host.is_empty() {
                 Err(skip_reason(
                     "services.tool_import.skip_reasons.manual_host_missing",
@@ -1366,6 +1386,16 @@ pub fn preview_to_bundle(
             ExportedAuthentication::EntraBrowser
         } else if conn.parsed.integrated_security {
             ExportedAuthentication::Integrated
+        } else if let Some(sign_in) = conn.parsed.warehouse_auth.clone() {
+            ExportedAuthentication::Warehouse(sign_in.without_secrets())
+        } else if conn.parsed.engine == DatabaseType::Databricks
+            || (conn.parsed.engine == DatabaseType::Snowflake && conn.had_password)
+        {
+            ExportedAuthentication::AuthToken
+        } else if let Some(sign_in) =
+            crate::warehouse::WarehouseAuth::default_for(conn.parsed.engine)
+        {
+            ExportedAuthentication::Warehouse(sign_in.without_secrets())
         } else {
             ExportedAuthentication::SqlLogin {
                 username: conn.parsed.username.clone().unwrap_or_default(),
@@ -1381,7 +1411,10 @@ pub fn preview_to_bundle(
             client: None,
             project: conn.group.clone(),
             authentication,
-            encrypt: conn.parsed.encrypt.unwrap_or(false),
+            encrypt: conn
+                .parsed
+                .encrypt
+                .unwrap_or(conn.parsed.engine.is_cloud_warehouse()),
             trust_server_certificate: conn.parsed.trust_server_certificate.unwrap_or(false),
             timeout_seconds: 30,
             application_name: "SQLLY".to_string(),
@@ -1412,6 +1445,11 @@ pub fn preview_to_bundle(
             tls_trust_os_roots: false,
             tls_direct: false,
             lance_remote: None,
+            warehouse: conn
+                .parsed
+                .warehouse
+                .clone()
+                .or_else(|| crate::warehouse::WarehouseSettings::default_for(conn.parsed.engine)),
         });
     }
 
@@ -1426,6 +1464,13 @@ pub fn preview_to_bundle(
         .collect();
 
     (bundle, skipped)
+}
+
+/// Discover local cloud warehouse CLI/tool profiles (`~/.snowflake`,
+/// `~/.snowsql`, `~/.dbt`, `~/.databrickscfg`, `~/.config/gcloud`) as a
+/// [`ToolImportPreview`] ready for [`preview_to_bundle`].
+pub fn discover_local_cloud_profiles_preview() -> ToolImportPreview {
+    crate::cloud_profile_discovery::discover_local_cloud_profiles().into_import_preview()
 }
 
 #[cfg(test)]
@@ -1613,5 +1658,193 @@ mod tests {
             vec![("detail", "empty host")]
         );
         assert_eq!(url.fallback(), "could not parse JDBC URL: empty host");
+    }
+
+    #[test]
+    fn dbeaver_provider_maps_cloud_warehouses() {
+        assert_eq!(
+            provider_to_engine("snowflake", "snowflake_jdbc"),
+            Some(DatabaseType::Snowflake)
+        );
+        assert_eq!(
+            provider_to_engine("bigquery", "google_bigquery_jdbc_simba"),
+            Some(DatabaseType::BigQuery)
+        );
+        assert_eq!(
+            provider_to_engine("google_bigquery", ""),
+            Some(DatabaseType::BigQuery)
+        );
+        assert_eq!(
+            provider_to_engine("databricks", "databricks_jdbc"),
+            Some(DatabaseType::Databricks)
+        );
+        assert_eq!(
+            provider_to_engine("redshift", "redshift_jdbc"),
+            Some(DatabaseType::Redshift)
+        );
+        assert_eq!(
+            provider_to_engine("postgresql", "redshift"),
+            Some(DatabaseType::Redshift)
+        );
+        assert_eq!(
+            provider_to_engine("generic", "snowflake_jdbc"),
+            Some(DatabaseType::Snowflake)
+        );
+        assert_eq!(
+            provider_to_engine("generic", "google_bigquery"),
+            Some(DatabaseType::BigQuery)
+        );
+        assert_eq!(
+            provider_to_engine("generic", "databricks"),
+            Some(DatabaseType::Databricks)
+        );
+        assert_eq!(
+            provider_to_engine("generic", "redshift"),
+            Some(DatabaseType::Redshift)
+        );
+    }
+
+    #[test]
+    fn dbeaver_json_imports_all_four_cloud_warehouses() {
+        let json = r#"{
+            "connections": {
+                "sf": {
+                    "provider": "snowflake",
+                    "driver": "snowflake_jdbc",
+                    "name": "SF Prod",
+                    "configuration": {
+                        "host": "org-acct.snowflakecomputing.com",
+                        "port": "443",
+                        "database": "ANALYTICS",
+                        "user": "alice"
+                    }
+                },
+                "bq": {
+                    "provider": "google_bigquery",
+                    "driver": "google_bigquery_jdbc_simba",
+                    "name": "BQ Prod",
+                    "configuration": {
+                        "database": "my-gcp-project"
+                    }
+                },
+                "dbx": {
+                    "provider": "databricks",
+                    "driver": "databricks_jdbc",
+                    "name": "DBX Prod",
+                    "configuration": {
+                        "host": "adb-123.4.azuredatabricks.net",
+                        "port": "443",
+                        "database": "main"
+                    }
+                },
+                "rs": {
+                    "provider": "redshift",
+                    "driver": "redshift_jdbc",
+                    "name": "RS Prod",
+                    "configuration": {
+                        "host": "c.abc.us-east-1.redshift.amazonaws.com",
+                        "port": "5439",
+                        "database": "dev",
+                        "user": "admin"
+                    }
+                }
+            }
+        }"#;
+
+        let preview = parse_dbeaver_json(json).unwrap();
+        assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+        assert_eq!(preview.connections.len(), 4);
+
+        let engines: HashSet<DatabaseType> = preview
+            .connections
+            .iter()
+            .map(|c| c.parsed.engine)
+            .collect();
+        assert!(engines.contains(&DatabaseType::Snowflake));
+        assert!(engines.contains(&DatabaseType::BigQuery));
+        assert!(engines.contains(&DatabaseType::Databricks));
+        assert!(engines.contains(&DatabaseType::Redshift));
+
+        let bq = preview
+            .connections
+            .iter()
+            .find(|c| c.parsed.engine == DatabaseType::BigQuery)
+            .unwrap();
+        assert_eq!(bq.parsed.server, crate::warehouse_url::BIGQUERY_HOST);
+    }
+
+    #[test]
+    fn tableplus_driver_maps_cloud_warehouses() {
+        assert_eq!(
+            tableplus_driver_to_engine("Snowflake"),
+            Some(DatabaseType::Snowflake)
+        );
+        assert_eq!(
+            tableplus_driver_to_engine("BigQuery"),
+            Some(DatabaseType::BigQuery)
+        );
+        assert_eq!(
+            tableplus_driver_to_engine("GoogleBigQuery"),
+            Some(DatabaseType::BigQuery)
+        );
+        assert_eq!(
+            tableplus_driver_to_engine("Databricks"),
+            Some(DatabaseType::Databricks)
+        );
+        assert_eq!(
+            tableplus_driver_to_engine("Redshift"),
+            Some(DatabaseType::Redshift)
+        );
+        assert_eq!(
+            tableplus_driver_to_engine("AmazonRedshift"),
+            Some(DatabaseType::Redshift)
+        );
+    }
+
+    #[test]
+    fn tableplus_json_imports_all_four_cloud_warehouses() {
+        let json = r#"[
+            {
+                "ConnectionName": "Snowflake TP",
+                "Driver": "Snowflake",
+                "DatabaseHost": "org-acct.snowflakecomputing.com",
+                "DatabasePort": "443",
+                "DatabaseName": "ANALYTICS",
+                "DatabaseUser": "alice"
+            },
+            {
+                "ConnectionName": "BigQuery TP",
+                "Driver": "BigQuery",
+                "DatabaseName": "my-gcp-project"
+            },
+            {
+                "ConnectionName": "Databricks TP",
+                "Driver": "Databricks",
+                "DatabaseHost": "dbc-1.cloud.databricks.com",
+                "DatabasePort": "443"
+            },
+            {
+                "ConnectionName": "Redshift TP",
+                "Driver": "Redshift",
+                "DatabaseHost": "c.abc.us-east-1.redshift.amazonaws.com",
+                "DatabasePort": "5439",
+                "DatabaseName": "dev",
+                "DatabaseUser": "admin"
+            }
+        ]"#;
+
+        let preview = parse_tableplus_json(json).unwrap();
+        assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+        assert_eq!(preview.connections.len(), 4);
+
+        let engines: HashSet<DatabaseType> = preview
+            .connections
+            .iter()
+            .map(|c| c.parsed.engine)
+            .collect();
+        assert!(engines.contains(&DatabaseType::Snowflake));
+        assert!(engines.contains(&DatabaseType::BigQuery));
+        assert!(engines.contains(&DatabaseType::Databricks));
+        assert!(engines.contains(&DatabaseType::Redshift));
     }
 }

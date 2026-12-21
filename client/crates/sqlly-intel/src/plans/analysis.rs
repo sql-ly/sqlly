@@ -553,6 +553,10 @@ pub fn resolve_dialect(plan: &ExecutionPlan) -> PlanDialect {
             ("sqlite", PlanDialect::Sqlite),
             ("duckdb", PlanDialect::DuckDb),
             ("clickhouse", PlanDialect::ClickHouse),
+            ("snowflake", PlanDialect::Snowflake),
+            ("bigquery", PlanDialect::BigQuery),
+            ("databricks", PlanDialect::Databricks),
+            ("redshift", PlanDialect::Redshift),
         ];
         if let Some((_, dialect)) = known.iter().find(|(prefix, _)| format.starts_with(prefix)) {
             return *dialect;
@@ -566,6 +570,10 @@ pub fn resolve_dialect(plan: &ExecutionPlan) -> PlanDialect {
         PlanDialect::Sqlite,
         PlanDialect::DuckDb,
         PlanDialect::ClickHouse,
+        PlanDialect::Snowflake,
+        PlanDialect::BigQuery,
+        PlanDialect::Databricks,
+        PlanDialect::Redshift,
     ];
     let mut best = (0usize, PlanDialect::SqlServer);
     for dialect in candidates {
@@ -2251,7 +2259,7 @@ impl Facts {
                     }
                 }
             }
-            PlanDialect::Postgres => {
+            PlanDialect::Postgres | PlanDialect::Redshift => {
                 if relation.is_none()
                     && (category.is_access() || category == OperatorCategory::Modify)
                     && let Some(first) = node.output_list.first()
@@ -2260,7 +2268,10 @@ impl Facts {
                     relation = Some(first.clone());
                 }
             }
-            PlanDialect::SqlServer => {}
+            PlanDialect::SqlServer
+            | PlanDialect::Snowflake
+            | PlanDialect::BigQuery
+            | PlanDialect::Databricks => {}
         }
         // Scan and lookup warnings name the table when nothing else does.
         if relation.is_none() {

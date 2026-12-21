@@ -98,6 +98,7 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
 
     let on_error = parse_on_error(&args.on_error)?;
     let transaction = parse_transaction(&args.transaction)?;
+    validate_transaction_for_engine(transaction, profile.database_type)?;
     let dialect = profile.database_type.family();
     let definer = parse_definer(&args.definer, dialect)?;
     let session_key = format!("run-file:{}", uuid::Uuid::new_v4());
@@ -141,6 +142,10 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
     let stops = sqlcmd
         .map(|expanded| Arc::new(expanded.stops))
         .unwrap_or_default();
+
+    sqlly_services::cloud_auth::warehouse::refuse_to_wake(&profile)
+        .await
+        .map_err(CliError::from)?;
 
     let services = sqlly_services::Services::new();
     let (progress_tx, mut progress_rx) = mpsc::channel::<ScriptProgress>(32);
@@ -373,6 +378,22 @@ fn parse_transaction(value: &str) -> Result<TransactionMode, CliError> {
     }
 }
 
+/// Stateless HTTP warehouses (Snowflake, BigQuery, Databricks) do not hold an
+/// open multi-statement transaction across separate HTTP requests; refuse
+/// `--transaction single` early before opening the file or waking compute.
+fn validate_transaction_for_engine(
+    transaction: TransactionMode,
+    engine: sqlly_lang::sqlmodel::DatabaseType,
+) -> Result<(), CliError> {
+    if transaction != TransactionMode::None && engine.is_http_warehouse() {
+        let name = engine.display_name();
+        return Err(CliError::usage(format!(
+            "--transaction single is not supported on {name} connections because {name} is a stateless HTTP warehouse; re-run with --transaction none (or omit --transaction)"
+        )));
+    }
+    Ok(())
+}
+
 fn format_progress(progress: &ScriptProgress) -> String {
     let pct = if progress.total_bytes == 0 {
         0
@@ -509,5 +530,43 @@ mod tests {
             TransactionMode::Single
         );
         assert!(parse_transaction("auto").is_err());
+    }
+
+    #[test]
+    fn transaction_single_refused_early_on_http_warehouses() {
+        use sqlly_lang::sqlmodel::DatabaseType;
+        for engine in [
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+        ] {
+            let err = validate_transaction_for_engine(TransactionMode::Single, engine)
+                .expect_err("HTTP warehouse must reject --transaction single");
+            assert_eq!(err.exit, ExitCode::Usage);
+            assert!(
+                err.body.message.contains("stateless HTTP warehouse"),
+                "{engine:?}: {}",
+                err.body.message
+            );
+            assert!(
+                err.body.message.contains("--transaction none"),
+                "{engine:?}: {}",
+                err.body.message
+            );
+            // `--transaction none` is always allowed.
+            validate_transaction_for_engine(TransactionMode::None, engine)
+                .expect("--transaction none should be accepted");
+        }
+        // Traditional session-based engines allow `--transaction single`.
+        for engine in [
+            DatabaseType::Postgres,
+            DatabaseType::SqlServer,
+            DatabaseType::MySql,
+            DatabaseType::Sqlite,
+            DatabaseType::Redshift,
+        ] {
+            validate_transaction_for_engine(TransactionMode::Single, engine)
+                .expect("session engine should allow --transaction single");
+        }
     }
 }

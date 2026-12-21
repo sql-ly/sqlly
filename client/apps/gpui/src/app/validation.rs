@@ -757,6 +757,18 @@ impl AppView {
             cx.notify();
             return;
         };
+        // DISTINCT over a warehouse table can scan, and bill for, all of it.
+        if crate::engine_form::is_warehouse(profile.database_type)
+            && let Some(reason) = crate::capabilities::command_capability(
+                "tools.searchDatabaseValue",
+                Some(profile.database_type),
+            )
+            .and_then(|capability| capability.reason())
+        {
+            self.set_status(StatusLevel::Info, reason);
+            cx.notify();
+            return;
+        }
         let Some(table) = extract_table_reference(&sql) else {
             self.set_status(
                 StatusLevel::Error,

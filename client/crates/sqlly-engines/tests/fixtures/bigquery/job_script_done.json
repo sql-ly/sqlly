@@ -1,0 +1,1 @@
+{"kind":"bigquery#job","jobReference":{"projectId":"bill","jobId":"job_x","location":"EU"},"status":{"state":"DONE"},"statistics":{"creationTime":"1714566600000","startTime":"1714566600100","endTime":"1714566601100","numChildJobs":"4","query":{"statementType":"SCRIPT","totalBytesBilled":"20971520"}}}

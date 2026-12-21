@@ -183,6 +183,10 @@ fn login_identity(auth: &AuthenticationType) -> String {
         }
         AuthenticationType::AuthToken { .. } => "token".to_string(),
         AuthenticationType::PostgresOAuth { .. } => "pg-oauth".to_string(),
+        AuthenticationType::Warehouse(auth) => match auth.username() {
+            Some(user) => format!("{}:{user}", auth.method()),
+            None => auth.method().to_string(),
+        },
     }
 }
 

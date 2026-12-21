@@ -1,0 +1,7 @@
+{
+  "tables": [
+    {"full_name": "main.sales.orders", "table_type": "MANAGED"},
+    {"full_name": "main.sales.daily", "table_type": "MATERIALIZED_VIEW"}
+  ],
+  "next_page_token": "p2"
+}

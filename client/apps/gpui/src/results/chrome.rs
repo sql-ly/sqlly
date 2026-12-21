@@ -20,6 +20,8 @@ pub enum OutputPanelTab {
     Statistics,
     /// Kusto execution profiler ("Stats"), present for Kusto results only.
     KustoStats,
+    /// What a Snowflake, BigQuery, Databricks or Redshift run cost ("Stats").
+    WarehouseStats,
 }
 
 /// Which of the conditional output tabs currently have something to show.
@@ -39,6 +41,8 @@ pub struct TabVisibility {
     pub stats: bool,
     /// The results came from a Kusto connection (Stats tab).
     pub kusto_stats: bool,
+    /// The results came from a cloud warehouse (Stats tab).
+    pub warehouse_stats: bool,
 }
 
 impl TabVisibility {
@@ -64,6 +68,7 @@ impl OutputPanelTab {
             Self::Diff => "results.output_tabs.diff",
             Self::Statistics => "results.output_tabs.statistics",
             Self::KustoStats => "results.output_tabs.kusto_stats",
+            Self::WarehouseStats => "warehouse.stats.tab_label",
         })
     }
 
@@ -82,6 +87,7 @@ impl OutputPanelTab {
             // Kusto tabs have no Plan tab, so Stats takes its number.
             Self::KustoStats => Some(3),
             Self::PreviewSql => None,
+            Self::WarehouseStats => None,
         }
     }
 
@@ -96,6 +102,7 @@ impl OutputPanelTab {
             Self::Diff => "view.selectOutputDiff",
             Self::Statistics => "view.selectOutputStatistics",
             Self::KustoStats => "view.selectOutputKustoStats",
+            Self::WarehouseStats => "view.selectOutputWarehouseStats",
         }
     }
 
@@ -118,6 +125,9 @@ impl OutputPanelTab {
         // Kusto's Stats sits beside Messages: both describe the run.
         if visibility.kusto_stats {
             tabs.push(Self::KustoStats);
+        }
+        if visibility.warehouse_stats {
+            tabs.push(Self::WarehouseStats);
         }
         // Plan sits next to Results because that is where it reads; it is
         // present only for a run that actually asked for an execution plan.
@@ -211,6 +221,17 @@ mod tests {
         ] {
             assert_eq!(tab.label(), expected);
         }
+    }
+
+    #[test]
+    fn warehouse_stats_tab_shows_only_for_warehouse_results() {
+        let plain = OutputPanelTab::visible_tabs(TabVisibility::chrome_only());
+        assert!(!plain.contains(&OutputPanelTab::WarehouseStats));
+        let warehouse = OutputPanelTab::visible_tabs(TabVisibility {
+            warehouse_stats: true,
+            ..TabVisibility::chrome_only()
+        });
+        assert_eq!(warehouse[2], OutputPanelTab::WarehouseStats);
     }
 
     #[test]

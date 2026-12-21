@@ -1,0 +1,2196 @@
+{
+  "about": "Amazon Redshift built-in vocabulary: scalar, aggregate, window, JSON/SUPER, HLL, spatial, and system functions, Redshift data types, keywords, and constants. Selected by DatabaseType::Redshift in builtins_for.",
+  "functions": [
+    {
+      "name": "NVL",
+      "category": "Conditional",
+      "summary": "Returns the first non-NULL expression from its arguments (Redshift synonym for COALESCE).",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to evaluate."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "NVL(discount, 0)"
+    },
+    {
+      "name": "NVL2",
+      "category": "Conditional",
+      "summary": "Returns not_null_return_value if expr is not NULL; otherwise returns null_return_value.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to check."
+            },
+            {
+              "name": "not_null_return_value",
+              "type": "any",
+              "doc": "Value when expr is not NULL."
+            },
+            {
+              "name": "null_return_value",
+              "type": "any",
+              "doc": "Value when expr is NULL."
+            }
+          ]
+        }
+      ],
+      "example": "NVL2(shipped_at, 'shipped', 'pending')"
+    },
+    {
+      "name": "DECODE",
+      "category": "Conditional",
+      "summary": "Compares an expression against search values in order and returns the matching result or optional default.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to compare."
+            },
+            {
+              "name": "search",
+              "type": "any",
+              "doc": "Value to match."
+            },
+            {
+              "name": "result",
+              "type": "any",
+              "doc": "Value returned on match."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "DECODE(status, 'A', 'Active', 'I', 'Inactive', 'Unknown')"
+    },
+    {
+      "name": "GREATEST",
+      "category": "Conditional",
+      "summary": "Returns the largest value from a list of expressions.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Comparable expression."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "LEAST",
+      "category": "Conditional",
+      "summary": "Returns the smallest value from a list of expressions.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Comparable expression."
+            }
+          ],
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "name": "LISTAGG",
+      "category": "Aggregate",
+      "summary": "Concatenates non-NULL values in a group into a VARCHAR separated by an optional delimiter. Supports WITHIN GROUP (ORDER BY ...).",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "expr",
+              "type": "VARCHAR",
+              "doc": "Expression to concatenate."
+            },
+            {
+              "name": "delimiter",
+              "type": "VARCHAR",
+              "doc": "Optional separator string.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "LISTAGG(DISTINCT city, ', ') WITHIN GROUP (ORDER BY city)"
+    },
+    {
+      "name": "MEDIAN",
+      "category": "Aggregate",
+      "summary": "Calculates the median (50th percentile) for a range of numeric values.",
+      "signatures": [
+        {
+          "returns": "DOUBLE PRECISION",
+          "params": [
+            {
+              "name": "expr",
+              "type": "numeric",
+              "doc": "Numeric expression."
+            }
+          ]
+        }
+      ],
+      "example": "MEDIAN(order_total)"
+    },
+    {
+      "name": "PERCENTILE_CONT",
+      "category": "Aggregate",
+      "summary": "Computes a continuous interpolated percentile across an ordered group using WITHIN GROUP (ORDER BY expr).",
+      "signatures": [
+        {
+          "returns": "DOUBLE PRECISION",
+          "params": [
+            {
+              "name": "percentile",
+              "type": "FLOAT8",
+              "doc": "Target percentile between 0 and 1."
+            }
+          ]
+        }
+      ],
+      "example": "PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)"
+    },
+    {
+      "name": "PERCENTILE_DISC",
+      "category": "Aggregate",
+      "summary": "Returns the first discrete value in the ordered group whose cumulative distribution meets or exceeds the percentile.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "percentile",
+              "type": "FLOAT8",
+              "doc": "Target percentile between 0 and 1."
+            }
+          ]
+        }
+      ],
+      "example": "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY price)"
+    },
+    {
+      "name": "ANY_VALUE",
+      "category": "Aggregate",
+      "summary": "Returns a non-deterministic non-NULL value from the group.",
+      "signatures": [
+        {
+          "returns": "any",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "BOOL_AND",
+      "category": "Aggregate",
+      "summary": "Returns TRUE if all non-NULL boolean values in the group are TRUE.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "BOOLEAN",
+              "doc": "Boolean expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "BOOL_OR",
+      "category": "Aggregate",
+      "summary": "Returns TRUE if at least one boolean value in the group is TRUE.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "expr",
+              "type": "BOOLEAN",
+              "doc": "Boolean expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "DATEADD",
+      "category": "Date and time",
+      "summary": "Adds a specified interval of datepart units to a date, time, or timestamp.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP | TIME",
+          "params": [
+            {
+              "name": "datepart",
+              "type": "keyword",
+              "doc": "Unit to add.",
+              "values": [
+                "year",
+                "quarter",
+                "month",
+                "week",
+                "day",
+                "dayofweek",
+                "dayofyear",
+                "hour",
+                "minute",
+                "second",
+                "millisecond",
+                "microsecond"
+              ]
+            },
+            {
+              "name": "interval",
+              "type": "INTEGER",
+              "doc": "Number of units to add (may be negative)."
+            },
+            {
+              "name": "expr",
+              "type": "DATE | TIME | TIMESTAMP | TIMESTAMPTZ",
+              "doc": "Starting date or timestamp."
+            }
+          ]
+        }
+      ],
+      "example": "DATEADD(day, -7, CURRENT_DATE)"
+    },
+    {
+      "name": "DATEDIFF",
+      "category": "Date and time",
+      "summary": "Returns the difference between two dates, times, or timestamps in the specified datepart unit.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "datepart",
+              "type": "keyword",
+              "doc": "Unit to measure.",
+              "values": [
+                "year",
+                "quarter",
+                "month",
+                "week",
+                "day",
+                "dayofweek",
+                "dayofyear",
+                "hour",
+                "minute",
+                "second",
+                "millisecond",
+                "microsecond"
+              ]
+            },
+            {
+              "name": "start_expr",
+              "type": "DATE | TIME | TIMESTAMP | TIMESTAMPTZ",
+              "doc": "Start date or timestamp."
+            },
+            {
+              "name": "end_expr",
+              "type": "DATE | TIME | TIMESTAMP | TIMESTAMPTZ",
+              "doc": "End date or timestamp."
+            }
+          ]
+        }
+      ],
+      "example": "DATEDIFF(day, signup_date, GETDATE())"
+    },
+    {
+      "name": "DATE_TRUNC",
+      "category": "Date and time",
+      "summary": "Truncates a timestamp or date to the specified precision ('year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second').",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "datepart",
+              "type": "VARCHAR",
+              "doc": "Truncation unit string."
+            },
+            {
+              "name": "expr",
+              "type": "DATE | TIMESTAMP | TIMESTAMPTZ",
+              "doc": "Value to truncate."
+            }
+          ]
+        }
+      ],
+      "example": "DATE_TRUNC('month', created_at)"
+    },
+    {
+      "name": "DATE_PART",
+      "category": "Date and time",
+      "summary": "Extracts a date or time subfield as a DOUBLE PRECISION number.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "datepart",
+              "type": "keyword",
+              "doc": "Subfield to extract.",
+              "values": [
+                "year",
+                "quarter",
+                "month",
+                "week",
+                "day",
+                "dayofweek",
+                "dayofyear",
+                "hour",
+                "minute",
+                "second",
+                "millisecond",
+                "microsecond"
+              ]
+            },
+            {
+              "name": "expr",
+              "type": "DATE | TIME | TIMESTAMP | TIMESTAMPTZ",
+              "doc": "Source date or timestamp."
+            }
+          ]
+        }
+      ],
+      "example": "DATE_PART(year, order_date)"
+    },
+    {
+      "name": "EXTRACT",
+      "category": "Date and time",
+      "summary": "Extracts a date or time subfield using SQL-standard syntax EXTRACT(datepart FROM expr).",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "datepart_from_expr",
+              "type": "expression",
+              "doc": "Written as EXTRACT(datepart FROM expr)."
+            }
+          ]
+        }
+      ],
+      "example": "EXTRACT(MONTH FROM created_at)"
+    },
+    {
+      "name": "CONVERT_TIMEZONE",
+      "category": "Date and time",
+      "summary": "Converts a timestamp from a source timezone to a target timezone.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "source_timezone",
+              "type": "VARCHAR",
+              "doc": "Source IANA timezone or abbreviation."
+            },
+            {
+              "name": "target_timezone",
+              "type": "VARCHAR",
+              "doc": "Target IANA timezone."
+            },
+            {
+              "name": "timestamp",
+              "type": "TIMESTAMP",
+              "doc": "Timestamp without timezone."
+            }
+          ]
+        },
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "target_timezone",
+              "type": "VARCHAR",
+              "doc": "Target IANA timezone."
+            },
+            {
+              "name": "timestamp",
+              "type": "TIMESTAMPTZ",
+              "doc": "Timestamp with timezone (or UTC)."
+            }
+          ]
+        }
+      ],
+      "example": "CONVERT_TIMEZONE('UTC', 'America/New_York', created_at)"
+    },
+    {
+      "name": "GETDATE",
+      "category": "Date and time",
+      "summary": "Returns the current UTC timestamp for the start of the current statement.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP"
+        }
+      ],
+      "example": "GETDATE()"
+    },
+    {
+      "name": "SYSDATE",
+      "category": "Date and time",
+      "summary": "Returns the current UTC timestamp (evaluated at execution time, not transaction start).",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP"
+        }
+      ],
+      "example": "SYSDATE",
+      "niladic": true
+    },
+    {
+      "name": "CURRENT_DATE",
+      "category": "Date and time",
+      "summary": "Returns the current UTC date for the start of the current transaction.",
+      "signatures": [
+        {
+          "returns": "DATE"
+        }
+      ],
+      "example": "CURRENT_DATE",
+      "niladic": true
+    },
+    {
+      "name": "ADD_MONTHS",
+      "category": "Date and time",
+      "summary": "Adds a specified number of months to a date or timestamp.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMP",
+          "params": [
+            {
+              "name": "expr",
+              "type": "DATE | TIMESTAMP",
+              "doc": "Starting date or timestamp."
+            },
+            {
+              "name": "months",
+              "type": "INTEGER",
+              "doc": "Number of months to add."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LAST_DAY",
+      "category": "Date and time",
+      "summary": "Returns the date of the last day of the month containing the input date.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "expr",
+              "type": "DATE | TIMESTAMP",
+              "doc": "Input date or timestamp."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MONTHS_BETWEEN",
+      "category": "Date and time",
+      "summary": "Returns the number of months between two dates or timestamps.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "date1",
+              "type": "DATE | TIMESTAMP",
+              "doc": "End date."
+            },
+            {
+              "name": "date2",
+              "type": "DATE | TIMESTAMP",
+              "doc": "Start date."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "TO_CHAR",
+      "category": "Conversion",
+      "summary": "Converts a timestamp, date, or numeric expression to a formatted VARCHAR string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "expr",
+              "type": "DATE | TIMESTAMP | numeric",
+              "doc": "Value to format."
+            },
+            {
+              "name": "format",
+              "type": "VARCHAR",
+              "doc": "Format pattern such as 'YYYY-MM-DD' or '999,999.00'."
+            }
+          ]
+        }
+      ],
+      "example": "TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI:SS')"
+    },
+    {
+      "name": "TO_DATE",
+      "category": "Conversion",
+      "summary": "Converts a formatted string to a DATE value.",
+      "signatures": [
+        {
+          "returns": "DATE",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Date string."
+            },
+            {
+              "name": "format",
+              "type": "VARCHAR",
+              "doc": "Format pattern such as 'YYYY-MM-DD'."
+            },
+            {
+              "name": "is_strict",
+              "type": "BOOLEAN",
+              "doc": "Raise an error on invalid input if TRUE.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "TO_DATE('2026-04-15', 'YYYY-MM-DD')"
+    },
+    {
+      "name": "TO_TIMESTAMP",
+      "category": "Conversion",
+      "summary": "Converts a formatted string to a TIMESTAMPTZ value.",
+      "signatures": [
+        {
+          "returns": "TIMESTAMPTZ",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Timestamp string."
+            },
+            {
+              "name": "format",
+              "type": "VARCHAR",
+              "doc": "Format pattern."
+            },
+            {
+              "name": "is_strict",
+              "type": "BOOLEAN",
+              "doc": "Raise an error on invalid input if TRUE.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "TO_TIMESTAMP(raw_ts, 'YYYY-MM-DD HH24:MI:SS')"
+    },
+    {
+      "name": "TO_NUMBER",
+      "category": "Conversion",
+      "summary": "Converts a formatted string to a DECIMAL number.",
+      "signatures": [
+        {
+          "returns": "DECIMAL",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Numeric string."
+            },
+            {
+              "name": "format",
+              "type": "VARCHAR",
+              "doc": "Numeric format mask such as '999G999D99'."
+            }
+          ]
+        }
+      ],
+      "example": "TO_NUMBER('12,345.67', '99G999D99')"
+    },
+    {
+      "name": "STRTOL",
+      "category": "Conversion",
+      "summary": "Converts a string representation of an integer in the given base (2\u201336) to a BIGINT.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "num_string",
+              "type": "VARCHAR",
+              "doc": "String representation of the number."
+            },
+            {
+              "name": "base",
+              "type": "INTEGER",
+              "doc": "Radix between 2 and 36 (e.g. 16 for hex)."
+            }
+          ]
+        }
+      ],
+      "example": "STRTOL('ff', 16)"
+    },
+    {
+      "name": "JSON_PARSE",
+      "category": "JSON",
+      "summary": "Parses a JSON-formatted string into a Redshift SUPER semi-structured value.",
+      "signatures": [
+        {
+          "returns": "SUPER",
+          "params": [
+            {
+              "name": "json_string",
+              "type": "VARCHAR",
+              "doc": "Valid JSON string."
+            }
+          ]
+        }
+      ],
+      "example": "JSON_PARSE('{\"id\": 1, \"tags\": [\"a\", \"b\"]}')"
+    },
+    {
+      "name": "JSON_SERIALIZE",
+      "category": "JSON",
+      "summary": "Serializes a SUPER value into a JSON-formatted VARCHAR string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "super_expr",
+              "type": "SUPER",
+              "doc": "SUPER value to serialize."
+            }
+          ]
+        }
+      ],
+      "example": "JSON_SERIALIZE(payload)"
+    },
+    {
+      "name": "JSON_EXTRACT_PATH_TEXT",
+      "category": "JSON",
+      "summary": "Returns the text value of a key-value pair referenced by a sequence of path elements in a JSON string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "json_string",
+              "type": "VARCHAR",
+              "doc": "JSON object string."
+            },
+            {
+              "name": "path_elem",
+              "type": "VARCHAR",
+              "doc": "Key name path step."
+            }
+          ],
+          "variadic": true
+        }
+      ],
+      "example": "JSON_EXTRACT_PATH_TEXT(payload, 'user', 'email')"
+    },
+    {
+      "name": "JSON_EXTRACT_ARRAY_ELEMENT_TEXT",
+      "category": "JSON",
+      "summary": "Returns a JSON array element at a 0-based index as VARCHAR text.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "json_string",
+              "type": "VARCHAR",
+              "doc": "JSON array string."
+            },
+            {
+              "name": "pos",
+              "type": "INTEGER",
+              "doc": "0-based element index."
+            },
+            {
+              "name": "null_if_invalid",
+              "type": "BOOLEAN",
+              "doc": "Return NULL instead of error on invalid JSON.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "JSON_EXTRACT_ARRAY_ELEMENT_TEXT(items_json, 0)"
+    },
+    {
+      "name": "JSON_ARRAY_LENGTH",
+      "category": "JSON",
+      "summary": "Returns the number of elements in the outer JSON array of a JSON string.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "json_array",
+              "type": "VARCHAR",
+              "doc": "JSON array string."
+            },
+            {
+              "name": "null_if_invalid",
+              "type": "BOOLEAN",
+              "doc": "Return NULL instead of error on invalid JSON.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "IS_VALID_JSON",
+      "category": "JSON",
+      "summary": "Validates a JSON string and returns TRUE if it is well-formed JSON.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "json_string",
+              "type": "VARCHAR",
+              "doc": "String to validate."
+            }
+          ]
+        }
+      ],
+      "example": "IS_VALID_JSON(raw_payload)"
+    },
+    {
+      "name": "IS_VALID_JSON_ARRAY",
+      "category": "JSON",
+      "summary": "Validates a JSON array string and returns TRUE if it is a well-formed JSON array.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "json_string",
+              "type": "VARCHAR",
+              "doc": "String to validate."
+            }
+          ]
+        }
+      ],
+      "example": "IS_VALID_JSON_ARRAY(raw_list)"
+    },
+    {
+      "name": "GET_ARRAY_LENGTH",
+      "category": "JSON",
+      "summary": "Returns the number of elements in a SUPER array.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "super_array",
+              "type": "SUPER",
+              "doc": "SUPER array expression."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "JSON_TYPEOF",
+      "category": "JSON",
+      "summary": "Returns the JSON type ('boolean', 'number', 'string', 'object', 'array', 'null') of a SUPER value.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "super_expr",
+              "type": "SUPER",
+              "doc": "SUPER value to inspect."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SPLIT_PART",
+      "category": "String",
+      "summary": "Splits a string on a delimiter and returns the specified 1-based field.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "delimiter",
+              "type": "VARCHAR",
+              "doc": "Delimiter string."
+            },
+            {
+              "name": "part",
+              "type": "INTEGER",
+              "doc": "1-based part number."
+            }
+          ]
+        }
+      ],
+      "example": "SPLIT_PART(email, '@', 2)"
+    },
+    {
+      "name": "REGEXP_SUBSTR",
+      "category": "String",
+      "summary": "Searches a string for a POSIX regular expression and returns the matching substring.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "source_string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "pattern",
+              "type": "VARCHAR",
+              "doc": "POSIX regular expression."
+            },
+            {
+              "name": "position",
+              "type": "INTEGER",
+              "doc": "1-based start position (default 1).",
+              "optional": true
+            },
+            {
+              "name": "occurrence",
+              "type": "INTEGER",
+              "doc": "Which match to return (default 1).",
+              "optional": true
+            },
+            {
+              "name": "parameters",
+              "type": "VARCHAR",
+              "doc": "Flags: 'c' (case-sensitive), 'i' (insensitive), 'e' (subexpression).",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "REGEXP_SUBSTR(url, 'https?://[^/]+')"
+    },
+    {
+      "name": "REGEXP_INSTR",
+      "category": "String",
+      "summary": "Returns the 1-based start or end position of a POSIX regular expression match in a string.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "source_string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "pattern",
+              "type": "VARCHAR",
+              "doc": "POSIX regular expression."
+            },
+            {
+              "name": "position",
+              "type": "INTEGER",
+              "doc": "1-based start position.",
+              "optional": true
+            },
+            {
+              "name": "occurrence",
+              "type": "INTEGER",
+              "doc": "Match occurrence.",
+              "optional": true
+            },
+            {
+              "name": "option",
+              "type": "INTEGER",
+              "doc": "0 = start of match, 1 = character after match.",
+              "optional": true
+            },
+            {
+              "name": "parameters",
+              "type": "VARCHAR",
+              "doc": "Flags such as 'c', 'i', 'e'.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "REGEXP_REPLACE",
+      "category": "String",
+      "summary": "Replaces all occurrences of a POSIX regular expression match with a replacement string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "source_string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "pattern",
+              "type": "VARCHAR",
+              "doc": "POSIX regular expression."
+            },
+            {
+              "name": "replace_string",
+              "type": "VARCHAR",
+              "doc": "Replacement string (default empty).",
+              "optional": true
+            },
+            {
+              "name": "position",
+              "type": "INTEGER",
+              "doc": "1-based start position.",
+              "optional": true
+            },
+            {
+              "name": "parameters",
+              "type": "VARCHAR",
+              "doc": "Flags such as 'c', 'i', 'p'.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "REGEXP_REPLACE(phone, '[^0-9]', '')"
+    },
+    {
+      "name": "REGEXP_COUNT",
+      "category": "String",
+      "summary": "Counts how many times a POSIX regular expression matches in a string.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "source_string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "pattern",
+              "type": "VARCHAR",
+              "doc": "POSIX regular expression."
+            },
+            {
+              "name": "position",
+              "type": "INTEGER",
+              "doc": "1-based start position.",
+              "optional": true
+            },
+            {
+              "name": "parameters",
+              "type": "VARCHAR",
+              "doc": "Flags such as 'c', 'i', 'p'.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LEN",
+      "category": "String",
+      "summary": "Returns the number of characters in a string, excluding trailing spaces on CHAR.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "expression",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ],
+      "example": "LEN(username)"
+    },
+    {
+      "name": "LENGTH",
+      "category": "String",
+      "summary": "Synonym for LEN; returns the number of characters in a string.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "expression",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "OCTET_LENGTH",
+      "category": "String",
+      "summary": "Returns the number of bytes in a string.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "expression",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CHARINDEX",
+      "category": "String",
+      "summary": "Returns the 1-based position of a substring within a string, or 0 if not found.",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "substring",
+              "type": "VARCHAR",
+              "doc": "Substring to search for."
+            },
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "String to search."
+            }
+          ]
+        }
+      ],
+      "example": "CHARINDEX('@', email)"
+    },
+    {
+      "name": "STRPOS",
+      "category": "String",
+      "summary": "Returns the 1-based position of a substring within a string (string first, substring second).",
+      "signatures": [
+        {
+          "returns": "INTEGER",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "String to search."
+            },
+            {
+              "name": "substring",
+              "type": "VARCHAR",
+              "doc": "Substring to find."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "BTRIM",
+      "category": "String",
+      "summary": "Trims leading and trailing characters (default spaces) from a string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "trim_chars",
+              "type": "VARCHAR",
+              "doc": "Characters to trim (default space).",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "BTRIM(code, ' -')"
+    },
+    {
+      "name": "LPAD",
+      "category": "String",
+      "summary": "Prepends characters to the left of a string until it reaches the specified length.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string1",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "length",
+              "type": "INTEGER",
+              "doc": "Target length."
+            },
+            {
+              "name": "string2",
+              "type": "VARCHAR",
+              "doc": "Pad string (default space).",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "RPAD",
+      "category": "String",
+      "summary": "Appends characters to the right of a string until it reaches the specified length.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string1",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "length",
+              "type": "INTEGER",
+              "doc": "Target length."
+            },
+            {
+              "name": "string2",
+              "type": "VARCHAR",
+              "doc": "Pad string (default space).",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "INITCAP",
+      "category": "String",
+      "summary": "Converts the first letter of each word to uppercase and remaining letters to lowercase.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SUBSTRING",
+      "category": "String",
+      "summary": "Returns a substring starting at a 1-based position.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "start_position",
+              "type": "INTEGER",
+              "doc": "1-based start position."
+            },
+            {
+              "name": "number_characters",
+              "type": "INTEGER",
+              "doc": "Maximum characters to return.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LEFT",
+      "category": "String",
+      "summary": "Returns the leftmost N characters of a string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "integer",
+              "type": "INTEGER",
+              "doc": "Number of characters."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "RIGHT",
+      "category": "String",
+      "summary": "Returns the rightmost N characters of a string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "integer",
+              "type": "INTEGER",
+              "doc": "Number of characters."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CONCAT",
+      "category": "String",
+      "summary": "Concatenates two expressions into a single VARCHAR string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string1",
+              "type": "VARCHAR",
+              "doc": "First string."
+            },
+            {
+              "name": "string2",
+              "type": "VARCHAR",
+              "doc": "Second string."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MD5",
+      "category": "Cryptographic",
+      "summary": "Returns a 32-character hex-encoded MD5 hash of a string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ],
+      "example": "MD5(email)"
+    },
+    {
+      "name": "SHA",
+      "category": "Cryptographic",
+      "summary": "Returns a 40-character hex-encoded SHA-1 hash of a string (alias SHA1).",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SHA2",
+      "category": "Cryptographic",
+      "summary": "Returns a hex-encoded SHA-2 hash (224, 256, 384, or 512 bits) of a string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "string",
+              "type": "VARCHAR",
+              "doc": "Input string."
+            },
+            {
+              "name": "bits",
+              "type": "INTEGER",
+              "doc": "Digest bit length (224, 256, 384, or 512)."
+            }
+          ]
+        }
+      ],
+      "example": "SHA2(payload, 256)"
+    },
+    {
+      "name": "FNV_HASH",
+      "category": "Cryptographic",
+      "summary": "Computes a fast 64-bit Fowler-Noll-Vo hash value for an input expression.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "value",
+              "type": "any",
+              "doc": "Input value."
+            },
+            {
+              "name": "seed",
+              "type": "BIGINT",
+              "doc": "Optional previous hash to chain multiple columns.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "FNV_HASH(col1, FNV_HASH(col2))"
+    },
+    {
+      "name": "HLL",
+      "category": "Aggregate",
+      "summary": "Aggregates values into an HLLSKETCH for approximate distinct counting.",
+      "signatures": [
+        {
+          "returns": "HLLSKETCH",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to sketch."
+            }
+          ]
+        }
+      ],
+      "example": "HLL_CARDINALITY(HLL(user_id))"
+    },
+    {
+      "name": "HLL_CREATE_SKETCH",
+      "category": "Aggregate",
+      "summary": "Creates an HLLSKETCH object encapsulating the input expression values.",
+      "signatures": [
+        {
+          "returns": "HLLSKETCH",
+          "params": [
+            {
+              "name": "expr",
+              "type": "any",
+              "doc": "Expression to sketch."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "HLL_CARDINALITY",
+      "category": "Aggregate",
+      "summary": "Returns the approximate distinct count from an HLLSKETCH.",
+      "signatures": [
+        {
+          "returns": "BIGINT",
+          "params": [
+            {
+              "name": "expr",
+              "type": "HLLSKETCH",
+              "doc": "HLLSKETCH value."
+            }
+          ]
+        }
+      ],
+      "example": "HLL_CARDINALITY(user_sketch)"
+    },
+    {
+      "name": "HLL_COMBINE",
+      "category": "Aggregate",
+      "summary": "Combines multiple HLLSKETCH values into a single merged HLLSKETCH.",
+      "signatures": [
+        {
+          "returns": "HLLSKETCH",
+          "params": [
+            {
+              "name": "expr",
+              "type": "HLLSKETCH",
+              "doc": "HLLSKETCH column to merge."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ST_GEOMFROMTEXT",
+      "category": "Spatial",
+      "summary": "Constructs a GEOMETRY object from a WKT (Well-Known Text) string and optional SRID.",
+      "signatures": [
+        {
+          "returns": "GEOMETRY",
+          "params": [
+            {
+              "name": "wkt",
+              "type": "VARCHAR",
+              "doc": "WKT geometry string."
+            },
+            {
+              "name": "srid",
+              "type": "INTEGER",
+              "doc": "Optional spatial reference ID.",
+              "optional": true
+            }
+          ]
+        }
+      ],
+      "example": "ST_GEOMFROMTEXT('POINT(-122.4 37.8)', 4326)"
+    },
+    {
+      "name": "ST_DISTANCE",
+      "category": "Spatial",
+      "summary": "Returns the Cartesian distance between two GEOMETRY objects or geodetic distance in meters between two GEOGRAPHY objects.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "geom1",
+              "type": "GEOMETRY | GEOGRAPHY",
+              "doc": "First spatial object."
+            },
+            {
+              "name": "geom2",
+              "type": "GEOMETRY | GEOGRAPHY",
+              "doc": "Second spatial object."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ST_WITHIN",
+      "category": "Spatial",
+      "summary": "Returns TRUE if the first GEOMETRY is completely inside the second GEOMETRY.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "geom1",
+              "type": "GEOMETRY",
+              "doc": "Inner geometry."
+            },
+            {
+              "name": "geom2",
+              "type": "GEOMETRY",
+              "doc": "Outer geometry."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ST_CONTAINS",
+      "category": "Spatial",
+      "summary": "Returns TRUE if the first GEOMETRY completely contains the second GEOMETRY.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "geom1",
+              "type": "GEOMETRY",
+              "doc": "Outer geometry."
+            },
+            {
+              "name": "geom2",
+              "type": "GEOMETRY",
+              "doc": "Inner geometry."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ST_POINT",
+      "category": "Spatial",
+      "summary": "Constructs a 2D point GEOMETRY from X (longitude) and Y (latitude) coordinates.",
+      "signatures": [
+        {
+          "returns": "GEOMETRY",
+          "params": [
+            {
+              "name": "x",
+              "type": "FLOAT8",
+              "doc": "X coordinate."
+            },
+            {
+              "name": "y",
+              "type": "FLOAT8",
+              "doc": "Y coordinate."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "PG_LAST_QUERY_ID",
+      "category": "System",
+      "summary": "Returns the query ID of the most recently completed query in the current session.",
+      "signatures": [
+        {
+          "returns": "INTEGER"
+        }
+      ],
+      "example": "PG_LAST_QUERY_ID()"
+    },
+    {
+      "name": "PG_LAST_COPY_ID",
+      "category": "System",
+      "summary": "Returns the query ID of the most recent COPY command in the current session.",
+      "signatures": [
+        {
+          "returns": "INTEGER"
+        }
+      ],
+      "example": "PG_LAST_COPY_ID()"
+    },
+    {
+      "name": "PG_LAST_COPY_COUNT",
+      "category": "System",
+      "summary": "Returns the number of rows loaded by the most recent COPY command in the current session.",
+      "signatures": [
+        {
+          "returns": "BIGINT"
+        }
+      ],
+      "example": "PG_LAST_COPY_COUNT()"
+    },
+    {
+      "name": "LAST_USER_QUERY_ID",
+      "category": "System",
+      "summary": "Returns the query ID of the last user-initiated query in the current session (including Serverless).",
+      "signatures": [
+        {
+          "returns": "BIGINT"
+        }
+      ],
+      "example": "LAST_USER_QUERY_ID()"
+    },
+    {
+      "name": "CURRENT_SETTING",
+      "category": "System",
+      "summary": "Returns the current value of a Redshift server configuration parameter.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "parameter_name",
+              "type": "VARCHAR",
+              "doc": "Configuration parameter name such as 'search_path'."
+            }
+          ]
+        }
+      ],
+      "example": "CURRENT_SETTING('search_path')"
+    },
+    {
+      "name": "CURRENT_SCHEMAS",
+      "category": "System",
+      "summary": "Returns an array of schema names currently on the search path.",
+      "signatures": [
+        {
+          "returns": "VARCHAR",
+          "params": [
+            {
+              "name": "include_implicit",
+              "type": "BOOLEAN",
+              "doc": "Include implicit system schemas such as pg_catalog."
+            }
+          ]
+        }
+      ],
+      "example": "CURRENT_SCHEMAS(false)"
+    },
+    {
+      "name": "HAS_TABLE_PRIVILEGE",
+      "category": "Security",
+      "summary": "Returns TRUE if the specified or current user has the given privilege on a table.",
+      "signatures": [
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "table",
+              "type": "VARCHAR",
+              "doc": "Table name."
+            },
+            {
+              "name": "privilege",
+              "type": "VARCHAR",
+              "doc": "Privilege such as 'SELECT', 'INSERT', 'UPDATE', 'DELETE'."
+            }
+          ]
+        },
+        {
+          "returns": "BOOLEAN",
+          "params": [
+            {
+              "name": "user",
+              "type": "VARCHAR",
+              "doc": "User name."
+            },
+            {
+              "name": "table",
+              "type": "VARCHAR",
+              "doc": "Table name."
+            },
+            {
+              "name": "privilege",
+              "type": "VARCHAR",
+              "doc": "Privilege name."
+            }
+          ]
+        }
+      ],
+      "example": "HAS_TABLE_PRIVILEGE('public.orders', 'SELECT')"
+    },
+    {
+      "name": "CURRENT_DATABASE",
+      "category": "System",
+      "summary": "Returns the name of the current database.",
+      "signatures": [
+        {
+          "returns": "VARCHAR"
+        }
+      ],
+      "example": "CURRENT_DATABASE()"
+    },
+    {
+      "name": "CURRENT_SCHEMA",
+      "category": "System",
+      "summary": "Returns the name of the first existing schema in the search path.",
+      "signatures": [
+        {
+          "returns": "VARCHAR"
+        }
+      ],
+      "example": "CURRENT_SCHEMA()"
+    },
+    {
+      "name": "CURRENT_USER",
+      "category": "System",
+      "summary": "Returns the database user name of the current execution context.",
+      "signatures": [
+        {
+          "returns": "VARCHAR"
+        }
+      ],
+      "example": "CURRENT_USER",
+      "niladic": true
+    },
+    {
+      "name": "VERSION",
+      "category": "System",
+      "summary": "Returns the Amazon Redshift version string.",
+      "signatures": [
+        {
+          "returns": "VARCHAR"
+        }
+      ],
+      "example": "VERSION()"
+    },
+    {
+      "name": "FLOOR",
+      "category": "Math",
+      "summary": "Returns the largest integer less than or equal to the input.",
+      "signatures": [
+        {
+          "returns": "numeric",
+          "params": [
+            {
+              "name": "number",
+              "type": "numeric",
+              "doc": "Numeric value."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "CEIL",
+      "category": "Math",
+      "summary": "Returns the smallest integer greater than or equal to the input.",
+      "signatures": [
+        {
+          "returns": "numeric",
+          "params": [
+            {
+              "name": "number",
+              "type": "numeric",
+              "doc": "Numeric value."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MOD",
+      "category": "Math",
+      "summary": "Returns the remainder of dividing number1 by number2.",
+      "signatures": [
+        {
+          "returns": "numeric",
+          "params": [
+            {
+              "name": "number1",
+              "type": "numeric",
+              "doc": "Dividend."
+            },
+            {
+              "name": "number2",
+              "type": "numeric",
+              "doc": "Divisor."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "POWER",
+      "category": "Math",
+      "summary": "Raises number1 to the power of number2.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "number1",
+              "type": "FLOAT8",
+              "doc": "Base."
+            },
+            {
+              "name": "number2",
+              "type": "FLOAT8",
+              "doc": "Exponent."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "SQRT",
+      "category": "Math",
+      "summary": "Returns the square root of a non-negative number.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "number",
+              "type": "FLOAT8",
+              "doc": "Non-negative number."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "RANDOM",
+      "category": "Math",
+      "summary": "Returns a pseudo-random DOUBLE PRECISION value in [0.0, 1.0).",
+      "signatures": [
+        {
+          "returns": "FLOAT8"
+        }
+      ],
+      "example": "RANDOM()"
+    },
+    {
+      "name": "RATIO_TO_REPORT",
+      "category": "Window",
+      "summary": "Computes the ratio of a value to the sum of values in the window partition.",
+      "signatures": [
+        {
+          "returns": "FLOAT8",
+          "params": [
+            {
+              "name": "expr",
+              "type": "numeric",
+              "doc": "Numeric expression."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "SMALLINT",
+      "doc": "Signed 2-byte integer (-32,768 to 32,767); alias INT2."
+    },
+    {
+      "name": "INT2",
+      "doc": "Alias for SMALLINT (2-byte signed integer)."
+    },
+    {
+      "name": "INTEGER",
+      "doc": "Signed 4-byte integer; aliases INT, INT4."
+    },
+    {
+      "name": "INT",
+      "doc": "Alias for INTEGER (4-byte signed integer)."
+    },
+    {
+      "name": "INT4",
+      "doc": "Alias for INTEGER (4-byte signed integer)."
+    },
+    {
+      "name": "BIGINT",
+      "doc": "Signed 8-byte integer; alias INT8."
+    },
+    {
+      "name": "INT8",
+      "doc": "Alias for BIGINT (8-byte signed integer)."
+    },
+    {
+      "name": "DECIMAL",
+      "doc": "Exact fixed-point number with precision up to 38 digits.",
+      "syntax": "DECIMAL(precision, scale)"
+    },
+    {
+      "name": "NUMERIC",
+      "doc": "Alias for DECIMAL.",
+      "syntax": "NUMERIC(precision, scale)"
+    },
+    {
+      "name": "REAL",
+      "doc": "Single-precision 4-byte floating-point number; alias FLOAT4."
+    },
+    {
+      "name": "FLOAT4",
+      "doc": "Alias for REAL (4-byte floating-point)."
+    },
+    {
+      "name": "DOUBLE",
+      "doc": "Double-precision 8-byte floating-point number (written DOUBLE PRECISION or FLOAT8)."
+    },
+    {
+      "name": "FLOAT8",
+      "doc": "Double-precision 8-byte floating-point number (alias for DOUBLE PRECISION)."
+    },
+    {
+      "name": "BOOLEAN",
+      "doc": "Logical boolean holding TRUE, FALSE, or NULL; alias BOOL."
+    },
+    {
+      "name": "BOOL",
+      "doc": "Alias for BOOLEAN."
+    },
+    {
+      "name": "CHAR",
+      "doc": "Fixed-length character string padded with spaces.",
+      "syntax": "CHAR(n)"
+    },
+    {
+      "name": "VARCHAR",
+      "doc": "Variable-length UTF-8 character string up to 65,535 bytes.",
+      "syntax": "VARCHAR(n | MAX)"
+    },
+    {
+      "name": "DATE",
+      "doc": "Calendar date (year, month, day) without time."
+    },
+    {
+      "name": "TIME",
+      "doc": "Time of day without timezone."
+    },
+    {
+      "name": "TIMETZ",
+      "doc": "Time of day with timezone offset."
+    },
+    {
+      "name": "TIMESTAMP",
+      "doc": "Date and time without timezone."
+    },
+    {
+      "name": "TIMESTAMPTZ",
+      "doc": "Date and time stored in UTC with timezone support."
+    },
+    {
+      "name": "INTERVAL",
+      "doc": "Year-to-month or day-to-second time duration."
+    },
+    {
+      "name": "GEOMETRY",
+      "doc": "2D/3D planar spatial geometry object."
+    },
+    {
+      "name": "GEOGRAPHY",
+      "doc": "Geodetic spatial object on the WGS 84 spheroid."
+    },
+    {
+      "name": "HLLSKETCH",
+      "doc": "HyperLogLog sketch type for fast approximate distinct count estimation."
+    },
+    {
+      "name": "SUPER",
+      "doc": "Schemaless semi-structured type storing nested JSON arrays, objects, and scalar values up to 16 MB."
+    },
+    {
+      "name": "VARBYTE",
+      "doc": "Variable-length binary byte sequence up to 1,024,000 bytes.",
+      "syntax": "VARBYTE(n)"
+    }
+  ],
+  "keywords": [
+    {
+      "name": "APPROXIMATE",
+      "doc": "Modifier for COUNT(DISTINCT expr) or PERCENTILE_DISC that uses HyperLogLog for fast approximate aggregation.",
+      "syntax": "SELECT APPROXIMATE COUNT(DISTINCT user_id) FROM events"
+    },
+    {
+      "name": "DOUBLE PRECISION",
+      "doc": "Double-precision 8-byte floating-point data type (alias FLOAT8)."
+    },
+    {
+      "name": "DISTKEY",
+      "doc": "Specifies the distribution key column used to hash-distribute table rows across Redshift compute nodes.",
+      "syntax": "DISTKEY (customer_id)"
+    },
+    {
+      "name": "DISTSTYLE",
+      "doc": "Controls how table rows are distributed across nodes (AUTO, EVEN, KEY, or ALL).",
+      "syntax": "DISTSTYLE KEY"
+    },
+    {
+      "name": "SORTKEY",
+      "doc": "Defines one or more sort key columns to speed up range-restricted queries.",
+      "syntax": "COMPOUND SORTKEY (event_date, tenant_id)"
+    },
+    {
+      "name": "COMPOUND SORTKEY",
+      "doc": "Sort key where leading columns are most effective for zone-map pruning."
+    },
+    {
+      "name": "INTERLEAVED SORTKEY",
+      "doc": "Sort key giving equal weight to each column in the sort key list."
+    },
+    {
+      "name": "ENCODE",
+      "doc": "Sets column compression encoding (AZ64, ZSTD, LZO, DELTA, BYTEDICT, RAW, AUTO).",
+      "syntax": "ENCODE zstd"
+    },
+    {
+      "name": "COPY",
+      "doc": "Bulk-loads data in parallel from Amazon S3, DynamoDB, or EMR into a Redshift table.",
+      "syntax": "COPY my_table FROM 's3://bucket/prefix/' IAM_ROLE 'arn:...' FORMAT AS PARQUET"
+    },
+    {
+      "name": "UNLOAD",
+      "doc": "Exports the result of a SELECT query in parallel to files in Amazon S3.",
+      "syntax": "UNLOAD ('SELECT * FROM my_table') TO 's3://bucket/out/' IAM_ROLE 'arn:...' PARQUET"
+    },
+    {
+      "name": "VACUUM",
+      "doc": "Reclaims deleted space and re-sorts rows in a Redshift table.",
+      "syntax": "VACUUM FULL my_table"
+    },
+    {
+      "name": "ANALYZE",
+      "doc": "Updates table statistics used by the Redshift query planner.",
+      "syntax": "ANALYZE my_table"
+    },
+    {
+      "name": "ANALYZE COMPRESSION",
+      "doc": "Recommends optimal column compression encodings for a table."
+    },
+    {
+      "name": "EXPLAIN",
+      "doc": "Displays the Redshift query execution plan, distribution steps, and estimated cost."
+    },
+    {
+      "name": "SHOW",
+      "doc": "Displays DDL or metadata for Redshift tables, views, schemas, or parameters.",
+      "syntax": "SHOW TABLE public.orders"
+    },
+    {
+      "name": "LIMIT",
+      "doc": "Restricts the maximum number of rows returned.",
+      "syntax": "LIMIT n [OFFSET m]"
+    },
+    {
+      "name": "OFFSET",
+      "doc": "Skips the first N rows before returning results."
+    },
+    {
+      "name": "TOP",
+      "doc": "Limits the number of rows returned at the start of SELECT.",
+      "syntax": "SELECT TOP 10 * FROM events"
+    },
+    {
+      "name": "ILIKE",
+      "doc": "Case-insensitive LIKE pattern matching."
+    },
+    {
+      "name": "SIMILAR TO",
+      "doc": "SQL-standard regular expression pattern matching."
+    },
+    {
+      "name": "MINUS",
+      "doc": "Set difference operator (alias for EXCEPT)."
+    },
+    {
+      "name": "WITH NO SCHEMA BINDING",
+      "doc": "Creates a late-binding view that does not lock referenced base tables."
+    },
+    {
+      "name": "MATERIALIZED VIEW",
+      "doc": "Precomputed view refreshed with REFRESH MATERIALIZED VIEW."
+    },
+    {
+      "name": "REFRESH MATERIALIZED VIEW",
+      "doc": "Updates a materialized view with changes from its base tables."
+    },
+    {
+      "name": "EXTERNAL SCHEMA",
+      "doc": "Redshift Spectrum schema backed by AWS Glue Data Catalog or Hive Metastore."
+    },
+    {
+      "name": "EXTERNAL TABLE",
+      "doc": "Redshift Spectrum table querying files directly in Amazon S3."
+    },
+    {
+      "name": "DATASHARE",
+      "doc": "Redshift object for live, zero-copy data sharing across clusters or accounts."
+    },
+    {
+      "name": "MERGE",
+      "doc": "Conditionally inserts, updates, or deletes rows in a target table from a source."
+    },
+    {
+      "name": "TRUNCATE",
+      "doc": "Quickly removes all rows from a table and commits the transaction immediately."
+    },
+    {
+      "name": "QUALIFY",
+      "doc": "Filters rows based on window function results after window evaluation."
+    },
+    {
+      "name": "GROUPING SETS",
+      "doc": "Computes multiple GROUP BY groupings in a single query."
+    },
+    {
+      "name": "ROLLUP",
+      "doc": "Computes hierarchical subtotals and grand totals."
+    },
+    {
+      "name": "CUBE",
+      "doc": "Computes subtotals for all combinations of grouping columns."
+    },
+    {
+      "name": "RECURSIVE",
+      "doc": "Enables recursive CTEs in WITH RECURSIVE."
+    },
+    {
+      "name": "PIVOT",
+      "doc": "Rotates rows into aggregated columns."
+    },
+    {
+      "name": "UNPIVOT",
+      "doc": "Rotates columns into rows."
+    },
+    {
+      "name": "IGNORE NULLS",
+      "doc": "Skips NULL values in window functions such as LAG, LEAD, and FIRST_VALUE."
+    },
+    {
+      "name": "RESPECT NULLS",
+      "doc": "Includes NULL values in window functions (default)."
+    },
+    {
+      "name": "GRANT",
+      "doc": "Grants privileges on tables, schemas, databases, or functions."
+    },
+    {
+      "name": "REVOKE",
+      "doc": "Revokes privileges from users, groups, or roles."
+    },
+    {
+      "name": "CALL",
+      "doc": "Invokes a PL/pgSQL stored procedure."
+    }
+  ],
+  "constants": [
+    {
+      "name": "TRUE",
+      "doc": "Boolean literal true."
+    },
+    {
+      "name": "FALSE",
+      "doc": "Boolean literal false."
+    }
+  ]
+}

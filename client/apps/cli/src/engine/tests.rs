@@ -27,6 +27,9 @@ fn connection_request_maps_to_profile() {
         statement_timeout_seconds: None,
         enforce_read_only: false,
         proxy_profile: None,
+        warehouse: None,
+        warehouse_auth: None,
+        database_user: None,
     }
     .into_profile()
     .unwrap();
@@ -133,6 +136,9 @@ fn entra_connection_request_maps_to_entra_profile() {
         statement_timeout_seconds: None,
         enforce_read_only: false,
         proxy_profile: None,
+        warehouse: None,
+        warehouse_auth: None,
+        database_user: None,
     }
     .into_profile()
     .unwrap();
@@ -174,6 +180,9 @@ fn entra_connection_without_safety_fields_does_not_block() {
         statement_timeout_seconds: None,
         enforce_read_only: false,
         proxy_profile: None,
+        warehouse: None,
+        warehouse_auth: None,
+        database_user: None,
     }
     .into_profile()
     .unwrap();
@@ -210,6 +219,9 @@ fn safety_fields_pass_through_into_profile() {
             statement_timeout_seconds: None,
             enforce_read_only: false,
             proxy_profile: None,
+            warehouse: None,
+            warehouse_auth: None,
+            database_user: None,
         }
         .into_profile()
         .unwrap();
@@ -1055,6 +1067,9 @@ fn sql_profile(server: &str, db: Option<&str>, user: &str) -> ConnectionProfile 
         statement_timeout_seconds: None,
         enforce_read_only: false,
         proxy_profile: None,
+        warehouse: None,
+        warehouse_auth: None,
+        database_user: None,
     }
     .into_profile()
     .unwrap()
@@ -1674,6 +1689,9 @@ fn test_connection() -> EngineConnection {
         statement_timeout_seconds: None,
         enforce_read_only: false,
         proxy_profile: None,
+        warehouse: None,
+        warehouse_auth: None,
+        database_user: None,
     }
 }
 

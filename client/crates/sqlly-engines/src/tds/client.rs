@@ -375,6 +375,11 @@ fn config_from_profile(profile: &ConnectionProfile) -> StudioResult<Config> {
                 "Auth-token sign-in applies to libSQL / Turso, not SQL Server".into(),
             ));
         }
+        AuthenticationType::Warehouse(_) => {
+            return Err(StudioError::InvalidProfile(
+                "Cloud warehouse sign-in is not available for SQL Server connections".into(),
+            ));
+        }
         AuthenticationType::PostgresOAuth { .. } => {
             return Err(StudioError::InvalidProfile(
                 "PostgreSQL OAuth sign-in applies to PostgreSQL, not SQL Server".into(),

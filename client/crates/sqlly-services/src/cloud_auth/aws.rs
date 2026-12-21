@@ -193,6 +193,52 @@ fn sign_token(
         .ok_or_else(|| CloudAuthError::AwsSigning("signed URL missing http(s) prefix".into()))
 }
 
+/// One AWS API request to sign. `headers` are the ones the caller will send
+/// and wants covered by the signature; `host` is taken from `url`.
+#[derive(Clone, Copy)]
+pub struct ApiRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: &'a [u8],
+    /// SigV4 service name, e.g. `redshift` or `redshift-serverless`.
+    pub service: &'a str,
+    pub region: &'a str,
+}
+
+/// SigV4 headers (`authorization`, `x-amz-date`, and `x-amz-security-token`
+/// for temporary credentials) to add to `request` before sending it (pure).
+/// The body sent must be byte-for-byte the body signed.
+pub fn sign_api_request(
+    request: ApiRequest<'_>,
+    identity: &Credentials,
+    now: SystemTime,
+) -> Result<Vec<(String, String)>, CloudAuthError> {
+    let identity = identity.clone().into();
+    let signing_params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region(request.region)
+        .name(request.service)
+        .time(now)
+        .settings(SigningSettings::default())
+        .build()
+        .map_err(|error| CloudAuthError::AwsSigning(error.to_string()))?;
+    let signable_request = SignableRequest::new(
+        request.method,
+        request.url,
+        request.headers.iter().copied(),
+        SignableBody::Bytes(request.body),
+    )
+    .map_err(|error| CloudAuthError::AwsSigning(error.to_string()))?;
+    let (instructions, _signature) = sign(signable_request, &signing_params.into())
+        .map_err(|error| CloudAuthError::AwsSigning(error.to_string()))?
+        .into_parts();
+    Ok(instructions
+        .headers()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect())
+}
+
 /// Sign an RDS/Aurora IAM token with explicit credentials/time (pure).
 pub fn sign_rds_token(
     host: &str,
@@ -243,7 +289,7 @@ fn credentials_loader(region: &str, profile: Option<&str>) -> aws_config::Config
 }
 
 /// Load credentials (named profile or default chain). Errors name the profile.
-async fn load_credentials(
+pub async fn load_credentials(
     region: &str,
     profile: Option<&str>,
 ) -> Result<Credentials, CloudAuthError> {
@@ -376,6 +422,82 @@ mod tests {
         let a = sign_rds_token("host", 3306, "jane", "us-west-2", &identity, now).unwrap();
         let b = sign_rds_token("host", 3306, "jane", "us-west-2", &identity, now).unwrap();
         assert_eq!(a, b);
+    }
+
+    /// AWS's published `get-vanilla` SigV4 test vector.
+    #[test]
+    fn api_request_signature_matches_the_published_vector() {
+        let identity = Credentials::new(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
+            None,
+            "test",
+        );
+        // 2015-08-30T12:36:00Z
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_440_938_160);
+        let request = ApiRequest {
+            method: "GET",
+            url: "https://example.amazonaws.com/",
+            headers: &[],
+            body: b"",
+            service: "service",
+            region: "us-east-1",
+        };
+        let headers = sign_api_request(request, &identity, now).unwrap();
+        let get = |headers: &[(String, String)], name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            get(&headers, "x-amz-date").as_deref(),
+            Some("20150830T123600Z")
+        );
+        assert_eq!(
+            get(&headers, "authorization").as_deref(),
+            Some(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+            )
+        );
+        assert_eq!(get(&headers, "x-amz-security-token"), None);
+
+        let temporary = Credentials::new(
+            "AKIDEXAMPLE",
+            "secret",
+            Some("session".into()),
+            None,
+            "test",
+        );
+        let signed = |body: &'static [u8]| {
+            sign_api_request(
+                ApiRequest {
+                    method: "POST",
+                    headers: &[("content-type", "application/x-amz-json-1.1")],
+                    body,
+                    ..request
+                },
+                &temporary,
+                now,
+            )
+            .unwrap()
+        };
+        let headers = signed(b"{}");
+        assert_eq!(
+            get(&headers, "x-amz-security-token").as_deref(),
+            Some("session")
+        );
+        let authorization = get(&headers, "authorization").unwrap();
+        assert!(
+            authorization
+                .contains("SignedHeaders=content-type;host;x-amz-date;x-amz-security-token"),
+            "{authorization}"
+        );
+        assert_ne!(
+            get(&signed(b"{ }"), "authorization").unwrap(),
+            authorization
+        );
     }
 
     fn target(host: &str) -> CacheIamTarget {

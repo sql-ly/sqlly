@@ -975,6 +975,13 @@ impl AppView {
         if self.refuse_kql_tab_on_foreign_connection(tab_idx, cx) {
             return;
         }
+        // A timer set on another engine must not start billed runs after the
+        // connection changes to a warehouse.
+        if matches!(origin, ExecuteOrigin::AutoRefresh { .. })
+            && self.refuse_warehouse_auto_refresh(tab_idx, cx)
+        {
+            return;
+        }
         // Marked natural-language dates ("yesterday") re-resolve against
         // today before the text is read, when that preference is on.
         if let Some(tab) = self.tabs.get(tab_idx) {
@@ -1318,10 +1325,12 @@ impl AppView {
             _ => crate::query_history::HistoryProvenance::Manual,
         };
         let tab_id = self.tabs[tab_idx].id.clone();
-        self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
+        let question_tab = tab_id.clone();
+        let then = move |app: &mut Self, mut profile: ConnectionProfile, cx: &mut Context<Self>| {
             // The token mint may have gone async (Entra browser/device-code,
-            // cloud IAM): re-resolve the tab by its stable id so a close or
-            // reorder during the round-trip cannot retarget another tab.
+            // cloud IAM), and a stopped warehouse asks first: re-resolve the
+            // tab by its stable id so a close or reorder during the
+            // round-trip cannot retarget another tab.
             let Some(tab_idx) = app.tab_index_by_id(&tab_id) else {
                 app.set_status(
                     StatusLevel::Info,
@@ -1424,6 +1433,11 @@ impl AppView {
                     cx,
                 );
             }
+        };
+        // Policy and write unlocks are read inside `then`, after any answer:
+        // an unlock that ends while the question is open no longer counts.
+        self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+            app.with_running_warehouse(profile, question_tab, cx, then);
         });
     }
 
@@ -2262,6 +2276,15 @@ impl AppView {
             self.report_kql_tab_needs_kusto_connection(cx);
             return;
         }
+        // One question cannot speak for several warehouses.
+        if targets.iter().any(crate::warehouse_start::needs_check) {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("warehouse.start.multi_target_refused"),
+            );
+            cx.notify();
+            return;
+        }
         let missing = target_ids.len().saturating_sub(targets.len());
         if missing > 0 {
             results_entity.update(cx, |r, cx| {
@@ -2874,6 +2897,23 @@ impl AppView {
                 });
                 return;
             }
+        };
+        self.with_running_warehouse(profile, tab_id.clone(), cx, move |app, profile, cx| {
+            app.start_total_count(tab_id, slot, wrapped, profile, results, cx);
+        });
+    }
+
+    fn start_total_count(
+        &mut self,
+        tab_id: String,
+        slot: usize,
+        wrapped: String,
+        profile: ConnectionProfile,
+        results: Entity<ResultsView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_idx) = self.tab_index_by_id(&tab_id) else {
+            return;
         };
         if let Some(prior) = self
             .tabs

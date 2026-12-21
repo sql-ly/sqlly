@@ -16,6 +16,11 @@
 //!   side effect survives a rollback (`EXEC`, `sp_`/`xp_` calls outside a
 //!   read-only allowlist, `INTO`, `OPENROWSET`/`OPENQUERY`/`BULK`, …).
 //!
+//! - Snowflake, BigQuery and Databricks: no such layer exists over their HTTP
+//!   APIs. The text runs unchanged and [`read_only_violation`] is the whole
+//!   defence, so it refuses anything the classifier does not recognise as a
+//!   plain read. Redshift gets the same screen in front of its own wrap.
+//!
 //! [`explain_read_only_refusal`] turns the engine's raw refusal into the
 //! plain message a tool result should carry.
 
@@ -86,6 +91,9 @@ impl ReadOnlyViolation {
 /// ClickHouse has no transactions to wrap in, so it too runs the SQL as-is
 /// behind the SELECT-only parser gate.
 pub fn read_only_wrap_for(db: DatabaseType, sql: &str) -> String {
+    if db.is_http_warehouse() {
+        return sql.trim().to_string();
+    }
     // The user's last statement is terminated first so the closing ROLLBACK
     // is a statement of its own (see `policy::terminated_for_wrap`).
     let terminated = super::policy::terminated_for_wrap(db, sql);
@@ -97,7 +105,11 @@ pub fn read_only_wrap_for(db: DatabaseType, sql: &str) -> String {
         ConnectionKind::MySqlWire => {
             format!("ROLLBACK;\nSTART TRANSACTION READ ONLY;\n{trimmed}\nROLLBACK;")
         }
-        ConnectionKind::PostgresWire => format!("BEGIN READ ONLY;\n{trimmed}\nROLLBACK;"),
+        // Redshift: AWS does not document that READ ONLY is enforced, so the
+        // classifier stands in front of it and the ROLLBACK behind it.
+        ConnectionKind::PostgresWire | ConnectionKind::RedshiftWire => {
+            format!("BEGIN READ ONLY;\n{trimmed}\nROLLBACK;")
+        }
         ConnectionKind::SqliteFile | ConnectionKind::ClickHouseHttp => sql.trim().to_string(),
         // `SET TRANSACTION READ ONLY` must be the first statement of the
         // transaction; the driver runs read-only sessions with autocommit
@@ -227,6 +239,12 @@ pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolat
             v
         });
     }
+    if kind == ConnectionKind::RedshiftWire {
+        return super::redshift::first_violation(sql);
+    }
+    if db.is_http_warehouse() {
+        return warehouse_violation(kind, sql);
+    }
     // Every execution unit, under every reading the engine could apply: a
     // name hidden from one reading (inside what it thinks is a literal) is
     // still judged by the reading that sees it as code.
@@ -260,6 +278,44 @@ pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolat
         }
     }
     None
+}
+
+/// The stateless warehouses have no read-only mode to fall back on, so their
+/// own classifiers are the whole defence.
+fn warehouse_violation(kind: ConnectionKind, sql: &str) -> Option<ReadOnlyViolation> {
+    let (name, reason, start, end) = match kind {
+        ConnectionKind::SnowflakeHttp => {
+            if super::snowflake::ambiguity(sql).is_some() {
+                let unreadable = "the text cannot be read unambiguously";
+                (String::new(), unreadable, 0, sql.len())
+            } else {
+                let found = super::snowflake::first_non_read(sql)?;
+                (found.name, found.reason, found.start, found.end)
+            }
+        }
+        ConnectionKind::BigQueryHttp => {
+            let found = super::bigquery::first_non_read(sql)?;
+            (found.name, found.reason, found.start, found.end)
+        }
+        ConnectionKind::DatabricksHttp => {
+            let found = super::databricks::first_non_read(sql)?;
+            (found.name, found.reason, found.start, found.end)
+        }
+        // Not a stateless warehouse; refuse rather than guess.
+        _ => {
+            let unmodelled = "SQLly has no read-only check for this engine";
+            (String::new(), unmodelled, 0, sql.len())
+        }
+    };
+    Some(ReadOnlyViolation {
+        name: if name.is_empty() {
+            "this statement".to_string()
+        } else {
+            name
+        },
+        reason,
+        span: BlockedSpan { start, end },
+    })
 }
 
 fn tds_violation(name: &str, previous: &str) -> Option<&'static str> {
@@ -321,6 +377,11 @@ pub fn is_read_only_refusal(db: DatabaseType, message: &str) -> bool {
     match db.connection_kind() {
         // SQLSTATE 25006: "cannot execute INSERT in a read-only transaction".
         ConnectionKind::PostgresWire => lower.contains("read-only transaction"),
+        // Redshift kept PostgreSQL 8.0's older wording, "transaction is
+        // read-only"; a newer spelling is accepted as well.
+        ConnectionKind::RedshiftWire => {
+            lower.contains("transaction is read-only") || lower.contains("read-only transaction")
+        }
         // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION (1792).
         ConnectionKind::MySqlWire => lower.contains("read only transaction"),
         // SQLITE_READONLY under `PRAGMA query_only`.

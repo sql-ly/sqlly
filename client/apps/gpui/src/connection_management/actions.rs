@@ -132,7 +132,11 @@ impl ConnectionManagement {
         }
         let warning = match self.duplicate_of.take() {
             Some(pending) => {
-                let failures = if profile.database_type.is_lance() {
+                // Cloud Lance and warehouse secrets are typed again, not
+                // copied.
+                let failures = if profile.database_type.is_lance()
+                    || crate::engine_form::is_warehouse(profile.database_type)
+                {
                     0
                 } else {
                     copy_duplicate_secrets(&pending.copy.secrets)
@@ -190,6 +194,11 @@ impl ConnectionManagement {
         if copy.profile.is_lance_remote() {
             self.lance_cloud
                 .update(cx, |form, cx| form.mark_duplicate(cx));
+        }
+        if crate::engine_form::is_warehouse(copy.profile.database_type) {
+            self.warehouse_form
+                .update(cx, |form, cx| form.mark_duplicate(window, cx));
+            self.connection_sql_account = None;
         }
         self.editing_id = None;
         self.selected = None;
@@ -273,7 +282,8 @@ impl ConnectionManagement {
 
     /// Test every saved connection, one at a time, on demand only. Entra
     /// sign-in and cloud IAM profiles are skipped — they need a minted token,
-    /// not a stored password — and each outcome persists through the same
+    /// not a stored password — and so are warehouses, where a test can start
+    /// billed compute. Each outcome persists through the same
     /// status records a single test writes, so the health badges update as the
     /// pass walks the list.
     pub(super) fn handle_test_all(
@@ -297,7 +307,7 @@ impl ConnectionManagement {
                         | AuthenticationType::EntraDeviceCode
                         | AuthenticationType::AwsRdsIam { .. }
                         | AuthenticationType::GcpCloudSqlIam { .. }
-                )
+                ) && !crate::engine_form::is_warehouse(profile.database_type)
             })
             .collect();
         let skipped = total_saved - profiles.len();
@@ -390,9 +400,9 @@ impl ConnectionManagement {
         .detach();
     }
 
-    /// Before a cloud Lance profile is stored: check the files it names and
-    /// write its typed secrets to the system keychain, so the profile only
-    /// ever holds references. Returns the settings it replaces (for keychain
+    /// Before a cloud Lance or warehouse profile is stored: check the files a
+    /// Lance profile names and write the typed secrets to the system
+    /// keychain, so the profile only ever holds references. Returns the settings it replaces (for keychain
     /// cleanup); `Err` leaves the form open with the reason.
     fn store_lance_secrets(
         &mut self,
@@ -403,6 +413,7 @@ impl ConnectionManagement {
             .editing_id
             .and_then(|id| ConnectionStore::global().get(id))
             .and_then(|saved| saved.lance_remote);
+        self.warehouse_form.read(cx).persist_secret()?;
         if !profile.is_lance_remote() {
             return Ok(previous);
         }
@@ -423,6 +434,8 @@ impl ConnectionManagement {
         profile: &ConnectionProfile,
         cx: &mut Context<Self>,
     ) {
+        self.warehouse_form
+            .update(cx, |form, cx| form.finish_save(cx));
         if previous.is_some() || profile.lance_remote.is_some() {
             self.lance_cloud.update(cx, |form, cx| {
                 form.finish_save(previous.as_ref(), profile.lance_remote.as_ref(), cx)
@@ -511,7 +524,15 @@ impl ConnectionManagement {
             self.test_lance_cloud(cx);
             return;
         }
-        let profile = match self.build_profile(cx) {
+        // A test must use the warehouse secret typed now, which only a save
+        // puts in the credential store.
+        let built = self.build_profile(cx).and_then(|mut profile| {
+            self.warehouse_form
+                .read(cx)
+                .apply(&mut profile, super::lance_cloud_model::SecretMode::Test)?;
+            Ok(profile)
+        });
+        let profile = match built {
             Ok(profile) => profile,
             Err(error) => {
                 self.status_message = error;
@@ -652,6 +673,36 @@ impl ConnectionManagement {
             } else {
                 profile
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let profile = if crate::warehouse_sign_in::applies(&profile) {
+                match crate::warehouse_sign_in::ensure(profile).await {
+                    Ok(profile) => profile,
+                    Err(message) => {
+                        let message = crate::localization::message(message);
+                        ConnectionStore::global().record_failure(
+                            profile_id,
+                            chrono::Utc::now(),
+                            &message,
+                        );
+                        let mut cx = async_cx.clone();
+                        weak.update(&mut cx, |this, cx| {
+                            this.testing = false;
+                            this.test_success = false;
+                            this.test_result = Some(crate::localization::format(
+                                "connections.management.connection_failed",
+                                &[("error", &message)],
+                            ));
+                            this.status_message = message;
+                            this.refresh_tree(cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                }
+            } else {
+                profile
+            };
             let result = services.connections.test_connection(&profile).await;
             match &result {
                 Ok(()) => log.log_verbose(
@@ -753,6 +804,17 @@ impl ConnectionManagement {
                     let _ = crate::sql_credentials::delete_password(secret_id);
                 }
             }
+        }
+        // Warehouse tokens, passphrases and client secrets. A Redshift
+        // password stays: other connections may share that saved account.
+        if let Some(profile) = store.get(id).filter(|p| {
+            crate::engine_form::is_warehouse(p.database_type)
+                && !matches!(p.authentication, AuthenticationType::SqlLogin { .. })
+        }) && let Some(secret_ref) = profile.authentication.secret_ref()
+            && secret_ref.provider == sqlly_core::SecretProvider::MacOsKeychain
+            && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
+        {
+            let _ = crate::sql_credentials::delete_password(secret_id);
         }
         // A PostgreSQL OAuth connection's cached sign-in goes with it.
         #[cfg(not(target_arch = "wasm32"))]

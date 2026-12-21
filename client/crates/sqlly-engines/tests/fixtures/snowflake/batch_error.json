@@ -1,0 +1,6 @@
+{
+  "code": "100132",
+  "sqlState": "P0000",
+  "message": "JavaScript execution error: Uncaught Execution of multiple statements failed on statement \"insert...\" (at line 2, position 0).\nDML operation to table T failed on column A in SYSTEM$MULTISTMT at '    throw `Execution of multiple statements failed`'",
+  "statementHandle": "019c-batch"
+}

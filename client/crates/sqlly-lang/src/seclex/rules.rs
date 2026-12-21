@@ -48,6 +48,8 @@ pub(crate) enum Dollar {
     /// PostgreSQL family: `$$…$$` / `$tag$…$tag$`, tag an identifier that
     /// does not start with a digit and contains no `$`.
     Tagged,
+    /// Snowflake: `$$…$$` only, no tag.
+    Untagged,
     /// ClickHouse heredoc: `$tag$…$tag$`, tag `[A-Za-z0-9_]*` (verified
     /// live on 26.9: `$1$…$1$` and `$$…$$` quote, `$é$` and `$a b$` do not).
     Heredoc,
@@ -112,6 +114,10 @@ pub(crate) struct Rules {
     /// CockroachDB `b'…'` byte strings (backslash escapes).
     pub b_escapes: bool,
     pub dollar: Dollar,
+    /// `//` starts a line comment.
+    pub slash_comment: bool,
+    /// What [`super::databricks`] reads by; no other engine looks at it.
+    pub databricks: super::databricks::Reading,
     /// Oracle `q'X…X'` alternative quoting (and `nq'…'`).
     pub oracle_q: bool,
     /// SQLite `$`/`@`/`:`/`#` variables, including the TCL `$a(…)` form that
@@ -203,6 +209,7 @@ impl Rules {
             return true;
         }
         match self.engine {
+            LexEngine::Databricks => super::databricks::is_word_continue(b),
             LexEngine::TSql => matches!(b, b'@' | b'#' | b'$'),
             LexEngine::Oracle => matches!(b, b'$' | b'#'),
             // ClickHouse identifiers may contain `$` (`b$x$a` is one name).
@@ -242,6 +249,8 @@ pub(crate) fn primary(engine: LexEngine) -> Rules {
         e_strings: false,
         b_escapes: false,
         dollar: Dollar::None,
+        slash_comment: false,
+        databricks: super::databricks::Reading::PRIMARY,
         oracle_q: false,
         sqlite_vars: false,
         open_block_comment_ok: false,
@@ -304,6 +313,27 @@ pub(crate) fn primary(engine: LexEngine) -> Rules {
             oracle_q: true,
             ..base
         },
+        LexEngine::Snowflake => super::snowflake::primary(base),
+        // `super::bigquery` and `super::databricks` find the constructs; the
+        // rules here carry what their readings can differ in.
+        LexEngine::BigQuery => Rules {
+            single_backslash: true,
+            double: DoubleQuote::Str { backslash: true },
+            backtick: Some(true),
+            hash: HashComment::Always,
+            line_ends_at_cr: true,
+            ..base
+        },
+        LexEngine::Databricks => Rules {
+            single_backslash: true,
+            double: DoubleQuote::Str { backslash: true },
+            backtick: Some(false),
+            nested_comments: true,
+            line_ends_at_cr: true,
+            databricks: super::databricks::Reading::PRIMARY,
+            ..base
+        },
+        LexEngine::Redshift => super::redshift::primary(base),
     }
 }
 
@@ -358,7 +388,7 @@ pub(crate) fn readings(sql: &str, engine: LexEngine) -> (Vec<Reading>, bool) {
     };
 
     match engine {
-        LexEngine::TSql | LexEngine::Oracle | LexEngine::CockroachDb => {
+        LexEngine::TSql | LexEngine::Oracle | LexEngine::CockroachDb | LexEngine::BigQuery => {
             if has_lone_cr {
                 push(
                     Rules {
@@ -486,7 +516,22 @@ pub(crate) fn readings(sql: &str, engine: LexEngine) -> (Vec<Reading>, bool) {
                 }
             }
         }
+        LexEngine::Snowflake => {
+            for (rules, label) in super::snowflake::alternates(sql, base) {
+                push(rules, label);
+            }
+        }
+        LexEngine::Databricks => {
+            for (databricks, label) in super::databricks::alternatives(sql) {
+                push(Rules { databricks, ..base }, label.to_string());
+            }
+        }
         LexEngine::Sqlite => {}
+        LexEngine::Redshift => {
+            for (rules, label) in super::redshift::alternates(sql, base) {
+                push(rules, label);
+            }
+        }
     }
     let overflowed = out.len() > MAX_READINGS;
     out.truncate(MAX_READINGS);

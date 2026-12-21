@@ -34,6 +34,36 @@
         }
       },
       {
+        "name": "estimate_query",
+        "description": "Estimate query scan size and cost without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "SQL statement to estimate without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "fabric_bpa",
         "description": "Read-only local Semantic Model Best Practice Analyzer (BPA) returning tabular model lint findings with source paths and line numbers.",
         "inputSchema": {
