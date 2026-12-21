@@ -88674,6 +88674,62 @@
       "tab_opened_saved": {
         "value": "已儲存連線 {name} 並在其上開啟 SQL 索引標籤。準備好時請按「執行」。",
         "location": "Status bar → message line: message after Fabric Studio saved a new connection to a Fabric item's SQL endpoint and opened a SQL tab on it; {name} is the new connection name."
+      },
+      "kql_diag_materialized_views": {
+        "value": "具體化檢視",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a materialized views health query."
+      },
+      "kql_diag_materialized_views_tooltip": {
+        "value": "開啟 KQL 分頁以檢查具體化檢視的健康狀況、延遲及上次執行狀態。在您按下執行之前不會執行任何操作。",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Materialized views diagnostic button."
+      },
+      "kql_diag_update_policies": {
+        "value": "更新原則",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a query listing active table update policies."
+      },
+      "kql_diag_update_policies_tooltip": {
+        "value": "開啟 KQL 分頁以列出 KQL 資料庫中作用中的資料表更新原則。在您按下執行之前不會執行任何操作。",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Update policies diagnostic button."
+      },
+      "kql_diag_ingestion_failures": {
+        "value": "擷取失敗",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a 24-hour ingestion failures query."
+      },
+      "kql_diag_ingestion_failures_tooltip": {
+        "value": "開啟 KQL 分頁以依資料表和錯誤彙總過去 24 小時的擷取失敗。在您按下執行之前不會執行任何操作。",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Ingestion failures diagnostic button."
+      },
+      "kql_diag_streaming_latency": {
+        "value": "串流延遲",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a streaming ingestion and command latency query."
+      },
+      "kql_diag_streaming_latency_tooltip": {
+        "value": "開啟 KQL 分頁以檢查最近的 KQL 命令、查詢和串流擷取延遲。在您按下執行之前不會執行任何操作。",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Streaming latency diagnostic button."
+      },
+      "copy_xmla_uri": {
+        "value": "複製 XMLA URI",
+        "location": "Fabric Studio tab → item inspector (semantic models): button copying the workspace XMLA endpoint URI to the clipboard."
+      },
+      "copy_xmla_uri_tooltip": {
+        "value": "複製此語意模型工作區的 Power BI XMLA 端點 URI。",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy XMLA URI button."
+      },
+      "xmla_uri_copied": {
+        "value": "已將 XMLA URI 複製到剪貼簿",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model workspace's XMLA endpoint URI."
+      },
+      "copy_bpa_report": {
+        "value": "複製 BPA 報告",
+        "location": "Fabric Studio tab → item inspector (semantic models, when definition is loaded): button running the local Best Practice Analyzer and copying the Markdown report."
+      },
+      "copy_bpa_report_tooltip": {
+        "value": "對此語意模型的定義執行本機最佳做法分析工具，並將報告複製為 Markdown。",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy BPA report button."
+      },
+      "bpa_report_copied": {
+        "value": "已將 BPA 報告複製到剪貼簿",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model's Best Practice Analyzer Markdown report."
       }
     },
     "tab_title": {
@@ -91920,6 +91976,136 @@
       "copy_time_travel_sql": {
         "value": "複製時間旅行 SQL",
         "location": "Fabric Studio → Table health: button copying a Fabric SQL Analytics Endpoint FOR TIMESTAMP AS OF time-travel SELECT query for the selected table."
+      },
+      "duckdb_section_title": {
+        "value": "本機零 CU DuckDB 查詢",
+        "location": "Fabric Studio → Table health: heading above the list of readable Delta tables with one-click DuckDB (0 CU) query buttons."
+      },
+      "duckdb_button": {
+        "value": "DuckDB (0 CU)",
+        "location": "Fabric Studio → Table health: per-table button opening a local DuckDB query tab over OneLake without consuming Fabric Capacity Units."
+      },
+      "duckdb_button_tooltip": {
+        "value": "針對此資料表的 OneLake Delta 檔案開啟本機 DuckDB 查詢（消耗 0 Fabric CU）。在您按下執行之前不會執行任何操作。",
+        "location": "Fabric Studio → Table health: tooltip on the per-table DuckDB (0 CU) button."
+      },
+      "duckdb_tab_title": {
+        "value": "{table} (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Query tab strip: title of a local DuckDB query tab opened from Table health; {table} is the Lakehouse table name."
+      },
+      "duckdb_tab_opened": {
+        "value": "已開啟本機 DuckDB 查詢分頁 {title}（0 CU）。準備好後請按下執行。",
+        "location": "Status bar → message line: confirmation after Fabric Studio opened a local zero-CU DuckDB query tab; {title} is the new tab title."
+      }
+    },
+    "analysis": {
+      "pipeline_dag_title": {
+        "value": "管線 DAG 與關鍵路徑",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: heading above the Data Pipeline activity DAG summary."
+      },
+      "pipeline_dag_stats": {
+        "value": "{activities} 個活動 · {waves} 個波次 · {edges} 個相依性",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: summary line showing activity, wave, and dependency counts."
+      },
+      "pipeline_dag_critical_path": {
+        "value": "關鍵路徑：{path}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: critical path chain of activities in execution order."
+      },
+      "pipeline_dag_cycle_warning": {
+        "value": "偵測到相依性循環，涉及：{nodes}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: inline error shown when a dependency cycle is detected."
+      },
+      "pipeline_dag_copy_mermaid": {
+        "value": "複製 Mermaid DAG",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: button that copies the pipeline activity DAG as a Mermaid flowchart."
+      },
+      "pipeline_dag_copy_mermaid_tooltip": {
+        "value": "將管線活動 DAG 複製為 Mermaid 流程圖",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: tooltip for the Copy Mermaid DAG button."
+      },
+      "bpa_title": {
+        "value": "語意模型 TMDL 與本機 BPA",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: heading above Semantic Model Best Practice Analyzer findings."
+      },
+      "bpa_model_stats": {
+        "value": "{tables} 張資料表 · {measures} 個量值 · {relationships} 個關聯",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of tables, measures, and relationships checked."
+      },
+      "bpa_counts": {
+        "value": "{errors} 個錯誤 · {warnings} 個警告 · {infos} 筆資訊",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of BPA errors, warnings, and informational findings."
+      },
+      "bpa_clean": {
+        "value": "未發現最佳實務分析器問題。",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: status message shown when no BPA findings are reported."
+      },
+      "bpa_severity_error": {
+        "value": "錯誤",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Error finding."
+      },
+      "bpa_severity_warning": {
+        "value": "警告",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for a Warning finding."
+      },
+      "bpa_severity_info": {
+        "value": "資訊",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Info finding."
+      },
+      "bpa_jump_tooltip": {
+        "value": "跳至 {path} 第 {line} 行",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: tooltip on the path:line jump button for a finding."
+      },
+      "maintenance_title": {
+        "value": "Delta 維護與儲存成本",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: heading above maintenance and storage summary."
+      },
+      "maintenance_stats": {
+        "value": "預估可回收 {reclaimable_gb} GB · {priority_count} 張優先維護資料表 · 預估儲存費用 ${monthly_cost}/月",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: summary line with estimated reclaimable GB, priority table count, and monthly storage cost."
+      },
+      "maintenance_copy_notebook": {
+        "value": "複製 Spark OPTIMIZE/VACUUM 筆記本",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that copies a generated Spark OPTIMIZE/VACUUM notebook."
+      },
+      "maintenance_copy_notebook_tooltip": {
+        "value": "複製包含 OPTIMIZE 與 VACUUM 儲存格的可執行 Spark 筆記本 (.ipynb)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Copy Spark OPTIMIZE/VACUUM notebook button."
+      },
+      "maintenance_query_files_duckdb": {
+        "value": "使用 DuckDB 查詢 Files/ (0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that opens a local zero-CU DuckDB query over the lakehouse Files/ folder."
+      },
+      "maintenance_query_files_duckdb_tooltip": {
+        "value": "使用本機 DuckDB 查詢此 Lakehouse 的 Files/ 資料夾，消耗 0 個 Fabric CU",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Query Files/ with DuckDB (0 CU) button."
+      },
+      "maintenance_files_tab_title": {
+        "value": "{lakehouse} Files/ (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tab title for a local DuckDB query over a lakehouse Files/ folder."
+      },
+      "effective_access_title": {
+        "value": "有效存取模擬器",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: heading above simulated effective permissions."
+      },
+      "effective_access_summary": {
+        "value": "符合 {matched} 個主體 · {bypasses} 處 OneLake RBAC 略過",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: summary line showing matched principal count and OneLake RBAC bypass count."
+      },
+      "effective_access_empty": {
+        "value": "沒有符合目前篩選條件的主體。",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: empty state when no principals match the filter."
+      },
+      "effective_access_row_stats": {
+        "value": "{workspaces} 個工作區 · {onelake} 項 OneLake 授權",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: per-principal summary of workspace role count and OneLake grant count."
+      },
+      "effective_access_bypass_badge": {
+        "value": "略過 ({count})",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: warning badge showing how many OneLake RBAC bypasses apply to a principal."
+      },
+      "effective_access_more": {
+        "value": "顯示 {shown}/{total} 個主體。請調整上方篩選條件以縮小範圍。",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: truncation note when more principals match than are displayed."
       }
     }
   },

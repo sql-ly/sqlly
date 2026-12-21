@@ -88674,6 +88674,62 @@
       "tab_opened_saved": {
         "value": "Se guardó la conexión {name} y se abrió una pestaña SQL en ella. Pulsa Ejecutar cuando quieras.",
         "location": "Status bar → message line: message after Fabric Studio saved a new connection to a Fabric item's SQL endpoint and opened a SQL tab on it; {name} is the new connection name."
+      },
+      "kql_diag_materialized_views": {
+        "value": "Vistas materializadas",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a materialized views health query."
+      },
+      "kql_diag_materialized_views_tooltip": {
+        "value": "Abre una pestaña KQL para inspeccionar el estado, el retraso y la última ejecución de las vistas materializadas. Nada se ejecuta hasta que pulses Ejecutar.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Materialized views diagnostic button."
+      },
+      "kql_diag_update_policies": {
+        "value": "Directivas de actualización",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a query listing active table update policies."
+      },
+      "kql_diag_update_policies_tooltip": {
+        "value": "Abre una pestaña KQL para listar las directivas de actualización de tablas activas en la base de datos KQL. Nada se ejecuta hasta que pulses Ejecutar.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Update policies diagnostic button."
+      },
+      "kql_diag_ingestion_failures": {
+        "value": "Errores de ingesta",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a 24-hour ingestion failures query."
+      },
+      "kql_diag_ingestion_failures_tooltip": {
+        "value": "Abre una pestaña KQL para resumir los errores de ingesta de las últimas 24 horas por tabla y error. Nada se ejecuta hasta que pulses Ejecutar.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Ingestion failures diagnostic button."
+      },
+      "kql_diag_streaming_latency": {
+        "value": "Latencia de streaming",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a streaming ingestion and command latency query."
+      },
+      "kql_diag_streaming_latency_tooltip": {
+        "value": "Abre una pestaña KQL para inspeccionar comandos KQL recientes, consultas y latencia de ingesta en streaming. Nada se ejecuta hasta que pulses Ejecutar.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Streaming latency diagnostic button."
+      },
+      "copy_xmla_uri": {
+        "value": "Copiar URI XMLA",
+        "location": "Fabric Studio tab → item inspector (semantic models): button copying the workspace XMLA endpoint URI to the clipboard."
+      },
+      "copy_xmla_uri_tooltip": {
+        "value": "Copia el URI del punto de conexión XMLA de Power BI del área de trabajo de este modelo semántico.",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy XMLA URI button."
+      },
+      "xmla_uri_copied": {
+        "value": "URI XMLA copiado al portapapeles",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model workspace's XMLA endpoint URI."
+      },
+      "copy_bpa_report": {
+        "value": "Copiar informe BPA",
+        "location": "Fabric Studio tab → item inspector (semantic models, when definition is loaded): button running the local Best Practice Analyzer and copying the Markdown report."
+      },
+      "copy_bpa_report_tooltip": {
+        "value": "Ejecuta el analizador local de procedimientos recomendados sobre la definición de este modelo semántico y copia el informe en Markdown.",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy BPA report button."
+      },
+      "bpa_report_copied": {
+        "value": "Informe BPA copiado al portapapeles",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model's Best Practice Analyzer Markdown report."
       }
     },
     "tab_title": {
@@ -91920,6 +91976,136 @@
       "copy_time_travel_sql": {
         "value": "Copiar SQL de viaje en el tiempo",
         "location": "Fabric Studio → Table health: button copying a Fabric SQL Analytics Endpoint FOR TIMESTAMP AS OF time-travel SELECT query for the selected table."
+      },
+      "duckdb_section_title": {
+        "value": "Consultas DuckDB locales (0 CU)",
+        "location": "Fabric Studio → Table health: heading above the list of readable Delta tables with one-click DuckDB (0 CU) query buttons."
+      },
+      "duckdb_button": {
+        "value": "DuckDB (0 CU)",
+        "location": "Fabric Studio → Table health: per-table button opening a local DuckDB query tab over OneLake without consuming Fabric Capacity Units."
+      },
+      "duckdb_button_tooltip": {
+        "value": "Abre una consulta DuckDB local sobre los archivos Delta de OneLake de esta tabla (0 CU de Fabric consumidas). Nada se ejecuta hasta que pulses Ejecutar.",
+        "location": "Fabric Studio → Table health: tooltip on the per-table DuckDB (0 CU) button."
+      },
+      "duckdb_tab_title": {
+        "value": "{table} (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Query tab strip: title of a local DuckDB query tab opened from Table health; {table} is the Lakehouse table name."
+      },
+      "duckdb_tab_opened": {
+        "value": "Se abrió la pestaña de consulta DuckDB local {title} (0 CU). Pulsa Ejecutar cuando estés listo.",
+        "location": "Status bar → message line: confirmation after Fabric Studio opened a local zero-CU DuckDB query tab; {title} is the new tab title."
+      }
+    },
+    "analysis": {
+      "pipeline_dag_title": {
+        "value": "DAG de canalización y ruta crítica",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: heading above the Data Pipeline activity DAG summary."
+      },
+      "pipeline_dag_stats": {
+        "value": "{activities} actividades · {waves} oleadas · {edges} dependencias",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: summary line showing activity, wave, and dependency counts."
+      },
+      "pipeline_dag_critical_path": {
+        "value": "Ruta crítica: {path}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: critical path chain of activities in execution order."
+      },
+      "pipeline_dag_cycle_warning": {
+        "value": "Ciclo de dependencias detectado en: {nodes}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: inline error shown when a dependency cycle is detected."
+      },
+      "pipeline_dag_copy_mermaid": {
+        "value": "Copiar DAG Mermaid",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: button that copies the pipeline activity DAG as a Mermaid flowchart."
+      },
+      "pipeline_dag_copy_mermaid_tooltip": {
+        "value": "Copiar el DAG de actividades de la canalización como diagrama Mermaid",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: tooltip for the Copy Mermaid DAG button."
+      },
+      "bpa_title": {
+        "value": "TMDL del modelo semántico y BPA local",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: heading above Semantic Model Best Practice Analyzer findings."
+      },
+      "bpa_model_stats": {
+        "value": "{tables} tablas · {measures} medidas · {relationships} relaciones",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of tables, measures, and relationships checked."
+      },
+      "bpa_counts": {
+        "value": "{errors} errores · {warnings} advertencias · {infos} info",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of BPA errors, warnings, and informational findings."
+      },
+      "bpa_clean": {
+        "value": "Sin hallazgos del Analizador de prácticas recomendadas.",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: status message shown when no BPA findings are reported."
+      },
+      "bpa_severity_error": {
+        "value": "Error",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Error finding."
+      },
+      "bpa_severity_warning": {
+        "value": "Advertencia",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for a Warning finding."
+      },
+      "bpa_severity_info": {
+        "value": "Info",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Info finding."
+      },
+      "bpa_jump_tooltip": {
+        "value": "Ir a {path} línea {line}",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: tooltip on the path:line jump button for a finding."
+      },
+      "maintenance_title": {
+        "value": "Mantenimiento Delta y costo de almacenamiento",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: heading above maintenance and storage summary."
+      },
+      "maintenance_stats": {
+        "value": "{reclaimable_gb} GB est. recuperables · {priority_count} tablas prioritarias · ${monthly_cost}/mes est. almacenamiento",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: summary line with estimated reclaimable GB, priority table count, and monthly storage cost."
+      },
+      "maintenance_copy_notebook": {
+        "value": "Copiar cuaderno Spark OPTIMIZE/VACUUM",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that copies a generated Spark OPTIMIZE/VACUUM notebook."
+      },
+      "maintenance_copy_notebook_tooltip": {
+        "value": "Copiar un cuaderno Spark (.ipynb) listo para ejecutar con celdas OPTIMIZE y VACUUM",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Copy Spark OPTIMIZE/VACUUM notebook button."
+      },
+      "maintenance_query_files_duckdb": {
+        "value": "Consultar Files/ con DuckDB (0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that opens a local zero-CU DuckDB query over the lakehouse Files/ folder."
+      },
+      "maintenance_query_files_duckdb_tooltip": {
+        "value": "Abrir una consulta DuckDB local sobre la carpeta Files/ de este lakehouse sin usar CU de Fabric",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Query Files/ with DuckDB (0 CU) button."
+      },
+      "maintenance_files_tab_title": {
+        "value": "{lakehouse} Files/ (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tab title for a local DuckDB query over a lakehouse Files/ folder."
+      },
+      "effective_access_title": {
+        "value": "Simulador de acceso efectivo",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: heading above simulated effective permissions."
+      },
+      "effective_access_summary": {
+        "value": "{matched} entidades coincidentes · {bypasses} omisiones de RBAC de OneLake",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: summary line showing matched principal count and OneLake RBAC bypass count."
+      },
+      "effective_access_empty": {
+        "value": "Ninguna entidad coincide con el filtro actual.",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: empty state when no principals match the filter."
+      },
+      "effective_access_row_stats": {
+        "value": "{workspaces} áreas de trabajo · {onelake} permisos de OneLake",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: per-principal summary of workspace role count and OneLake grant count."
+      },
+      "effective_access_bypass_badge": {
+        "value": "Omisión ({count})",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: warning badge showing how many OneLake RBAC bypasses apply to a principal."
+      },
+      "effective_access_more": {
+        "value": "Mostrando {shown} de {total} entidades. Ajusta el filtro superior para acotar los resultados.",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: truncation note when more principals match than are displayed."
       }
     }
   },

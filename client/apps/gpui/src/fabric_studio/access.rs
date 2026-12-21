@@ -976,6 +976,8 @@ impl FabricStudioView {
             )),
         };
 
+        col = col.child(self.render_effective_access_panel(report));
+
         col = col.child(self.subheading(
             t("fabric_studio.access.onelake_title"),
             Some(tf(

@@ -22,6 +22,7 @@
 //! dialect-aware lexer — see ADR-016 and `tests/adr016_guard.rs`.
 
 pub mod dbt;
+pub mod fabric_tsql;
 pub mod graph;
 pub mod intellisense;
 pub mod kql;

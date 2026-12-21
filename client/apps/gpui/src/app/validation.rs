@@ -68,6 +68,90 @@ fn messages_findings(
     Some(findings)
 }
 
+/// Detects whether `profile` targets a Microsoft Fabric Data Warehouse or
+/// Lakehouse SQL Analytics Endpoint, returning the matching linter mode.
+pub(crate) fn fabric_sql_mode_for_profile(
+    profile: &sqlly_core::ConnectionProfile,
+) -> Option<sqlly_intel::fabric_tsql::FabricSqlMode> {
+    use sqlly_intel::fabric_tsql::FabricSqlMode;
+    use sqlly_lang::sqlmodel::Dialect;
+
+    if profile.database_type.family() != Dialect::SqlServer {
+        return None;
+    }
+
+    let raw = profile.server.trim();
+    let without_proto = raw
+        .strip_prefix("tcp:")
+        .or_else(|| raw.strip_prefix("TCP:"))
+        .unwrap_or(raw);
+    let host = without_proto
+        .split([',', ':'])
+        .next()
+        .unwrap_or(without_proto)
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if host.ends_with(".sql.fabric.microsoft.com") {
+        return Some(FabricSqlMode::SqlAnalyticsEndpoint);
+    }
+    if host.ends_with(".datawarehouse.fabric.microsoft.com")
+        || host.ends_with(".datawarehouse.pbidedicated.windows.net")
+    {
+        let name_lower = profile.name.to_ascii_lowercase();
+        let is_analytics_endpoint = profile.block_all_but_select
+            || name_lower.contains("lakehouse")
+            || name_lower.contains("sql analytics endpoint")
+            || name_lower.contains("sql endpoint");
+        return Some(if is_analytics_endpoint {
+            FabricSqlMode::SqlAnalyticsEndpoint
+        } else {
+            FabricSqlMode::Warehouse
+        });
+    }
+    None
+}
+
+fn fabric_tsql_diagnostics_for_mode(
+    sql: &str,
+    mode: sqlly_intel::fabric_tsql::FabricSqlMode,
+) -> Vec<crate::editor::ValidationDiagnostic> {
+    use crate::editor::{DiagnosticSeverity, DiagnosticSource, ValidationDiagnostic};
+    use sqlly_intel::fabric_tsql::{FabricTsqlSeverity, lint_fabric_tsql};
+
+    lint_fabric_tsql(sql, mode)
+        .into_iter()
+        .map(|d| ValidationDiagnostic {
+            severity: match d.severity {
+                FabricTsqlSeverity::Error => DiagnosticSeverity::Error,
+                FabricTsqlSeverity::Warning => DiagnosticSeverity::Warning,
+            },
+            source: DiagnosticSource::Validation,
+            line: d.line.saturating_sub(1),
+            message: format!("[{}] {}", d.code, d.message),
+            identifier: Some(d.code.to_string()),
+            start_byte: d.start,
+            end_byte: d.end,
+            explainer: d.suggestion,
+            fix: None,
+        })
+        .collect()
+}
+
+/// Runs the Microsoft Fabric T-SQL linter (`FAB001`–`FAB008`) when `profile`
+/// points at a Fabric Warehouse or Lakehouse SQL Analytics Endpoint.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn fabric_tsql_diagnostics(
+    profile: &sqlly_core::ConnectionProfile,
+    sql: &str,
+) -> Vec<crate::editor::ValidationDiagnostic> {
+    match fabric_sql_mode_for_profile(profile) {
+        Some(mode) => fabric_tsql_diagnostics_for_mode(sql, mode),
+        None => Vec::new(),
+    }
+}
+
 fn find_line_for_identifier(sql: &str, identifier: &str) -> Option<usize> {
     let id_lower = identifier.to_lowercase();
     for (line_idx, line) in sql.lines().enumerate() {
@@ -533,6 +617,7 @@ impl AppView {
         let dialect = profile.database_type.family();
         let sql_for_map = sql.clone();
         let graph_database_type = profile.database_type;
+        let fabric_mode = fabric_sql_mode_for_profile(&profile);
         if !silent {
             self.set_status(
                 StatusLevel::Busy,
@@ -594,6 +679,12 @@ impl AppView {
                                             fix: None,
                                         }),
                                 );
+                                // Microsoft Fabric Warehouse & SQL Analytics
+                                // Endpoint T-SQL linter (`FAB001`–`FAB008`).
+                                if let Some(mode) = fabric_mode {
+                                    diagnostics
+                                        .extend(fabric_tsql_diagnostics_for_mode(&sql, mode));
+                                }
                                 let _count = diagnostics.len();
                                 editor_entity.update(cx, |e, cx| {
                                     e.set_diagnostics(diagnostics.clone(), cx);
@@ -1156,5 +1247,64 @@ mod mapping_tests {
     fn extract_table_reference_returns_last_from_or_join() {
         let sql = "SELECT * FROM dbo.A JOIN dbo.B ON 1 = 1";
         assert_eq!(extract_table_reference(sql).as_deref(), Some("dbo.B"));
+    }
+
+    #[test]
+    fn fabric_warehouse_host_triggers_fab001_and_fab002_diagnostics() {
+        let profile = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+            "SalesWarehouse",
+            "abc123.datawarehouse.fabric.microsoft.com",
+            "SalesWarehouse",
+        );
+        let sql = "CREATE TRIGGER dbo.tr_audit ON dbo.Orders AFTER INSERT AS BEGIN SELECT 1 END;\nCREATE TABLE dbo.Items (id INT IDENTITY(1,1));";
+        let diags = super::fabric_tsql_diagnostics(&profile, sql);
+        let codes: Vec<&str> = diags
+            .iter()
+            .filter_map(|d| d.identifier.as_deref())
+            .collect();
+        assert!(
+            codes.contains(&"FAB001"),
+            "expected FAB001 for CREATE TRIGGER, got {codes:?}"
+        );
+        assert!(
+            codes.contains(&"FAB002"),
+            "expected FAB002 for IDENTITY(1,1), got {codes:?}"
+        );
+        assert!(diags.iter().all(|d| d.explainer.is_some()));
+        assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
+    }
+
+    #[test]
+    fn fabric_sql_analytics_endpoint_triggers_fab008_and_normal_sql_server_does_not() {
+        let endpoint = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+            "BronzeLakehouse",
+            "xyz.sql.fabric.microsoft.com",
+            "BronzeLakehouse",
+        );
+        let sql = "INSERT INTO dbo.Orders VALUES (1);";
+        let ep_diags = super::fabric_tsql_diagnostics(&endpoint, sql);
+        assert!(
+            ep_diags
+                .iter()
+                .any(|d| d.identifier.as_deref() == Some("FAB008")),
+            "expected FAB008 for DML on SQL Analytics Endpoint"
+        );
+
+        let mut normal = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+            "ProdSQL",
+            "prod-sql.database.windows.net",
+            "AppDb",
+        );
+        let trigger_sql = "CREATE TRIGGER dbo.tr_x ON dbo.T AFTER INSERT AS SELECT 1;\nCREATE TABLE dbo.X (id INT IDENTITY(1,1));";
+        assert!(
+            super::fabric_tsql_diagnostics(&normal, trigger_sql).is_empty(),
+            "normal Azure SQL host must not emit Fabric diagnostics"
+        );
+
+        normal.server = "sql01.corp.local,1433".into();
+        assert!(
+            super::fabric_tsql_diagnostics(&normal, trigger_sql).is_empty(),
+            "normal SQL Server host must not emit Fabric diagnostics"
+        );
     }
 }

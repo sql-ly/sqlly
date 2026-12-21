@@ -92,11 +92,12 @@ impl PartView {
 }
 
 /// A numbered line of a definition part.
-fn part_line_row(line: &PartLine, n: usize, wrap: bool) -> Div {
+fn part_line_row(line: &PartLine, n: usize, wrap: bool, highlighted: bool) -> Div {
     div()
         .flex()
         .flex_row()
         .min_w_0()
+        .when(highlighted, |d| d.bg(Theme::selection_fill()))
         .child(
             div()
                 .w(s(44.0))
@@ -607,19 +608,43 @@ impl FabricStudioView {
 
     /// The part's lines as a virtual list: only the lines in view are laid
     /// out. Long lines scroll sideways, or wrap with the toggle on.
+    pub(super) fn jump_to_definition_line(
+        &mut self,
+        path: String,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let target_idx = line.saturating_sub(1);
+        self.state.selected_part = Some(path.clone());
+        self.highlighted_part_line = Some((path, line.max(1)));
+        self.part_lines.scroll_to_reveal_item(target_idx);
+        self.part_scroll
+            .scroll_to_item(target_idx, gpui::ScrollStrategy::Center);
+        cx.notify();
+    }
+
     fn render_part_lines(
         &self,
         view: Rc<PartView>,
+        part_path: &str,
         wrap: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let highlighted_line = self
+            .highlighted_part_line
+            .as_ref()
+            .filter(|(p, _)| p == part_path)
+            .map(|(_, line)| line.saturating_sub(1));
         if wrap {
             // Wrapped lines differ in height.
             return gpui::list(
                 self.part_lines.clone(),
                 cx.processor(
                     move |_this, n: usize, _window, _cx| match view.lines.get(n) {
-                        Some(line) => part_line_row(line, n, true).into_any_element(),
+                        Some(line) => part_line_row(line, n, true, highlighted_line == Some(n))
+                            .into_any_element(),
                         None => div().into_any_element(),
                     },
                 ),
@@ -634,10 +659,15 @@ impl FabricStudioView {
             view.lines.len(),
             cx.processor(move |_this, range: std::ops::Range<usize>, _window, _cx| {
                 range
-                    .filter_map(|n| view.lines.get(n).map(|line| part_line_row(line, n, false)))
+                    .filter_map(|n| {
+                        view.lines
+                            .get(n)
+                            .map(|line| part_line_row(line, n, false, highlighted_line == Some(n)))
+                    })
                     .collect::<Vec<_>>()
             }),
         )
+        .track_scroll(&self.part_scroll)
         .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item(Some(widest))
         .size_full()
@@ -792,7 +822,7 @@ impl FabricStudioView {
                     let total = view.total_lines;
                     let shown_lines = view.lines.len();
                     let shortened = view.shortened;
-                    let content = self.render_part_lines(view, wrap, cx);
+                    let content = self.render_part_lines(view, &part.path, wrap, cx);
                     div()
                         .size_full()
                         .flex()
@@ -910,12 +940,48 @@ impl FabricStudioView {
                 ),
             },
         };
+        let item_name = self
+            .state
+            .selected
+            .as_ref()
+            .map(|k| self.item_name(k))
+            .unwrap_or_default();
+        let bpa_panel = self.render_tmdl_bpa_panel(def, cx);
+        let dag_panel =
+            self.render_pipeline_dag_panel(&item_name, def, "fabric-def-copy-mermaid", cx);
         div()
             .size_full()
             .flex()
-            .flex_row()
-            .child(parts)
-            .child(div().flex_1().min_w_0().child(content))
+            .flex_col()
+            .when_some(bpa_panel, |d, panel| {
+                d.child(
+                    div()
+                        .px(s(12.0))
+                        .py(s(8.0))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .child(panel),
+                )
+            })
+            .when_some(dag_panel, |d, panel| {
+                d.child(
+                    div()
+                        .px(s(12.0))
+                        .py(s(8.0))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .child(panel),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(parts)
+                    .child(div().flex_1().min_w_0().child(content)),
+            )
             .into_any_element()
     }
 }

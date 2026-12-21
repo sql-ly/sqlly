@@ -67,7 +67,7 @@ enum Commands {
         allow_writes: bool,
     },
     /// Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights.
-    Fabric(fabric_cmd::FabricArgs),
+    Fabric(Box<fabric_cmd::FabricArgs>),
     /// Run a Lance ingestion pipeline config (dry run unless --write).
     Ingest {
         /// Pipeline configuration JSON; relative paths resolve against its directory.
@@ -1034,7 +1034,7 @@ async fn main() -> std::process::ExitCode {
 async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::process::ExitCode> {
     match command {
         Commands::Fabric(args) => {
-            let code = fabric_cmd::run(args).await;
+            let code = fabric_cmd::run(*args).await;
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));

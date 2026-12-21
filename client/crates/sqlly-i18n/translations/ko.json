@@ -88674,6 +88674,62 @@
       "tab_opened_saved": {
         "value": "연결 {name}을(를) 저장하고 SQL 탭을 열었습니다. 준비되면 실행을 누르세요.",
         "location": "Status bar → message line: message after Fabric Studio saved a new connection to a Fabric item's SQL endpoint and opened a SQL tab on it; {name} is the new connection name."
+      },
+      "kql_diag_materialized_views": {
+        "value": "구체화된 뷰",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a materialized views health query."
+      },
+      "kql_diag_materialized_views_tooltip": {
+        "value": "구체화된 뷰의 상태, 지연 및 마지막 실행 상태를 검사할 KQL 탭을 엽니다. 실행을 누르기 전까지는 아무것도 실행되지 않습니다.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Materialized views diagnostic button."
+      },
+      "kql_diag_update_policies": {
+        "value": "업데이트 정책",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a query listing active table update policies."
+      },
+      "kql_diag_update_policies_tooltip": {
+        "value": "KQL 데이터베이스 전체의 활성 테이블 업데이트 정책을 나열할 KQL 탭을 엽니다. 실행을 누르기 전까지는 아무것도 실행되지 않습니다.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Update policies diagnostic button."
+      },
+      "kql_diag_ingestion_failures": {
+        "value": "수집 실패",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a 24-hour ingestion failures query."
+      },
+      "kql_diag_ingestion_failures_tooltip": {
+        "value": "지난 24시간 동안의 수집 실패를 테이블 및 오류별로 요약할 KQL 탭을 엽니다. 실행을 누르기 전까지는 아무것도 실행되지 않습니다.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Ingestion failures diagnostic button."
+      },
+      "kql_diag_streaming_latency": {
+        "value": "스트리밍 지연",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases, live mode): compact diagnostic button opening a KQL tab prefilled with a streaming ingestion and command latency query."
+      },
+      "kql_diag_streaming_latency_tooltip": {
+        "value": "최근 KQL 명령, 쿼리 및 스트리밍 수집 지연을 검사할 KQL 탭을 엽니다. 실행을 누르기 전까지는 아무것도 실행되지 않습니다.",
+        "location": "Fabric Studio tab → item inspector (eventhouses and KQL databases): tooltip on the Streaming latency diagnostic button."
+      },
+      "copy_xmla_uri": {
+        "value": "XMLA URI 복사",
+        "location": "Fabric Studio tab → item inspector (semantic models): button copying the workspace XMLA endpoint URI to the clipboard."
+      },
+      "copy_xmla_uri_tooltip": {
+        "value": "이 시맨틱 모델 작업 영역의 Power BI XMLA 엔드포인트 URI를 복사합니다.",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy XMLA URI button."
+      },
+      "xmla_uri_copied": {
+        "value": "XMLA URI가 클립보드에 복사되었습니다",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model workspace's XMLA endpoint URI."
+      },
+      "copy_bpa_report": {
+        "value": "BPA 보고서 복사",
+        "location": "Fabric Studio tab → item inspector (semantic models, when definition is loaded): button running the local Best Practice Analyzer and copying the Markdown report."
+      },
+      "copy_bpa_report_tooltip": {
+        "value": "이 시맨틱 모델 정의에서 로컬 모범 사례 분석기를 실행하고 보고서를 Markdown으로 복사합니다.",
+        "location": "Fabric Studio tab → item inspector (semantic models): tooltip on the Copy BPA report button."
+      },
+      "bpa_report_copied": {
+        "value": "BPA 보고서가 클립보드에 복사되었습니다",
+        "location": "Fabric Studio tab → toolbar: confirmation after copying a semantic model's Best Practice Analyzer Markdown report."
       }
     },
     "tab_title": {
@@ -91920,6 +91976,136 @@
       "copy_time_travel_sql": {
         "value": "타임 트래블 SQL 복사",
         "location": "Fabric Studio → Table health: button copying a Fabric SQL Analytics Endpoint FOR TIMESTAMP AS OF time-travel SELECT query for the selected table."
+      },
+      "duckdb_section_title": {
+        "value": "로컬 0 CU DuckDB 쿼리",
+        "location": "Fabric Studio → Table health: heading above the list of readable Delta tables with one-click DuckDB (0 CU) query buttons."
+      },
+      "duckdb_button": {
+        "value": "DuckDB (0 CU)",
+        "location": "Fabric Studio → Table health: per-table button opening a local DuckDB query tab over OneLake without consuming Fabric Capacity Units."
+      },
+      "duckdb_button_tooltip": {
+        "value": "이 테이블의 OneLake Delta 파일에 대한 로컬 DuckDB 쿼리를 엽니다(Fabric CU 0 소비). 실행을 누르기 전까지는 아무것도 실행되지 않습니다.",
+        "location": "Fabric Studio → Table health: tooltip on the per-table DuckDB (0 CU) button."
+      },
+      "duckdb_tab_title": {
+        "value": "{table} (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Query tab strip: title of a local DuckDB query tab opened from Table health; {table} is the Lakehouse table name."
+      },
+      "duckdb_tab_opened": {
+        "value": "로컬 DuckDB 쿼리 탭 {title} (0 CU)을(를) 열었습니다. 준비되면 실행을 누르세요.",
+        "location": "Status bar → message line: confirmation after Fabric Studio opened a local zero-CU DuckDB query tab; {title} is the new tab title."
+      }
+    },
+    "analysis": {
+      "pipeline_dag_title": {
+        "value": "파이프라인 DAG 및 임계 경로",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: heading above the Data Pipeline activity DAG summary."
+      },
+      "pipeline_dag_stats": {
+        "value": "{activities}개 작업 · {waves}개 웨이브 · {edges}개 종속성",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: summary line showing activity, wave, and dependency counts."
+      },
+      "pipeline_dag_critical_path": {
+        "value": "임계 경로: {path}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: critical path chain of activities in execution order."
+      },
+      "pipeline_dag_cycle_warning": {
+        "value": "종속성 순환이 감지됨: {nodes}",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: inline error shown when a dependency cycle is detected."
+      },
+      "pipeline_dag_copy_mermaid": {
+        "value": "Mermaid DAG 복사",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: button that copies the pipeline activity DAG as a Mermaid flowchart."
+      },
+      "pipeline_dag_copy_mermaid_tooltip": {
+        "value": "파이프라인 작업 DAG를 Mermaid 순서도로 복사합니다",
+        "location": "Fabric Studio → Runs / Definition → Pipeline DAG panel: tooltip for the Copy Mermaid DAG button."
+      },
+      "bpa_title": {
+        "value": "시맨틱 모델 TMDL 및 로컬 BPA",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: heading above Semantic Model Best Practice Analyzer findings."
+      },
+      "bpa_model_stats": {
+        "value": "테이블 {tables}개 · 측정값 {measures}개 · 관계 {relationships}개",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of tables, measures, and relationships checked."
+      },
+      "bpa_counts": {
+        "value": "오류 {errors} · 경고 {warnings} · 정보 {infos}",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: summary counts of BPA errors, warnings, and informational findings."
+      },
+      "bpa_clean": {
+        "value": "모범 사례 분석기 결과가 없습니다.",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: status message shown when no BPA findings are reported."
+      },
+      "bpa_severity_error": {
+        "value": "오류",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Error finding."
+      },
+      "bpa_severity_warning": {
+        "value": "경고",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for a Warning finding."
+      },
+      "bpa_severity_info": {
+        "value": "정보",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: severity badge label for an Info finding."
+      },
+      "bpa_jump_tooltip": {
+        "value": "{path}의 {line}번째 줄로 이동",
+        "location": "Fabric Studio → Definition → TMDL & Local BPA panel: tooltip on the path:line jump button for a finding."
+      },
+      "maintenance_title": {
+        "value": "Delta 유지 관리 및 스토리지 비용",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: heading above maintenance and storage summary."
+      },
+      "maintenance_stats": {
+        "value": "회수 가능 예상 {reclaimable_gb} GB · 우선 테이블 {priority_count}개 · 월 예상 스토리지 ${monthly_cost}",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: summary line with estimated reclaimable GB, priority table count, and monthly storage cost."
+      },
+      "maintenance_copy_notebook": {
+        "value": "Spark OPTIMIZE/VACUUM 노트북 복사",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that copies a generated Spark OPTIMIZE/VACUUM notebook."
+      },
+      "maintenance_copy_notebook_tooltip": {
+        "value": "OPTIMIZE 및 VACUUM 셀이 포함된 바로 실행 가능한 Spark 노트북(.ipynb)을 복사합니다",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Copy Spark OPTIMIZE/VACUUM notebook button."
+      },
+      "maintenance_query_files_duckdb": {
+        "value": "DuckDB로 Files/ 쿼리 (0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: button that opens a local zero-CU DuckDB query over the lakehouse Files/ folder."
+      },
+      "maintenance_query_files_duckdb_tooltip": {
+        "value": "Fabric CU를 사용하지 않고 이 레이크하우스의 Files/ 폴더에 대한 로컬 DuckDB 쿼리를 엽니다",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tooltip for the Query Files/ with DuckDB (0 CU) button."
+      },
+      "maintenance_files_tab_title": {
+        "value": "{lakehouse} Files/ (DuckDB 0 CU)",
+        "location": "Fabric Studio → Table health → Delta Maintenance & Storage Cost panel: tab title for a local DuckDB query over a lakehouse Files/ folder."
+      },
+      "effective_access_title": {
+        "value": "유효 액세스 시뮬레이터",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: heading above simulated effective permissions."
+      },
+      "effective_access_summary": {
+        "value": "일치하는 보안 주체 {matched}개 · OneLake RBAC 우회 {bypasses}건",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: summary line showing matched principal count and OneLake RBAC bypass count."
+      },
+      "effective_access_empty": {
+        "value": "현재 필터와 일치하는 보안 주체가 없습니다.",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: empty state when no principals match the filter."
+      },
+      "effective_access_row_stats": {
+        "value": "작업 영역 {workspaces}개 · OneLake 권한 {onelake}개",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: per-principal summary of workspace role count and OneLake grant count."
+      },
+      "effective_access_bypass_badge": {
+        "value": "우회 ({count})",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: warning badge showing how many OneLake RBAC bypasses apply to a principal."
+      },
+      "effective_access_more": {
+        "value": "전체 {total}개 중 {shown}개의 보안 주체를 표시 중입니다. 위 필터를 구체화하세요.",
+        "location": "Fabric Studio → Access → Effective Access Simulator panel: truncation note when more principals match than are displayed."
       }
     }
   },

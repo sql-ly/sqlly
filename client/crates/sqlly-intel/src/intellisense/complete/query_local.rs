@@ -475,7 +475,7 @@ pub(crate) fn find_object<'a>(
         len += 1;
     }
     let index = catalog.index();
-    match &parts_buf[..len] {
+    let found = match &parts_buf[..len] {
         [bare] => index
             .by_name(bare)
             .first()
@@ -494,6 +494,23 @@ pub(crate) fn find_object<'a>(
                     .as_ref()
                     .is_some_and(|database| database.eq_ignore_ascii_case(db))
             }),
+        _ => None,
+    };
+    if found.is_some() {
+        return found;
+    }
+    let builtins = crate::fabric_tsql::fabric_query_insights_builtin_objects();
+    match &parts_buf[..len] {
+        [bare] => builtins
+            .iter()
+            .find(|obj| obj.name.eq_ignore_ascii_case(bare)),
+        [schema, bare] | [_, schema, bare] => builtins.iter().find(|obj| {
+            obj.name.eq_ignore_ascii_case(bare)
+                && obj
+                    .schema
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(schema))
+        }),
         _ => None,
     }
 }

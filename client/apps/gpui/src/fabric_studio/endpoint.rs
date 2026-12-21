@@ -60,6 +60,8 @@ pub(super) enum EndpointAction {
     CopyQueryUri,
     /// "New KQL query": an empty KQL tab connected to the Kusto query URI.
     NewKqlQuery,
+    /// A connected KQL tab prefilled with `kql` (Eventhouse/KQL diagnostics).
+    OpenKql(String),
 }
 
 /// Endpoint lookups of the current load. Keyed by the view generation, so a
@@ -236,7 +238,18 @@ impl FabricStudioView {
             EndpointAction::NewKqlQuery => {
                 self.resolve_endpoint(key.clone(), cx, move |this, cx| {
                     if let Some(conn) = this.kusto_endpoint_connection(&key) {
-                        cx.emit(FabricStudioEvent::OpenEndpointKql { conn });
+                        cx.emit(FabricStudioEvent::OpenEndpointKql { conn, kql: None });
+                    }
+                });
+                return;
+            }
+            EndpointAction::OpenKql(kql) => {
+                self.resolve_endpoint(key.clone(), cx, move |this, cx| {
+                    if let Some(conn) = this.kusto_endpoint_connection(&key) {
+                        cx.emit(FabricStudioEvent::OpenEndpointKql {
+                            conn,
+                            kql: Some(kql),
+                        });
                     }
                 });
                 return;
@@ -442,8 +455,112 @@ impl FabricStudioView {
                             this.endpoint_action(key.clone(), EndpointAction::CopyQueryUri, cx)
                         })),
                 );
+                if live
+                    && let Some(Load::Ready(EndpointLookup::Kusto(ep))) =
+                        self.endpoint_state(&item.key)
+                {
+                    let db_name = ep
+                        .database
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&item.display_name);
+                    let diag_tabs = sqlly_fabric::kql_ops::diagnostic_tabs(db_name);
+                    const DIAG_SPECS: &[(&str, &str, &str)] = &[
+                        (
+                            "materialized-views-health",
+                            "fabric_studio.endpoint.kql_diag_materialized_views",
+                            "fabric_studio.endpoint.kql_diag_materialized_views_tooltip",
+                        ),
+                        (
+                            "update-policies",
+                            "fabric_studio.endpoint.kql_diag_update_policies",
+                            "fabric_studio.endpoint.kql_diag_update_policies_tooltip",
+                        ),
+                        (
+                            "ingestion-failures",
+                            "fabric_studio.endpoint.kql_diag_ingestion_failures",
+                            "fabric_studio.endpoint.kql_diag_ingestion_failures_tooltip",
+                        ),
+                        (
+                            "streaming-ingestion-latency",
+                            "fabric_studio.endpoint.kql_diag_streaming_latency",
+                            "fabric_studio.endpoint.kql_diag_streaming_latency_tooltip",
+                        ),
+                    ];
+                    for (ix, (tab_id, label_key, tooltip_key)) in DIAG_SPECS.iter().enumerate() {
+                        if let Some(tab) = diag_tabs.iter().find(|t| t.id == *tab_id) {
+                            let key = item.key.clone();
+                            let kql = tab.kql.clone();
+                            out.push(
+                                Button::new(("fabric-insp-kql-diag", ix))
+                                    .small()
+                                    .outline()
+                                    .disabled(!enabled)
+                                    .label(t(label_key))
+                                    .tooltip(t(tooltip_key))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.endpoint_action(
+                                            key.clone(),
+                                            EndpointAction::OpenKql(kql.clone()),
+                                            cx,
+                                        )
+                                    })),
+                            );
+                        }
+                    }
+                }
             }
-            None => {}
+            None => {
+                if item.item_type == sqlly_fabric::ItemType::SemanticModel {
+                    if let Some(workspace_name) = self
+                        .state
+                        .inventory
+                        .ready()
+                        .and_then(|inv| inv.workspace(&item.key.workspace_id))
+                        .map(|ws| ws.display_name.clone())
+                    {
+                        let xmla_uri = sqlly_fabric::vertipaq::xmla_endpoint_uri(&workspace_name);
+                        out.push(
+                            Button::new("fabric-insp-copy-xmla")
+                                .small()
+                                .outline()
+                                .label(t("fabric_studio.endpoint.copy_xmla_uri"))
+                                .tooltip(t("fabric_studio.endpoint.copy_xmla_uri_tooltip"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy(
+                                        xmla_uri.clone(),
+                                        "fabric_studio.endpoint.xmla_uri_copied",
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                    if matches!(self.state.definitions.get(&item.key), Some(Load::Ready(_))) {
+                        let key = item.key.clone();
+                        out.push(
+                            Button::new("fabric-insp-copy-bpa")
+                                .small()
+                                .outline()
+                                .label(t("fabric_studio.endpoint.copy_bpa_report"))
+                                .tooltip(t("fabric_studio.endpoint.copy_bpa_report_tooltip"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(Load::Ready(def)) = this.state.definitions.get(&key)
+                                    {
+                                        let model =
+                                            sqlly_fabric::tmdl_explorer::parse_semantic_model(def);
+                                        let report = sqlly_fabric::bpa::run_bpa(&model);
+                                        let md = sqlly_fabric::bpa::bpa_to_markdown(&report);
+                                        this.copy(
+                                            md,
+                                            "fabric_studio.endpoint.bpa_report_copied",
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        );
+                    }
+                }
+            }
         }
         out
     }

@@ -2309,6 +2309,21 @@ impl FabricStudioView {
                 cx,
             ))
             .child(self.run_source_row(run, cx))
+            .when_some(
+                self.state
+                    .definitions
+                    .get(&run.item)
+                    .and_then(Load::ready)
+                    .and_then(|def| {
+                        self.render_pipeline_dag_panel(
+                            &item_name,
+                            def,
+                            "fabric-run-copy-mermaid",
+                            cx,
+                        )
+                    }),
+                |d, panel| d.child(div().pt(s(6.0)).child(panel)),
+            )
             .child(
                 // Next steps hug their labels, left-aligned.
                 div()

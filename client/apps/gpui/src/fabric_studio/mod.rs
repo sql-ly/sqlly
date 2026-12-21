@@ -8,6 +8,7 @@
 
 mod access;
 pub mod access_state;
+mod analysis_panels;
 mod definition_ui;
 pub mod drift_endpoint;
 mod drift_ui;
@@ -160,10 +161,17 @@ pub enum FabricStudioEvent {
         conn: endpoint::EndpointConnection,
         sql: Option<String>,
     },
-    /// Open an empty KQL tab connected to an eventhouse or KQL database's
-    /// query URI. Nothing runs until the user presses Run.
+    /// Open a KQL tab connected to an eventhouse or KQL database's query URI,
+    /// prefilled with `kql` when given. Nothing runs until the user presses Run.
     OpenEndpointKql {
         conn: endpoint::EndpointConnection,
+        kql: Option<String>,
+    },
+    /// Open a local zero-CU DuckDB query tab prefilled with OneLake `abfss://`
+    /// SQL. Nothing runs until the user presses Run.
+    OpenDuckDbQuery {
+        title: String,
+        sql: String,
     },
     /// Read the SQL analytics endpoint columns of `tables` (live Schema
     /// drift); the app answers through
@@ -289,6 +297,9 @@ pub struct FabricStudioView {
     /// list of its lines when they wrap.
     part_view: std::cell::RefCell<Option<Rc<PartView>>>,
     part_lines: gpui::ListState,
+    part_scroll: gpui::UniformListScrollHandle,
+    /// `(part_path, 1-based line)` jumped to from a BPA finding.
+    highlighted_part_line: Option<(String, usize)>,
     /// Lineage list scroll (the list of the current direction), kept on the
     /// keyboard cursor.
     lineage_scroll: ScrollHandle,
@@ -536,6 +547,8 @@ impl FabricStudioView {
             runs_serial: Cell::new(0),
             part_view: Default::default(),
             part_lines: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.0)),
+            part_scroll: gpui::UniformListScrollHandle::new(),
+            highlighted_part_line: None,
             lineage_scroll: ScrollHandle::new(),
             lineage_note_open: false,
             schedule_grid: Default::default(),

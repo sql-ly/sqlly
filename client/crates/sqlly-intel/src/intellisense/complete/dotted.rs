@@ -197,6 +197,34 @@ fn emit_tables_for_schema(
             );
         }
     }
+
+    if schema.eq_ignore_ascii_case("queryinsights") || schema.eq_ignore_ascii_case("sys") {
+        for object in crate::fabric_tsql::fabric_query_insights_builtin_objects() {
+            let matches_schema = object
+                .schema
+                .as_deref()
+                .is_some_and(|object_schema| segment_matches(object_schema, schema));
+            if !matches_schema {
+                continue;
+            }
+            let object_schema = object.schema.as_deref().unwrap_or(schema);
+            push_dotted_match(
+                items,
+                partial,
+                &object.name,
+                &object.name,
+                CompletionKind::Table,
+                CompletionSource::Builtin,
+                80,
+                fuzzy::CONTAINS_SCORE,
+                &mut label_buf,
+                |buf| {
+                    buf.clear();
+                    let _ = write!(buf, "{object_schema}.{}", object.name);
+                },
+            );
+        }
+    }
 }
 
 /// Emits column completions for the table identified by `(schema, table)`.
@@ -303,6 +331,56 @@ fn emit_columns_for_table(
                                     "{}.{}",
                                     fs_table.source_node.node.name, column.node.name
                                 );
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    let check_builtins = match schema {
+        Some(s) => s.eq_ignore_ascii_case("queryinsights") || s.eq_ignore_ascii_case("sys"),
+        None => true,
+    };
+    if check_builtins {
+        for object in crate::fabric_tsql::fabric_query_insights_builtin_objects() {
+            if !segment_matches(&object.name, table) {
+                continue;
+            }
+            if let Some(schema) = schema {
+                let matches_schema = object
+                    .schema
+                    .as_deref()
+                    .is_some_and(|object_schema| segment_matches(object_schema, schema));
+                if !matches_schema {
+                    continue;
+                }
+            }
+            for column in &object.columns {
+                push_dotted_match(
+                    items,
+                    partial,
+                    column,
+                    column,
+                    CompletionKind::Column,
+                    CompletionSource::Builtin,
+                    82,
+                    i32::MIN,
+                    &mut label_buf,
+                    |buf| {
+                        buf.clear();
+                        match schema {
+                            Some(_) => {
+                                if let Some(object_schema) = object.schema.as_deref() {
+                                    let _ =
+                                        write!(buf, "{object_schema}.{}.{}", object.name, column);
+                                } else {
+                                    let _ = write!(buf, "{}.{}", object.name, column);
+                                }
+                            }
+                            None => {
+                                let _ = write!(buf, "{}.{}", object.name, column);
                             }
                         }
                     },

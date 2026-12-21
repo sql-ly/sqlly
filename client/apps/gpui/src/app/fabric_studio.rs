@@ -88,8 +88,23 @@ impl AppView {
             FabricStudioEvent::OpenEndpointSql { conn, sql } => {
                 self.open_fabric_endpoint_sql(conn, sql.clone(), cx);
             }
-            FabricStudioEvent::OpenEndpointKql { conn } => {
-                self.open_fabric_endpoint_kql(conn, cx);
+            FabricStudioEvent::OpenEndpointKql { conn, kql } => {
+                self.open_fabric_endpoint_kql(conn, kql.clone(), cx);
+            }
+            FabricStudioEvent::OpenDuckDbQuery { title, sql } => {
+                self.new_tab(cx, Some(sql.clone()));
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.name = title.clone();
+                    tab.auto_named = false;
+                }
+                self.set_status(
+                    StatusLevel::Info,
+                    crate::localization::format(
+                        "fabric_studio.table_health.duckdb_tab_opened",
+                        &[("title", title.as_str())],
+                    ),
+                );
+                cx.notify();
             }
             FabricStudioEvent::ReadEndpointColumns {
                 lakehouse,
@@ -275,6 +290,7 @@ impl AppView {
     fn open_fabric_endpoint_kql(
         &mut self,
         conn: &crate::fabric_studio::endpoint::EndpointConnection,
+        kql: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some((profile, created)) = self.fabric_kusto_profile(conn, cx) else {
@@ -283,7 +299,7 @@ impl AppView {
         };
         let name = profile.name.clone();
         self.with_explorer_target_active(Some(profile), cx, move |app, cx| {
-            app.new_tab(cx, None);
+            app.new_tab(cx, kql);
             app.announce_fabric_tab(created, &name, cx);
         });
         cx.notify();

@@ -588,6 +588,23 @@ pub fn complete_prepared_for_server(
                 &prefix,
             );
         }
+        if server == DatabaseType::SqlServer
+            && !prefix.is_empty()
+            && !catalog
+                .schemas
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("queryinsights"))
+        {
+            push_match(
+                &mut items,
+                "queryinsights",
+                "queryinsights",
+                CompletionKind::Schema,
+                CompletionSource::Builtin,
+                30,
+                &prefix,
+            );
+        }
     }
 
     let prefix_has_dot = prefix.contains('.');

@@ -71,6 +71,19 @@ fn time_travel_sql_for_table(tbl: &TableHealth) -> String {
     sqlly_fabric::time_travel::time_travel_sql(schema, table, &commit)
 }
 
+fn duckdb_query_for_table(
+    lakehouse: &ResourceKey,
+    tbl: &TableHealth,
+) -> Result<sqlly_fabric::duckdb_onelake::DuckDbQuerySpec, String> {
+    let target = sqlly_fabric::duckdb_onelake::OneLakeTarget::DeltaTable {
+        workspace_id: lakehouse.workspace_id.clone(),
+        lakehouse_id: lakehouse.item_id.clone(),
+        schema: tbl.table.schema.clone(),
+        table: tbl.table.name.clone(),
+    };
+    sqlly_fabric::duckdb_onelake::generate_duckdb_query(&target, Some(100), true)
+}
+
 /// Records a finished read. On live data it also rebuilds this
 /// lakehouse's Schema drift tables from the logs' schemas: the Delta side
 /// is real, the endpoint side is "not read yet" until its columns arrive.
@@ -878,6 +891,55 @@ impl FabricStudioView {
         let rows_shown = h.tables.len().clamp(1, 12) as f32;
         let grid_height = (rows_shown + 1.5) * Theme::row_height() + Theme::scaled(16.0);
 
+        let mut duckdb_rows = div().flex().flex_col().gap(s(4.0));
+        let mut readable_tables = 0usize;
+        for (ix, th) in h.tables.iter().enumerate() {
+            if th.log.is_err() {
+                continue;
+            }
+            let Ok(spec) = duckdb_query_for_table(&h.lakehouse, th) else {
+                continue;
+            };
+            readable_tables += 1;
+            let table_display = th.table.display();
+            let title = tf(
+                "fabric_studio.table_health.duckdb_tab_title",
+                &[("table", table_display.as_str())],
+            );
+            let sql = spec.sql;
+            duckdb_rows = duckdb_rows.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(s(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_family(mono())
+                            .text_color(Theme::text())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(table_display),
+                    )
+                    .child(
+                        Button::new(("fabric-health-duckdb", ix))
+                            .small()
+                            .outline()
+                            .label(t("fabric_studio.table_health.duckdb_button"))
+                            .tooltip(t("fabric_studio.table_health.duckdb_button_tooltip"))
+                            .on_click(cx.listener(move |_this, _, _, cx| {
+                                cx.emit(FabricStudioEvent::OpenDuckDbQuery {
+                                    title: title.clone(),
+                                    sql: sql.clone(),
+                                });
+                            })),
+                    ),
+            );
+        }
+
         let warn = || glyph(IconName::TriangleAlert, Theme::warning());
         let mut findings = div().flex().flex_col().gap(s(6.0));
         let mut shown = 0usize;
@@ -1001,6 +1063,22 @@ impl FabricStudioView {
                     )
                     .when_some(grid, |d, grid| {
                         d.child(div().h(px(grid_height)).child(grid))
+                    })
+                    .child(self.render_maintenance_storage_panel(h, cx))
+                    .when(readable_tables > 0, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(s(6.0))
+                                .max_w(s(SECTION_MAX_WIDTH))
+                                .child(
+                                    div().font_weight(FontWeight::SEMIBOLD).child(t(
+                                        "fabric_studio.table_health.duckdb_section_title",
+                                    )),
+                                )
+                                .child(duckdb_rows),
+                        )
                     })
                     .child(
                         div()
@@ -1183,5 +1261,18 @@ mod tests {
         assert_eq!(targets[st.selected_table], foreign);
         assert_eq!(st.selected_table, 0);
         assert!(st.drift_rev > rev, "the table chooser is refilled");
+    }
+
+    #[test]
+    fn duckdb_query_builds_zero_cu_abfss_script() {
+        let mut st = StudioState::new();
+        st.load_sample(now());
+        let key = gold(&st);
+        let health = read(&key, FactSource::SampleData);
+        let tbl = health.tables.iter().find(|t| t.log.is_ok()).unwrap();
+        let spec = duckdb_query_for_table(&key, tbl).unwrap();
+        assert!(spec.abfss_uri.starts_with("abfss://"));
+        assert!(spec.sql.contains("delta_scan("));
+        assert!(spec.sql.contains("0 Fabric CUs"));
     }
 }

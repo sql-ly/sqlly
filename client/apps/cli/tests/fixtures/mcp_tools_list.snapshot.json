@@ -1,15 +1,18 @@
 {
-  "id": 2,
   "jsonrpc": "2.0",
+  "id": 2,
   "result": {
     "tools": [
       {
-        "annotations": {
-          "readOnlyHint": true
-        },
+        "name": "describe_table",
         "description": "Columns, types, and nullability for one table.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
           "properties": {
             "connection": {
               "type": "string"
@@ -24,51 +27,600 @@
               "description": "`schema.table` or bare table name.",
               "type": "string"
             }
-          },
-          "required": [
-            "connection",
-            "table"
-          ],
-          "type": "object"
+          }
         },
-        "name": "describe_table"
-      },
-      {
         "annotations": {
           "readOnlyHint": true
+        }
+      },
+      {
+        "name": "fabric_bpa",
+        "description": "Read-only local Semantic Model Best Practice Analyzer (BPA) returning tabular model lint findings with source paths and line numbers.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample semantic model instead of live Fabric APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
         },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_capacity_metrics",
+        "description": "Read-only Microsoft Fabric F-SKU capacity metrics, throttling/rejection windows, right-sizing recommendation, and workspace/domain chargeback analysis.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "input_json": {
+              "description": "Optional JSON-encoded `CapacityMetricsInput` bundle to analyze directly.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sku": {
+              "description": "Optional F-SKU override (e.g. `\"F32\"`, `\"F64\"`, `\"F128\"`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample capacity metrics instead of providing `input_json`.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_column_impact",
+        "description": "Read-only report-to-lakehouse column impact analysis answering what SQL views, Semantic Model columns, DAX measures, relationships, RLS rules, and Power BI visuals break if a column is dropped or renamed.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "table",
+            "column"
+          ],
+          "type": "object",
+          "properties": {
+            "table": {
+              "description": "Delta/SQL table name (e.g. `\"dbo.orders\"` or `\"orders\"`).",
+              "type": "string"
+            },
+            "column": {
+              "description": "Column name being evaluated for drop or rename (e.g. `\"discount_pct\"`).",
+              "type": "string"
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_delta_history",
+        "description": "Read-only Delta table commit history and schema evolution diffs read directly from `_delta_log/*.json` at zero CU cost.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "table": {
+              "description": "Optional Delta table name (e.g. `\"orders\"` or `\"Tables/orders\"`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live OneLake Delta logs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_direct_lake",
+        "description": "Read-only Direct Lake F-SKU guardrail and DirectQuery fallback risk audit across Semantic Models and backing Delta tables.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_effective_access",
+        "description": "Read-only effective permissions simulator merging Workspace Roles, Item Shares, SQL GRANT/DENY, and OneLake Data Access Roles with group provenance.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "principal": {
+              "description": "Optional principal ID, display name, or UPN filter (e.g. `\"alice\"`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_freshness_sla",
+        "description": "Read-only Lakehouse table data freshness SLA evaluator (including silent 0-row breaches) and Direct Lake to DirectQuery fallback telemetry summary.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "input_json": {
+              "description": "Optional JSON-encoded freshness SLA input (`rules`, `observations`, optional `fallback_events`, optional `now_utc`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample freshness SLA rules, Delta observations, and fallback events.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_hotspots",
+        "description": "Read-only Microsoft Fabric capacity and CU hotspot analysis (schedule collision storms, retry storms, runaway durations, small-file scan tax, paused capacities).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric REST APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_inventory",
+        "description": "Read-only Microsoft Fabric inventory: list workspaces and items (JSON). Pass `sample: true` for the built-in Larkspur sample tenant, or set `FABRIC_TOKEN` for live Fabric REST.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric REST APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "workspace": {
+              "description": "Optional workspace ID or display name filter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_lineage",
+        "description": "Read-only Microsoft Fabric item lineage graph (JSON or Mermaid flowchart), optionally focused on upstream/downstream dependencies of one item.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "item_id": {
+              "description": "Optional item ID or display name to focus the lineage graph on (upstream & downstream).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "description": "Output format: `\"json\"` (default) or `\"mermaid\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric REST APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_maintenance_plan",
+        "description": "Read-only Delta maintenance planner ranking tables by urgency and generating OPTIMIZE VORDER / VACUUM maintenance plans without executing them.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "retention_hours": {
+              "description": "Delta VACUUM retention window in hours (default: 168).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live OneLake Delta logs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_onelake_files",
+        "description": "Read-only OneLake `Files/` folder and shortcut analyzer producing folder size rollups, file format counts, shortcut health diagnostics, and zero-CU DuckDB SQL snippets.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "input_json": {
+              "description": "Optional JSON-encoded OneLake `Files/` input (`workspace`, `lakehouse`, `entries`, optional `shortcuts`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace": {
+              "description": "Optional workspace name/ID override.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "lakehouse": {
+              "description": "Optional lakehouse name/ID override.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample OneLake `Files/` entries and shortcut checks.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_preflight",
+        "description": "Read-only pre-promotion deployment pipeline preflight check (cross-environment GUIDs, stage diff, schema drift, shortcuts).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "from_stage": {
+              "description": "Source deployment stage name (e.g. `\"Development\"`, `\"Test\"`). Defaults to the first stage.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "to_stage": {
+              "description": "Target deployment stage name (e.g. `\"Test\"`, `\"Production\"`). Defaults to the next stage.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric REST APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_schedule_optimize",
+        "description": "Read-only schedule staggering optimizer proposing minimal minute offsets to flatten Fabric F-SKU CU concurrency spikes.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_search",
+        "description": "Read-only full-text or regex search across decoded Microsoft Fabric item definitions (Notebooks, Pipelines, Semantic Models, Reports).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "pattern"
+          ],
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "description": "Literal text or regular expression to search across decoded Fabric item definitions.",
+              "type": "string"
+            },
+            "regex": {
+              "description": "Treat `pattern` as a regular expression (default: false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "case_sensitive": {
+              "description": "Match case sensitively (default: false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live Fabric REST APIs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_table_health",
+        "description": "Read-only Lakehouse Delta table health inspection (live files, small-file share, deletion vectors, V-Order, OPTIMIZE/VACUUM findings) from Delta logs alone.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant instead of live OneLake Delta logs.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_tenant_audit",
+        "description": "Read-only Microsoft Fabric tenant governance audit covering tenant settings baseline, stale/zero-view items, orphaned workspaces, domain/sensitivity/endorsement coverage, expiring credentials, gateway health, and BCDR posture.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "input_json": {
+              "description": "Optional JSON-encoded `TenantGovernanceInput` bundle to audit directly.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stale_lookback_days": {
+              "description": "Optional override for stale item lookback window in days.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "credential_warning_days": {
+              "description": "Optional override for Entra credential expiry warning window in days.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "sample": {
+              "description": "Use the built-in synthetic Larkspur sample tenant governance snapshot.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "fabric_tsql_lint",
+        "description": "Read-only T-SQL compatibility linter for Microsoft Fabric Data Warehouse (`warehouse`) and Lakehouse SQL Analytics Endpoint (`sql-endpoint`).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "sql": {
+              "description": "T-SQL script or query to lint for Microsoft Fabric compatibility.",
+              "type": "string"
+            },
+            "mode": {
+              "description": "Target Fabric SQL surface: `\"warehouse\"` (default) or `\"sql-endpoint\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true
+        }
+      },
+      {
+        "name": "get_proposal_status",
         "description": "Status of a proposal: pending | opened | executed | rejected | expired.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "id"
+          ],
+          "type": "object",
           "properties": {
             "id": {
               "type": "string"
             }
-          },
-          "required": [
-            "id"
-          ],
-          "type": "object"
+          }
         },
-        "name": "get_proposal_status"
-      },
-      {
         "annotations": {
           "readOnlyHint": true
-        },
+        }
+      },
+      {
+        "name": "get_schema_context",
         "description": "Token-budgeted schema summary for prompting.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
           "properties": {
-            "budget": {
-              "description": "Approximate token budget, 256..=8000 (default 2000).",
-              "format": "uint",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "connection": {
               "type": "string"
             },
@@ -77,33 +629,42 @@
                 "string",
                 "null"
               ]
+            },
+            "budget": {
+              "description": "Approximate token budget, 256..=8000 (default 2000).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
             }
-          },
-          "required": [
-            "connection"
-          ],
-          "type": "object"
+          }
         },
-        "name": "get_schema_context"
-      },
-      {
         "annotations": {
           "readOnlyHint": true
-        },
+        }
+      },
+      {
+        "name": "list_connections",
         "description": "List the database connections SQLLY exposes to this agent (name, engine, database, environment). Production connections are listed but refused for every other tool.",
         "inputSchema": {
-          "properties": {},
-          "type": "object"
+          "type": "object",
+          "properties": {}
         },
-        "name": "list_connections"
-      },
-      {
         "annotations": {
           "readOnlyHint": true
-        },
+        }
+      },
+      {
+        "name": "list_tables",
         "description": "List tables (schema.name) in a connection/database.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
           "properties": {
             "connection": {
               "description": "Connection name or id from list_connections.",
@@ -121,18 +682,21 @@
                 "null"
               ]
             }
-          },
-          "required": [
-            "connection"
-          ],
-          "type": "object"
+          }
         },
-        "name": "list_tables"
+        "annotations": {
+          "readOnlyHint": true
+        }
       },
       {
+        "name": "open_in_app",
         "description": "Open a query tab in the SQLLY app for this connection, optionally pre-filled with SQL. Nothing executes.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
           "properties": {
             "connection": {
               "type": "string"
@@ -150,21 +714,19 @@
                 "null"
               ]
             }
-          },
-          "required": [
-            "connection"
-          ],
-          "type": "object"
-        },
-        "name": "open_in_app"
+          }
+        }
       },
       {
-        "annotations": {
-          "destructiveHint": true
-        },
+        "name": "propose_write",
         "description": "Propose a data-changing statement. It is never executed by this server: SQLLY shows the exact SQL to the user, who confirms or declines. Returns a proposal id; poll get_proposal_status.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
           "properties": {
             "connection": {
               "type": "string"
@@ -179,32 +741,23 @@
               "description": "Exact SQL to propose. It is NOT executed here; SQLLY shows it to the user for confirmation.",
               "type": "string"
             }
-          },
+          }
+        },
+        "annotations": {
+          "destructiveHint": true
+        }
+      },
+      {
+        "name": "run_readonly_query",
+        "description": "Run ONE SELECT and return up to `limit` rows as a text table. Non-SELECT SQL is refused without executing, and the database runs the SELECT in a read-only transaction that is always rolled back.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
             "connection",
             "sql"
           ],
-          "type": "object"
-        },
-        "name": "propose_write"
-      },
-      {
-        "annotations": {
-          "readOnlyHint": true
-        },
-        "description": "Run ONE SELECT and return up to `limit` rows as a text table. Non-SELECT SQL is refused without executing, and the database runs the SELECT in a read-only transaction that is always rolled back.",
-        "inputSchema": {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
           "properties": {
-            "cell_char_limit": {
-              "description": "Max characters per cell, ≤ 2000.",
-              "format": "uint",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "connection": {
               "type": "string"
             },
@@ -214,27 +767,33 @@
                 "null"
               ]
             },
-            "limit": {
-              "description": "Max rows, ≤ 100 (policy may lower it).",
-              "format": "uint",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "sql": {
               "description": "A single SELECT (or WITH … SELECT). Anything else is refused without executing.",
               "type": "string"
+            },
+            "limit": {
+              "description": "Max rows, ≤ 100 (policy may lower it).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "cell_char_limit": {
+              "description": "Max characters per cell, ≤ 2000.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
             }
-          },
-          "required": [
-            "connection",
-            "sql"
-          ],
-          "type": "object"
+          }
         },
-        "name": "run_readonly_query"
+        "annotations": {
+          "readOnlyHint": true
+        }
       }
     ]
   }
