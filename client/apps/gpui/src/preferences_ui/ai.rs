@@ -232,19 +232,19 @@ impl PreferencesWindow {
     // AI > Autocomplete (FIM)
     // ============================================================
 
-    /// Unlike the other AI panes, this one has a real consumer:
-    /// `FimCompletionService` reads every field below, and `schedule_fim_request`
-    /// gates on `enabled`. The controls were still hardcoded literals — and the
-    /// literals disagreed with the struct's own defaults (the pane claimed 2048
-    /// max context tokens against a default of 4096, temperature 0.2 against
-    /// 0.1), so the numbers on screen described no state that ever existed.
+    /// Renders the Autocomplete (FIM) pane: off-by-default master switches,
+    /// local vs cloud backend selector, 1-click Local Setup Wizard with
+    /// hardware detection and per-model performance estimates, cloud provider
+    /// configuration, live test & benchmark, schema context & caching, and
+    /// full generation tuning.
     pub(super) fn render_ai_fim(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let f = self.store.fim();
-        self.pane_container(vec![
+        let mut children: Vec<AnyElement> = vec![
             self.heading(&crate::localization::text(
                 "settings.ai.heading.autocomplete_fim",
             )),
             self.intro(&crate::localization::text("settings.ai.intro.autocomplete")),
+            // ---- Enable (off by default) ----
             self.section_header(&crate::localization::text(
                 "settings.ai.section_header.enable",
             )),
@@ -262,110 +262,973 @@ impl PreferencesWindow {
                 |p| p.enable_for_new_queries = !p.enable_for_new_queries,
                 cx,
             ),
+            // ---- Backend ----
             self.section_header(&crate::localization::text(
-                "settings.ai.section_header.model",
+                "settings.ai.fim_setup.section_backend",
             )),
             self.labeled_row(
-                &crate::localization::text("settings.ai.labeled_row.model_2"),
+                &crate::localization::text("settings.ai.fim_setup.backend_label"),
                 self.enum_select(
-                    "fim_model",
-                    f.model,
-                    FimAiModel::all().to_vec(),
+                    "fim_backend",
+                    f.backend,
+                    FimBackend::all().to_vec(),
                     |v| v.display_name().to_string(),
-                    |this, v, cx| this.set_fim_field(cx, |p| p.model = v),
+                    |this, v, cx| this.set_fim_field(cx, |p| p.backend = v),
                     window,
                     cx,
                 ),
             ),
             self.hint(&crate::localization::text(
-                "settings.ai.hint.fim_model_size_tradeoff",
+                "settings.ai.fim_setup.backend_hint",
             )),
-            self.section_header(&crate::localization::text(
-                "settings.ai.section_header.prompt_format",
-            )),
-            self.labeled_row(
-                &crate::localization::text("settings.ai.labeled_row.format"),
-                self.enum_select(
-                    "fim_format",
-                    f.fim_format,
-                    FimPromptFormat::all().to_vec(),
-                    |v| v.display_name().to_string(),
-                    |this, v, cx| this.set_fim_field(cx, |p| p.fim_format = v),
-                    window,
+        ];
+
+        match f.backend {
+            FimBackend::LocalOllama => {
+                self.push_fim_local_wizard_section(&f, &mut children, cx);
+
+                children.push(self.section_header(&crate::localization::text(
+                    "settings.ai.section_header.model",
+                )));
+                children.push(self.labeled_row(
+                    &crate::localization::text("settings.ai.labeled_row.model_2"),
+                    self.enum_select(
+                        "fim_model",
+                        f.model,
+                        FimAiModel::all().to_vec(),
+                        |v| v.display_name().to_string(),
+                        |this, v, cx| this.set_fim_field(cx, |p| p.model = v),
+                        window,
+                        cx,
+                    ),
+                ));
+                if f.model == FimAiModel::Custom {
+                    children.push(self.input_row(
+                        &crate::localization::text("settings.ai.fim_setup.custom_model_label"),
+                        "fim_custom_model",
+                    ));
+                }
+                children.push(self.input_row(
+                    &crate::localization::text("settings.ai.fim_setup.ollama_url_label"),
+                    "fim_ollama_url",
+                ));
+                children.push(self.hint(&crate::localization::text(
+                    "settings.ai.hint.fim_model_size_tradeoff",
+                )));
+
+                children.push(self.section_header(&crate::localization::text(
+                    "settings.ai.section_header.prompt_format",
+                )));
+                children.push(self.labeled_row(
+                    &crate::localization::text("settings.ai.labeled_row.format"),
+                    self.enum_select(
+                        "fim_format",
+                        f.fim_format,
+                        FimPromptFormat::all().to_vec(),
+                        |v| v.display_name().to_string(),
+                        |this, v, cx| this.set_fim_field(cx, |p| p.fim_format = v),
+                        window,
+                        cx,
+                    ),
+                ));
+                children.push(self.fim_check(
+                    "fim_native_suffix",
+                    &crate::localization::text("settings.ai.fim_setup.native_suffix_check"),
+                    f.use_native_ollama_suffix,
+                    |p| p.use_native_ollama_suffix = !p.use_native_ollama_suffix,
                     cx,
-                ),
-            ),
-            self.hint(&crate::localization::text(
-                "settings.ai.hint.format_auto_custom",
-            )),
-            self.section_header(&crate::localization::text(
-                "settings.ai.section_header.trigger",
-            )),
-            self.labeled_row(
-                &crate::localization::text("settings.ai.labeled_row.trigger"),
-                self.enum_select(
-                    "fim_trigger",
-                    f.trigger_kind,
-                    vec![FimTriggerKind::Automatic, FimTriggerKind::Manual],
-                    |v| v.display_name().to_string(),
-                    |this, v, cx| this.set_fim_field(cx, |p| p.trigger_kind = v),
-                    window,
-                    cx,
-                ),
-            ),
-            self.input_row(
-                &crate::localization::text("settings.ai.input_row.generation_delay_s"),
-                "fim_delay",
-            ),
-            self.hint(&crate::localization::text(
-                "settings.ai.hint.generation_delay_help",
-            )),
-            self.section_header(&crate::localization::text(
-                "settings.ai.section_header.shortcuts",
-            )),
-            // The trigger/accept keys are keybindings, not FIM settings — they
-            // live in the keymap, and no field here backs them. Two dropdowns
-            // showing "⌃ Space" and "↩" wired to nothing implied otherwise.
-            self.hint(&crate::localization::text(
-                "settings.ai.hint.shortcuts_help",
-            )),
-            self.section_header(&crate::localization::text(
-                "settings.ai.section_header.generation",
-            )),
-            self.input_row(
-                &crate::localization::text("settings.ai.input_row.max_context_tokens"),
-                "fim_max_ctx",
-            ),
-            self.input_row(
-                &crate::localization::text("settings.ai.input_row.suffix_budget_0_1"),
-                "fim_suffix",
-            ),
-            self.hint(&crate::localization::text(
-                "settings.ai.hint.suffix_budget_help",
-            )),
-            self.input_row(
-                &crate::localization::text("settings.ai.input_row.temperature"),
-                "fim_temperature",
-            ),
-            self.input_row(
-                &crate::localization::text("settings.ai.input_row.max_new_tokens"),
-                "fim_max_new",
-            ),
-            self.fim_check(
-                "fim_stop_nl",
-                &crate::localization::text("settings.ai.fim_check.stop_newline"),
-                f.stop_on_newline,
-                |p| p.stop_on_newline = !p.stop_on_newline,
+                ));
+                children.push(self.hint(&crate::localization::text(
+                    "settings.ai.hint.format_auto_custom",
+                )));
+            }
+            FimBackend::CloudProfile => {
+                self.push_fim_cloud_section(&f, &mut children, window, cx);
+            }
+        }
+
+        // ---- Live Test & Benchmark ----
+        self.push_fim_benchmark_section(&mut children, cx);
+
+        // ---- Schema Context & Caching ----
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.fim_setup.section_context",
+        )));
+        children.push(self.fim_check(
+            "fim_include_schema",
+            &crate::localization::text("settings.ai.fim_setup.include_schema_check"),
+            f.include_schema_context,
+            |p| p.include_schema_context = !p.include_schema_context,
+            cx,
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.fim_setup.schema_budget_label"),
+            "fim_schema_budget",
+        ));
+        children.push(self.fim_check(
+            "fim_enable_cache",
+            &crate::localization::text("settings.ai.fim_setup.enable_cache_check"),
+            f.enable_cache,
+            |p| p.enable_cache = !p.enable_cache,
+            cx,
+        ));
+
+        // ---- Trigger ----
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.section_header.trigger",
+        )));
+        children.push(self.labeled_row(
+            &crate::localization::text("settings.ai.labeled_row.trigger"),
+            self.enum_select(
+                "fim_trigger",
+                f.trigger_kind,
+                vec![FimTriggerKind::Automatic, FimTriggerKind::Manual],
+                |v| v.display_name().to_string(),
+                |this, v, cx| this.set_fim_field(cx, |p| p.trigger_kind = v),
+                window,
                 cx,
             ),
-            self.fim_check(
-                "fim_trim_ws",
-                &crate::localization::text("settings.ai.fim_check.trim_leading_whitespace"),
-                f.trim_leading_whitespace,
-                |p| p.trim_leading_whitespace = !p.trim_leading_whitespace,
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.input_row.generation_delay_s"),
+            "fim_delay",
+        ));
+        children.push(self.hint(&crate::localization::text(
+            "settings.ai.hint.generation_delay_help",
+        )));
+
+        // ---- Shortcuts ----
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.section_header.shortcuts",
+        )));
+        children.push(self.hint(&crate::localization::text(
+            "settings.ai.hint.shortcuts_help",
+        )));
+
+        // ---- Generation ----
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.section_header.generation",
+        )));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.input_row.max_context_tokens"),
+            "fim_max_ctx",
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.input_row.suffix_budget_0_1"),
+            "fim_suffix",
+        ));
+        children.push(self.hint(&crate::localization::text(
+            "settings.ai.hint.suffix_budget_help",
+        )));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.input_row.temperature"),
+            "fim_temperature",
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.input_row.max_new_tokens"),
+            "fim_max_new",
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.fim_setup.max_lines_label"),
+            "fim_max_lines",
+        ));
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.fim_setup.timeout_label"),
+            "fim_timeout",
+        ));
+        children.push(self.fim_check(
+            "fim_stop_nl",
+            &crate::localization::text("settings.ai.fim_check.stop_newline"),
+            f.stop_on_newline,
+            |p| p.stop_on_newline = !p.stop_on_newline,
+            cx,
+        ));
+        children.push(self.fim_check(
+            "fim_trim_ws",
+            &crate::localization::text("settings.ai.fim_check.trim_leading_whitespace"),
+            f.trim_leading_whitespace,
+            |p| p.trim_leading_whitespace = !p.trim_leading_whitespace,
+            cx,
+        ));
+
+        // ---- Reset Defaults ----
+        children.push(
+            div()
+                .pt(px(Theme::scaled(8.)))
+                .flex()
+                .flex_row()
+                .child(self.quiet_button(
+                    "fim_reset_defaults",
+                    &crate::localization::text("settings.ai.fim_setup.reset_defaults_button"),
+                    cx,
+                    |this, window, cx| {
+                        this.handle_fim_reset_defaults(window, cx);
+                    },
+                ))
+                .into_any_element(),
+        );
+
+        self.pane_container(children)
+    }
+
+    fn push_fim_local_wizard_section(
+        &self,
+        f: &crate::fim_completion::FimPreferences,
+        children: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.fim_setup.section_wizard",
+        )));
+        children.push(self.hint(&crate::localization::text(
+            "settings.ai.fim_setup.wizard_intro",
+        )));
+
+        let scanning = self.fim_wizard.scanning;
+        let starting = self.fim_wizard.starting_ollama;
+        let busy = scanning || starting || self.fim_wizard.pulling.is_some();
+
+        let mut action_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(Theme::scaled(8.)))
+            .items_center()
+            .child(self.quiet_button(
+                "fim_wizard_scan",
+                &if scanning {
+                    crate::localization::text("settings.ai.fim_setup.scanning_button")
+                } else {
+                    crate::localization::text("settings.ai.fim_setup.scan_button")
+                },
+                cx,
+                |this, _window, cx| {
+                    this.handle_fim_scan_hardware_and_ollama(cx);
+                },
+            ));
+
+        if let Some(ollama) = &self.fim_wizard.ollama {
+            if !ollama.reachable && ollama.binary_found {
+                action_row = action_row.child(self.quiet_button(
+                    "fim_wizard_start_ollama",
+                    &if starting {
+                        crate::localization::text("settings.ai.fim_setup.starting_ollama_button")
+                    } else {
+                        crate::localization::text("settings.ai.fim_setup.start_ollama_button")
+                    },
+                    cx,
+                    |this, _window, cx| {
+                        this.handle_fim_start_ollama(cx);
+                    },
+                ));
+            } else if !ollama.reachable && !ollama.binary_found {
+                action_row = action_row.child(self.quiet_button(
+                    "fim_wizard_get_ollama",
+                    &crate::localization::text("settings.ai.fim_setup.download_ollama_button"),
+                    cx,
+                    |_this, _window, cx| {
+                        cx.open_url("https://ollama.com/download");
+                    },
+                ));
+            }
+        }
+        children.push(action_row.into_any_element());
+
+        if let Some(hw) = &self.fim_wizard.hardware {
+            children.push(self.hint(&crate::localization::format(
+                "settings.ai.fim_setup.hardware_summary",
+                &[("summary", &hw.summary_line())],
+            )));
+        }
+
+        if let Some(ollama) = &self.fim_wizard.ollama {
+            if ollama.reachable {
+                children.push(self.hint(&crate::localization::format(
+                    "settings.ai.fim_setup.ollama_running",
+                    &[
+                        ("version", &ollama.base_url),
+                        ("count", &ollama.installed_models.len().to_string()),
+                    ],
+                )));
+            } else if ollama.binary_found {
+                children.push(self.hint(&crate::localization::text(
+                    "settings.ai.fim_setup.ollama_stopped",
+                )));
+            } else {
+                children.push(self.warning(&crate::localization::text(
+                    "settings.ai.fim_setup.ollama_missing",
+                )));
+            }
+        }
+
+        if let Some((pull_model, progress)) = &self.fim_wizard.pulling {
+            let line = if let Some(pct) = progress.percent() {
+                crate::localization::format(
+                    "settings.ai.fim_setup.pulling_status",
+                    &[
+                        ("model", pull_model),
+                        ("status", &progress.status),
+                        ("percent", &pct.to_string()),
+                    ],
+                )
+            } else {
+                crate::localization::format(
+                    "settings.ai.fim_setup.pulling_status_indeterminate",
+                    &[("model", pull_model), ("status", &progress.status)],
+                )
+            };
+            let pct_fraction = progress.percent().unwrap_or(0) as f32 / 100.0;
+            children.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(Theme::scaled(4.)))
+                    .p(px(Theme::scaled(8.)))
+                    .rounded(px(Theme::scaled(6.)))
+                    .border_1()
+                    .border_color(Theme::border())
+                    .bg(Theme::panel_bg())
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.92)))
+                            .text_color(Theme::text())
+                            .child(line),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(Theme::scaled(6.)))
+                            .rounded(px(Theme::scaled(3.)))
+                            .bg(Theme::border())
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(pct_fraction.clamp(0.05, 1.0)))
+                                    .rounded(px(Theme::scaled(3.)))
+                                    .bg(Theme::accent()),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(msg) = &self.fim_wizard.setup_message {
+            match msg {
+                Ok(ok) => children.push(self.hint(ok)),
+                Err(err) => children.push(self.warning(&crate::localization::format(
+                    "settings.ai.fim_setup.pull_failed",
+                    &[("error", err)],
+                ))),
+            }
+        }
+
+        if !self.fim_wizard.estimates.is_empty() {
+            let ollama = self.fim_wizard.ollama.as_ref();
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(Theme::scaled(6.)))
+                .pt(px(Theme::scaled(4.)));
+
+            for (idx, est) in self.fim_wizard.estimates.iter().enumerate() {
+                let installed = ollama.map(|o| o.has_model(est.ollama_tag)).unwrap_or(false);
+                let is_active = f.enabled && f.effective_ollama_model() == est.ollama_tag;
+                let model_enum = est.model;
+                let can_act = !busy
+                    && ollama
+                        .map(|o| o.reachable || o.binary_found)
+                        .unwrap_or(false);
+
+                let btn_label = if installed {
+                    crate::localization::text("settings.ai.fim_setup.use_and_enable_button")
+                } else {
+                    crate::localization::text("settings.ai.fim_setup.install_and_enable_button")
+                };
+
+                let size_str = format!("~{:.1} GB", est.download_gb);
+                let tok_s_str = format!("{:.0}", est.estimated_tok_per_sec);
+                let first_ms_str = est.estimated_first_token_ms.to_string();
+                let est_line = crate::localization::format(
+                    "settings.ai.fim_setup.model_estimate_line",
+                    &[
+                        ("size", size_str.as_str()),
+                        ("tier", est.tier.badge_label()),
+                        ("tok_s", tok_s_str.as_str()),
+                        ("first_ms", first_ms_str.as_str()),
+                        ("note", est.reason.as_str()),
+                    ],
+                );
+
+                let mut title_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(Theme::scaled(6.)))
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.92)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Theme::text())
+                            .child(est.display_name),
+                    );
+
+                if est.recommended {
+                    title_row = title_row.child(
+                        div()
+                            .px(px(Theme::scaled(6.)))
+                            .py(px(Theme::scaled(1.)))
+                            .rounded(px(Theme::scaled(4.)))
+                            .bg(Theme::accent())
+                            .text_size(px(Theme::font_size_ratio(0.77)))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(Theme::bg())
+                            .child(crate::localization::text(
+                                "settings.ai.fim_setup.recommended_badge",
+                            )),
+                    );
+                }
+
+                if installed {
+                    title_row = title_row.child(
+                        div()
+                            .px(px(Theme::scaled(6.)))
+                            .py(px(Theme::scaled(1.)))
+                            .rounded(px(Theme::scaled(4.)))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(Theme::font_size_ratio(0.77)))
+                            .text_color(Theme::text_dim())
+                            .child(crate::localization::text(
+                                "settings.ai.fim_setup.installed_badge",
+                            )),
+                    );
+                }
+
+                let row_id = SharedString::from(format!("fim_wizard_model_{idx}"));
+                let btn_id = SharedString::from(format!("fim_wizard_btn_{idx}"));
+                let row = div()
+                    .id(row_id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(Theme::scaled(8.)))
+                    .p(px(Theme::scaled(8.)))
+                    .rounded(px(Theme::scaled(6.)))
+                    .border_1()
+                    .border_color(if is_active {
+                        Theme::accent()
+                    } else {
+                        Theme::border()
+                    })
+                    .bg(Theme::panel_bg())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(Theme::scaled(2.)))
+                            .flex_1()
+                            .child(title_row)
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.85)))
+                                    .text_color(Theme::text_dim())
+                                    .child(est_line),
+                            ),
+                    )
+                    .child(
+                        Button::new(btn_id)
+                            .label(btn_label)
+                            .xsmall()
+                            .disabled(!can_act)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.handle_fim_one_click_model(model_enum, cx);
+                            })),
+                    );
+
+                list = list.child(row);
+            }
+            children.push(list.into_any_element());
+        }
+    }
+
+    fn push_fim_cloud_section(
+        &self,
+        f: &crate::fim_completion::FimPreferences,
+        children: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::cloud_ai::egress_label;
+
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.fim_setup.section_cloud",
+        )));
+
+        let profiles = &self.cloud_ai.profiles.profiles;
+        if profiles.is_empty() {
+            children.push(self.warning(&crate::localization::text(
+                "settings.ai.fim_setup.cloud_no_profiles",
+            )));
+        } else {
+            let options: Vec<String> = profiles.iter().map(|p| p.id.clone()).collect();
+            let current = f
+                .cloud_profile_id
+                .clone()
+                .filter(|id| options.iter().any(|o| o == id))
+                .unwrap_or_else(|| options[0].clone());
+            let label_map: std::collections::HashMap<String, String> = profiles
+                .iter()
+                .map(|p| {
+                    let egress = egress_label(p);
+                    let lbl = format!("{} ({} · {})", p.name, p.kind.display_name(), egress);
+                    (p.id.clone(), lbl)
+                })
+                .collect();
+
+            children.push(self.labeled_row(
+                &crate::localization::text("settings.ai.fim_setup.cloud_profile_label"),
+                self.enum_select(
+                    "fim_cloud_profile",
+                    current,
+                    options,
+                    move |id| label_map.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    |this, id, cx| this.set_fim_field(cx, |p| p.cloud_profile_id = Some(id)),
+                    window,
+                    cx,
+                ),
+            ));
+        }
+
+        children.push(self.input_row(
+            &crate::localization::text("settings.ai.fim_setup.cloud_model_override_label"),
+            "fim_cloud_model_override",
+        ));
+        children.push(self.hint(&crate::localization::text(
+            "settings.ai.fim_setup.cloud_model_override_hint",
+        )));
+
+        children.push(self.labeled_row(
+            &crate::localization::text("settings.ai.fim_setup.cloud_mode_label"),
+            self.enum_select(
+                "fim_cloud_mode",
+                f.cloud_fim_mode,
+                CloudFimMode::all().to_vec(),
+                |v| v.display_name().to_string(),
+                |this, v, cx| this.set_fim_field(cx, |p| p.cloud_fim_mode = v),
+                window,
                 cx,
             ),
-        ])
+        ));
+
+        children.push(self.fim_check(
+            "fim_send_schema_cloud",
+            &crate::localization::text("settings.ai.fim_setup.send_schema_cloud_check"),
+            f.send_schema_to_cloud,
+            |p| p.send_schema_to_cloud = !p.send_schema_to_cloud,
+            cx,
+        ));
+    }
+
+    fn push_fim_benchmark_section(&self, children: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        children.push(self.section_header(&crate::localization::text(
+            "settings.ai.fim_setup.section_benchmark",
+        )));
+        let benchmarking = self.fim_wizard.benchmarking;
+        children.push(
+            div()
+                .flex()
+                .flex_row()
+                .child(self.quiet_button(
+                    "fim_benchmark_run",
+                    &if benchmarking {
+                        crate::localization::text("settings.ai.fim_setup.benchmarking_button")
+                    } else {
+                        crate::localization::text("settings.ai.fim_setup.benchmark_button")
+                    },
+                    cx,
+                    |this, _window, cx| {
+                        this.handle_fim_benchmark(cx);
+                    },
+                ))
+                .into_any_element(),
+        );
+
+        if let Some(res) = &self.fim_wizard.benchmark_result {
+            match res {
+                Ok(b) => {
+                    let sample = b.sample_output.replace('\n', " ");
+                    let tok_s = format!("{:.1}", b.approx_tokens_per_sec);
+                    children.push(self.hint(&crate::localization::format(
+                        "settings.ai.fim_setup.benchmark_result",
+                        &[
+                            ("ms", &b.latency_ms.to_string()),
+                            ("tok_s", &tok_s),
+                            ("sample", &sample),
+                        ],
+                    )));
+                }
+                Err(err) => {
+                    children.push(self.warning(&crate::localization::format(
+                        "settings.ai.fim_setup.benchmark_failed",
+                        &[("error", err)],
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Detect local hardware and probe Ollama on a background thread.
+    pub(super) fn handle_fim_scan_hardware_and_ollama(&mut self, cx: &mut Context<Self>) {
+        if self.fim_wizard.scanning {
+            return;
+        }
+        self.fim_wizard.scan_generation += 1;
+        let generation = self.fim_wizard.scan_generation;
+        self.fim_wizard.scanning = true;
+        self.fim_wizard.setup_message = None;
+        cx.notify();
+
+        let base_url = self.store.fim().effective_ollama_base_url();
+        let (tx, rx) = tokio::sync::oneshot::channel::<(
+            HardwareProfile,
+            Vec<ModelPerfEstimate>,
+            OllamaStatus,
+        )>();
+
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let hw = tokio::task::spawn_blocking(crate::fim_hardware::detect_hardware)
+                        .await
+                        .unwrap_or_default();
+                    let estimates = crate::fim_hardware::estimate_all_models(&hw);
+                    let ollama = crate::fim_completion::probe_ollama_status(&base_url).await;
+                    let _ = tx.send((hw, estimates, ollama));
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        cx.spawn(async move |_this, _cx| {
+            if let Ok((hw, estimates, ollama)) = rx.await {
+                let mut cx = async_cx.clone();
+                weak_self
+                    .update(&mut cx, |this, cx| {
+                        if this.fim_wizard.scan_generation != generation {
+                            return;
+                        }
+                        this.fim_wizard.scanning = false;
+                        this.fim_wizard.hardware = Some(hw);
+                        this.fim_wizard.estimates = estimates;
+                        this.fim_wizard.ollama = Some(ollama);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Start the locally installed Ollama daemon and re-probe until reachable.
+    pub(super) fn handle_fim_start_ollama(&mut self, cx: &mut Context<Self>) {
+        if self.fim_wizard.starting_ollama {
+            return;
+        }
+        self.fim_wizard.starting_ollama = true;
+        self.fim_wizard.setup_message = None;
+        cx.notify();
+
+        let base_url = self.store.fim().effective_ollama_base_url();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<OllamaStatus, String>>();
+
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let res = crate::fim_completion::start_ollama_daemon(&base_url).await;
+                    let _ = tx.send(res);
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        cx.spawn(async move |_this, _cx| {
+            if let Ok(res) = rx.await {
+                let mut cx = async_cx.clone();
+                weak_self
+                    .update(&mut cx, |this, cx| {
+                        this.fim_wizard.starting_ollama = false;
+                        match res {
+                            Ok(status) => {
+                                this.fim_wizard.ollama = Some(status);
+                            }
+                            Err(err) => {
+                                this.fim_wizard.setup_message = Some(Err(err));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 1-click onboarding for a recommended local model:
+    /// - If already installed in Ollama: selects it, sets backend = LocalOllama, enables FIM.
+    /// - Otherwise: starts Ollama if needed, streams `/api/pull` with live progress, selects
+    ///   the model, enables FIM, and refreshes the installed model list.
+    pub(super) fn handle_fim_one_click_model(&mut self, model: FimAiModel, cx: &mut Context<Self>) {
+        if self.fim_wizard.pulling.is_some() {
+            return;
+        }
+        let tag = model.ollama_model_name().to_string();
+        if tag.is_empty() {
+            return;
+        }
+
+        let already_installed = self
+            .fim_wizard
+            .ollama
+            .as_ref()
+            .map(|o| o.reachable && o.has_model(&tag))
+            .unwrap_or(false);
+
+        if already_installed {
+            self.set_fim_field(cx, |p| {
+                p.backend = FimBackend::LocalOllama;
+                p.model = model;
+                p.enabled = true;
+            });
+            self.fim_wizard.setup_message = Some(Ok(crate::localization::format(
+                "settings.ai.fim_setup.pull_complete",
+                &[("model", &tag)],
+            )));
+            cx.notify();
+            return;
+        }
+
+        self.fim_wizard.pull_generation += 1;
+        let generation = self.fim_wizard.pull_generation;
+        self.fim_wizard.setup_message = None;
+        self.fim_wizard.pulling = Some((
+            tag.clone(),
+            OllamaPullProgress {
+                status: "starting".to_string(),
+                completed: 0,
+                total: 0,
+            },
+        ));
+        cx.notify();
+
+        let base_url = self.store.fim().effective_ollama_base_url();
+        let needs_start = self
+            .fim_wizard
+            .ollama
+            .as_ref()
+            .map(|o| !o.reachable && o.binary_found)
+            .unwrap_or(false);
+
+        // A `futures` channel: the browser build's tokio stand-in has no
+        // unbounded one.
+        let (progress_tx, mut progress_rx) =
+            futures::channel::mpsc::unbounded::<OllamaPullProgress>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Result<OllamaStatus, String>>();
+
+        let tag_for_bg = tag.clone();
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    if needs_start
+                        && let Err(e) = crate::fim_completion::start_ollama_daemon(&base_url).await
+                    {
+                        let _ = done_tx.send(Err(e));
+                        return;
+                    }
+
+                    let pull_res = crate::fim_completion::pull_ollama_model(
+                        &base_url,
+                        &tag_for_bg,
+                        |progress| {
+                            let _ = progress_tx.unbounded_send(progress);
+                        },
+                    )
+                    .await;
+
+                    match pull_res {
+                        Ok(()) => {
+                            let refreshed =
+                                crate::fim_completion::probe_ollama_status(&base_url).await;
+                            let _ = done_tx.send(Ok(refreshed));
+                        }
+                        Err(e) => {
+                            let _ = done_tx.send(Err(e.to_string()));
+                        }
+                    }
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        let tag_for_ui = tag.clone();
+        cx.spawn(async move |_this, _cx| {
+            while let Some(progress) = futures::StreamExt::next(&mut progress_rx).await {
+                let mut cx = async_cx.clone();
+                let tag_clone = tag_for_ui.clone();
+                let keep_going = weak_self
+                    .update(&mut cx, |this, cx| {
+                        if this.fim_wizard.pull_generation != generation {
+                            return false;
+                        }
+                        this.fim_wizard.pulling = Some((tag_clone, progress));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+            if let Ok(result) = done_rx.await {
+                let mut cx = async_cx.clone();
+                weak_self
+                    .update(&mut cx, |this, cx| {
+                        if this.fim_wizard.pull_generation != generation {
+                            return;
+                        }
+                        this.fim_wizard.pulling = None;
+                        match result {
+                            Ok(status) => {
+                                this.fim_wizard.ollama = Some(status);
+                                this.set_fim_field(cx, |p| {
+                                    p.backend = FimBackend::LocalOllama;
+                                    p.model = model;
+                                    p.enabled = true;
+                                });
+                                this.fim_wizard.setup_message =
+                                    Some(Ok(crate::localization::format(
+                                        "settings.ai.fim_setup.pull_complete",
+                                        &[("model", &tag_for_ui)],
+                                    )));
+                            }
+                            Err(err) => {
+                                this.fim_wizard.setup_message = Some(Err(err));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Run a live SQL FIM completion against the currently configured backend
+    /// and display real measured latency + sample output.
+    pub(super) fn handle_fim_benchmark(&mut self, cx: &mut Context<Self>) {
+        if self.fim_wizard.benchmarking {
+            return;
+        }
+        self.fim_wizard.benchmark_generation += 1;
+        let generation = self.fim_wizard.benchmark_generation;
+        self.fim_wizard.benchmarking = true;
+        self.fim_wizard.benchmark_result = None;
+        cx.notify();
+
+        let prefs = self.store.fim();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<FimBenchmarkResult, String>>();
+
+        cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(async move {
+                    let res = match crate::fim_completion::FimCompletionService::from_prefs(prefs) {
+                        Ok(service) => crate::fim_completion::benchmark_fim_service(&service)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = tx.send(res);
+                })
+                .await
+                .ok();
+        })
+        .detach();
+
+        let async_cx = cx.to_async();
+        let weak_self = cx.weak_entity();
+        cx.spawn(async move |_this, _cx| {
+            if let Ok(result) = rx.await {
+                let mut cx = async_cx.clone();
+                weak_self
+                    .update(&mut cx, |this, cx| {
+                        if this.fim_wizard.benchmark_generation != generation {
+                            return;
+                        }
+                        this.fim_wizard.benchmarking = false;
+                        this.fim_wizard.benchmark_result = Some(result);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reset all FIM preferences to factory defaults (disabled by default) and
+    /// sync every input widget to the reset values.
+    pub(super) fn handle_fim_reset_defaults(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = crate::fim_completion::FimPreferences::default();
+        self.store.set_fim(d.clone());
+        self.set_input_value(
+            "fim_delay",
+            &d.generation_delay_secs.to_string(),
+            window,
+            cx,
+        );
+        self.set_input_value("fim_max_ctx", &d.max_context_tokens.to_string(), window, cx);
+        self.set_input_value("fim_suffix", &d.suffix_percent.to_string(), window, cx);
+        self.set_input_value("fim_temperature", &d.temperature.to_string(), window, cx);
+        self.set_input_value("fim_max_new", &d.max_new_tokens.to_string(), window, cx);
+        self.set_input_value("fim_custom_model", &d.custom_model_name, window, cx);
+        self.set_input_value("fim_ollama_url", &d.ollama_base_url, window, cx);
+        self.set_input_value(
+            "fim_cloud_model_override",
+            &d.cloud_model_override,
+            window,
+            cx,
+        );
+        self.set_input_value(
+            "fim_schema_budget",
+            &d.schema_context_max_tokens.to_string(),
+            window,
+            cx,
+        );
+        self.set_input_value(
+            "fim_max_lines",
+            &d.max_suggestion_lines.to_string(),
+            window,
+            cx,
+        );
+        self.set_input_value(
+            "fim_timeout",
+            &d.request_timeout_secs.to_string(),
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     // ============================================================
@@ -1907,7 +2770,7 @@ impl PreferencesWindow {
             use sqlly_ai::catalog::McpServerSpec;
             let mcp = McpServerSpec {
                 name: "sqlly".to_string(),
-                command: crate::mcp_settings::find_cli_path(),
+                command: crate::mcp_settings::mcp_server_path(),
                 args: vec!["mcp".to_string()],
             };
             let (tx, rx) = tokio::sync::oneshot::channel::<crate::local_cli_agent::HealthReport>();

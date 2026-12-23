@@ -23,13 +23,23 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 
 use crate::field_input::FieldInput;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_services::mcp::break_glass;
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_services::mcp::installer::{
+    InstallState, McpClientTarget, detect_client_status, install_client, repair_client,
+    uninstall_client,
+};
+use sqlly_services::mcp::pii::PiiMaskMode;
 use sqlly_services::mcp::policy::{self, ConnectionMode, ConnectionScope, McpMode, McpPolicy};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::connection::ConnectionStore;
 use crate::theme::Theme;
 
 const MCP_ENV_SERVICE: &str = crate::distribution::keychain_service!("SQLLY.mcp-env");
+const MCP_AUTH_SERVICE: &str = crate::distribution::keychain_service!("SQLLY.mcp-auth");
 
 fn new_server_id() -> Uuid {
     Uuid::new_v4()
@@ -39,10 +49,21 @@ fn env_account_key(id: Uuid) -> String {
     format!("mcp-env.{id}")
 }
 
+fn auth_account_key(id: Uuid) -> String {
+    format!("mcp-auth.{id}")
+}
+
 /// Process-local cache so a round-trip works even when the keyring mock
 /// (used in tests) does not persist across `Entry::new` calls. Same pattern
 /// as [`crate::sql_credentials`].
 fn env_cache() -> &'static parking_lot::Mutex<std::collections::BTreeMap<Uuid, String>> {
+    static CACHE: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::BTreeMap<Uuid, String>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn auth_cache() -> &'static parking_lot::Mutex<std::collections::BTreeMap<Uuid, String>> {
     static CACHE: std::sync::OnceLock<
         parking_lot::Mutex<std::collections::BTreeMap<Uuid, String>>,
     > = std::sync::OnceLock::new();
@@ -114,16 +135,85 @@ pub fn delete_mcp_env(id: Uuid) -> Result<(), String> {
     }
 }
 
+/// Load one HTTP server's Bearer / OAuth token from the OS keyring.
+pub fn load_mcp_auth_token(id: Uuid) -> Result<Option<String>, String> {
+    if let Some(value) = auth_cache().lock().get(&id).cloned() {
+        return Ok(Some(value));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let entry = keyring::Entry::new(MCP_AUTH_SERVICE, &auth_account_key(id))
+            .map_err(|error| error.to_string())?;
+        match entry.get_password() {
+            Ok(value) => {
+                auth_cache().lock().insert(id, value.clone());
+                Ok(Some(value))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::host_storage::secrets::get(MCP_AUTH_SERVICE, &auth_account_key(id))
+    }
+}
+
+/// Persist one HTTP server's Bearer / OAuth token; an empty string deletes it.
+pub fn store_mcp_auth_token(id: Uuid, token: &str) -> Result<(), String> {
+    if token.is_empty() {
+        return delete_mcp_auth_token(id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        keyring::Entry::new(MCP_AUTH_SERVICE, &auth_account_key(id))
+            .map_err(|error| error.to_string())?
+            .set_password(token)
+            .map_err(|error| error.to_string())?;
+        auth_cache().lock().insert(id, token.to_string());
+        Ok(())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::host_storage::secrets::set(MCP_AUTH_SERVICE, &auth_account_key(id), token)?;
+        auth_cache().lock().insert(id, token.to_string());
+        Ok(())
+    }
+}
+
+/// Remove a server's stored Bearer / OAuth token when cleared or deleted.
+pub fn delete_mcp_auth_token(id: Uuid) -> Result<(), String> {
+    auth_cache().lock().remove(&id);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match keyring::Entry::new(MCP_AUTH_SERVICE, &auth_account_key(id))
+            .map_err(|error| error.to_string())?
+            .delete_credential()
+        {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::host_storage::secrets::delete(MCP_AUTH_SERVICE, &auth_account_key(id))
+    }
+}
+
 /// Handshake wall-clock budget; a hung server is killed, not waited on.
 const HANDSHAKE_TIMEOUT_SECS: u64 = 10;
-/// Extra budget for the best-effort `tools/list` after a good initialize; a
+/// Extra budget for the best-effort discovery after a good initialize; a
 /// server that never answers it still passes the connectivity test.
 #[cfg(not(target_arch = "wasm32"))]
 const TOOLS_LIST_TIMEOUT_SECS: u64 = 5;
 /// MCP protocol revision the client announces.
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// Tools remembered per server; the pane notes "+N more" past the cap.
 const MAX_TOOLS_PER_SERVER: usize = 25;
+/// Resources remembered per server from `resources/list`.
+const MAX_RESOURCES_PER_SERVER: usize = 25;
+/// Prompts remembered per server from `prompts/list`.
+const MAX_PROMPTS_PER_SERVER: usize = 25;
 /// Per-tool description budget when parsing `tools/list`.
 const MAX_TOOL_DESCRIPTION_CHARS: usize = 200;
 /// Per-tool description budget inside the AI-facing digest.
@@ -141,7 +231,7 @@ pub enum McpTransport {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
-    /// Stable id for keychain-backed env storage and migration.
+    /// Stable id for keychain-backed env and auth token storage.
     #[serde(default = "new_server_id")]
     pub id: Uuid,
     pub name: String,
@@ -162,6 +252,10 @@ pub struct McpServerConfig {
     /// HTTP: the endpoint URL.
     #[serde(default)]
     pub url: String,
+    /// HTTP: optional Bearer / OAuth token. In memory only — persisted via
+    /// [`store_mcp_auth_token`] in the OS keyring, never written to JSON.
+    #[serde(default, skip_serializing)]
+    pub auth_token: Option<String>,
     /// Last-known tools from `tools/list`, capped at [`MAX_TOOLS_PER_SERVER`].
     /// Non-secret; optional so pre-discovery files still load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -172,6 +266,15 @@ pub struct McpServerConfig {
     /// Local time of the successful test that produced `tools`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_seen_at: Option<String>,
+    /// Per-tool opt-out list; tools present here are hidden from the AI panel.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_tools: BTreeSet<String>,
+    /// Last-known resources from `resources/list`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<McpResourceInfo>,
+    /// Last-known prompts from `prompts/list`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<McpPromptInfo>,
 }
 
 impl Default for McpServerConfig {
@@ -185,9 +288,13 @@ impl Default for McpServerConfig {
             args: String::new(),
             env: String::new(),
             url: String::new(),
+            auth_token: None,
             tools: Vec::new(),
             tools_truncated: 0,
             tools_seen_at: None,
+            disabled_tools: BTreeSet::new(),
+            resources: Vec::new(),
+            prompts: Vec::new(),
         }
     }
 }
@@ -203,6 +310,28 @@ pub struct McpToolInfo {
     pub name: String,
     #[serde(default)]
     pub description: String,
+}
+
+/// One discovered MCP resource from `resources/list`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpResourceInfo {
+    pub uri: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+/// One discovered MCP prompt from `prompts/list`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpPromptInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
 }
 
 impl McpServerConfig {
@@ -469,6 +598,25 @@ fn finalize_loaded_server(server: &mut McpServerConfig) -> bool {
         Err(_) if !legacy_env.is_empty() => server.env = legacy_env,
         Err(_) => {}
     }
+
+    let legacy_token = server.auth_token.take();
+    if let Some(ref token) = legacy_token
+        && !token.is_empty()
+    {
+        match store_mcp_auth_token(server.id, token) {
+            Ok(()) => dirty = true,
+            Err(_) => {
+                server.auth_token = legacy_token;
+                return dirty;
+            }
+        }
+    }
+    match load_mcp_auth_token(server.id) {
+        Ok(Some(token)) if !token.is_empty() => server.auth_token = Some(token),
+        Ok(_) => {}
+        Err(_) if legacy_token.is_some() => server.auth_token = legacy_token,
+        Err(_) => {}
+    }
     dirty
 }
 
@@ -505,6 +653,7 @@ fn save_servers_with_policy(servers: &[McpServerConfig], allow_private_network_m
     {
         for server in servers {
             let _ = store_mcp_env(server.id, &server.env);
+            let _ = store_mcp_auth_token(server.id, server.auth_token.as_deref().unwrap_or(""));
         }
         let path = servers_path();
         let _ = write_owner_only_atomic(
@@ -583,6 +732,18 @@ pub fn tools_list_request() -> String {
         .to_string()
 }
 
+/// The `resources/list` request (id 3), best-effort after initialize.
+pub fn resources_list_request() -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {} })
+        .to_string()
+}
+
+/// The `prompts/list` request (id 4), best-effort after initialize.
+pub fn prompts_list_request() -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": 4, "method": "prompts/list", "params": {} })
+        .to_string()
+}
+
 /// Character-bounded copy; a cut ends in an ellipsis so truncation is visible.
 fn clamp_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -642,18 +803,110 @@ pub fn parse_tools_response(line: &str) -> Result<(Vec<McpToolInfo>, usize), Str
     Ok((parsed, total))
 }
 
-/// Bounded, AI-facing digest of the enabled servers' last-known tools. Pure;
-/// [`tool_digest`] feeds it the persisted config. The phrasing tells the
-/// model the tools can only be mentioned or recommended — SQLLY does not
-/// execute them.
+/// Parse a `resources/list` response line. Capped at [`MAX_RESOURCES_PER_SERVER`].
+pub fn parse_resources_response(line: &str) -> Result<Vec<McpResourceInfo>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("resources/list not JSON: {e}"))?;
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(format!("resources/list rejected: {message}"));
+    }
+    let resources = value
+        .pointer("/result/resources")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "resources array missing".to_string())?;
+    Ok(resources
+        .iter()
+        .take(MAX_RESOURCES_PER_SERVER)
+        .filter_map(|item| {
+            let uri = item.get("uri").and_then(|v| v.as_str())?.to_string();
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&uri)
+                .to_string();
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mime_type = item
+                .get("mimeType")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            Some(McpResourceInfo {
+                uri,
+                name,
+                description: clamp_chars(&description, MAX_TOOL_DESCRIPTION_CHARS),
+                mime_type,
+            })
+        })
+        .collect())
+}
+
+/// Parse a `prompts/list` response line. Capped at [`MAX_PROMPTS_PER_SERVER`].
+pub fn parse_prompts_response(line: &str) -> Result<Vec<McpPromptInfo>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("prompts/list not JSON: {e}"))?;
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(format!("prompts/list rejected: {message}"));
+    }
+    let prompts = value
+        .pointer("/result/prompts")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "prompts array missing".to_string())?;
+    Ok(prompts
+        .iter()
+        .take(MAX_PROMPTS_PER_SERVER)
+        .filter_map(|item| {
+            let name = item.get("name").and_then(|v| v.as_str())?.to_string();
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let arguments = item
+                .get("arguments")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|arg| {
+                            arg.get("name").and_then(|n| n.as_str()).map(String::from)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(McpPromptInfo {
+                name,
+                description: clamp_chars(&description, MAX_TOOL_DESCRIPTION_CHARS),
+                arguments,
+            })
+        })
+        .collect())
+}
+
+/// Bounded, AI-facing digest of the enabled servers' last-known enabled tools,
+/// resources, and prompts. Pure; [`tool_digest`] feeds it the persisted config.
 pub fn format_tool_digest(servers: &[McpServerConfig]) -> Option<String> {
     let segments: Vec<String> = servers
         .iter()
-        .filter(|server| server.enabled && !server.tools.is_empty())
-        .map(|server| {
+        .filter(|server| server.enabled)
+        .filter_map(|server| {
             let tools: Vec<String> = server
                 .tools
                 .iter()
+                .filter(|tool| !server.disabled_tools.contains(&tool.name))
                 .map(|tool| {
                     if tool.description.is_empty() {
                         tool.name.clone()
@@ -666,7 +919,10 @@ pub fn format_tool_digest(servers: &[McpServerConfig]) -> Option<String> {
                     }
                 })
                 .collect();
-            let more = if server.tools_truncated > 0 {
+            if tools.is_empty() && server.resources.is_empty() && server.prompts.is_empty() {
+                return None;
+            }
+            let more = if !tools.is_empty() && server.tools_truncated > 0 {
                 crate::localization::format(
                     "settings.mcp.message.more",
                     &[("tools_truncated", &(server.tools_truncated).to_string())],
@@ -674,14 +930,37 @@ pub fn format_tool_digest(servers: &[McpServerConfig]) -> Option<String> {
             } else {
                 String::new()
             };
-            crate::localization::format(
+            let mut body_parts = Vec::new();
+            if !tools.is_empty() {
+                body_parts.push(format!("{}{more}", tools.join(", ")));
+            }
+            if !server.resources.is_empty() {
+                let res_list: Vec<String> =
+                    server.resources.iter().map(|r| r.uri.clone()).collect();
+                body_parts.push(format!("resources: {}", res_list.join(", ")));
+            }
+            if !server.prompts.is_empty() {
+                let prompt_list: Vec<String> = server
+                    .prompts
+                    .iter()
+                    .map(|p| {
+                        if p.arguments.is_empty() {
+                            p.name.clone()
+                        } else {
+                            format!("{}({})", p.name, p.arguments.join(", "))
+                        }
+                    })
+                    .collect();
+                body_parts.push(format!("prompts: {}", prompt_list.join(", ")));
+            }
+            Some(crate::localization::format(
                 "settings.mcp.message.more_2",
                 &[
                     ("name", &(server.name).to_string()),
-                    ("value_2", &(tools.join(", ")).to_string()),
-                    ("more", &(more).to_string()),
+                    ("value_2", &(body_parts.join(" | ")).to_string()),
+                    ("more", &String::new()),
                 ],
-            )
+            ))
         })
         .collect();
     if segments.is_empty() {
@@ -695,20 +974,414 @@ pub fn format_tool_digest(servers: &[McpServerConfig]) -> Option<String> {
 }
 
 /// Digest for the AI panel: reads the persisted server list. `None` when no
-/// enabled server has a last-known tool list.
+/// enabled server has a last-known tool, resource, or prompt list.
 pub fn tool_digest() -> Option<String> {
     format_tool_digest(&load_servers())
 }
 
-/// What a successful Test learned: the server's identity line plus the tool
-/// discovery result (empty when the server has no tools or never answered
-/// `tools/list` — discovery is best-effort and never fails the test).
+/// Enabled external MCP tools across all enabled servers, respecting each
+/// server's `disabled_tools` opt-out set.
+#[allow(dead_code)]
+pub fn enabled_tools_for_ai() -> Vec<(McpServerConfig, McpToolInfo)> {
+    let mut out = Vec::new();
+    for server in load_servers() {
+        if !server.enabled {
+            continue;
+        }
+        for tool in &server.tools {
+            if !server.disabled_tools.contains(&tool.name) {
+                out.push((server.clone(), tool.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Discovered MCP resources across all enabled servers as `(server_name, resource)`.
+#[allow(dead_code)]
+pub fn discovered_resources_for_ai() -> Vec<(String, McpResourceInfo)> {
+    let mut out = Vec::new();
+    for server in load_servers() {
+        if !server.enabled {
+            continue;
+        }
+        for resource in server.resources {
+            out.push((server.name.clone(), resource));
+        }
+    }
+    out
+}
+
+/// Discovered MCP prompts across all enabled servers as `(server_name, prompt)`.
+#[allow(dead_code)]
+pub fn discovered_prompts_for_ai() -> Vec<(String, McpPromptInfo)> {
+    let mut out = Vec::new();
+    for server in load_servers() {
+        if !server.enabled {
+            continue;
+        }
+        for prompt in server.prompts {
+            out.push((server.name.clone(), prompt));
+        }
+    }
+    out
+}
+
+/// Call a tool on an external MCP server (stdio or HTTP + optional Bearer token).
+#[allow(dead_code)]
+pub fn call_external_mcp_tool(
+    server: &McpServerConfig,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> Result<String, String> {
+    let params = serde_json::json!({
+        "name": tool_name,
+        "arguments": arguments,
+    });
+    let result = run_external_mcp_rpc_sync(server, "tools/call", params)?;
+    if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+        let msg = extract_content_text(&result);
+        return Err(if msg.is_empty() {
+            format!("MCP tool `{tool_name}` returned an error")
+        } else {
+            msg
+        });
+    }
+    let text = extract_content_text(&result);
+    if !text.is_empty() {
+        Ok(text)
+    } else {
+        serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+    }
+}
+
+/// Read a resource from an external MCP server via `resources/read`.
+pub fn read_external_mcp_resource(server: &McpServerConfig, uri: &str) -> Result<String, String> {
+    let params = serde_json::json!({ "uri": uri });
+    let result = run_external_mcp_rpc_sync(server, "resources/read", params)?;
+    if let Some(contents) = result.get("contents").and_then(|v| v.as_array()) {
+        let parts: Vec<String> = contents
+            .iter()
+            .filter_map(|item| {
+                if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                    Some(text.to_string())
+                } else if item.get("blob").is_some() {
+                    let mime = item
+                        .get("mimeType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("application/octet-stream");
+                    Some(format!("[binary resource: {mime}]"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !parts.is_empty() {
+            return Ok(parts.join("\n"));
+        }
+    }
+    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+}
+
+/// Expand a prompt from an external MCP server via `prompts/get`.
+pub fn get_external_mcp_prompt(
+    server: &McpServerConfig,
+    prompt_name: &str,
+    arguments: serde_json::Value,
+) -> Result<String, String> {
+    let params = serde_json::json!({
+        "name": prompt_name,
+        "arguments": arguments,
+    });
+    let result = run_external_mcp_rpc_sync(server, "prompts/get", params)?;
+    if let Some(messages) = result.get("messages").and_then(|v| v.as_array()) {
+        let parts: Vec<String> = messages
+            .iter()
+            .filter_map(|msg| {
+                let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                let text = msg
+                    .pointer("/content/text")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| msg.get("content").and_then(|v| v.as_str()))?;
+                Some(format!("[{role}]: {text}"))
+            })
+            .collect();
+        if !parts.is_empty() {
+            return Ok(parts.join("\n"));
+        }
+    }
+    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+}
+
+#[allow(dead_code)]
+fn extract_content_text(result: &serde_json::Value) -> String {
+    result
+        .get("content")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+fn run_external_mcp_rpc_sync(
+    server: &McpServerConfig,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (server, method, params);
+        Err("External MCP client requests are not available in browser preview.".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let config = server.clone();
+        let method = method.to_string();
+        let fut = async move { run_external_mcp_rpc(config, method, params).await };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::spawn(move || crate::tokio_handle().block_on(fut))
+                .join()
+                .map_err(|_| "external MCP worker thread panicked".to_string())?
+        } else {
+            crate::tokio_handle().block_on(fut)
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_external_mcp_rpc(
+    config: McpServerConfig,
+    method: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let timeout = std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS);
+    match config.transport {
+        McpTransport::Stdio => run_stdio_rpc(config, &method, params, timeout).await,
+        McpTransport::Http => run_http_rpc(config, &method, params, timeout).await,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_stdio_rpc(
+    config: McpServerConfig,
+    method: &str,
+    params: serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    if !crate::distribution::can_launch_user_programs() {
+        return Err(crate::distribution::sandbox_blocked_message(
+            crate::localization::text("settings.mcp.static.start_stdio_server"),
+        ));
+    }
+    let args: Vec<String> = config.args.split_whitespace().map(str::to_string).collect();
+    let mut command = tokio::process::Command::new(config.command.trim());
+    command
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for pair in parse_env(&config.env).into_iter().flatten() {
+        command.env(pair.0, pair.1);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start MCP server: {error}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Could not open MCP server stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not open MCP server stdout".to_string())?;
+    let req_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+
+    let session = async {
+        stdin
+            .write_all(format!("{}\n", initialize_request()).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let mut initialized = false;
+        for _ in 0..32 {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim();
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+                        && value.get("id").and_then(|id| id.as_i64()) == Some(1)
+                    {
+                        parse_initialize_response(trimmed)?;
+                        initialized = true;
+                        break;
+                    }
+                }
+                Ok(None) => return Err("MCP server exited before initialize".to_string()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if !initialized {
+            return Err("MCP server did not answer initialize".to_string());
+        }
+        stdin
+            .write_all(format!("{}\n{req_body}\n", initialized_notification()).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+        for _ in 0..64 {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim();
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+                        && value.get("id").and_then(|id| id.as_i64()) == Some(2)
+                    {
+                        if let Some(err) = value.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("unknown MCP error");
+                            return Err(msg.to_string());
+                        }
+                        return value
+                            .get("result")
+                            .cloned()
+                            .ok_or_else(|| "MCP response missing result".to_string());
+                    }
+                }
+                Ok(None) => return Err("MCP server exited before answering request".to_string()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("MCP server did not answer request".to_string())
+    };
+    let outcome = tokio::time::timeout(timeout, session)
+        .await
+        .unwrap_or_else(|_| Err(format!("MCP server timed out after {}s", timeout.as_secs())));
+    let _ = child.kill().await;
+    outcome
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_http_rpc(
+    config: McpServerConfig,
+    method: &str,
+    params: serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    use reqwest::redirect::Policy;
+    let url = config.url.trim();
+    if !mcp_http_url_allowed(url) {
+        return Err(
+            crate::localization::text("settings.mcp.static.http_test_url_refused").to_string(),
+        );
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let auth_header = config
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("Bearer {t}"));
+    let apply_headers = |mut builder: reqwest::RequestBuilder, session: Option<&str>| {
+        builder = builder
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(ref auth) = auth_header {
+            builder = builder.header("authorization", auth);
+        }
+        if let Some(sid) = session {
+            builder = builder.header("mcp-session-id", sid);
+        }
+        builder
+    };
+
+    let init_resp = apply_headers(client.post(url), None)
+        .body(initialize_request())
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = init_resp.status();
+    let session = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let init_body = init_resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {}", clamp_chars(&init_body, 160)));
+    }
+    let init_line = extract_json_line(&init_body)
+        .ok_or_else(|| "MCP initialize response contained no JSON".to_string())?;
+    parse_initialize_response(init_line)?;
+
+    let _ = apply_headers(client.post(url), session.as_deref())
+        .body(initialized_notification())
+        .send()
+        .await;
+
+    let req_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+    let resp = apply_headers(client.post(url), session.as_deref())
+        .body(req_body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {}", clamp_chars(&body, 160)));
+    }
+    let json_line =
+        extract_json_line(&body).ok_or_else(|| "MCP response contained no JSON".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(json_line).map_err(|e| format!("Invalid JSON response: {e}"))?;
+    if let Some(err) = value.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown MCP error");
+        return Err(msg.to_string());
+    }
+    value
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "MCP response missing result".to_string())
+}
+
+/// What a successful Test learned: the server's identity line plus the tool,
+/// resource, and prompt discovery results (all best-effort and never fail the
+/// test if unimplemented).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct HandshakeOutcome {
     identity: String,
     tools: Vec<McpToolInfo>,
     total_tools: usize,
+    resources: Vec<McpResourceInfo>,
+    prompts: Vec<McpPromptInfo>,
 }
 
 /// Run the initialize handshake plus `tools/list` discovery against one
@@ -786,45 +1459,77 @@ where
                 crate::localization::text("settings.mcp.static.initialize_no_answer").to_string(),
             );
         };
-        let tools_stage = async {
-            stdin
-                .write_all(
-                    format!("{}\n{}\n", initialized_notification(), tools_list_request())
-                        .as_bytes(),
-                )
-                .await
-                .ok()?;
-            stdin.flush().await.ok()?;
-            for _ in 0..64 {
+        let discovery_stage = async {
+            let mut tools = Vec::new();
+            let mut total_tools = 0usize;
+            let mut resources = Vec::new();
+            let mut prompts = Vec::new();
+            let payload = format!(
+                "{}\n{}\n{}\n{}\n",
+                initialized_notification(),
+                tools_list_request(),
+                resources_list_request(),
+                prompts_list_request(),
+            );
+            if stdin.write_all(payload.as_bytes()).await.is_err() {
+                return (tools, total_tools, resources, prompts);
+            }
+            if stdin.flush().await.is_err() {
+                return (tools, total_tools, resources, prompts);
+            }
+            let (mut saw_tools, mut saw_resources, mut saw_prompts) = (false, false, false);
+            for _ in 0..96 {
+                if saw_tools && saw_resources && saw_prompts {
+                    break;
+                }
                 match lines.next_line().await {
                     Ok(Some(line)) => {
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
                             continue;
                         }
-                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
-                            && value.get("id").and_then(|id| id.as_i64()) == Some(2)
-                        {
-                            return parse_tools_response(trimmed).ok();
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            match value.get("id").and_then(|id| id.as_i64()) {
+                                Some(2) => {
+                                    if let Ok((t, total)) = parse_tools_response(trimmed) {
+                                        tools = t;
+                                        total_tools = total;
+                                    }
+                                    saw_tools = true;
+                                }
+                                Some(3) => {
+                                    if let Ok(r) = parse_resources_response(trimmed) {
+                                        resources = r;
+                                    }
+                                    saw_resources = true;
+                                }
+                                Some(4) => {
+                                    if let Ok(p) = parse_prompts_response(trimmed) {
+                                        prompts = p;
+                                    }
+                                    saw_prompts = true;
+                                }
+                                _ => {}
+                            }
                         }
                     }
-                    _ => return None,
+                    _ => break,
                 }
             }
-            None
+            (tools, total_tools, resources, prompts)
         };
-        let (tools, total_tools) = tokio::time::timeout(
+        let (tools, total_tools, resources, prompts) = tokio::time::timeout(
             std::time::Duration::from_secs(TOOLS_LIST_TIMEOUT_SECS),
-            tools_stage,
+            discovery_stage,
         )
         .await
-        .ok()
-        .flatten()
         .unwrap_or_default();
         Ok(HandshakeOutcome {
             identity,
             tools,
             total_tools,
+            resources,
+            prompts,
         })
     };
     tokio::time::timeout(timeout, handshake)
@@ -898,19 +1603,31 @@ async fn run_http_handshake(
                 &[("error", &(error).to_string())],
             )
         })?;
-    let response = client
-        .post(url)
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(initialize_request())
-        .send()
-        .await
-        .map_err(|error| {
-            crate::localization::format(
-                "settings.mcp.message.could_not_reach_server_error",
-                &[("error", &(error).to_string())],
-            )
-        })?;
+    let auth_header = config
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("Bearer {t}"));
+    let with_auth = |builder: reqwest::RequestBuilder| match &auth_header {
+        Some(auth) => builder.header("authorization", auth),
+        None => builder,
+    };
+    let response = with_auth(
+        client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(initialize_request()),
+    )
+    .send()
+    .await
+    .map_err(|error| {
+        crate::localization::format(
+            "settings.mcp.message.could_not_reach_server_error",
+            &[("error", &(error).to_string())],
+        )
+    })?;
     let status = response.status();
     let session = response
         .headers()
@@ -937,9 +1654,12 @@ async fn run_http_handshake(
         "settings.mcp.static.answer_has_no_json",
     ))?;
     let identity = parse_initialize_response(json_line)?;
-    let with_session = |builder: reqwest::RequestBuilder| match &session {
-        Some(session) => builder.header("mcp-session-id", session),
-        None => builder,
+    let with_session = |builder: reqwest::RequestBuilder| {
+        let builder = with_auth(builder);
+        match &session {
+            Some(session) => builder.header("mcp-session-id", session),
+            None => builder,
+        }
     };
     let _ = with_session(
         client
@@ -970,10 +1690,52 @@ async fn run_http_handshake(
             .unwrap_or_default(),
         _ => Default::default(),
     };
+    let resources_response = with_session(
+        client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(resources_list_request()),
+    )
+    .send()
+    .await;
+    let resources = match resources_response {
+        Ok(response) if response.status().is_success() => response
+            .text()
+            .await
+            .ok()
+            .and_then(|body| {
+                extract_json_line(&body).and_then(|line| parse_resources_response(line).ok())
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let prompts_response = with_session(
+        client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(prompts_list_request()),
+    )
+    .send()
+    .await;
+    let prompts = match prompts_response {
+        Ok(response) if response.status().is_success() => response
+            .text()
+            .await
+            .ok()
+            .and_then(|body| {
+                extract_json_line(&body).and_then(|line| parse_prompts_response(line).ok())
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
     Ok(HandshakeOutcome {
         identity,
         tools,
         total_tools,
+        resources,
+        prompts,
     })
 }
 
@@ -1061,6 +1823,15 @@ pub fn install_snippet_windsurf(cli_path: &str) -> String {
     install_snippet_cursor(cli_path)
 }
 
+fn parse_csv_list(input: &str) -> Vec<String> {
+    input
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionModeSelection {
     Inherit,
@@ -1101,14 +1872,64 @@ pub fn connection_mode_selection(policy: &McpPolicy, id: Uuid) -> ConnectionMode
     }
 }
 
+/// The program AI clients launch as `<path> mcp`: this running app, which
+/// serves MCP itself. The App Store edition cannot, so it uses the CLI.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn mcp_server_path() -> String {
+    if !crate::distribution::is_app_store()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        return exe.to_string_lossy().into_owned();
+    }
+    find_cli_path()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn find_cli_path() -> String {
-    find_cli_path_from(
+    let found = find_cli_path_from(
         std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
             .as_deref(),
-    )
+    );
+    resolve_cli_path(&found).unwrap_or(found)
+}
+
+/// The program a client config should launch, or `None` when it is missing.
+/// Clients get an absolute path because they rarely share the user's PATH.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_cli_path(entered: &str) -> Option<String> {
+    let entered = entered.trim();
+    if entered.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(entered);
+    if path.is_absolute() {
+        return path.is_file().then(|| entered.to_string());
+    }
+    if path.components().count() > 1 {
+        return None;
+    }
+    find_cli_on_path(entered).or_else(|| {
+        // An app opened from Finder does not get the shell's PATH.
+        [
+            dirs::home_dir().map(|home| home.join(".cargo").join("bin")),
+            Some("/opt/homebrew/bin".into()),
+            Some("/usr/local/bin".into()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(entered))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn require_cli_path(entered: &str) -> Result<String, String> {
+    resolve_cli_path(entered).ok_or_else(|| {
+        crate::localization::format("settings.mcp.message.cli_not_found", &[("path", entered)])
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1142,6 +1963,28 @@ pub enum McpSettingsEvent {
 }
 impl EventEmitter<McpSettingsEvent> for McpSettingsView {}
 
+#[cfg(not(target_arch = "wasm32"))]
+impl McpSettingsView {
+    /// Copies a client's setup snippet with the CLI's full path, or explains
+    /// that the CLI is missing instead of copying a command that cannot run.
+    fn copy_install_snippet(
+        &mut self,
+        snippet: fn(&str) -> String,
+        copied_key: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let entered = self.cli_path_input.read(cx).value().to_string();
+        self.policy_status = Some(match require_cli_path(&entered) {
+            Ok(path) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(snippet(&path)));
+                crate::localization::text(copied_key).to_string()
+            }
+            Err(error) => error,
+        });
+        cx.notify();
+    }
+}
+
 pub struct McpSettingsView {
     policy: McpPolicy,
     policy_status: Option<String>,
@@ -1153,6 +1996,13 @@ pub struct McpSettingsView {
     policy_max_queries_input: Entity<InputState>,
     policy_max_writes_input: Entity<InputState>,
     policy_max_ddl_input: Entity<InputState>,
+    pii_sensitive_columns_input: Entity<InputState>,
+    table_allow_input: Entity<InputState>,
+    table_deny_input: Entity<InputState>,
+    break_glass_connection_id: Option<Uuid>,
+    break_glass_reason_input: Entity<InputState>,
+    break_glass_reason: String,
+    break_glass_duration_secs: u64,
     _policy_subscriptions: Vec<gpui::Subscription>,
     servers: Vec<McpServerConfig>,
     allow_private_network_mcp: bool,
@@ -1162,6 +2012,8 @@ pub struct McpSettingsView {
     form_transport: McpTransport,
     inputs: [FieldInput; 5],
     values: [String; 5],
+    auth_token_input: Entity<InputState>,
+    auth_token_value: String,
     status: Option<String>,
     generation: u64,
     /// Server rows whose tool list is expanded in the pane.
@@ -1195,7 +2047,7 @@ impl McpSettingsView {
         let policy = McpPolicy::default();
 
         #[cfg(not(target_arch = "wasm32"))]
-        let cli_path = find_cli_path();
+        let cli_path = mcp_server_path();
         #[cfg(target_arch = "wasm32")]
         let cli_path = "sqlly-cli".to_string();
 
@@ -1243,6 +2095,49 @@ impl McpSettingsView {
                 .placeholder("2")
                 .default_value(policy.max_ddl_per_minute.to_string())
         });
+        let pii_sensitive_columns_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "settings.mcp_settings.placeholder.pii_sensitive_columns",
+                ))
+                .default_value(policy.pii_masking.sensitive_columns.join(", "))
+        });
+        let table_allow_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "settings.mcp_settings.placeholder.table_allow_patterns",
+                ))
+                .default_value(policy.global_table_policy.allow.join(", "))
+        });
+        let table_deny_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "settings.mcp_settings.placeholder.table_deny_patterns",
+                ))
+                .default_value(policy.global_table_policy.deny.join(", "))
+        });
+        let break_glass_reason_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "settings.mcp_settings.placeholder.break_glass_reason",
+            ))
+        });
+        let auth_token_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder(
+                crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "settings.mcp_settings.placeholder.auth_token",
+                ),
+            )
+        });
 
         let placeholders = [
             "my-mcp-server",
@@ -1278,6 +2173,16 @@ impl McpSettingsView {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &auth_token_input,
+            window,
+            |this: &mut Self, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.auth_token_value = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
         let mut _policy_subscriptions = Vec::new();
         _policy_subscriptions.push(cx.subscribe_in(
             &cli_path_input,
@@ -1317,6 +2222,49 @@ impl McpSettingsView {
                 },
             ));
         }
+        _policy_subscriptions.push(cx.subscribe_in(
+            &pii_sensitive_columns_input,
+            window,
+            |this: &mut Self, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.policy.pii_masking.sensitive_columns =
+                        parse_csv_list(state.read(cx).value().as_ref());
+                    this.persist_policy(cx);
+                }
+            },
+        ));
+        _policy_subscriptions.push(cx.subscribe_in(
+            &table_allow_input,
+            window,
+            |this: &mut Self, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.policy.global_table_policy.allow =
+                        parse_csv_list(state.read(cx).value().as_ref());
+                    this.persist_policy(cx);
+                }
+            },
+        ));
+        _policy_subscriptions.push(cx.subscribe_in(
+            &table_deny_input,
+            window,
+            |this: &mut Self, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.policy.global_table_policy.deny =
+                        parse_csv_list(state.read(cx).value().as_ref());
+                    this.persist_policy(cx);
+                }
+            },
+        ));
+        _policy_subscriptions.push(cx.subscribe_in(
+            &break_glass_reason_input,
+            window,
+            |this: &mut Self, state, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.break_glass_reason = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
         let servers = load_servers();
         let allow_private_network_mcp = load_allow_private_network_mcp();
         let tests = vec![TestState::Idle; servers.len()];
@@ -1331,6 +2279,13 @@ impl McpSettingsView {
             policy_max_queries_input,
             policy_max_writes_input,
             policy_max_ddl_input,
+            pii_sensitive_columns_input,
+            table_allow_input,
+            table_deny_input,
+            break_glass_connection_id: None,
+            break_glass_reason_input,
+            break_glass_reason: String::new(),
+            break_glass_duration_secs: 600,
             _policy_subscriptions,
             servers,
             allow_private_network_mcp,
@@ -1339,6 +2294,8 @@ impl McpSettingsView {
             form_transport: McpTransport::Stdio,
             inputs,
             values: std::array::from_fn(|_| String::new()),
+            auth_token_input,
+            auth_token_value: String::new(),
             status: None,
             generation: 0,
             expanded_tools: Default::default(),
@@ -1349,8 +2306,9 @@ impl McpSettingsView {
 
     fn form_config(&self) -> McpServerConfig {
         // Editing keeps the fields the form does not surface: enabled plus
-        // the last-known tool list (still shown with its "last seen" caveat).
+        // the last-known tool/resource/prompt lists and disabled_tools opt-outs.
         let existing = self.editing.and_then(|index| self.servers.get(index));
+        let trimmed_token = self.auth_token_value.trim().to_string();
         McpServerConfig {
             name: self.values[FIELD_NAME].trim().to_string(),
             enabled: existing.map(|server| server.enabled).unwrap_or(true),
@@ -1362,11 +2320,25 @@ impl McpSettingsView {
             args: self.values[FIELD_ARGS].trim().to_string(),
             env: self.values[FIELD_ENV].trim().to_string(),
             url: self.values[FIELD_URL].trim().to_string(),
+            auth_token: if trimmed_token.is_empty() {
+                None
+            } else {
+                Some(trimmed_token)
+            },
             tools: existing
                 .map(|server| server.tools.clone())
                 .unwrap_or_default(),
             tools_truncated: existing.map(|server| server.tools_truncated).unwrap_or(0),
             tools_seen_at: existing.and_then(|server| server.tools_seen_at.clone()),
+            disabled_tools: existing
+                .map(|server| server.disabled_tools.clone())
+                .unwrap_or_default(),
+            resources: existing
+                .map(|server| server.resources.clone())
+                .unwrap_or_default(),
+            prompts: existing
+                .map(|server| server.prompts.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1383,6 +2355,11 @@ impl McpSettingsView {
             input.set_value(value.clone(), window, cx);
         }
         self.values = values;
+        let token = config.auth_token.clone().unwrap_or_default();
+        self.auth_token_input.update(cx, |input, cx| {
+            input.set_value(token.clone(), window, cx);
+        });
+        self.auth_token_value = token;
     }
 
     fn save_form(&mut self, cx: &mut Context<Self>) {
@@ -1395,6 +2372,16 @@ impl McpSettingsView {
         if let Err(error) = store_mcp_env(config.id, &config.env) {
             self.status = Some(crate::localization::format(
                 "settings.mcp.message.env_keychain_save_failed",
+                &[("error", &(error).to_string())],
+            ));
+            cx.notify();
+            return;
+        }
+        if let Err(error) =
+            store_mcp_auth_token(config.id, config.auth_token.as_deref().unwrap_or(""))
+        {
+            self.status = Some(crate::localization::format(
+                "settings.mcp.message.auth_token_keychain_save_failed",
                 &[("error", &(error).to_string())],
             ));
             cx.notify();
@@ -1435,6 +2422,7 @@ impl McpSettingsView {
         if index < self.servers.len() {
             if let Some(server) = self.servers.get(index) {
                 let _ = delete_mcp_env(server.id);
+                let _ = delete_mcp_auth_token(server.id);
             }
             self.servers.remove(index);
             self.tests.remove(index);
@@ -1453,6 +2441,24 @@ impl McpSettingsView {
     fn toggle_enabled(&mut self, index: usize, enabled: bool, cx: &mut Context<Self>) {
         if let Some(server) = self.servers.get_mut(index) {
             server.enabled = enabled;
+            save_servers_with_policy(&self.servers, self.allow_private_network_mcp);
+            cx.notify();
+        }
+    }
+
+    fn toggle_tool_enabled(
+        &mut self,
+        index: usize,
+        tool_name: String,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(server) = self.servers.get_mut(index) {
+            if enabled {
+                server.disabled_tools.remove(&tool_name);
+            } else {
+                server.disabled_tools.insert(tool_name);
+            }
             save_servers_with_policy(&self.servers, self.allow_private_network_mcp);
             cx.notify();
         }
@@ -1540,7 +2546,10 @@ impl McpSettingsView {
                 .list()
                 .iter()
                 .filter(|profile| {
-                    !crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
+                    self.policy.production_full_access.contains(&profile.id.0)
+                        || !crate::mutation_review::SafetyFeatures::effective_for_profile(
+                            profile, store,
+                        )
                         .is_production
                 })
                 .map(|profile| profile.id.0)
@@ -1568,6 +2577,26 @@ impl McpSettingsView {
             ids.retain(|existing| *existing != id);
         }
         self.policy.connections = ConnectionScope::Allow(ids);
+        self.persist_policy(cx);
+    }
+
+    fn include_in_scope(&mut self, id: Uuid) {
+        if let ConnectionScope::Allow(ids) = &mut self.policy.connections
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+
+    /// Let agents use a production connection like any other, or put it back
+    /// behind break-glass.
+    fn set_production_full_access(&mut self, id: Uuid, allowed: bool, cx: &mut Context<Self>) {
+        if allowed {
+            self.policy.production_full_access.insert(id);
+            self.include_in_scope(id);
+        } else {
+            self.policy.production_full_access.remove(&id);
+        }
         self.persist_policy(cx);
     }
 
@@ -1621,6 +2650,15 @@ impl McpSettingsView {
         {
             let store = ConnectionStore::global();
             let profiles = store.list();
+            let production_profiles: Vec<_> = profiles
+                .iter()
+                .filter(|profile| {
+                    crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
+                        .is_production
+                        && !self.policy.allows_full_production_access(profile.id.0)
+                })
+                .cloned()
+                .collect();
             let mut section = div()
                 .flex()
                 .flex_col()
@@ -1740,63 +2778,63 @@ impl McpSettingsView {
                         ),
                 );
 
-            if !self.connections_all_enabled() {
-                for profile in profiles {
-                    let id = profile.id.0;
-                    let production = crate::mutation_review::SafetyFeatures::effective_for_profile(
-                        &profile, store,
-                    )
-                    .is_production;
-                    let label = if production {
+            // Production connections are listed even when all are open: each one
+            // stays behind break-glass until it is ticked here.
+            let all_open = self.connections_all_enabled();
+            for profile in profiles {
+                let id = profile.id.0;
+                let production =
+                    crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store)
+                        .is_production;
+                if all_open && !production {
+                    continue;
+                }
+                let (label, checked) = if production {
+                    (
                         crate::localization::format(
-                            "settings.mcp.message.production_always_refused",
-                            &[("name", &(profile.name).to_string())],
-                        )
-                    } else {
-                        profile.name.clone()
-                    };
-                    section = section.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(s(6.0)))
-                            .child(
-                                Checkbox::new(format!("mcp-policy-conn-{id}"))
-                                    .checked(self.connection_allowed(id))
-                                    .disabled(production)
-                                    .on_click(cx.listener(
-                                        move |this, checked: &bool, _window, cx| {
-                                            if !production {
-                                                this.toggle_connection_allowed(id, *checked, cx);
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(Theme::font_size_ratio(0.82)))
-                                    .text_color(if production {
-                                        Theme::text_dim()
+                            "settings.mcp.message.production_full_access",
+                            &[("name", &profile.name)],
+                        ),
+                        self.policy.allows_full_production_access(id),
+                    )
+                } else {
+                    (profile.name.clone(), self.connection_allowed(id))
+                };
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(s(6.0)))
+                        .child(
+                            Checkbox::new(format!("mcp-policy-conn-{id}"))
+                                .checked(checked)
+                                .on_click(cx.listener(move |this, checked: &bool, _window, cx| {
+                                    if production {
+                                        this.set_production_full_access(id, *checked, cx);
                                     } else {
-                                        Theme::text()
-                                    })
-                                    .child(label),
-                            )
-                            .child(
+                                        this.toggle_connection_allowed(id, *checked, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.82)))
+                                .text_color(Theme::text())
+                                .child(label),
+                        )
+                        .when(!production || checked, |row| {
+                            row.child(
                                 Button::new(format!("mcp-mode-{id}"))
                                     .small()
                                     .ghost()
                                     .label(self.connection_mode_label(id))
-                                    .disabled(production)
                                     .on_click(cx.listener(move |this, _, _window, cx| {
-                                        if !production {
-                                            this.cycle_connection_mode(id, cx);
-                                        }
+                                        this.cycle_connection_mode(id, cx);
                                     })),
-                            ),
-                    );
-                }
+                            )
+                        }),
+                );
             }
 
             section = section
@@ -1890,6 +2928,507 @@ impl McpSettingsView {
                                 .child(Input::new(&self.policy_max_ddl_input)),
                         ),
                 )
+                .child({
+                    let pii_enabled = self.policy.pii_masking.enabled;
+                    let cur_mode = self.policy.pii_masking.mode;
+                    let mode_btn = |id: &'static str,
+                                    label_key: &'static str,
+                                    mode: PiiMaskMode,
+                                    cx: &mut Context<Self>| {
+                        let btn = Button::new(id)
+                            .small()
+                            .label(crate::localization::text(label_key))
+                            .disabled(!pii_enabled)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.policy.pii_masking.mode = mode;
+                                this.persist_policy(cx);
+                            }));
+                        if cur_mode == mode {
+                            btn.primary()
+                        } else {
+                            btn.ghost()
+                        }
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(6.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.87)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.pii_masking",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(s(6.0)))
+                                .child(
+                                    Checkbox::new("mcp-pii-masking-enabled")
+                                        .checked(pii_enabled)
+                                        .on_click(cx.listener(
+                                            |this, checked: &bool, _window, cx| {
+                                                this.policy.pii_masking.enabled = *checked;
+                                                this.persist_policy(cx);
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.82)))
+                                        .text_color(Theme::text())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.label.enable_pii_masking",
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(s(6.0)))
+                                .child(mode_btn(
+                                    "mcp-pii-mode-partial",
+                                    "settings.mcp_settings.label.pii_mode_partial",
+                                    PiiMaskMode::Partial,
+                                    cx,
+                                ))
+                                .child(mode_btn(
+                                    "mcp-pii-mode-redact",
+                                    "settings.mcp_settings.label.pii_mode_redact",
+                                    PiiMaskMode::Redact,
+                                    cx,
+                                ))
+                                .child(mode_btn(
+                                    "mcp-pii-mode-hash",
+                                    "settings.mcp_settings.label.pii_mode_hash",
+                                    PiiMaskMode::Hash,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(s(1.0)))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.8)))
+                                        .text_color(Theme::text_dim())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.child.pii_sensitive_columns",
+                                        )),
+                                )
+                                .child(Input::new(&self.pii_sensitive_columns_input)),
+                        )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(6.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.87)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.table_access_rules",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(s(1.0)))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.8)))
+                                        .text_color(Theme::text_dim())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.child.table_allow_patterns",
+                                        )),
+                                )
+                                .child(Input::new(&self.table_allow_input)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(s(1.0)))
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.8)))
+                                        .text_color(Theme::text_dim())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.child.table_deny_patterns",
+                                        )),
+                                )
+                                .child(Input::new(&self.table_deny_input)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(4.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.87)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.saved_resources",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(s(6.0)))
+                                .child(
+                                    Checkbox::new("mcp-expose-saved-resources")
+                                        .checked(self.policy.expose_saved_resources)
+                                        .on_click(cx.listener(
+                                            |this, checked: &bool, _window, cx| {
+                                                this.policy.expose_saved_resources = *checked;
+                                                this.persist_policy(cx);
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.82)))
+                                        .text_color(Theme::text())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.label.expose_saved_resources",
+                                        )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(4.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.87)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.http_access",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(s(6.0)))
+                                .child(
+                                    Checkbox::new("mcp-http-local-only")
+                                        .checked(self.policy.http_local_only)
+                                        .on_click(cx.listener(
+                                            |this, checked: &bool, _window, cx| {
+                                                this.policy.http_local_only = *checked;
+                                                this.persist_policy(cx);
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Theme::font_size_ratio(0.82)))
+                                        .text_color(Theme::text())
+                                        .child(crate::localization::text(
+                                            "settings.mcp_settings.label.http_local_only",
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.82)))
+                                .text_color(Theme::text_dim())
+                                .whitespace_normal()
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.http_local_only_hint",
+                                )),
+                        ),
+                );
+
+            if !production_profiles.is_empty() {
+                let now = chrono::Utc::now();
+                let active_grants = break_glass::list_active_break_glass(now);
+                let selected_prod_id = self
+                    .break_glass_connection_id
+                    .filter(|id| production_profiles.iter().any(|p| p.id.0 == *id))
+                    .unwrap_or_else(|| production_profiles[0].id.0);
+                let selected_prod_name = production_profiles
+                    .iter()
+                    .find(|p| p.id.0 == selected_prod_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let cur_dur = self.break_glass_duration_secs;
+                let can_unlock = !self.break_glass_reason.trim().is_empty();
+
+                let mut bg_panel = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(6.0)))
+                    .p(px(s(8.0)))
+                    .rounded(px(s(6.0)))
+                    .border_1()
+                    .border_color(Theme::border())
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.87)))
+                            .text_color(Theme::warning())
+                            .child(crate::localization::text(
+                                "settings.mcp_settings.child.break_glass",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.8)))
+                            .text_color(Theme::text_dim())
+                            .whitespace_normal()
+                            .child(crate::localization::text(
+                                "settings.mcp_settings.child.break_glass_hint",
+                            )),
+                    );
+
+                if !active_grants.is_empty() {
+                    let mut grants_list = div().flex().flex_col().gap(px(s(4.0))).child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.8)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(
+                                        "settings.mcp_settings.child.break_glass_active",
+                                    )),
+                            )
+                            .child(
+                                Button::new("mcp-bg-revoke-all")
+                                    .small()
+                                    .ghost()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.revoke_all",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.policy_status =
+                                            Some(match break_glass::revoke_all_break_glass() {
+                                                Ok(count) => crate::localization::format(
+                                                    "settings.mcp.message.break_glass_revoked_all",
+                                                    &[("count", &count.to_string())],
+                                                ),
+                                                Err(err) => err,
+                                            });
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                    for grant in active_grants {
+                        let remaining_mins = ((grant.until - now).num_seconds().max(0) + 59) / 60;
+                        let conn_id = grant.connection_id;
+                        let conn_name = grant.connection_name.clone();
+                        grants_list = grants_list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(s(6.0)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(Theme::font_size_ratio(0.8)))
+                                        .text_color(Theme::text())
+                                        .whitespace_normal()
+                                        .child(crate::localization::format(
+                                            "settings.mcp_settings.message.break_glass_remaining",
+                                            &[
+                                                ("name", &grant.connection_name),
+                                                ("minutes", &remaining_mins.to_string()),
+                                                ("reason", &grant.reason),
+                                            ],
+                                        )),
+                                )
+                                .child(
+                                    Button::new(format!("mcp-bg-revoke-{conn_id}"))
+                                        .small()
+                                        .ghost()
+                                        .label(crate::localization::text(
+                                            "settings.mcp_settings.label.revoke",
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.policy_status = Some(
+                                                match break_glass::revoke_break_glass(conn_id) {
+                                                    Ok(_) => crate::localization::format(
+                                                        "settings.mcp.message.break_glass_revoked",
+                                                        &[("name", &conn_name)],
+                                                    ),
+                                                    Err(err) => err,
+                                                },
+                                            );
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                    bg_panel = bg_panel.child(grants_list);
+                }
+
+                bg_panel = bg_panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(s(3.0)))
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.8)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(
+                                        "settings.mcp_settings.child.break_glass_connection",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(s(6.0)))
+                                    .children(production_profiles.iter().map(|profile| {
+                                        let id = profile.id.0;
+                                        let btn = Button::new(format!("mcp-bg-conn-{id}"))
+                                            .small()
+                                            .label(profile.name.clone())
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.break_glass_connection_id = Some(id);
+                                                cx.notify();
+                                            }));
+                                        if id == selected_prod_id {
+                                            btn.primary()
+                                        } else {
+                                            btn.ghost()
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(s(1.0)))
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.8)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(
+                                        "settings.mcp_settings.child.break_glass_reason",
+                                    )),
+                            )
+                            .child(Input::new(&self.break_glass_reason_input)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(s(6.0)))
+                            .child({
+                                let btn = Button::new("mcp-bg-dur-10m")
+                                    .small()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.duration_10m",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.break_glass_duration_secs = 600;
+                                        cx.notify();
+                                    }));
+                                if cur_dur == 600 {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("mcp-bg-dur-30m")
+                                    .small()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.duration_30m",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.break_glass_duration_secs = 1_800;
+                                        cx.notify();
+                                    }));
+                                if cur_dur == 1_800 {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child(
+                                Button::new("mcp-bg-unlock")
+                                    .small()
+                                    .primary()
+                                    .disabled(!can_unlock)
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.unlock_break_glass",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let reason = this.break_glass_reason.trim().to_string();
+                                        let dur = this.break_glass_duration_secs;
+                                        match break_glass::grant_break_glass(
+                                            selected_prod_id,
+                                            selected_prod_name.clone(),
+                                            dur,
+                                            reason,
+                                            None,
+                                        ) {
+                                            Ok(grant) => {
+                                                // A grant is no use while the connection
+                                                // is missing from the list of exposed ones.
+                                                this.include_in_scope(selected_prod_id);
+                                                this.persist_policy(cx);
+                                                let mins = (dur / 60).max(1);
+                                                this.break_glass_reason.clear();
+                                                this.break_glass_reason_input.update(
+                                                    cx,
+                                                    |input, cx| {
+                                                        input.set_value(String::new(), window, cx);
+                                                    },
+                                                );
+                                                this.policy_status =
+                                                    Some(crate::localization::format(
+                                                        "settings.mcp.message.break_glass_granted",
+                                                        &[
+                                                            ("minutes", &mins.to_string()),
+                                                            ("name", &grant.connection_name),
+                                                        ],
+                                                    ));
+                                            }
+                                            Err(err) => {
+                                                this.policy_status = Some(err);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                section = section.child(bg_panel);
+            }
+
+            section = section
                 .child(
                     div()
                         .text_size(px(Theme::font_size_ratio(0.87)))
@@ -1920,6 +3459,7 @@ impl McpSettingsView {
                     div().h(px(s(72.0))).child(
                         Textarea::new(&self.snippet_input)
                             .disabled(true)
+                            .h_full()
                             .font_family(Theme::editor_font_family()),
                     ),
                 )
@@ -1934,77 +3474,32 @@ impl McpSettingsView {
                         .child(
                             Button::new("mcp-copy-claude")
                                 .small()
-                                .ghost()
                                 .label(crate::localization::text("settings.mcp_settings.label.copy_claude_code"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let path = this.cli_path_input.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        install_snippet_claude(&path),
-                                    ));
-                                    this.policy_status =
-                                        Some(crate::localization::text("settings.mcp.static.copied_claude_code_snippet").to_string());
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _window, cx| { this.copy_install_snippet(install_snippet_claude, "settings.mcp.static.copied_claude_code_snippet", cx); })),
                         )
                         .child(
                             Button::new("mcp-copy-cursor")
                                 .small()
-                                .ghost()
                                 .label(crate::localization::text("settings.mcp_settings.label.copy_cursor"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let path = this.cli_path_input.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        install_snippet_cursor(&path),
-                                    ));
-                                    this.policy_status =
-                                        Some(crate::localization::text("settings.mcp.static.copied_cursor_install_snippet").to_string());
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _window, cx| { this.copy_install_snippet(install_snippet_cursor, "settings.mcp.static.copied_cursor_install_snippet", cx); })),
                         )
                         .child(
                             Button::new("mcp-copy-claude-desktop")
                                 .small()
-                                .ghost()
                                 .label(crate::localization::text("settings.mcp_settings.label.copy_claude_desktop"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let path = this.cli_path_input.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        install_snippet_claude_desktop(&path),
-                                    ));
-                                    this.policy_status =
-                                        Some(crate::localization::text("settings.mcp.static.copied_claude_desktop_snippet").to_string());
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _window, cx| { this.copy_install_snippet(install_snippet_claude_desktop, "settings.mcp.static.copied_claude_desktop_snippet", cx); })),
                         )
                         .child(
                             Button::new("mcp-copy-windsurf")
                                 .small()
-                                .ghost()
                                 .label(crate::localization::text("settings.mcp_settings.label.copy_windsurf"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let path = this.cli_path_input.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        install_snippet_windsurf(&path),
-                                    ));
-                                    this.policy_status =
-                                        Some(crate::localization::text("settings.mcp.static.copied_windsurf_snippet").to_string());
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _window, cx| { this.copy_install_snippet(install_snippet_windsurf, "settings.mcp.static.copied_windsurf_snippet", cx); })),
                         )
                         .child(
                             Button::new("mcp-copy-vscode")
                                 .small()
-                                .ghost()
                                 .label(crate::localization::text("settings.mcp_settings.label.copy_vs_code"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let path = this.cli_path_input.read(cx).value().to_string();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        install_snippet_vscode(&path),
-                                    ));
-                                    this.policy_status =
-                                        Some(crate::localization::text("settings.mcp.static.copied_vs_code_snippet").to_string());
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _window, cx| { this.copy_install_snippet(install_snippet_vscode, "settings.mcp.static.copied_vs_code_snippet", cx); })),
                         )
                         .child(
                             Button::new("mcp-open-activity")
@@ -2015,6 +3510,296 @@ impl McpSettingsView {
                                 })),
                         ),
                 )
+                .child({
+                    let entered = self.cli_path_input.read(cx).value().to_string();
+                    let resolved = resolve_cli_path(&entered);
+                    let cli_found = resolved.is_some();
+                    let cli_path = resolved.unwrap_or(entered);
+                    let mut rows = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(4.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.82)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.one_click_install",
+                                )),
+                        );
+                    for &target in McpClientTarget::all() {
+                        let status = detect_client_status(target, &cli_path);
+                        let client_name = target.display_name();
+                        let cli_key = target.cli_name();
+                        let (badge_text, badge_color, is_installed, is_stale) = match &status.state
+                        {
+                            InstallState::Installed { .. } if cli_found => (
+                                crate::localization::text("settings.mcp_settings.status.installed"),
+                                Theme::success(),
+                                true,
+                                false,
+                            ),
+                            // A config that launches a missing program is not installed.
+InstallState::Installed { .. } | InstallState::StalePath { .. } => (
+                                crate::localization::text(
+                                    "settings.mcp_settings.status.stale_path",
+                                ),
+                                Theme::warning(),
+                                true,
+                                true,
+                            ),
+                            InstallState::NotInstalled => (
+                                crate::localization::text(
+                                    "settings.mcp_settings.status.not_installed",
+                                ),
+                                Theme::text_dim(),
+                                false,
+                                false,
+                            ),
+                            InstallState::ConfigUnreadable { .. } => (
+                                crate::localization::text(
+                                    "settings.mcp_settings.status.unreadable_config",
+                                ),
+                                Theme::error(),
+                                false,
+                                false,
+                            ),
+                        };
+
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(s(8.0)))
+                            .py(px(s(2.0)))
+                            .child(
+                                div()
+                                    .w(px(s(120.0)))
+                                    .flex_shrink_0()
+                                    .text_size(px(Theme::font_size_ratio(0.82)))
+                                    .text_color(Theme::text())
+                                    .child(client_name),
+                            )
+                            .child(
+                                div()
+                                    // Fixed, not flexible: the buttons stay beside the
+                                    // client they act on instead of at the far edge.
+                                    .w(px(s(130.0)))
+                                    .flex_shrink_0()
+                                    .text_size(px(Theme::font_size_ratio(0.78)))
+                                    .text_color(badge_color)
+                                    .child(badge_text),
+                            );
+
+                        if is_stale {
+                            row = row.child(
+                                Button::new(format!("mcp-repair-{cli_key}"))
+                                    .small()
+                                    .primary()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.repair",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        let path =
+                                            this.cli_path_input.read(cx).value().to_string();
+                                        this.policy_status =
+                                            Some(match require_cli_path(&path)
+.and_then(|path| repair_client(target, &path)) {
+                                                Ok(outcome) if outcome.already_current => {
+                                                    crate::localization::format(
+                                                        "settings.mcp.message.client_already_current",
+                                                        &[("client", client_name)],
+                                                    )
+                                                }
+                                                Ok(outcome) => crate::localization::format(
+                                                    "settings.mcp.message.repaired_client_config",
+                                                    &[
+                                                        ("client", client_name),
+                                                        (
+                                                            "path",
+                                                            &outcome
+                                                                .config_path
+                                                                .display()
+                                                                .to_string(),
+                                                        ),
+                                                    ],
+                                                ),
+                                                Err(err) => crate::localization::format(
+                                                    "settings.mcp.static.install_client_failed",
+                                                    &[("client", client_name), ("error", &err)],
+                                                ),
+                                            });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+
+                        if !is_installed {
+                            row = row.child(
+                                Button::new(format!("mcp-install-{cli_key}"))
+                                    .small()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.install",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        let path =
+                                            this.cli_path_input.read(cx).value().to_string();
+                                        this.policy_status =
+                                            Some(match require_cli_path(&path)
+.and_then(|path| install_client(target, &path)) {
+                                                Ok(outcome) => crate::localization::format(
+                                                    "settings.mcp.static.installed_client_config",
+                                                    &[(
+                                                        "path",
+                                                        &outcome.config_path.display().to_string(),
+                                                    )],
+                                                ),
+                                                Err(err) => crate::localization::format(
+                                                    "settings.mcp.static.install_client_failed",
+                                                    &[("client", client_name), ("error", &err)],
+                                                ),
+                                            });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+
+                        if is_installed {
+                            row = row.child(
+                                Button::new(format!("mcp-uninstall-{cli_key}"))
+                                    .small()
+                                    .label(crate::localization::text(
+                                        "settings.mcp_settings.label.uninstall",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.policy_status =
+                                            Some(match uninstall_client(target) {
+                                                Ok(_) => crate::localization::format(
+                                                    "settings.mcp.message.uninstalled_client_config",
+                                                    &[("client", client_name)],
+                                                ),
+                                                Err(err) => crate::localization::format(
+                                                    "settings.mcp.message.uninstall_client_failed",
+                                                    &[("client", client_name), ("error", &err)],
+                                                ),
+                                            });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+
+                        rows = rows.child(row);
+                    }
+                    rows
+                })
+                .child({
+                    use sqlly_services::mcp::policy::AuditRetention;
+                    let active_sessions =
+                        sqlly_services::mcp::proposals::list_active_sessions(chrono::Utc::now())
+                            .len();
+                    let cur = self.policy.audit_retention;
+                    let retention_btn = |id: &'static str,
+                                         label_key: &'static str,
+                                         val: AuditRetention,
+                                         cx: &mut Context<Self>| {
+                        let btn = Button::new(id)
+                            .small()
+                            .label(crate::localization::text(label_key))
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.policy.audit_retention = val;
+                                this.persist_policy(cx);
+                                this.policy_status = Some(
+                                    crate::localization::text(
+                                        "settings.mcp.static.audit_retention_saved",
+                                    )
+                                    .to_string(),
+                                );
+                                cx.notify();
+                            }));
+                        if cur == val { btn.primary() } else { btn.ghost() }
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(4.0)))
+                        .child(
+                            div()
+                                .text_size(px(Theme::font_size_ratio(0.82)))
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(
+                                    "settings.mcp_settings.child.audit_and_sessions",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(s(6.0)))
+                                .child(retention_btn(
+                                    "mcp-ret-30",
+                                    "settings.mcp_settings.label.retention_30d",
+                                    AuditRetention::Days(30),
+                                    cx,
+                                ))
+                                .child(retention_btn(
+                                    "mcp-ret-90",
+                                    "settings.mcp_settings.label.retention_90d",
+                                    AuditRetention::Days(90),
+                                    cx,
+                                ))
+                                .child(retention_btn(
+                                    "mcp-ret-365",
+                                    "settings.mcp_settings.label.retention_365d",
+                                    AuditRetention::Days(365),
+                                    cx,
+                                ))
+                                .child(retention_btn(
+                                    "mcp-ret-forever",
+                                    "settings.mcp_settings.label.retention_forever",
+                                    AuditRetention::Forever,
+                                    cx,
+                                ))
+                                .child(
+                                    Button::new("mcp-clear-audit")
+                                        .small()
+                                        .ghost()
+                                        .label(crate::localization::text(
+                                            "settings.mcp_settings.label.clear_audit_log",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            let _ = sqlly_services::mcp::audit::clear();
+                                            this.policy_status = Some(
+                                                crate::localization::text(
+                                                    "settings.mcp.static.audit_log_cleared",
+                                                )
+                                                .to_string(),
+                                            );
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("mcp-revoke-sessions")
+                                        .small()
+                                        .ghost()
+                                        .disabled(active_sessions == 0)
+                                        .label(crate::localization::format(
+                                            "settings.mcp_settings.label.revoke_sessions",
+                                            &[("count", &active_sessions.to_string())],
+                                        ))
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            let _ = sqlly_services::mcp::proposals::revoke_all_sessions();
+                                            this.policy_status = Some(
+                                                crate::localization::text(
+                                                    "settings.mcp.static.sessions_revoked",
+                                                )
+                                                .to_string(),
+                                            );
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                })
                 .children(self.policy_status.clone().map(|status| {
                     div()
                         .text_size(px(Theme::font_size_ratio(0.82)))
@@ -2113,6 +3898,8 @@ impl McpSettingsView {
                                 server.tools_truncated = outcome.total_tools.saturating_sub(count);
                                 server.tools_seen_at =
                                     Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+                                server.resources = outcome.resources;
+                                server.prompts = outcome.prompts;
                             }
                             // Persist the last-known tool list (non-secret)
                             // so the pane and AI digest have it on reopen.
@@ -2189,21 +3976,54 @@ impl McpSettingsView {
         } else {
             None
         };
-        let tool_lines: Vec<String> = if tools_expanded {
+        let expanded_tools_list: Vec<(String, String, bool)> = if tools_expanded {
             server
                 .tools
                 .iter()
                 .map(|tool| {
-                    if tool.description.is_empty() {
+                    let line = if tool.description.is_empty() {
                         tool.name.clone()
                     } else {
                         format!("{} — {}", tool.name, tool.description)
+                    };
+                    let tool_enabled = !server.disabled_tools.contains(&tool.name);
+                    (tool.name.clone(), line, tool_enabled)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let expanded_resources: Vec<String> = if tools_expanded {
+            server
+                .resources
+                .iter()
+                .map(|r| {
+                    if r.description.is_empty() {
+                        format!("{} ({})", r.name, r.uri)
+                    } else {
+                        format!("{} ({}) — {}", r.name, r.uri, r.description)
                     }
                 })
                 .collect()
         } else {
             Vec::new()
         };
+        let expanded_prompts: Vec<String> = if tools_expanded {
+            server
+                .prompts
+                .iter()
+                .map(|p| {
+                    if p.description.is_empty() {
+                        p.name.clone()
+                    } else {
+                        format!("{} — {}", p.name, p.description)
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let server_id = server.id;
         div()
             .flex()
             .flex_col()
@@ -2311,14 +4131,87 @@ impl McpSettingsView {
                                     }),
                                 ),
                         )
-                        .children(tool_lines.into_iter().map(|line| {
-                            div()
-                                .pl(px(s(12.0)))
-                                .text_size(px(Theme::font_size_ratio(0.76)))
-                                .text_color(Theme::text_dim())
-                                .whitespace_normal()
-                                .child(line)
-                        })),
+                        .children(expanded_tools_list.into_iter().map(
+                            |(tool_name, line, tool_enabled)| {
+                                let toggle_name = tool_name.clone();
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(s(6.0)))
+                                    .pl(px(s(12.0)))
+                                    .child(
+                                        Checkbox::new(format!("mcp-tool-{server_id}-{tool_name}"))
+                                            .checked(tool_enabled)
+                                            .on_click(cx.listener(
+                                                move |this, checked: &bool, _window, cx| {
+                                                    this.toggle_tool_enabled(
+                                                        index,
+                                                        toggle_name.clone(),
+                                                        *checked,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(px(Theme::font_size_ratio(0.76)))
+                                            .text_color(if tool_enabled {
+                                                Theme::text()
+                                            } else {
+                                                Theme::text_dim()
+                                            })
+                                            .whitespace_normal()
+                                            .child(line),
+                                    )
+                            },
+                        ))
+                        .when(!expanded_resources.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .pl(px(s(12.0)))
+                                    .pt(px(s(4.0)))
+                                    .text_size(px(Theme::font_size_ratio(0.76)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(
+                                        "settings.mcp_settings.child.discovered_resources",
+                                    )),
+                            )
+                            .children(
+                                expanded_resources.into_iter().map(|line| {
+                                    div()
+                                        .pl(px(s(20.0)))
+                                        .text_size(px(Theme::font_size_ratio(0.74)))
+                                        .text_color(Theme::text_dim())
+                                        .whitespace_normal()
+                                        .child(line)
+                                }),
+                            )
+                        })
+                        .when(!expanded_prompts.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .pl(px(s(12.0)))
+                                    .pt(px(s(4.0)))
+                                    .text_size(px(Theme::font_size_ratio(0.76)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::text(
+                                        "settings.mcp_settings.child.discovered_prompts",
+                                    )),
+                            )
+                            .children(
+                                expanded_prompts.into_iter().map(|line| {
+                                    div()
+                                        .pl(px(s(20.0)))
+                                        .text_size(px(Theme::font_size_ratio(0.74)))
+                                        .text_color(Theme::text_dim())
+                                        .whitespace_normal()
+                                        .child(line)
+                                }),
+                            )
+                        }),
                 )
             })
             .into_any_element()
@@ -2418,6 +4311,21 @@ impl Render for McpSettingsView {
                             .when(index == FIELD_ENV, |element| element.h(px(s(52.0))))
                             .child(self.inputs[index].element()),
                     ),
+            );
+        }
+        if !is_stdio {
+            form = form.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(1.0)))
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.8)))
+                            .text_color(Theme::text_dim())
+                            .child(crate::localization::text("settings.mcp.form.auth_token")),
+                    )
+                    .child(Input::new(&self.auth_token_input).mask_toggle()),
             );
         }
         form = form.child(
@@ -2572,22 +4480,41 @@ mod tests {
             args: "-y server".into(),
             env: "SECRET=do-not-persist".into(),
             url: String::new(),
+            auth_token: Some("bearer-secret-token".into()),
             tools: vec![McpToolInfo {
                 name: "read_file".into(),
                 description: "Read a file from disk".into(),
             }],
             tools_truncated: 3,
             tools_seen_at: Some("2026-08-25 10:00".into()),
+            disabled_tools: BTreeSet::from(["write_file".to_string()]),
+            resources: vec![McpResourceInfo {
+                uri: "file:///schema.sql".into(),
+                name: "schema.sql".into(),
+                description: "Database schema".into(),
+                mime_type: Some("text/plain".into()),
+            }],
+            prompts: vec![McpPromptInfo {
+                name: "review_sql".into(),
+                description: "Review a SQL query".into(),
+                arguments: vec!["sql".into()],
+            }],
         }];
         let json = servers_json(&servers);
         assert!(!json.contains("\"env\""));
         assert!(!json.contains("do-not-persist"));
+        assert!(!json.contains("\"auth_token\""));
+        assert!(!json.contains("bearer-secret-token"));
         let loaded = parse_servers_json(&json);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, id);
         assert_eq!(loaded[0].name, servers[0].name);
         assert_eq!(loaded[0].tools, servers[0].tools);
+        assert_eq!(loaded[0].disabled_tools, servers[0].disabled_tools);
+        assert_eq!(loaded[0].resources, servers[0].resources);
+        assert_eq!(loaded[0].prompts, servers[0].prompts);
         assert!(loaded[0].env.is_empty());
+        assert!(loaded[0].auth_token.is_none());
         assert!(parse_servers_json("not json").is_empty());
         assert!(parse_servers_json("{}").is_empty());
     }
@@ -2943,6 +4870,100 @@ mod tests {
             policy.connection_modes.get(&id),
             Some(&ConnectionMode::Locked)
         );
+    }
+
+    #[test]
+    fn mcp_auth_token_keychain_round_trip_and_never_serialized() {
+        keyring::mock::install();
+
+        let id = Uuid::new_v4();
+        store_mcp_auth_token(id, "oauth-tok-123").unwrap();
+        let json = servers_json(&[McpServerConfig {
+            id,
+            name: "remote".into(),
+            transport: McpTransport::Http,
+            url: "https://example.com/mcp".into(),
+            auth_token: Some("oauth-tok-123".into()),
+            ..Default::default()
+        }]);
+        assert!(!json.contains("oauth-tok-123"));
+        assert!(!json.contains("auth_token"));
+
+        let mut server = parse_servers_json(&json).pop().unwrap();
+        assert!(server.auth_token.is_none());
+        finalize_loaded_server(&mut server);
+        assert_eq!(server.auth_token.as_deref(), Some("oauth-tok-123"));
+        delete_mcp_auth_token(id).unwrap();
+        assert_eq!(load_mcp_auth_token(id).unwrap(), None);
+    }
+
+    #[test]
+    fn resources_and_prompts_parsing_and_digest_respects_disabled_tools() {
+        let _guard = crate::localization::test_language_with(
+            crate::localization::Language::English,
+            Some(include_str!(
+                "../../../crates/sqlly-i18n/translations/en.json"
+            )),
+        );
+        let res_json = r#"{"jsonrpc":"2.0","id":3,"result":{"resources":[{"uri":"db://schema/main","name":"main","description":"Main  schema","mimeType":"text/sql"}]}}"#;
+        let resources = parse_resources_response(res_json).unwrap();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0].uri, "db://schema/main");
+        assert_eq!(resources[0].description, "Main schema");
+        assert_eq!(resources[0].mime_type.as_deref(), Some("text/sql"));
+
+        let prompt_json = r#"{"jsonrpc":"2.0","id":4,"result":{"prompts":[{"name":"explain_slow","description":"Explain slow query","arguments":[{"name":"query"}]}]}}"#;
+        let prompts = parse_prompts_response(prompt_json).unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].name, "explain_slow");
+        assert_eq!(prompts[0].arguments, vec!["query".to_string()]);
+
+        let server = McpServerConfig {
+            name: "analytics".into(),
+            enabled: true,
+            tools: vec![
+                McpToolInfo {
+                    name: "run_report".into(),
+                    description: "Run report".into(),
+                },
+                McpToolInfo {
+                    name: "drop_cache".into(),
+                    description: "Drop cache".into(),
+                },
+            ],
+            disabled_tools: BTreeSet::from(["drop_cache".to_string()]),
+            resources,
+            prompts,
+            ..Default::default()
+        };
+        let digest = format_tool_digest(&[server]).unwrap();
+        assert!(digest.contains("run_report"));
+        assert!(!digest.contains("drop_cache"));
+        assert!(digest.contains("db://schema/main"));
+        assert!(digest.contains("explain_slow(query)"));
+    }
+
+    #[test]
+    fn parse_csv_list_trims_and_skips_empty_entries() {
+        assert_eq!(
+            parse_csv_list(" public.*, , analytics.* , "),
+            vec!["public.*".to_string(), "analytics.*".to_string()]
+        );
+        assert!(parse_csv_list("   ,  ").is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn install_path_must_be_a_program_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join(CLI_BINARY_NAME);
+        let entered = cli.to_string_lossy().into_owned();
+        assert_eq!(resolve_cli_path(&entered), None);
+        std::fs::write(&cli, b"").unwrap();
+        assert_eq!(resolve_cli_path(&entered), Some(entered));
+        assert_eq!(resolve_cli_path(""), None);
+        assert_eq!(resolve_cli_path("no-such-sqlly-cli-anywhere"), None);
+        assert_eq!(resolve_cli_path("./sqlly-cli"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

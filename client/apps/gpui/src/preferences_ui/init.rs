@@ -475,6 +475,60 @@ impl PreferencesWindow {
                 }),
             ),
             (
+                "fim_custom_model",
+                fim.custom_model_name.clone(),
+                "qwen2.5-coder:1.5b".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_field(cx, |p| p.custom_model_name = v.trim().to_string());
+                }),
+            ),
+            (
+                "fim_ollama_url",
+                fim.ollama_base_url.clone(),
+                "http://localhost:11434".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_field(cx, |p| p.ollama_base_url = v.trim().to_string());
+                }),
+            ),
+            (
+                "fim_cloud_model_override",
+                fim.cloud_model_override.clone(),
+                "deepseek-chat".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_field(cx, |p| p.cloud_model_override = v.trim().to_string());
+                }),
+            ),
+            (
+                "fim_schema_budget",
+                fim.schema_context_max_tokens.to_string(),
+                "512".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_usize("fim_schema_budget", &v, cx, |p, n| {
+                        p.schema_context_max_tokens = n;
+                    });
+                }),
+            ),
+            (
+                "fim_max_lines",
+                fim.max_suggestion_lines.to_string(),
+                "8".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_usize("fim_max_lines", &v, cx, |p, n| {
+                        p.max_suggestion_lines = n;
+                    });
+                }),
+            ),
+            (
+                "fim_timeout",
+                fim.request_timeout_secs.to_string(),
+                "15".to_string(),
+                Box::new(|this, v, cx| {
+                    this.set_fim_u64("fim_timeout", &v, cx, |p, n| {
+                        p.request_timeout_secs = n;
+                    });
+                }),
+            ),
+            (
                 "sql_line_len",
                 sql.max_line_length_raw.to_string(),
                 "120".to_string(),
@@ -1032,6 +1086,7 @@ impl PreferencesWindow {
             },
             ai_runtime_probe: AiRuntimeProbe::Idle,
             ai_runtime_probe_generation: 0,
+            fim_wizard: FimWizardState::default(),
             ai_playground,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_settings,

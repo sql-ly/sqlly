@@ -276,11 +276,15 @@ mod tests {
         use super::*;
 
         fn script(folder: &Path, body: &str) -> HostProcess {
-            use std::os::unix::fs::PermissionsExt;
             let path = folder.join("helper.sh");
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-            HostProcess::new(path)
+            std::fs::write(&path, format!("{body}\n")).expect("write");
+            // The shell reads the file; running it directly can fail with
+            // "Text file busy" when another test starts a program while this
+            // one still has the file open for writing.
+            HostProcess {
+                args: vec![path.into()],
+                ..HostProcess::new(PathBuf::from("/bin/sh"))
+            }
         }
 
         #[tokio::test]

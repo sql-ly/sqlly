@@ -256,6 +256,10 @@ fn is_local_host(host: &str) -> bool {
     bare == "localhost" || bare == "127.0.0.1" || bare == "::1" || bare.ends_with(".local")
 }
 
+pub fn is_local_base_url(base_url: &str) -> bool {
+    is_local_host(&host_from_base_url(base_url))
+}
+
 pub fn egress_label(profile: &ProviderProfile) -> String {
     let host = host_from_base_url(&profile.base_url);
     let key = if is_local_host(&host) {

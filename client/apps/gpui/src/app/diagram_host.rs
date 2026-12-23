@@ -794,6 +794,17 @@ pub struct DiagramStudioHost {
 impl EventEmitter<DiagramHostEvent> for DiagramStudioHost {}
 
 impl DiagramStudioHost {
+    #[cfg(test)]
+    pub(super) fn entity_names(&self, cx: &App) -> Vec<String> {
+        let session = self.session.read(cx);
+        let document = session.optimistic();
+        document
+            .entities
+            .values()
+            .map(|e| e.name.to_string())
+            .collect()
+    }
+
     /// Creates a new blank Diagram Studio tab for `dialect`.
     pub fn new_blank(
         name: impl Into<String>,

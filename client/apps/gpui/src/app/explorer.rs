@@ -11,6 +11,21 @@ pub(super) enum DefinitionUse {
     Design,
 }
 
+/// What a new diagram is drawn from.
+#[derive(Default)]
+pub(super) struct DiagramTarget {
+    pub profile: Option<ConnectionProfile>,
+    pub database: Option<String>,
+    pub schema_filter: Option<String>,
+    /// One table and everything linked to it.
+    pub table_filter: Option<(String, String)>,
+    /// Exactly these tables, as `schema.table`. Empty means no such limit.
+    pub tables: Vec<String>,
+    /// When `tables` is non-empty, also include tables directly linked by FK.
+    pub include_related: bool,
+    pub title: Option<String>,
+}
+
 impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_snapshot_browser_event(
@@ -449,16 +464,10 @@ impl AppView {
             })
             .or_else(|| self.active_profile.clone());
 
-        let dialect = profile
-            .as_ref()
-            .map(|p| super::diagram_host::dialect_for_database_type(p.database_type))
-            .unwrap_or(sqlly_diagram_model::Dialect::Postgres);
-
         let database = context
             .database
             .clone()
-            .or_else(|| profile.as_ref().and_then(|p| p.database.clone()))
-            .filter(|d| !d.trim().is_empty());
+            .or_else(|| profile.as_ref().and_then(|p| p.database.clone()));
 
         let schema_filter = match &context.kind {
             crate::schema_tree::NodeKind::SchemaFolder { schema } => {
@@ -472,8 +481,44 @@ impl AppView {
             }
             _ => None,
         };
+        self.open_diagram_studio(
+            DiagramTarget {
+                profile,
+                database,
+                schema_filter,
+                table_filter,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    }
 
-        let title = if let Some((ref schema, ref table)) = table_filter {
+    /// Opens a new Diagram Studio tab and fills it from the database.
+    pub(super) fn open_diagram_studio(
+        &mut self,
+        target: DiagramTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DiagramTarget {
+            profile,
+            database,
+            schema_filter,
+            table_filter,
+            tables: only,
+            include_related,
+            title,
+        } = target;
+        let database = database.filter(|d| !d.trim().is_empty());
+        let dialect = profile
+            .as_ref()
+            .map(|p| super::diagram_host::dialect_for_database_type(p.database_type))
+            .unwrap_or(sqlly_diagram_model::Dialect::Postgres);
+
+        let title = if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+            title
+        } else if let Some((ref schema, ref table)) = table_filter {
             if schema.is_empty() {
                 table.clone()
             } else {
@@ -502,6 +547,9 @@ impl AppView {
             let binding_db = database.clone();
             let binding_schema = schema_filter.clone();
             let binding_table = table_filter.clone();
+            // A hand-picked set of tables cannot be described as a live
+            // source, so refreshing it from the database is not offered.
+            let has_live_source = only.is_empty();
             let (tx, mut rx) = tokio::sync::mpsc::channel::<
                 Result<
                     (
@@ -521,7 +569,7 @@ impl AppView {
                             .await
                             .map_err(|e| e.to_string());
                         let outcome = match tables_res {
-                            Ok(tables) => {
+                            Ok(mut tables) => {
                                 let columns = services
                                     .metadata
                                     .list_all_columns(&profile, &database)
@@ -537,6 +585,50 @@ impl AppView {
                                     .list_foreign_keys(&profile, &database)
                                     .await
                                     .unwrap_or_default();
+                                if !only.is_empty() {
+                                    let mut wanted = only;
+                                    if include_related {
+                                        let matches_wanted = |schema: &str, name: &str| {
+                                            let label = if schema.is_empty() {
+                                                name.to_string()
+                                            } else {
+                                                format!("{schema}.{name}")
+                                            };
+                                            wanted.iter().any(|w| {
+                                                w.eq_ignore_ascii_case(&label)
+                                                    || w.eq_ignore_ascii_case(name)
+                                            })
+                                        };
+                                        let mut extra = Vec::new();
+                                        for fk in &foreign_keys {
+                                            let from_in =
+                                                matches_wanted(&fk.from_schema, &fk.from_table);
+                                            let to_in = matches_wanted(&fk.to_schema, &fk.to_table);
+                                            if from_in && !to_in {
+                                                extra.push(format!(
+                                                    "{}.{}",
+                                                    fk.to_schema, fk.to_table
+                                                ));
+                                            } else if to_in && !from_in {
+                                                extra.push(format!(
+                                                    "{}.{}",
+                                                    fk.from_schema, fk.from_table
+                                                ));
+                                            }
+                                        }
+                                        wanted.extend(extra);
+                                    }
+                                    tables.retain(|table| {
+                                        let label = match &table.schema {
+                                            Some(schema) => format!("{schema}.{}", table.name),
+                                            None => table.name.clone(),
+                                        };
+                                        wanted.iter().any(|name| {
+                                            name.eq_ignore_ascii_case(&label)
+                                                || name.eq_ignore_ascii_case(&table.name)
+                                        })
+                                    });
+                                }
                                 let table_filter_ref =
                                     table_filter.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
                                 let import_result =
@@ -583,7 +675,7 @@ impl AppView {
                         host.update(cx, |host, cx| {
                             host.replace_diagram_with_source(
                                 diagram,
-                                Some(source_ctx),
+                                has_live_source.then_some(source_ctx),
                                 Some(import_result),
                                 window,
                                 cx,

@@ -1,5 +1,7 @@
 use serde::Deserialize;
-use sqlly_core::connection::{AuthenticationType, ConnectionEnvironment, ConnectionProfile};
+use sqlly_core::connection::{
+    AuthenticationType, ConnectionEnvironment, ConnectionProfile, TunnelProfile,
+};
 use sqlly_intel::query::safety::ProductionGuard;
 use uuid::Uuid;
 
@@ -9,10 +11,35 @@ pub struct SafetyView {
     pub only_allow_select: bool,
     #[serde(default)]
     pub is_production: bool,
+    #[serde(default)]
+    pub use_outer_transaction_rollback_scope: bool,
+    #[serde(default)]
+    pub use_confirmation_dialog: bool,
+    #[serde(default)]
+    pub require_ai_review_for_data_changes: bool,
+    #[serde(default)]
+    pub require_touch_id_to_connect: bool,
+    #[serde(default)]
+    pub require_touch_id_for_non_select: bool,
+}
+
+/// Everything that applies to one connection: its own settings combined with
+/// those of its environment, client and project. A group can add a protection
+/// but never remove one, as in the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffectiveRules {
+    pub production: bool,
+    pub select_only: bool,
+    pub rollback_wrap: bool,
+    pub confirm_changes: bool,
+    pub ai_review: bool,
+    pub touch_id_to_connect: bool,
+    pub touch_id_for_changes: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EnvironmentView {
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub safety: SafetyView,
@@ -24,6 +51,19 @@ pub struct StoreView {
     pub profiles: Vec<ConnectionProfile>,
     #[serde(default)]
     pub environments: Vec<EnvironmentView>,
+    #[serde(default)]
+    pub clients: Vec<EnvironmentView>,
+    #[serde(default)]
+    pub projects: Vec<EnvironmentView>,
+    #[serde(default)]
+    pub tunnel_profiles: Vec<TunnelProfile>,
+}
+
+fn named<'a>(entities: &'a [EnvironmentView], name: Option<&str>) -> Option<&'a EnvironmentView> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    entities
+        .iter()
+        .find(|entity| entity.name.eq_ignore_ascii_case(name))
 }
 
 impl StoreView {
@@ -78,22 +118,63 @@ impl StoreView {
             .find_entity(&self.environments, |entity| &entity.name)
     }
 
+    /// The rules in force on `profile`, with every group it belongs to folded
+    /// in. The app resolves the same way (`SafetyFeatures::effective_for_profile`).
+    pub fn effective_rules(&self, profile: &ConnectionProfile) -> EffectiveRules {
+        let mut rules = EffectiveRules {
+            production: profile.environment == ConnectionEnvironment::Production,
+            select_only: profile.block_all_but_select,
+            rollback_wrap: profile.auto_wrap_rollback,
+            confirm_changes: profile.confirm_data_changes,
+            ..Default::default()
+        };
+        let groups = [
+            named(&self.clients, profile.client.as_deref()),
+            named(&self.projects, profile.project.as_deref()),
+            self.environment_entity(profile),
+        ];
+        for group in groups.into_iter().flatten() {
+            let safety = &group.safety;
+            rules.production |= safety.is_production;
+            rules.select_only |= safety.only_allow_select;
+            rules.rollback_wrap |= safety.use_outer_transaction_rollback_scope;
+            rules.confirm_changes |= safety.use_confirmation_dialog;
+            rules.ai_review |= safety.require_ai_review_for_data_changes;
+            rules.touch_id_to_connect |= safety.require_touch_id_to_connect;
+            rules.touch_id_for_changes |= safety.require_touch_id_for_non_select;
+        }
+        rules.production =
+            ProductionGuard::resolve(rules.production, profile.production_override).is_production;
+        rules
+    }
+
     pub fn production_guard(&self, profile: &ConnectionProfile) -> ProductionGuard {
-        let entity_flag = self
-            .environment_entity(profile)
-            .map(|entity| entity.safety.is_production)
-            .unwrap_or(false);
-        let env_is_production =
-            entity_flag || profile.environment == ConnectionEnvironment::Production;
-        ProductionGuard::resolve(env_is_production, profile.production_override)
+        ProductionGuard {
+            is_production: self.effective_rules(profile).production,
+        }
     }
 
     pub fn forces_select_only(&self, profile: &ConnectionProfile) -> bool {
-        profile.block_all_but_select
-            || self
-                .environment_entity(profile)
-                .map(|entity| entity.safety.only_allow_select)
-                .unwrap_or(false)
+        self.effective_rules(profile).select_only
+    }
+
+    /// Copy the named tunnel a profile points at onto the profile, as the app
+    /// does when it connects.
+    pub fn resolve_tunnel(&self, profile: &mut ConnectionProfile) -> Result<(), String> {
+        let Some(id) = profile.tunnel_profile else {
+            return Ok(());
+        };
+        let tunnel = self
+            .tunnel_profiles
+            .iter()
+            .find(|tunnel| tunnel.id == id)
+            .ok_or_else(|| {
+                "this connection uses a tunnel profile that no longer exists; pick another one in SQLLY"
+                    .to_string()
+            })?;
+        profile.transport = tunnel.chain.clone();
+        profile.ssh_tunnel = profile.transport.ssh.clone();
+        Ok(())
     }
 }
 
@@ -292,5 +373,55 @@ mod tests {
             assert_eq!(secret_ref.key, "pw");
         }
         let _ = profile;
+    }
+
+    fn grouped_store(group: &str, safety: &str) -> StoreView {
+        let mut store = StoreView::parse(FIXTURE).unwrap();
+        let entity =
+            serde_json::from_str(&format!("{{\"name\":\"Acme\",\"safety\":{safety}}}")).unwrap();
+        let profile = &mut store.profiles[1];
+        profile.production_override = None;
+        match group {
+            "client" => {
+                profile.client = Some(" acme ".into());
+                store.clients.push(entity);
+            }
+            _ => {
+                profile.project = Some("ACME".into());
+                store.projects.push(entity);
+            }
+        }
+        store
+    }
+
+    #[test]
+    fn a_client_or_project_marked_production_makes_its_connections_production() {
+        for group in ["client", "project"] {
+            let store = grouped_store(group, "{\"is_production\":true}");
+            let profile = &store.profiles[1];
+            assert!(store.production_guard(profile).is_production, "{group}");
+        }
+    }
+
+    #[test]
+    fn a_client_or_project_can_add_protections() {
+        for group in ["client", "project"] {
+            let store = grouped_store(
+                group,
+                "{\"only_allow_select\":true,\"require_touch_id_to_connect\":true}",
+            );
+            let rules = store.effective_rules(&store.profiles[1]);
+            assert!(rules.select_only && rules.touch_id_to_connect, "{group}");
+            assert!(!rules.production, "{group}");
+        }
+    }
+
+    #[test]
+    fn a_missing_tunnel_profile_is_an_error_not_a_direct_connection() {
+        let store = StoreView::parse(FIXTURE).unwrap();
+        let mut profile = store.profiles[1].clone();
+        assert!(store.resolve_tunnel(&mut profile).is_ok());
+        profile.tunnel_profile = Some(Uuid::new_v4());
+        assert!(store.resolve_tunnel(&mut profile).is_err());
     }
 }

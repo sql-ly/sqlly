@@ -48,7 +48,7 @@ if ! command -v clang >/dev/null 2>&1; then
   export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$repo_root/tools/zig-wasm-cc.bat}"
   export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$repo_root/tools/zig-wasm-ar.bat}"
 fi
-# release-ci: thin LTO / 8 codegen units — near-release perf without the fat
+# release-ci: thin LTO / 32 codegen units — near-release perf without the fat
 # LTO wall-clock; the shipped native binary is unaffected (it uses --release).
 PROFILE="${PROFILE:-release-ci}"
 

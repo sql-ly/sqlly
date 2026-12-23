@@ -227,14 +227,25 @@ mod tests {
 
     /// An idle window must stop drawing: the refresh timer may not keep
     /// itself (or the other region's) alive once every region is current.
+    /// A stray app notify from late background work can land in one idle
+    /// window (seen on the loaded Windows CI agent), so it gets a few tries;
+    /// a timer that keeps itself alive renders in every one of them.
     #[gpui::test]
     fn idle_window_stops_rendering_the_regions(cx: &mut TestAppContext) {
         let (app, cx) = open_app(cx);
         cx.run_until_parked();
-        let settled = settle(&app, cx);
-        assert!(settled.0 > 0 && settled.1 > 0, "both regions rendered");
-        idle(cx, 5_000);
-        assert_eq!(renders(&app, cx), settled, "no renders while idle");
+        let mut outcomes = Vec::new();
+        for _ in 0..3 {
+            let settled = settle(&app, cx);
+            assert!(settled.0 > 0 && settled.1 > 0, "both regions rendered");
+            idle(cx, 5_000);
+            let after = renders(&app, cx);
+            if after == settled {
+                return;
+            }
+            outcomes.push((settled, after));
+        }
+        panic!("no renders while idle; (settled, after idle) per attempt: {outcomes:?}");
     }
 
     /// A frame drawn for some other view leaves the regions on their cache;

@@ -2222,6 +2222,7 @@ fn bare_results_view() -> ResultsView {
         timing_format: TimingFormat::default(),
         is_running: false,
         error: None,
+        bare: false,
         historical_banner: None,
         formatting: None,
         masking_rules: None,

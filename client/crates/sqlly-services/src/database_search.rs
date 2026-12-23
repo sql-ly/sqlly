@@ -232,9 +232,15 @@ fn table_from_clause(db: DatabaseType, schema: &str, table: &str) -> String {
         format!("FROM {} AS t", db.quote_identifier(table))
     } else {
         format!(
-            "FROM {}.{} AS t",
+            "FROM {}.{} {}t",
             db.quote_identifier(schema),
-            db.quote_identifier(table)
+            db.quote_identifier(table),
+            // Oracle rejects AS before a table alias.
+            if db.family() == Dialect::Oracle {
+                ""
+            } else {
+                "AS "
+            }
         )
     }
 }
@@ -310,7 +316,7 @@ fn text_predicate(db: DatabaseType, column: &str, options: &SearchOptions) -> Op
             })
         }
         Dialect::Sqlite => {
-            let expr = pg_text_expr(db, column);
+            let expr = format!("CAST({} AS TEXT)", column_ref(db, column));
             Some(match (options.match_mode, options.case_insensitive) {
                 (MatchMode::Contains, _) => format!(
                     "{expr} LIKE {} ESCAPE '\\'",
@@ -320,7 +326,17 @@ fn text_predicate(db: DatabaseType, column: &str, options: &SearchOptions) -> Op
                 (MatchMode::Exact, false) => format!("{expr} = {literal}"),
             })
         }
-        _ => None,
+        Dialect::Oracle => {
+            let pattern = like_pattern(db, &options.value);
+            Some(match (options.match_mode, options.case_insensitive) {
+                (MatchMode::Contains, true) => {
+                    format!("LOWER({col}) LIKE LOWER({pattern}) ESCAPE '\\'")
+                }
+                (MatchMode::Contains, false) => format!("{col} LIKE {pattern} ESCAPE '\\'"),
+                (MatchMode::Exact, true) => format!("LOWER({col}) = LOWER({literal})"),
+                (MatchMode::Exact, false) => format!("{col} = {literal}"),
+            })
+        }
     }
 }
 
@@ -355,6 +371,9 @@ pub fn build_table_sql(db: DatabaseType, target: &SearchTarget, options: &Search
     let from = table_from_clause(db, &target.schema, &target.table);
     match db.family() {
         Dialect::SqlServer => format!("SELECT TOP ({limit}) * {from} WHERE ({where_clause})"),
+        Dialect::Oracle => {
+            format!("SELECT * {from} WHERE ({where_clause}) FETCH FIRST {limit} ROWS ONLY")
+        }
         _ => format!("SELECT * {from} WHERE ({where_clause}) LIMIT {limit}"),
     }
 }

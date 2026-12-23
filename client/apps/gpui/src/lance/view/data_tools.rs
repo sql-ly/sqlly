@@ -106,7 +106,7 @@ impl DataTools {
                 cache_version: None,
                 last_store: None,
                 served_from_cache: None,
-                masking: crate::masking_rules::MaskingRules::load(),
+                masking: <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load(),
                 find_input,
                 find_query: String::new(),
                 find_open: false,

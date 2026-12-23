@@ -4,7 +4,7 @@ set -euo pipefail
 # ─────────────────────────────────────────────────────────────────────────────
 # Build the GPUI SQLLY app for LOCAL development with fast compile times.
 #
-# Uses the `release-ci` profile (thin LTO + 16 codegen units, no strip) instead
+# Uses the `release-ci` profile (thin LTO + 32 codegen units, no strip) instead
 # of the full `release` profile (fat LTO + 1 codegen unit + strip). This gives
 # ~95% of the runtime perf at a fraction of the compile time — the same profile
 # the CI pipeline uses. The shipped binary still uses `--release`.

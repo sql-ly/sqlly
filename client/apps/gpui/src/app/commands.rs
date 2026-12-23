@@ -2420,6 +2420,7 @@ impl AppView {
         // cached copy, so without a reload here the pane would save the user's
         // choice and the editor would keep using the values from launch.
         self.fim_prefs = crate::fim_completion::FimPreferences::load();
+        self.fim_cache.clear();
         self.editor_prefs = crate::preferences::EditorPreferences::load();
         self.editor_prefs.apply_completion_options();
         self.query_history_prefs = crate::preferences::QueryHistoryPreferences::load();
@@ -2755,6 +2756,8 @@ impl AppView {
                 .remember(&key, crate::detached_results::bounds_tuple(&bounds));
             self.detached_results_prefs.save();
             if let Some(tab) = self.tabs.get_mut(idx) {
+                tab.results
+                    .update(cx, |results, cx| results.set_bare(false, cx));
                 tab.detached_results = None;
                 tab.results_detached = false;
             }
@@ -2772,6 +2775,9 @@ impl AppView {
         let tab_key = Self::detached_tab_key(tab);
         let handle = self.tabs[self.active_tab].detached_results.take();
         self.tabs[self.active_tab].results_detached = false;
+        self.tabs[self.active_tab]
+            .results
+            .update(cx, |results, cx| results.set_bare(false, cx));
         if let Some(handle) = handle {
             if let Ok(bounds) = handle.update(cx, |_, window, _| window.bounds()) {
                 self.detached_results_prefs

@@ -40,12 +40,22 @@ pub fn clamp_limit(requested: Option<usize>, policy_max: usize) -> usize {
     limit.clamp(1, policy_max.min(MAX_ROWS_HARD_CAP))
 }
 
-fn truncate_cell(cell: &str, limit: usize) -> (String, bool) {
-    let char_count = cell.chars().count();
-    if char_count <= limit {
-        return (cell.to_string(), false);
+fn sanitize_cell(cell: &str) -> String {
+    if !cell.contains(['\r', '\n', '|']) {
+        return cell.to_string();
     }
-    let truncated: String = cell.chars().take(limit).collect();
+    cell.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+}
+
+pub(crate) fn truncate_cell(cell: &str, limit: usize) -> (String, bool) {
+    let clean = sanitize_cell(cell);
+    let char_count = clean.chars().count();
+    if char_count <= limit {
+        return (clean, false);
+    }
+    let truncated: String = clean.chars().take(limit).collect();
     (format!("{truncated}…"), true)
 }
 
@@ -66,13 +76,18 @@ pub fn render_table(
             warehouse_stats: None,
         };
     }
-    let mut lines = vec![columns.join(" | ")];
+    let mut lines = vec![
+        columns
+            .iter()
+            .map(|c| sanitize_cell(c))
+            .collect::<Vec<_>>()
+            .join(" | "),
+    ];
     for row in rows {
         let mut cells = Vec::with_capacity(columns.len());
         for (index, _column) in columns.iter().enumerate() {
             let raw = row.get(index).map(String::as_str).unwrap_or("NULL");
-            let display = if raw.is_empty() { "NULL" } else { raw };
-            let (cell, truncated) = truncate_cell(display, spec.cell_char_limit);
+            let (cell, truncated) = truncate_cell(raw, spec.cell_char_limit);
             if truncated {
                 truncated_cells += 1;
             }
@@ -162,5 +177,20 @@ mod tests {
         );
         assert_eq!(windowed.truncated_cells, 1);
         assert!(windowed.text.contains('…'));
+    }
+
+    #[test]
+    fn empty_string_stays_distinct_from_null_and_sanitizes_breaks() {
+        let windowed = render_table(
+            &["a".into(), "b".into(), "c".into()],
+            &[vec!["".into(), "NULL".into(), "line1\nline2|pipe".into()]],
+            false,
+            WindowSpec {
+                max_rows: 10,
+                cell_char_limit: 200,
+            },
+        );
+        let row = windowed.text.lines().nth(1).unwrap();
+        assert_eq!(row, " | NULL | line1 line2\\|pipe");
     }
 }

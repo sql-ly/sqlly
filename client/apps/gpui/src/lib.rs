@@ -188,6 +188,7 @@ mod feedback_uploader;
 mod field_input;
 mod filter_lang;
 mod fim_completion;
+mod fim_hardware;
 mod find_replace;
 mod firewall_rule_dialog;
 mod folding;
@@ -239,6 +240,8 @@ mod local_cli_agent;
 mod local_cli_agent_config;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_activity;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_approval_modal;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_preflight;
 #[cfg(not(target_arch = "wasm32"))]

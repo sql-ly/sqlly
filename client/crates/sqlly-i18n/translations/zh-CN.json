@@ -31789,6 +31789,104 @@
         "value": "无法估计：5 秒后超时",
         "location": "Workbench → Status bar and Notification Center → MCP write proposal pre-flight: reason text, inserted after “Estimate unavailable:”, used when the row count or plan query for an AI-proposed write took longer than 5 seconds and was abandoned; starts lowercase."
       }
+    },
+    "approval": {
+      "title": {
+        "value": "审核 MCP 写入提案",
+        "location": "MCP Approval Modal → Header: dialog title shown when an MCP client proposes a write statement."
+      },
+      "connection_label": {
+        "value": "连接",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the target connection name."
+      },
+      "database_label": {
+        "value": "数据库",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the target database name."
+      },
+      "client_label": {
+        "value": "客户端",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the MCP client identifier."
+      },
+      "expires_in": {
+        "value": "将于 {remaining} 后过期",
+        "location": "MCP Approval Modal → Header badge: live countdown showing how long until the write proposal auto-expires."
+      },
+      "expired": {
+        "value": "已过期",
+        "location": "MCP Approval Modal → Header badge: status badge shown when the write proposal has passed its expiration time."
+      },
+      "risk_low": {
+        "value": "低风险",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for a bounded, low-impact write statement."
+      },
+      "risk_medium": {
+        "value": "中风险",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for a moderate-impact write or DDL statement."
+      },
+      "risk_high": {
+        "value": "高风险",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for an unbounded, destructive, or high-impact write statement."
+      },
+      "target_table": {
+        "value": "目标：{table}",
+        "location": "MCP Approval Modal → SQL header: pill naming the primary table targeted by the proposed statement."
+      },
+      "sql_label": {
+        "value": "建议的 SQL",
+        "location": "MCP Approval Modal → SQL section: heading above the monospace SQL preview block."
+      },
+      "preflight_section_title": {
+        "value": "实时预检与试运行模拟",
+        "location": "MCP Approval Modal → Verification card: heading above the preflight estimate and rolled-back dry-run results."
+      },
+      "preflight_loading": {
+        "value": "正在运行 COUNT(*) 和 EXPLAIN 预检…",
+        "location": "MCP Approval Modal → Verification card: inline status shown while the preflight estimate is running."
+      },
+      "simulation_loading": {
+        "value": "正在运行回滚试运行模拟…",
+        "location": "MCP Approval Modal → Verification card: inline status shown while the dry-run transaction is executing."
+      },
+      "simulation_error": {
+        "value": "试运行失败：{error}",
+        "location": "MCP Approval Modal → Verification card: danger alert showing the exact database constraint, trigger, or execution error from the rolled-back dry-run."
+      },
+      "simulation_unsupported": {
+        "value": "此语句或数据库引擎不支持试运行模拟。",
+        "location": "MCP Approval Modal → Verification card: muted note shown when transactional dry-run simulation is not supported."
+      },
+      "simulation_affected_rows": {
+        "value": "试运行影响了 {rows} 行（{duration_ms} 毫秒）— 已回滚",
+        "location": "MCP Approval Modal → Verification card: summary line showing exact affected rows and elapsed time from a rolled-back dry-run transaction."
+      },
+      "simulation_succeeded_unknown_rows": {
+        "value": "试运行成功（{duration_ms} 毫秒）— 已回滚",
+        "location": "MCP Approval Modal → Verification card: summary line when a rolled-back dry-run succeeded without reporting an affected row count."
+      },
+      "simulation_sample_rows_label": {
+        "value": "示例变更行（已回滚）",
+        "location": "MCP Approval Modal → Verification card: subheading above the sample rows returned by the dry-run simulation."
+      },
+      "deny_reason_label": {
+        "value": "拒绝原因（可选）",
+        "location": "MCP Approval Modal → Denial input: label above the optional reason text field sent back to the MCP client on deny."
+      },
+      "deny_reason_placeholder": {
+        "value": "说明拒绝此写入操作的原因…",
+        "location": "MCP Approval Modal → Denial input: placeholder text inside the optional denial reason field."
+      },
+      "deny_button": {
+        "value": "拒绝",
+        "location": "MCP Approval Modal → Footer: danger button that rejects the MCP write proposal."
+      },
+      "approve_session_button": {
+        "value": "批准会话（15 分钟）",
+        "location": "MCP Approval Modal → Footer: secondary button that approves this write and grants a 15-minute write session for this connection and client."
+      },
+      "approve_once_button": {
+        "value": "仅批准这一次",
+        "location": "MCP Approval Modal → Footer: primary button that approves and executes only this single write proposal."
+      }
     }
   },
   "menu": {
@@ -57851,6 +57949,26 @@
         "only_i_press_key": {
           "value": "仅在按键时触发",
           "location": "Settings → AI → Autocomplete (FIM) → Trigger: option in the Trigger dropdown that requests inline completions only when the user presses the trigger shortcut."
+        },
+        "backend_local_ollama": {
+          "value": "本地 (Ollama)",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: dropdown option selecting local offline Ollama completion."
+        },
+        "backend_cloud_profile": {
+          "value": "云端 AI 提供商",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: dropdown option selecting a configured cloud or custom AI provider profile."
+        },
+        "cloud_mode_auto": {
+          "value": "自动（推荐）",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option letting SQLly pick the best FIM wire protocol for the selected provider."
+        },
+        "cloud_mode_chat": {
+          "value": "对话补全（FIM 提示词）",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option forcing structured FIM prompts over chat completions APIs."
+        },
+        "cloud_mode_native": {
+          "value": "原生 FIM (/completions)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option forcing native prompt + suffix /completions requests."
         }
       },
       "fim_check": {
@@ -57959,8 +58077,8 @@
           "location": "Settings → AI → On device → Local AI runtime section: help text shown after Check succeeds but the runtime has no models; keep the command untranslated."
         },
         "shortcuts_help": {
-          "value": "在“键盘快捷键”窗格中设置触发键和接受键。",
-          "location": "Settings → AI → Autocomplete (FIM) → Shortcuts section: help text pointing to the Keyboard Shortcuts pane for the autocomplete trigger and accept keys."
+          "value": "Tab 接受全部建议，Alt+Right 接受下一个词，Esc 取消，Ctrl+Space 手动触发。可在“键盘快捷键”面板自定义按键。",
+          "location": "Settings → AI → Autocomplete (FIM) → Shortcuts section: help text describing Tab, Alt+Right, Esc, and Ctrl+Space and pointing to Keyboard Shortcuts."
         },
         "suffix_budget_help": {
           "value": "上下文窗口中为光标之后的文本保留的比例。",
@@ -58011,8 +58129,8 @@
       },
       "intro": {
         "autocomplete": {
-          "value": "中间填充式内联补全与本机上的 Ollama 通信——编辑器文本永远不会离开你的电脑。可配置模型、提示格式、触发行为和生成参数；更改会在你关闭“首选项”后生效。",
-          "location": "Settings → AI → Autocomplete (FIM): introductory paragraph under the pane title explaining that inline autocomplete runs on local Ollama and when changes apply."
+          "value": "行内 SQL 幽灵文本补全（FIM）。默认关闭。可使用本地 Ollama 完全离线运行，或连接云端 AI 提供商配置；更改立即生效。",
+          "location": "Settings → AI → Autocomplete (FIM): introductory paragraph under the pane title explaining that inline autocomplete is off by default and supports local Ollama or cloud providers."
         },
         "coding_agent_cli": {
           "value": "运行一个与厂商云通信的本地 CLI。SQLLY 绝不会把你的数据库凭据交给 CLI；它只能通过 SQLLY 的 MCP 服务器读写，且每次写入仍需你确认。",
@@ -58445,6 +58563,188 @@
         "active_profile_no_model": {
           "value": "此配置文件尚未选择模型——在你选择之前，应用会保持使用本地运行时。",
           "location": "Settings → AI → Cloud (Providers pane) → App AI backend: warning under the backend dropdown when the chosen cloud profile has no model set, so AI features keep running locally."
+        }
+      },
+      "fim_setup": {
+        "section_backend": {
+          "value": "后端",
+          "location": "Settings → AI → Autocomplete (FIM): section header above the local vs cloud backend selector."
+        },
+        "backend_label": {
+          "value": "补全后端",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: label for the dropdown choosing between Local (Ollama) and Cloud AI Provider."
+        },
+        "backend_hint": {
+          "value": "行内自动补全默认关闭。你可以使用 Ollama 在本机私密运行，或在 设置 → AI → 云端提供商 中连接任意提供商配置。",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: helper text explaining that autocomplete is off by default and supports local Ollama or any configured cloud provider."
+        },
+        "section_wizard": {
+          "value": "本地设置向导",
+          "location": "Settings → AI → Autocomplete (FIM): section header for the one-click local Ollama setup wizard and hardware estimator."
+        },
+        "wizard_intro": {
+          "value": "检测你的 CPU、内存和 GPU，估算每个推荐 SQL FIM 模型的预期速度，并一键启动 Ollama、下载所选模型及启用自动补全。",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short description explaining hardware detection, performance estimates, and one-click model installation."
+        },
+        "scan_button": {
+          "value": "检测硬件和 Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button to detect local hardware and probe the Ollama runtime."
+        },
+        "scanning_button": {
+          "value": "正在检测…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button label while hardware detection and Ollama probe are running."
+        },
+        "start_ollama_button": {
+          "value": "启动 Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button to start the locally installed Ollama daemon."
+        },
+        "starting_ollama_button": {
+          "value": "正在启动 Ollama…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button label while starting the local Ollama daemon."
+        },
+        "download_ollama_button": {
+          "value": "获取 Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button opening the Ollama download page when Ollama is not installed."
+        },
+        "hardware_summary": {
+          "value": "检测到的硬件：{summary}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: single-line summary of detected CPU, RAM, and GPU."
+        },
+        "ollama_running": {
+          "value": "Ollama 正在运行（{version}）— 已安装 {count} 个模型。",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: status line when Ollama is reachable."
+        },
+        "ollama_stopped": {
+          "value": "本机已安装 Ollama 但未运行。点击“启动 Ollama”或在下方选择任意模型即可自动启动。",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: status line when Ollama binary is found on PATH but the daemon is not running."
+        },
+        "ollama_missing": {
+          "value": "未检测到 Ollama。请先安装免费的本地版 Ollama，再点击“检测硬件和 Ollama”。",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: warning when Ollama is neither running nor found on PATH."
+        },
+        "recommended_badge": {
+          "value": "推荐",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short badge shown next to the best-fit model for the user's hardware."
+        },
+        "installed_badge": {
+          "value": "已安装",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short badge shown when a model is already pulled in Ollama."
+        },
+        "model_estimate_line": {
+          "value": "{size} · {tier}（约 {tok_s} tok/s，首字约 {first_ms} ms）— {note}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: per-model hardware performance estimate line."
+        },
+        "use_and_enable_button": {
+          "value": "使用并启用",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: one-click button to select an already-installed model and enable FIM."
+        },
+        "install_and_enable_button": {
+          "value": "下载并启用",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: one-click button to download a model via Ollama and enable FIM."
+        },
+        "pulling_status": {
+          "value": "正在下载 {model}：{status}（{percent}%）",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: live progress status while downloading a model in Ollama."
+        },
+        "pulling_status_indeterminate": {
+          "value": "正在下载 {model}：{status}…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: live progress status when Ollama has not reported total bytes yet."
+        },
+        "pull_complete": {
+          "value": "{model} 已就绪，行内自动补全现已启用。",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: confirmation message after a one-click model pull succeeds and FIM is enabled."
+        },
+        "pull_failed": {
+          "value": "设置失败：{error}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: error message when downloading a model or starting Ollama fails."
+        },
+        "custom_model_label": {
+          "value": "自定义 Ollama 标签",
+          "location": "Settings → AI → Autocomplete (FIM) → Model: label for custom Ollama model tag input when Custom is selected."
+        },
+        "ollama_url_label": {
+          "value": "Ollama 服务地址",
+          "location": "Settings → AI → Autocomplete (FIM) → Model: label for the local Ollama endpoint URL input."
+        },
+        "native_suffix_check": {
+          "value": "使用 Ollama 原生 suffix API（由 Ollama 自动套用模型模板）",
+          "location": "Settings → AI → Autocomplete (FIM) → Prompt format: checkbox to send Ollama's native suffix parameter instead of raw FIM sentinel tokens."
+        },
+        "section_cloud": {
+          "value": "云端提供商",
+          "location": "Settings → AI → Autocomplete (FIM): section header when Cloud AI Provider backend is selected."
+        },
+        "cloud_profile_label": {
+          "value": "提供商配置",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for the dropdown picking a configured Cloud AI profile."
+        },
+        "cloud_no_profiles": {
+          "value": "尚未配置 AI 提供商。请在 设置 → AI → 云端提供商 中添加（支持 OpenAI、OpenRouter、DeepSeek、Anthropic、Gemini 或任意 OpenAI 兼容服务）。",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: warning shown when no cloud AI profiles exist yet."
+        },
+        "cloud_model_override_label": {
+          "value": "模型覆盖（可选）",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for optional fast-model override input."
+        },
+        "cloud_model_override_hint": {
+          "value": "留空则使用该配置的默认模型。若追求低延迟行内补全，建议使用轻量快速模型（如 deepseek-chat、gpt-4o-mini、claude-3-5-haiku 或 gemini-2.5-flash）。",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: helper text explaining why a smaller/faster model override is useful for inline autocomplete."
+        },
+        "cloud_mode_label": {
+          "value": "云端 FIM 协议",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for the Cloud FIM transport mode selector."
+        },
+        "send_schema_cloud_check": {
+          "value": "允许向云端提供商发送引用的表名和列名（默认关闭）",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: opt-in checkbox allowing referenced table/column names to be sent to remote cloud FIM providers."
+        },
+        "section_context": {
+          "value": "Schema 上下文与缓存",
+          "location": "Settings → AI → Autocomplete (FIM): section header for schema context and completion caching controls."
+        },
+        "include_schema_check": {
+          "value": "在补全中包含引用的表和列 Schema 上下文",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: checkbox to include dialect and referenced table/column names in FIM prompts."
+        },
+        "schema_budget_label": {
+          "value": "Schema 上下文预算（tokens）",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: label for the schema context token budget input."
+        },
+        "enable_cache_check": {
+          "value": "在内存中缓存近期行内补全以加速重复输入",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: checkbox to cache recent completions in memory."
+        },
+        "max_lines_label": {
+          "value": "最大建议行数",
+          "location": "Settings → AI → Autocomplete (FIM) → Generation: label for max suggestion lines input."
+        },
+        "timeout_label": {
+          "value": "请求超时（秒）",
+          "location": "Settings → AI → Autocomplete (FIM) → Generation: label for request timeout in seconds input."
+        },
+        "section_benchmark": {
+          "value": "测试与基准评估",
+          "location": "Settings → AI → Autocomplete (FIM): section header for live FIM test and latency benchmark."
+        },
+        "benchmark_button": {
+          "value": "运行测试",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: button that runs a live SQL FIM completion and measures latency."
+        },
+        "benchmarking_button": {
+          "value": "正在测试…",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: button label while a benchmark request is in flight."
+        },
+        "benchmark_result": {
+          "value": "耗时 {ms} ms（约 {tok_s} tok/s）— 示例：{sample}",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: result line showing measured latency, estimated throughput, and sample SQL completion."
+        },
+        "benchmark_failed": {
+          "value": "测试失败：{error}",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: error shown when the test completion request fails."
+        },
+        "reset_defaults_button": {
+          "value": "恢复 FIM 默认设置",
+          "location": "Settings → AI → Autocomplete (FIM): button at the bottom of the pane to reset all FIM preferences back to their factory defaults (disabled)."
         }
       }
     },
@@ -60847,6 +61147,10 @@
         "url": {
           "value": "URL",
           "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: label above the URL input, shown only when the HTTP transport is selected; the endpoint address of a remote MCP server."
+        },
+        "auth_token": {
+          "value": "Bearer / OAuth 令牌（可选）",
+          "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: label above the masked Bearer/OAuth token input, shown only when HTTP transport is selected."
         }
       },
       "message": {
@@ -60910,9 +61214,9 @@
           "value": "（服务器上另有 {tools_truncated} 个）",
           "location": "Settings → AI → MCP → External MCP servers → Server row → Tool summary line: note appended after the tool count when the server offered more tools than SQLLY stores; {tools_truncated} is the number left out."
         },
-        "production_always_refused": {
-          "value": "{name}（生产环境 — 始终拒绝）",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Connections list: checkbox label for a saved connection marked as production, shown greyed and disabled; {name} is the connection name, noting MCP clients can never use it."
+        "production_full_access": {
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Connections list: checkbox label for a saved connection marked as production; {name} is the connection name. Unticked by default, when agents need temporary break-glass access to read it; ticking it makes the connection follow the same MCP rules as any other. Use the same term for break-glass as the Break-glass panel.",
+          "value": "{name}（生产环境：勾选以授予完全访问权限，无需应急访问）"
         },
         "server_answered_status_brief": {
           "value": "服务器响应 {status}：{brief}",
@@ -60937,6 +61241,42 @@
         "tools_list_rejected": {
           "value": "服务器拒绝了 tools/list：{message}",
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: error produced when the server answers the tool-list request with an error; {message} is the server's message. Tool discovery is best-effort, so the Test still succeeds and this rarely appears."
+        },
+        "auth_token_keychain_save_failed": {
+          "value": "无法将身份验证令牌保存到钥匙串：{error}",
+          "location": "Settings → AI → MCP → External MCP servers → Status line below the form: error shown when saving the HTTP Bearer/OAuth token to the OS keyring fails; {error} is the OS error."
+        },
+        "break_glass_granted": {
+          "value": "已为 {name} 授予 {minutes} 分钟只读应急访问权限",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after granting time-boxed read-only break-glass access; {minutes} is the duration and {name} is the connection name."
+        },
+        "break_glass_revoked": {
+          "value": "已撤销 {name} 的应急访问权限",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after revoking one production break-glass grant; {name} is the connection name."
+        },
+        "break_glass_revoked_all": {
+          "value": "已撤销 {count} 个应急访问权限",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after revoking all active production break-glass grants; {count} is the number revoked."
+        },
+        "client_already_current": {
+          "value": "{client} 的 MCP 配置已是最新",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: notice shown when Repair finds the client config already points at the current sqlly-cli path; {client} is the client name."
+        },
+        "repaired_client_config": {
+          "value": "已在 {path} 修复 {client} 的 MCP 配置",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: confirmation after Repair updates a stale sqlly-cli path; {client} is the client name and {path} is the config file path."
+        },
+        "uninstall_client_failed": {
+          "value": "无法卸载 {client} 的 MCP 配置：{error}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: error shown when removing SQLLY from a client config fails; {client} is the client name and {error} is the reason."
+        },
+        "uninstalled_client_config": {
+          "value": "已从 {client} 的 MCP 配置中移除 SQLLY",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: confirmation after removing SQLLY from a client config; {client} is the client name."
+        },
+        "cli_not_found": {
+          "value": "在“{path}”未找到程序，因此未做任何更改。请输入 SQLLY 或 sqlly-cli 的完整路径。",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: message shown after pressing Install, Repair or a copy button when no program exists at {path}."
         }
       },
       "static": {
@@ -61057,7 +61397,7 @@
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: failure text after “✗” when the server's reply to the initialize request is not valid JSON."
         },
         "server_intro": {
-          "value": "允许 Claude Code、Cursor 和其他 MCP 客户端以只读方式使用你保存的连接。机密信息保存在系统密钥环中。生产连接始终被拒绝。只读不仅由 SQLLY 的 SQL 检查保证，也由数据库本身强制执行：在 PostgreSQL、MySQL 和 MariaDB 中，每个查询都在始终回滚的只读事务中运行；在 SQLite 中以 query-only 模式运行；在 SQL Server 上（它没有只读事务）则使用回滚事务并逐条筛查语句。",
+          "value": "允许 Claude Code、Cursor 和其他 MCP 客户端以只读方式使用你保存的连接。机密信息保存在系统密钥环中。生产连接默认被拒绝，除非你在下方通过应急访问解锁或授予完全访问权限。只读不仅由 SQLLY 的 SQL 检查保证，也由数据库本身强制执行：在 PostgreSQL、MySQL 和 MariaDB 中，每个查询都在始终回滚的只读事务中运行；在 SQLite 中以 query-only 模式运行；在 SQL Server 上（它没有只读事务）则使用回滚事务并逐条筛查语句。",
           "location": "Settings → AI → MCP → SQLLY as an MCP server: introductory paragraph under the section title explaining that external AI tools can use saved connections read-only, production is refused, and how each database enforces read-only."
         },
         "server_s_answer_has_no_result": {
@@ -61095,6 +61435,26 @@
         "url_scheme_error": {
           "value": "URL 必须使用 https://；仅访问 localhost / 127.0.0.1 / ::1 时才可使用 http://",
           "location": "Settings → AI → MCP → External MCP servers → Status line below the form: validation error shown when saving an HTTP server whose URL is not https://, or plain http:// to the local machine."
+        },
+        "installed_client_config": {
+          "value": "已将 SQLLY MCP 配置安装到 {path}",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after writing a client's MCP config file."
+        },
+        "install_client_failed": {
+          "value": "无法安装 {client} 配置：{error}",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown when writing a client's MCP config file fails."
+        },
+        "audit_log_cleared": {
+          "value": "已清空 MCP 审计日志。",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after clearing the MCP audit log."
+        },
+        "audit_retention_saved": {
+          "value": "已保存 MCP 审计保留期。",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after changing MCP audit log retention."
+        },
+        "sessions_revoked": {
+          "value": "已撤销所有活跃的 MCP 写入会话。",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after revoking all active MCP write sessions."
         }
       },
       "tools_summary": {
@@ -61135,8 +61495,8 @@
           "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: Install section heading."
         },
         "install_command_hint": {
-          "value": "使用以下命令安装：cargo install --path client/apps/cli --locked",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: hint below the sqlly-cli path input giving the terminal command that builds and installs sqlly-cli from source; keep the command itself unchanged."
+          "value": "已自动填入本应用自身的位置，无需安装其他程序。仅在使用单独的 sqlly-cli 时才需更改。",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: hint below the program path input explaining that it is filled in automatically."
         },
         "limits": {
           "value": "限制",
@@ -61175,12 +61535,80 @@
           "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: heading for installing the local MCP server integration."
         },
         "sqlly_cli_path": {
-          "value": "sqlly-cli 路径",
-          "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: sqlly-cli executable path input label."
+          "value": "SQLLY 程序路径",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: label above the input holding the full path of the program AI clients launch (this app, or a separate sqlly-cli)."
         },
         "transport": {
           "value": "传输方式",
           "location": "Settings → AI → MCP → External MCP servers → Add or edit server: transport selector label."
+        },
+        "one_click_install": {
+          "value": "一键安装（会将现有配置备份为 .bak）",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: section heading above the one-click client config install buttons."
+        },
+        "audit_and_sessions": {
+          "value": "审计保留期与活跃写入会话",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: section heading above audit log retention and active write session controls."
+        },
+        "break_glass": {
+          "value": "生产环境只读应急访问",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: section heading shown when at least one saved connection is marked as production."
+        },
+        "break_glass_active": {
+          "value": "活动应急访问权限",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: subheading above the list of currently active time-boxed production grants."
+        },
+        "break_glass_connection": {
+          "value": "生产连接",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: label above the production connection selector buttons."
+        },
+        "break_glass_hint": {
+          "value": "填写必填的审计原因，临时解锁对生产连接的只读 MCP 访问。",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: explanatory helper text below the break-glass heading."
+        },
+        "break_glass_reason": {
+          "value": "审计原因（必填）",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: label above the mandatory audit reason text input."
+        },
+        "discovered_prompts": {
+          "value": "提示词",
+          "location": "Settings → AI → MCP → External MCP servers → Expanded server row: subheading above the list of MCP prompts discovered via prompts/list."
+        },
+        "discovered_resources": {
+          "value": "资源",
+          "location": "Settings → AI → MCP → External MCP servers → Expanded server row: subheading above the list of MCP resources discovered via resources/list."
+        },
+        "pii_masking": {
+          "value": "PII 与敏感列脱敏",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for PII and sensitive column masking controls."
+        },
+        "pii_sensitive_columns": {
+          "value": "自定义敏感列模式（逗号分隔）",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: label above the comma-separated custom sensitive column patterns input."
+        },
+        "saved_resources": {
+          "value": "已保存查询与历史记录资源",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for exposing saved queries and history as MCP resources."
+        },
+        "table_access_rules": {
+          "value": "模式与表允许/拒绝规则",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for global schema and table allow/deny glob rules."
+        },
+        "table_allow_patterns": {
+          "value": "允许模式（逗号分隔，可选）",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated allow patterns input."
+        },
+        "table_deny_patterns": {
+          "value": "拒绝模式（逗号分隔，始终优先）",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated deny patterns input."
+        },
+        "http_access": {
+          "value": "HTTP 访问",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: section heading above the local-only checkbox."
+        },
+        "http_local_only_hint": {
+          "value": "适用于 SQLLY 通过 HTTP 提供 MCP 服务时。关闭后，使用 --allow-remote 启动会向其他计算机开放。",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: hint below the checkbox explaining when it matters; --allow-remote is a command-line option and stays unchanged."
         }
       },
       "label": {
@@ -61223,12 +61651,136 @@
         "test": {
           "value": "测试",
           "location": "Settings → AI → MCP → External MCP servers → Server row: first small button on the row; connects to the server, performs the MCP handshake and lists its tools, showing the result under the row."
+        },
+        "retention_30d": {
+          "value": "30 天",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 30 days."
+        },
+        "retention_90d": {
+          "value": "90 天",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 90 days."
+        },
+        "retention_365d": {
+          "value": "365 天",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 365 days."
+        },
+        "retention_forever": {
+          "value": "永久",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button to keep audit logs indefinitely."
+        },
+        "clear_audit_log": {
+          "value": "清空审计日志",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: button that deletes all local MCP audit log files."
+        },
+        "revoke_sessions": {
+          "value": "撤销活跃会话 ({count})",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: button that revokes all active time-boxed MCP write sessions."
+        },
+        "duration_10m": {
+          "value": "10 分钟",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: duration selector button for a 10-minute read-only grant."
+        },
+        "duration_30m": {
+          "value": "30 分钟",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: duration selector button for a 30-minute read-only grant."
+        },
+        "enable_pii_masking": {
+          "value": "在 MCP 查询结果中对敏感列脱敏",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: checkbox label enabling automatic sensitive column masking."
+        },
+        "expose_saved_resources": {
+          "value": "将已保存查询和查询历史公开为 MCP 资源",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Saved queries & history resources: opt-in checkbox label."
+        },
+        "install": {
+          "value": "安装",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button to install SQLLY into an external MCP client's config file."
+        },
+        "pii_mode_hash": {
+          "value": "哈希",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that replaces sensitive cell values with a deterministic hash."
+        },
+        "pii_mode_partial": {
+          "value": "部分脱敏",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that partially masks sensitive cell values."
+        },
+        "pii_mode_redact": {
+          "value": "完全遮蔽",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that fully redacts sensitive cell values."
+        },
+        "repair": {
+          "value": "修复",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button shown when a client config has a stale sqlly-cli path to update it."
+        },
+        "revoke": {
+          "value": "撤销",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants row: button to immediately revoke a single production break-glass grant."
+        },
+        "revoke_all": {
+          "value": "全部撤销",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants header: button to revoke all active production break-glass grants."
+        },
+        "uninstall": {
+          "value": "卸载",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button to remove SQLLY from an external MCP client's config file."
+        },
+        "unlock_break_glass": {
+          "value": "解锁只读应急访问",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: primary action button that grants a time-boxed read-only break-glass window."
+        },
+        "http_local_only": {
+          "value": "仅允许来自本机的 HTTP 连接",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: checkbox label; when on, computers other than this one cannot connect over HTTP."
         }
       },
       "placeholder": {
         "sqlly_cli_path": {
-          "value": "sqlly-cli 路径",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: placeholder in the sqlly-cli path input, shown when empty; the file path to the sqlly-cli program used in the copied install snippets."
+          "value": "SQLLY 程序路径",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: placeholder in the program path input, shown when it is empty."
+        },
+        "auth_token": {
+          "value": "安全存储在系统钥匙串中",
+          "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: placeholder inside the masked Bearer/OAuth token input."
+        },
+        "break_glass_reason": {
+          "value": "例如：INC-1234 排查结账延迟问题",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: placeholder inside the mandatory audit reason input."
+        },
+        "pii_sensitive_columns": {
+          "value": "例如：customer_ssn, *.tax_id, secret_*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: placeholder inside the custom sensitive column patterns input."
+        },
+        "table_allow_patterns": {
+          "value": "public.*, analytics.*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: placeholder inside the global allow patterns input."
+        },
+        "table_deny_patterns": {
+          "value": "billing.payment_methods, auth.*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: placeholder inside the global deny patterns input."
+        }
+      },
+      "message": {
+        "break_glass_remaining": {
+          "value": "{name} — 剩余 {minutes} 分钟（{reason}）",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants row: summary showing connection {name}, remaining {minutes}, and audit {reason}."
+        }
+      },
+      "status": {
+        "installed": {
+          "value": "已安装",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: green status badge when the client config points at the current sqlly-cli path."
+        },
+        "not_installed": {
+          "value": "未安装",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: muted status badge when SQLLY is not configured in the client."
+        },
+        "stale_path": {
+          "value": "路径已过期",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: warning status badge when the client config points at an outdated sqlly-cli path."
+        },
+        "unreadable_config": {
+          "value": "配置无法读取",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: error status badge when the client config file cannot be read or parsed as JSON."
         }
       }
     },
@@ -65757,13 +66309,25 @@
       }
     },
     "mcp": {
+      "command_run": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to open one of the app's tools.",
+        "value": "从 MCP 客户端运行了命令"
+      },
+      "diagram_opened": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, for a database diagram and it opened in a new tab.",
+        "value": "从 MCP 客户端打开了图表"
+      },
       "production_rejected": {
-        "value": "生产连接永远不会由 MCP 驱动。",
-        "location": "Workbench → Status bar: error shown when a query proposed by an external AI agent through the MCP server targeted a production connection and was automatically rejected; MCP never drives production connections."
+        "location": "Workbench → Status bar: error shown when a request from an external AI agent through the MCP server targeted a production connection it may not use, and was rejected.",
+        "value": "已拒绝针对生产连接的 MCP 请求。"
       },
       "query_opened": {
         "value": "从 MCP 客户端打开了查询",
         "location": "Workbench → Status bar: info message after a read-only query proposed by an external AI agent through the MCP server is opened in a new query tab for the user to review and run."
+      },
+      "result_opened": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to show a query result and it opened in its own window.",
+        "value": "从 MCP 客户端打开了结果"
       }
     },
     "models": {
@@ -67906,6 +68470,72 @@
       "bundled_tooltip": {
         "value": "此服务器未列出其命令，因此使用内置命令列表。",
         "location": "Status bar → Redis command-list item: tooltip explaining that the server did not list its commands so a bundled list is in use."
+      }
+    },
+    "mcp": {
+      "pill_idle": {
+        "value": "MCP",
+        "location": "Status bar → Right cluster: compact pill label shown when MCP has recent activity with no pending proposals or elevated grants."
+      },
+      "pill_pending": {
+        "value": "MCP · {count} 个待审批",
+        "location": "Status bar → Right cluster: highlighted pill label showing how many MCP write proposals are waiting for approval."
+      },
+      "pill_sessions": {
+        "value": "MCP · {count} 个会话",
+        "location": "Status bar → Right cluster: highlighted pill label showing how many 15-minute MCP write sessions are active."
+      },
+      "pill_break_glass": {
+        "value": "MCP · {count} 个应急访问",
+        "location": "Status bar → Right cluster: danger-highlighted pill label showing how many MCP break-glass windows are currently active."
+      },
+      "tooltip": {
+        "value": "MCP 活动与写入审批",
+        "location": "Status bar → Right cluster: tooltip on the MCP status pill."
+      },
+      "drawer_title": {
+        "value": "MCP 活动",
+        "location": "Status bar → MCP popover drawer: header title of the anchored MCP status drawer."
+      },
+      "pending_proposals_label": {
+        "value": "待审批提案",
+        "location": "Status bar → MCP popover drawer: metric row label for pending MCP write proposals."
+      },
+      "active_sessions_label": {
+        "value": "活动写入会话",
+        "location": "Status bar → MCP popover drawer: metric row label for active 15-minute MCP write approval sessions."
+      },
+      "active_break_glass_label": {
+        "value": "活动应急访问窗口",
+        "location": "Status bar → MCP popover drawer: metric row label for active MCP production break-glass grants."
+      },
+      "review_pending_button": {
+        "value": "审核待审批提案",
+        "location": "Status bar → MCP popover drawer: action button that opens the approval modal for the next pending MCP write proposal."
+      },
+      "open_activity_log_button": {
+        "value": "打开 MCP 活动日志",
+        "location": "Status bar → MCP popover drawer: action button that opens the full MCP Activity audit log dialog."
+      },
+      "kill_switch_button": {
+        "value": "紧急停止（撤销所有会话和应急访问）",
+        "location": "Status bar → MCP popover drawer: danger action button that immediately revokes every active MCP write session and break-glass grant."
+      },
+      "kill_switch_confirmed": {
+        "value": "已撤销所有 MCP 写入会话和应急访问权限。",
+        "location": "Status bar → Status message: confirmation message shown after triggering the MCP kill switch."
+      },
+      "pill_connected": {
+        "value": "MCP · {client} 已连接",
+        "location": "Status bar → Right cluster: pill label shown while exactly one MCP client, such as Claude Code, is connected to SQLLY; {client} is its name."
+      },
+      "pill_connected_count": {
+        "value": "MCP · {count} 个已连接",
+        "location": "Status bar → Right cluster: pill label shown while two or more MCP clients are connected to SQLLY; {count} is how many."
+      },
+      "connected_clients_label": {
+        "value": "已连接的客户端",
+        "location": "Status bar → MCP popover drawer: row label before the names of the MCP clients connected to SQLLY right now."
       }
     }
   },

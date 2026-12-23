@@ -805,9 +805,38 @@ pub struct AppView {
     execute_rollback_bypass_once: bool,
     /// One-shot agent write grant armed by Review and run from agent mode.
     agent_write_grant: Option<crate::agent_grant::WriteGrant>,
+    /// The tab and exact statement of an approved agent change that may run on
+    /// a production connection. Everything else there stays read-only.
+    mcp_production_write: Option<(String, crate::agent_grant::WriteGrant)>,
     /// MCP write proposal awaiting execute / confirm-dialog resolution.
     #[cfg(not(target_arch = "wasm32"))]
     mcp_pending_write: Option<(uuid::Uuid, String)>,
+    /// Interactive approval modal for incoming MCP write proposals.
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_approval_modal: Option<Entity<crate::mcp_approval_modal::McpApprovalModalView>>,
+    /// Proposal waiting for the next `render` frame to open `mcp_approval_modal`
+    /// (which needs `&mut Window` for its `InputState`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_mcp_approval: Option<(sqlly_services::mcp::proposals::Proposal, ConnectionProfile)>,
+    /// Pending proposals the user dismissed with × so polling does not pop
+    /// the modal back open until they click "Review Pending Proposal".
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_dismissed_proposals: std::collections::HashSet<uuid::Uuid>,
+    /// Live MCP status counts updated asynchronously during `poll_mcp_proposals`.
+    mcp_pending_proposals: usize,
+    mcp_active_sessions: usize,
+    mcp_active_break_glass: usize,
+    mcp_recent_activity: bool,
+    /// Display names of the MCP clients connected right now.
+    mcp_connected_clients: Vec<String>,
+    /// Whether the status-bar MCP popover drawer is open.
+    mcp_drawer_open: bool,
+    /// MCP requests already picked up, so a slow connect is not started twice.
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_taken: std::collections::HashSet<uuid::Uuid>,
+    /// MCP requests waiting for the next paint because they need the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_for_window: Vec<sqlly_services::mcp::proposals::Proposal>,
     /// Timed write unlock for the active production connection (in-memory only).
     production_unlock: Option<sqlly_intel::query::safety::WriteUnlock>,
     /// Refresh the explorer after a database DDL run completes.
@@ -1040,6 +1069,8 @@ pub struct AppView {
     /// Debounce timer task for the pending FIM request. Replacing this field
     /// drops the prior `Task`, cancelling its pending timer fire.
     fim_debounce_task: Option<Task<()>>,
+    /// Bounded in-memory LRU cache for recent FIM completions.
+    fim_cache: crate::fim_completion::FimCompletionCache,
     /// Coalescing token for the debounced workspace-session autosave. Each edit
     /// bumps it; a timer a few seconds later writes the session only if the
     /// token still matches (no further edits), so unsaved buffer text survives
@@ -1563,8 +1594,25 @@ impl AppView {
             mutation_review_generation: 0,
             execute_rollback_bypass_once: false,
             agent_write_grant: None,
+            mcp_production_write: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_pending_write: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_approval_modal: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_mcp_approval: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_dismissed_proposals: std::collections::HashSet::new(),
+            mcp_pending_proposals: 0,
+            mcp_active_sessions: 0,
+            mcp_active_break_glass: 0,
+            mcp_recent_activity: false,
+            mcp_connected_clients: Vec::new(),
+            mcp_drawer_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_taken: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_for_window: Vec::new(),
             production_unlock: None,
             refresh_explorer_after_run: false,
             pending_database_rename: None,
@@ -1690,6 +1738,7 @@ impl AppView {
             fim_prefs: crate::fim_completion::FimPreferences::load(),
             fim_request_token: 0,
             fim_debounce_task: None,
+            fim_cache: crate::fim_completion::FimCompletionCache::new(),
             session_autosave_token: 0,
             last_query_error: None,
             validation_debounce_task: None,
@@ -2082,6 +2131,42 @@ impl AppView {
                     {
                         break;
                     }
+                }
+            })
+            .detach();
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // An agent is waiting on each of these, so look more often.
+            const MCP_READ_POLL_MS: u64 = 250;
+            let weak = cx.weak_entity();
+            let async_cx = cx.to_async();
+            cx.spawn(async move |_this, _cx| {
+                let dir = sqlly_services::mcp::broker::reads_dir();
+                loop {
+                    let looked_in = dir.clone();
+                    let requests = async_cx
+                        .background_executor()
+                        .spawn(
+                            async move { sqlly_services::mcp::broker::take_requests(&looked_in) },
+                        )
+                        .await;
+                    let mut cx = async_cx.clone();
+                    if weak
+                        .update(&mut cx, |this: &mut Self, cx| {
+                            for request in requests {
+                                this.answer_mcp_read(request, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    async_cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(MCP_READ_POLL_MS))
+                        .await;
                 }
             })
             .detach();
@@ -7967,6 +8052,7 @@ impl AppView {
             )
             .child(crate::status_bar::render_badges(&status_state))
             .child(div().flex_1())
+            .children(self.render_mcp_status_pill(cx))
             .child(self.render_task_chip(cx))
             .child(self.render_notification_bell(cx))
             .child({
@@ -7982,6 +8068,236 @@ impl AppView {
                 )
             })
             .into_any_element()
+    }
+
+    /// Subtle MCP status-bar pill and its anchored popover drawer.
+    fn render_mcp_status_pill(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let snapshot = crate::status_bar::McpStatusSnapshot {
+            pending_proposals: self.mcp_pending_proposals,
+            active_sessions: self.mcp_active_sessions,
+            active_break_glass: self.mcp_active_break_glass,
+            recent_activity: self.mcp_recent_activity,
+            connected_clients: self.mcp_connected_clients.clone(),
+        };
+        if !snapshot.should_show() && !self.mcp_drawer_open {
+            return None;
+        }
+
+        let s = Theme::scaled;
+        let tip: SharedString = crate::localization::text("status_bar.mcp.tooltip").into();
+        let label = snapshot.pill_label();
+        let tone = snapshot.tone();
+
+        let (pill_bg, pill_fg) = match tone {
+            crate::status_bar::McpPillTone::Quiet => (None, Theme::text_dim()),
+            crate::status_bar::McpPillTone::Connected => (None, Theme::success()),
+            crate::status_bar::McpPillTone::Accent => {
+                let fill = Theme::accent();
+                (Some(fill), Theme::ink_on(fill))
+            }
+            crate::status_bar::McpPillTone::Warning => {
+                let fill = Theme::warning();
+                (Some(fill), Theme::ink_on(fill))
+            }
+            crate::status_bar::McpPillTone::Danger => {
+                let fill = Theme::error();
+                (Some(fill), Theme::ink_on(fill))
+            }
+        };
+
+        let mut pill = div()
+            .id("status-mcp-pill")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(s(4.0)))
+            .px(px(s(7.0)))
+            .py(px(s(1.0)))
+            .rounded(px(s(3.0)))
+            .text_color(pill_fg)
+            .cursor_pointer()
+            .when_some(pill_bg, |el, bg| {
+                el.bg(bg)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .hover(|style| style.opacity(0.88))
+            })
+            .when(pill_bg.is_none(), |el| {
+                el.border_1()
+                    .border_color(Theme::border())
+                    .hover(|style| style.text_color(Theme::text()))
+            })
+            .app_tooltip(move |_window, cx| tooltip_view(tip.clone(), cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.mcp_drawer_open = !this.mcp_drawer_open;
+                    cx.notify();
+                }),
+            )
+            .child(label);
+
+        if self.mcp_drawer_open {
+            let pending_count = self.mcp_pending_proposals;
+            let sessions_count = self.mcp_active_sessions;
+            let break_glass_count = self.mcp_active_break_glass;
+
+            let metric_row =
+                |label_key: &'static str, count: usize, highlight: Option<gpui::Hsla>| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(Theme::font_size_ratio(0.82)))
+                        .child(
+                            div()
+                                .text_color(Theme::text_dim())
+                                .child(crate::localization::text(label_key)),
+                        )
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if count > 0 {
+                                    highlight.unwrap_or_else(Theme::text)
+                                } else {
+                                    Theme::text_dim()
+                                })
+                                .child(count.to_string()),
+                        )
+                };
+
+            let mut actions = div().flex().flex_col().gap(px(s(6.0)));
+            if pending_count > 0 {
+                actions = actions.child(
+                    Button::new("mcp-drawer-review-pending")
+                        .small()
+                        .primary()
+                        .label(crate::localization::text(
+                            "status_bar.mcp.review_pending_button",
+                        ))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            this.review_next_pending_mcp_proposal(cx);
+                        })),
+                );
+            }
+            actions = actions
+                .child(
+                    Button::new("mcp-drawer-open-activity")
+                        .small()
+                        .label(crate::localization::text(
+                            "status_bar.mcp.open_activity_log_button",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.mcp_drawer_open = false;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            this.open_mcp_activity(window, cx);
+                            #[cfg(target_arch = "wasm32")]
+                            let _ = window;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("mcp-drawer-kill-switch")
+                        .small()
+                        .danger()
+                        .label(crate::localization::text(
+                            "status_bar.mcp.kill_switch_button",
+                        ))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            this.revoke_all_mcp_grants(cx);
+                        })),
+                );
+
+            pill = pill.child(gpui::deferred(
+                gpui::anchored().anchor(gpui::Anchor::BottomRight).child(
+                    div()
+                        .occlude()
+                        .w(px(s(300.0)))
+                        .mb(px(s(22.0)))
+                        .bg(Theme::popup_bg())
+                        .border_1()
+                        .border_color(Theme::popup_border())
+                        .rounded(px(s(6.0)))
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down_out(cx.listener(|this, _ev, _window, cx| {
+                            this.mcp_drawer_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .px(px(s(12.0)))
+                                .py(px(s(8.0)))
+                                .border_b_1()
+                                .border_color(Theme::border())
+                                .text_size(px(Theme::font_size_ratio(0.86)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(Theme::text())
+                                .child(crate::localization::text("status_bar.mcp.drawer_title")),
+                        )
+                        .child(
+                            div()
+                                .px(px(s(12.0)))
+                                .py(px(s(10.0)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(s(6.0)))
+                                .border_b_1()
+                                .border_color(Theme::border())
+                                .when(!snapshot.connected_clients.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_between()
+                                            .gap(px(s(8.0)))
+                                            .text_size(px(Theme::font_size_ratio(0.82)))
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_color(Theme::text_dim())
+                                                    .child(crate::localization::text(
+                                                        "status_bar.mcp.connected_clients_label",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .whitespace_normal()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(Theme::success())
+                                                    .child(snapshot.connected_clients.join(", ")),
+                                            ),
+                                    )
+                                })
+                                .child(metric_row(
+                                    "status_bar.mcp.pending_proposals_label",
+                                    pending_count,
+                                    Some(Theme::warning()),
+                                ))
+                                .child(metric_row(
+                                    "status_bar.mcp.active_sessions_label",
+                                    sessions_count,
+                                    Some(Theme::accent()),
+                                ))
+                                .child(metric_row(
+                                    "status_bar.mcp.active_break_glass_label",
+                                    break_glass_count,
+                                    Some(Theme::error()),
+                                )),
+                        )
+                        .child(div().p(px(s(10.0))).child(actions)),
+                ),
+            ));
+        }
+
+        Some(pill)
     }
 
     /// A child view drawn from gpui's frame cache: `render`, layout and
@@ -8722,6 +9038,14 @@ impl Render for AppView {
             self.overlays.pending_open_mcp_activity = false;
             self.open_mcp_activity(window, cx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((proposal, profile)) = self.pending_mcp_approval.take() {
+            self.open_mcp_approval_modal(proposal, profile, window, cx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for proposal in std::mem::take(&mut self.mcp_for_window) {
+            self.run_mcp_window_request(proposal, window, cx);
+        }
         if let Some((schema, name)) = self.overlays.pending_query_builder.take() {
             self.open_query_builder_with_table(&schema, &name, window, cx);
         }
@@ -8858,6 +9182,8 @@ impl Render for AppView {
         let query_history_browser = self.overlays.query_history_browser.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let mcp_activity_dialog = self.overlays.mcp_activity_dialog.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mcp_approval_modal = self.mcp_approval_modal.clone();
         let object_dependencies_pane = self.overlays.object_dependencies_pane.clone();
         let sql_agent_pane = self.overlays.sql_agent_pane.clone();
         let import_export_dialog = self.overlays.import_export_dialog.clone();
@@ -9957,6 +10283,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(mcp_activity) = mcp_activity_dialog {
             stack = stack.child(mcp_activity);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(mcp_approval) = mcp_approval_modal {
+            stack = stack.child(mcp_approval);
         }
         if let Some(editor) = &self.overlays.object_editor {
             stack = stack.child(editor.clone());

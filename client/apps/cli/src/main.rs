@@ -10,13 +10,13 @@ mod agent;
 mod commands;
 mod engine;
 mod engine_error;
-mod fabric_cmd;
 mod fs_atomic;
 mod ingest_cmd;
 pub mod intellisense_cmd;
-mod mcp;
 mod retrieval_project_cmd;
 mod retrieval_qrels_cmd;
+
+use sqlly_cli::{fabric_cmd, mcp};
 
 use agent::context::ContextPurposeArg;
 use agent::dispatch_agent;
@@ -36,6 +36,60 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Subcommand)]
+enum McpSubcommand {
+    /// Inspect local MCP policy, exposed connections, desktop heartbeat, and client configs.
+    Doctor {
+        /// Output machine-readable JSON instead of a human-readable report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install SQLLY's MCP server entry into a local AI client config.
+    Install {
+        /// Target client (`claude-desktop`, `claude-code`, `codex`, `cursor`, `windsurf`, `vscode`, `zed`, `opencode`, `jetbrains`).
+        client: String,
+        /// Explicit path to `sqlly-cli` (defaults to the current executable).
+        #[arg(long)]
+        cli_path: Option<String>,
+    },
+    /// Remove SQLLY's MCP server entry from a local AI client config.
+    Uninstall {
+        /// Target client (`claude-desktop`, `claude-code`, `codex`, `cursor`, `windsurf`, `vscode`, `zed`, `opencode`, `jetbrains`).
+        client: String,
+    },
+    /// Repair stale `sqlly-cli` paths in one or all installed MCP client configs.
+    Repair {
+        /// Optional client name; when omitted, repairs every installed client with a stale path.
+        client: Option<String>,
+        /// Explicit path to `sqlly-cli` (defaults to the current executable).
+        #[arg(long)]
+        cli_path: Option<String>,
+    },
+    /// Export an anonymized, CI-replayable benchmark suite from recent MCP audit logs.
+    ExportTrace {
+        /// Destination JSON path for the exported replay suite.
+        #[arg(long)]
+        output: std::path::PathBuf,
+        /// Maximum number of recent audit entries to inspect.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Replay an exported MCP benchmark suite against local connections and check latency/pass thresholds.
+    Replay {
+        /// Path to the exported replay suite JSON file.
+        suite: std::path::PathBuf,
+        /// Optional connection name override applied to every case in the suite.
+        #[arg(long)]
+        connection: Option<String>,
+        /// Emit machine-readable JSON `ReplaySummary` instead of Markdown.
+        #[arg(long)]
+        json: bool,
+        /// Fail with a non-zero exit code if p95 latency exceeds this threshold (ms).
+        #[arg(long)]
+        max_p95_ms: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -309,13 +363,14 @@ enum Commands {
         #[arg(long)]
         proxy_credentials: Option<std::path::PathBuf>,
     },
-    /// Model Context Protocol server over stdio for external coding agents
-    /// (Claude Code, Cursor, …). Read-only by default; policy file under
-    /// Settings ▸ AI ▸ MCP. Never prints secrets; logs go to stderr only.
+    /// Model Context Protocol server over stdio or Streamable HTTP/SSE for
+    /// external coding agents (Claude Code, Cursor, …). Read-only by default;
+    /// policy file under Settings ▸ AI ▸ MCP. Never prints secrets; logs go to stderr only.
     Mcp {
-        /// Exit after this many seconds without a request (overrides the policy file only downward).
-        #[arg(long)]
-        idle_timeout_secs: Option<u64>,
+        #[command(flatten)]
+        serve: sqlly_cli::ServeArgs,
+        #[command(subcommand)]
+        action: Option<McpSubcommand>,
     },
     #[command(hide = true)]
     Profile(ConnectionArgs),
@@ -1077,9 +1132,35 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
             });
             engine::run(proxy_credentials.as_deref()).await?;
         }
-        Commands::Mcp { idle_timeout_secs } => {
-            mcp::run(idle_timeout_secs).await?;
-        }
+        Commands::Mcp { serve, action } => match action {
+            Some(McpSubcommand::Doctor { json }) => {
+                mcp::doctor::run(json)?;
+            }
+            Some(McpSubcommand::Install { client, cli_path }) => {
+                mcp::doctor::run_install(&client, cli_path.as_deref())?;
+            }
+            Some(McpSubcommand::Uninstall { client }) => {
+                mcp::doctor::run_uninstall(&client)?;
+            }
+            Some(McpSubcommand::Repair { client, cli_path }) => {
+                mcp::doctor::run_repair(client.as_deref(), cli_path.as_deref())?;
+            }
+            Some(McpSubcommand::ExportTrace { output, limit }) => {
+                mcp::replay_cmd::export_trace(&output, limit)?;
+            }
+            Some(McpSubcommand::Replay {
+                suite,
+                connection,
+                json,
+                max_p95_ms,
+            }) => {
+                mcp::replay_cmd::run_replay(&suite, connection.as_deref(), json, max_p95_ms)
+                    .await?;
+            }
+            None => {
+                sqlly_cli::serve_mcp(serve).await?;
+            }
+        },
         Commands::Profile(args) => {
             let profile = profile_from_args(args);
             println!("{}", serde_json::to_string_pretty(&profile)?);

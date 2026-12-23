@@ -28,8 +28,10 @@ use crate::external_editor::{
 };
 use crate::field_input::FieldInput;
 use crate::fim_completion::{
-    DEFAULT_STOP_SEQUENCES, DEFAULT_SYSTEM_PROMPT, FimAiModel, FimPromptFormat, FimTriggerKind,
+    CloudFimMode, DEFAULT_STOP_SEQUENCES, DEFAULT_SYSTEM_PROMPT, FimAiModel, FimBackend,
+    FimBenchmarkResult, FimPromptFormat, FimTriggerKind, OllamaPullProgress, OllamaStatus,
 };
+use crate::fim_hardware::{HardwareProfile, ModelPerfEstimate};
 use crate::gesture_prefs::{
     GesturePreferences, QuerySwapGestureDirection, ResultContainerScrollModifier,
 };
@@ -55,7 +57,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::radio::Radio;
 use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
-use gpui_component::{Disableable, Selectable};
+use gpui_component::{Disableable, Selectable, Sizable};
 
 /// A `select_dropdown` option's on-select handler.
 type DropdownHandler =
@@ -331,6 +333,8 @@ pub struct PreferencesWindow {
     /// Monotonic token for runtime probes. A completion carrying a stale token
     /// is dropped, so a slow first Check can never overwrite a newer one.
     ai_runtime_probe_generation: u64,
+    /// State for the FIM 1-click local setup wizard, hardware estimator, and live benchmark.
+    fim_wizard: FimWizardState,
     /// Single-request AI workspace. Closing Settings drops its prompts,
     /// response, metrics, and any in-progress request.
     ai_playground: Entity<crate::ai_playground::AiPlayground>,
@@ -622,6 +626,36 @@ enum AiRuntimeProbe {
     Reachable(Vec<String>),
     /// The runtime could not be reached; carries the error text.
     Unreachable(String),
+}
+
+/// UI state for the FIM 1-click Local Setup Wizard, hardware performance
+/// estimator, and live completion benchmark.
+#[derive(Default)]
+struct FimWizardState {
+    /// True while scanning local hardware + probing Ollama.
+    scanning: bool,
+    /// Monotonic generation token to discard stale scan completions.
+    scan_generation: u64,
+    /// Detected local CPU, RAM, and GPU hardware profile.
+    hardware: Option<HardwareProfile>,
+    /// Performance estimates for each curated local FIM model.
+    estimates: Vec<ModelPerfEstimate>,
+    /// Latest local Ollama probe result.
+    ollama: Option<OllamaStatus>,
+    /// True while starting the local Ollama daemon.
+    starting_ollama: bool,
+    /// Active one-click model pull: `(model_tag, latest_progress)`.
+    pulling: Option<(String, OllamaPullProgress)>,
+    /// Monotonic generation token for model pulls.
+    pull_generation: u64,
+    /// Result message from the last one-click setup action (`Ok(msg)` or `Err(msg)`).
+    setup_message: Option<Result<String, String>>,
+    /// True while a live benchmark completion is in flight.
+    benchmarking: bool,
+    /// Monotonic generation token for benchmark requests.
+    benchmark_generation: u64,
+    /// Result of the last live FIM benchmark.
+    benchmark_result: Option<Result<FimBenchmarkResult, String>>,
 }
 
 // Pane implementations, split by concern. Each holds further inherent

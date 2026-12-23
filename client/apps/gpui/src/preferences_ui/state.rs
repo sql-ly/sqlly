@@ -522,6 +522,33 @@ impl PreferencesWindow {
         }
     }
 
+    pub(super) fn set_fim_u64(
+        &mut self,
+        id: &'static str,
+        text: &str,
+        cx: &mut Context<Self>,
+        f: fn(&mut crate::fim_completion::FimPreferences, u64),
+    ) {
+        match parse_field::<u64>(text) {
+            FieldParse::Value(value) => {
+                self.field_errors.remove(id);
+                self.set_fim_field(cx, |p| f(p, value));
+            }
+            FieldParse::Empty => {
+                self.field_errors.remove(id);
+                cx.notify();
+            }
+            FieldParse::Invalid => {
+                self.field_errors.insert(
+                    id,
+                    crate::localization::text("settings.state.static.enter_a_whole_number_6")
+                        .to_string(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn set_fim_f64(
         &mut self,
         id: &'static str,

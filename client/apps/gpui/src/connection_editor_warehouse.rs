@@ -25,7 +25,27 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::select::{Select, SelectEvent, SelectState};
+#[cfg(not(target_arch = "wasm32"))]
 use sqlly_core::cloud_profile_discovery::{AwsProfileInfo, list_aws_profiles};
+#[cfg(target_arch = "wasm32")]
+use wasm_aws_profiles::{AwsProfileInfo, list_aws_profiles};
+
+/// The browser build can't read `~/.aws/config`, so the Redshift IAM profile
+/// picker there always falls back to the plain text field.
+#[cfg(target_arch = "wasm32")]
+mod wasm_aws_profiles {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct AwsProfileInfo {
+        pub(super) name: String,
+        pub(super) region: Option<String>,
+        pub(super) sso_start_url: Option<String>,
+        pub(super) role_arn: Option<String>,
+    }
+
+    pub(super) fn list_aws_profiles() -> Vec<AwsProfileInfo> {
+        Vec::new()
+    }
+}
 use sqlly_core::warehouse::{
     BigQuerySettings, DatabricksSettings, RedshiftDeployment, RedshiftSettings, SnowflakeSettings,
     WarehouseAuth, WarehouseSettings, is_warehouse_host,

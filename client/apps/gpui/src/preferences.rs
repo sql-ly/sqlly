@@ -4689,8 +4689,14 @@ fn media_search_encoder_prefs_path() -> PathBuf {
     p
 }
 
-impl MaskingRules {
-    pub fn load() -> Self {
+/// Loading and saving [`MaskingRules`] with the app's other settings files.
+pub(crate) trait MaskingRulesFile {
+    fn load() -> Self;
+    fn save(&self);
+}
+
+impl MaskingRulesFile for MaskingRules {
+    fn load() -> Self {
         #[cfg(target_arch = "wasm32")]
         return wasm_load_json("masking-rules.json");
         #[cfg(not(target_arch = "wasm32"))]
@@ -4703,7 +4709,7 @@ impl MaskingRules {
         }
     }
 
-    pub fn save(&self) {
+    fn save(&self) {
         #[cfg(target_arch = "wasm32")]
         return wasm_save_json("masking-rules.json", self);
         #[cfg(not(target_arch = "wasm32"))]

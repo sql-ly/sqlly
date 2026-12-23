@@ -86,7 +86,7 @@ fn outcome_label(record: &AuditRecord) -> String {
 
 fn outcome_reason(record: &AuditRecord) -> String {
     match &record.outcome {
-        AuditOutcome::Ok => String::new(),
+        AuditOutcome::Ok => record.note.clone().unwrap_or_default(),
         AuditOutcome::Refused(reason) | AuditOutcome::Error(reason) => reason.clone(),
     }
 }
@@ -556,6 +556,7 @@ mod tests {
             outcome: AuditOutcome::Ok,
             proposal_id: None,
             approval: None,
+            note: None,
         }
     }
 

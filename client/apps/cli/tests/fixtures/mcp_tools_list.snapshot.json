@@ -4,6 +4,223 @@
   "result": {
     "tools": [
       {
+        "name": "blast_radius",
+        "description": "What an UPDATE or DELETE would reach: rows matched, rows in other tables that refer to them, triggers, and views and routines that use the table. Changes nothing. Use it before propose_write.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "The table you are thinking of changing.",
+              "type": "string"
+            },
+            "filter": {
+              "description": "The condition of the change, without WHERE. Leave out for every row.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "check_referential_integrity",
+        "description": "Check foreign-key referential integrity by counting orphaned child rows via read-only LEFT JOIN checks, optionally including inferred naming-convention soft FKs.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "Optional `schema.table` or bare table name to scope the check.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "include_soft_fks": {
+              "description": "Also check naming-convention soft foreign keys (default false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_checks": {
+              "description": "Maximum FK relationships to check, 1..=50 (default 20).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "compare_queries",
+        "description": "Check that a rewritten query returns the same rows as the original, and how long each took. Shows the rows that differ.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "before",
+            "after"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "before": {
+              "description": "The query as it was.",
+              "type": "string"
+            },
+            "after": {
+              "description": "The rewritten query.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "compare_query_plans",
+        "description": "Capture estimated execution plans for a baseline and a candidate SELECT query (never executes either) and compare cost, estimated rows, scan types, and plan findings with an overall verdict.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "baseline_sql",
+            "candidate_sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "baseline_sql": {
+              "description": "Original SELECT (or WITH … SELECT) query to use as the baseline.",
+              "type": "string"
+            },
+            "candidate_sql": {
+              "description": "Rewritten SELECT (or WITH … SELECT) query to compare against the baseline.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "compare_table_data",
+        "description": "Compare keyed rows between two tables using a bounded read-only merge-join (up to 1000 rows per side). Reports rows only on left, only on right, and column-level changes.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "left_connection",
+            "left_table",
+            "right_connection",
+            "right_table",
+            "key_columns"
+          ],
+          "type": "object",
+          "properties": {
+            "left_connection": {
+              "type": "string"
+            },
+            "left_table": {
+              "description": "`schema.table` or bare table name on the left connection.",
+              "type": "string"
+            },
+            "right_connection": {
+              "type": "string"
+            },
+            "right_table": {
+              "description": "`schema.table` or bare table name on the right connection.",
+              "type": "string"
+            },
+            "key_columns": {
+              "description": "One or more key column names used to sort and align rows on both sides.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "left_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "right_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_rows": {
+              "description": "Maximum rows to scan per side, 1..=1000 (default 500).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "describe_table",
         "description": "Columns, types, and nullability for one table.",
         "inputSchema": {
@@ -34,6 +251,50 @@
         }
       },
       {
+        "name": "diff_schemas",
+        "description": "Diff schemas (tables, columns, types, nullability, PKs, indexes, FKs) between two connections or databases. Read-only; a production connection needs break-glass or full access.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "left_connection",
+            "right_connection"
+          ],
+          "type": "object",
+          "properties": {
+            "left_connection": {
+              "description": "Left connection name or id from list_connections.",
+              "type": "string"
+            },
+            "right_connection": {
+              "description": "Right connection name or id from list_connections.",
+              "type": "string"
+            },
+            "left_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "right_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": {
+              "description": "Optional schema name to scope the diff on both sides.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "estimate_query",
         "description": "Estimate query scan size and cost without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).",
         "inputSchema": {
@@ -56,6 +317,126 @@
             "sql": {
               "description": "SQL statement to estimate without executing (BigQuery dry-run or Snowflake zero-credit EXPLAIN USING JSON).",
               "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "explain_change",
+        "description": "Break a change between two periods down by the columns you name and rank which values moved the total. Answers 'why did sales drop?' with where the drop sits.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$defs": {
+            "Period": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "description": "First day, included: 2026-01-01.",
+                  "type": "string"
+                },
+                "to": {
+                  "description": "Day after the last, not included: 2026-04-01.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            }
+          },
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "A table, or a table with joins: \"Orders o JOIN Customers c ON ...\".",
+              "type": "string"
+            },
+            "measure": {
+              "description": "What to add up, such as \"Quantity * UnitPrice\". Leave out to count rows.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "date_column": {
+              "type": "string"
+            },
+            "before": {
+              "$ref": "#/$defs/Period"
+            },
+            "after": {
+              "$ref": "#/$defs/Period"
+            },
+            "dimensions": {
+              "description": "One to eight columns to break the change down by.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "filter": {
+              "description": "Extra condition for both periods, without WHERE.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "connection",
+            "table",
+            "date_column",
+            "before",
+            "after",
+            "dimensions"
+          ]
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "explain_query",
+        "description": "Return the estimated execution plan and findings for ONE SELECT without executing it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "A single SELECT (or WITH … SELECT) to explain without executing.",
+              "type": "string"
+            },
+            "raw": {
+              "description": "When true, return the engine's raw EXPLAIN document instead of the parsed summary.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         },
@@ -623,6 +1004,294 @@
         }
       },
       {
+        "name": "find_join_path",
+        "description": "Find shortest foreign-key join paths between two tables (including inferred soft FKs when needed) and emit ready-to-paste SQL JOIN clauses.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "from_table",
+            "to_table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "from_table": {
+              "description": "Starting table (`schema.table` or bare table name).",
+              "type": "string"
+            },
+            "to_table": {
+              "description": "Destination table (`schema.table` or bare table name).",
+              "type": "string"
+            },
+            "max_hops": {
+              "description": "Maximum foreign-key hops to search, 1..=6 (default 4).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "find_relationships",
+        "description": "Declared foreign keys plus likely relationships inferred from names and types, with a confidence for each guess.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "Only relationships of this table. Leave out for all of them.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "forget",
+        "description": "Delete one saved note by id.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "id"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "id": {
+              "description": "The id shown by recall.",
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "generate_migration_sql",
+        "description": "Generate dialect-aware UP and optional DOWN migration SQL to evolve the right connection's schema toward the left connection's schema. Read-only; nothing is executed.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "left_connection",
+            "right_connection"
+          ],
+          "type": "object",
+          "properties": {
+            "left_connection": {
+              "description": "Source (desired) connection name or id from list_connections.",
+              "type": "string"
+            },
+            "right_connection": {
+              "description": "Target connection name or id from list_connections.",
+              "type": "string"
+            },
+            "left_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "right_database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": {
+              "description": "Optional schema name to scope the migration diff.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "include_drops": {
+              "description": "Include DROP TABLE / DROP COLUMN statements (default false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "include_rollback": {
+              "description": "Include rollback / DOWN SQL statements (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "wrap_in_transaction": {
+              "description": "Wrap generated migration in a transaction (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "get_connection_rules",
+        "description": "The rules you work under on a connection: what is readable, whether changes can be proposed, which columns come back masked, and whether a tenant filter is required. Call it before you explain a refusal.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "get_er_diagram",
+        "description": "Generate an entity-relationship (ER) diagram of a database or table neighborhood in Mermaid, DBML, or Graphviz DOT format.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": {
+              "description": "Optional schema name to scope the diagram.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "focus_table": {
+              "description": "Optional focal table (`schema.table` or bare table name) for a neighborhood subgraph.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hops": {
+              "description": "Neighborhood hop depth around `focus_table`, 1..=4 (default 2).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "format": {
+              "description": "Output format: `mermaid` (default), `dbml`, or `dot`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_tables": {
+              "description": "Maximum tables to include, 1..=100 (default 40).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "get_object_ddl",
+        "description": "Fetch or generate the CREATE DDL for a table, view, function, stored procedure, or type.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "object"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "object": {
+              "description": "`schema.object` or bare object name.",
+              "type": "string"
+            },
+            "kind": {
+              "description": "Optional kind: `table` (default), `view`, `function`, `procedure`, or `type`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "get_proposal_status",
         "description": "Status of a proposal: pending | opened | executed | rejected | expired.",
         "inputSchema": {
@@ -642,8 +1311,47 @@
         }
       },
       {
+        "name": "get_sample_rows",
+        "description": "Return a small sample of rows (up to 20) from one table as a text table without writing SQL by hand.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "`schema.table` or bare table name.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max rows, 1..=20 (also capped by policy.max_rows).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "get_schema_context",
-        "description": "Token-budgeted schema summary for prompting.",
+        "description": "Token-budgeted schema summary for prompting. Optionally scope to one schema.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -655,6 +1363,13 @@
               "type": "string"
             },
             "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": {
+              "description": "Optional schema name to scope the summary.",
               "type": [
                 "string",
                 "null"
@@ -676,11 +1391,364 @@
         }
       },
       {
-        "name": "list_connections",
-        "description": "List the database connections SQLLY exposes to this agent (name, engine, database, environment). Production connections are listed but refused for every other tool.",
+        "name": "get_task_context",
+        "description": "Only the schema a task needs, within a token budget: the matching tables, the ones that join them, the join columns and any saved notes. Use it instead of get_schema_context for one question.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "task"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task": {
+              "description": "What you are about to write or answer.",
+              "type": "string"
+            },
+            "budget": {
+              "description": "Approximate token budget, 256..=8000 (default 1200).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "impact_analysis",
+        "description": "Analyze the blast radius of changing or dropping a table (or specific column): inbound/outbound foreign keys, affected indexes, and views/routines whose definitions reference it, with a risk rating.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "`schema.table` or bare table name.",
+              "type": "string"
+            },
+            "column": {
+              "description": "Optional column name to narrow the blast-radius analysis.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "inspect_indexes",
+        "description": "Audit table indexes on a connection: flags unindexed foreign keys, redundant or duplicate prefix indexes, and tables without a primary key, plus a full index inventory.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "Optional `schema.table` or bare table name to focus on one table.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "inspect_server_activity",
+        "description": "Inspect live read-only server activity: active sessions, running queries, blocking chains, and long-running transactions.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lint_sql",
+        "description": "Parse and statically lint SQL offline without executing it: reports syntax errors, safety warnings (unbounded UPDATE/DELETE, SELECT *), and dialect-specific diagnostics.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Optional connection name or id from list_connections used to infer the SQL dialect.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dialect": {
+              "description": "Explicit SQL dialect (e.g. `postgres`, `tsql`, `mysql`, `sqlite`, `snowflake`, `clickhouse`, `oracle`, `duckdb`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "SQL statement(s) to parse and lint offline without executing.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_app_commands",
+        "description": "SQLLY tools you can open for the user with run_app_command.",
         "inputSchema": {
           "type": "object",
           "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_code_objects",
+        "description": "List views, materialized views, functions, stored procedures, and triggers in a connection's database.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "description": "Optional filter: `view`, `function`, `procedure`, `routine`, or `trigger`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_connection_groups",
+        "description": "The environments, clients, projects and servers the user's connections are grouped under, with the connections in each.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_connections",
+        "description": "List the database connections SQLLY exposes to this agent, optionally only those of one environment, client, project, server or engine. `access` says what works now: `needs_break_glass` is a production connection the user has to open first, `break_glass` one that is open for reading for a few minutes, `through_running_app` and `app_only` ones that need SQLLY running.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "environment": {
+              "description": "Local, Dev, Test, Staging or Production.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "client": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "server": {
+              "description": "Part of a server or host name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "engine": {
+              "description": "Such as \"postgres\" or \"sql server\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "search": {
+              "description": "Matches name, server, database, client or project.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_databases",
+        "description": "List databases available on a connection. Use this when a connection has no default database configured.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_relationships",
+        "description": "List foreign key relationships in a database, optionally filtered to relationships referencing one table.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "Optional `schema.table` or bare table name to filter relationships.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "list_schemas",
+        "description": "List schemas in a connection/database.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections.",
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
         },
         "annotations": {
           "readOnlyHint": true
@@ -719,6 +1787,74 @@
         }
       },
       {
+        "name": "map_sensitive_data",
+        "description": "Columns whose names suggest personal, financial, health or credential data, and which of them are not masked.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "open_diagram",
+        "description": "Draw tables and their relationships as a diagram in SQLLY.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tables": {
+              "description": "Tables to draw. Leave out to draw the whole database.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "include_related": {
+              "description": "Also draw every table directly linked to them.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      {
         "name": "open_in_app",
         "description": "Open a query tab in the SQLLY app for this connection, optionally pre-filled with SQL. Nothing executes.",
         "inputSchema": {
@@ -745,6 +1881,265 @@
               ]
             }
           }
+        }
+      },
+      {
+        "name": "open_result_window",
+        "description": "Run one SELECT in SQLLY and show only its result in a window of its own, as a grid, chart or pivot. No editor, nothing else. Use it to show the user something.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$defs": {
+            "ResultView": {
+              "type": "string",
+              "enum": [
+                "grid",
+                "chart",
+                "pivot"
+              ]
+            },
+            "ChartOptions": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/ChartKind"
+                },
+                "label": {
+                  "description": "Result column for the labels or the x axis.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "values": {
+                  "description": "Result columns to plot.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": []
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "ChartKind": {
+              "type": "string",
+              "enum": [
+                "bar",
+                "line",
+                "area",
+                "scatter",
+                "histogram",
+                "pie",
+                "donut"
+              ]
+            },
+            "PivotOptions": {
+              "type": "object",
+              "properties": {
+                "rows": {
+                  "description": "Result columns down the side.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "columns": {
+                  "description": "Result columns across the top.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "default": []
+                },
+                "value": {
+                  "description": "Result column to total.",
+                  "type": "string"
+                },
+                "aggregate": {
+                  "$ref": "#/$defs/PivotAggregate"
+                }
+              },
+              "required": [
+                "rows",
+                "value",
+                "aggregate"
+              ]
+            },
+            "PivotAggregate": {
+              "type": "string",
+              "enum": [
+                "count",
+                "sum",
+                "avg",
+                "min",
+                "max"
+              ]
+            }
+          },
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "One SELECT. SQLLY runs it read-only and shows only its result.",
+              "type": "string"
+            },
+            "view": {
+              "description": "How to show it (default grid).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResultView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "chart": {
+              "description": "For view \"chart\".",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChartOptions"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pivot": {
+              "description": "For view \"pivot\".",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PivotOptions"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "description": "Window title.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "connection",
+            "sql"
+          ]
+        }
+      },
+      {
+        "name": "plan_joins",
+        "description": "The join clause that connects a set of tables, including the tables needed in between, with warnings where a join repeats rows or rests on a guess.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "tables"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tables": {
+              "description": "Two or more tables. The first one is the FROM table.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "preflight_query",
+        "description": "Judge a statement without running it: whether it only reads, unknown tables and columns, a missing tenant filter, which columns come back masked, and the database's estimated plan with findings.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "One statement. It is not executed.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "profile_table",
+        "description": "Profile a table's columns in one read-only call: null rates, distinct counts, numeric min/max/mean/percentiles, temporal ranges, text lengths, top frequent values, and automatic data-quality anomaly flags.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "description": "`schema.table` or bare table name.",
+              "type": "string"
+            },
+            "sample_limit": {
+              "description": "Maximum rows to sample for profiling, 10..=2000 (default 500).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
         }
       },
       {
@@ -775,6 +2170,129 @@
         },
         "annotations": {
           "destructiveHint": true
+        }
+      },
+      {
+        "name": "recall",
+        "description": "Notes saved for a database. Check them before you start work on it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "about": {
+              "description": "Only notes that mention one of these words.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "remember",
+        "description": "Save a confirmed fact about a database for later sessions, such as what a business term means. Kept on this computer. Saved terms also improve search_schema.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "title",
+            "text"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "description": "The term or fact, such as \"churned customer\".",
+              "type": "string"
+            },
+            "text": {
+              "description": "What it means here. Only save what the user confirmed or the data proved.",
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "row_story",
+        "description": "One row and everything directly connected to it: the rows it belongs to, and counts and samples of the rows that refer to it.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "key"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "table": {
+              "type": "string"
+            },
+            "key": {
+              "description": "The primary key value, one per key column in key order.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "run_app_command",
+        "description": "Open one of SQLLY's tools on a connection, such as the Activity Monitor or schema compare. Only commands from list_app_commands; nothing that runs the user's SQL, unlocks writes or changes settings.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "command"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "The connection the tool should open on.",
+              "type": "string"
+            },
+            "command": {
+              "description": "An id from list_app_commands.",
+              "type": "string"
+            }
+          }
         }
       },
       {
@@ -818,6 +2336,311 @@
               ],
               "format": "uint",
               "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "schema_checkup",
+        "description": "Structural problems worth a look: tables with no primary key, probable missing foreign keys, key columns whose types differ, money stored as floating point.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "search_across_tables",
+        "description": "Search for a text value across tables in a database (read-only, bounded to 50 tables, 100 hits, 30s timeout; consumes 5 query rate-limit tokens).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "value"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value": {
+              "description": "Value to search for across text columns.",
+              "type": "string"
+            },
+            "mode": {
+              "description": "Match mode: `contains` (default) or `exact`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_tables": {
+              "description": "Maximum tables to scan, 1..=50 (default 50).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "max_hits": {
+              "description": "Maximum hits to return, 1..=100 (default 100).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "search_schema",
+        "description": "Find tables and columns from plain words. Matches names, word stems, common business synonyms (client ~ customer) and terms saved with remember. Start here instead of listing every table.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Plain words, such as \"refunded invoices by customer\".",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Most tables to return (default 10).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "session_receipt",
+        "description": "What you did in this session: tools called, queries and rows read, what was refused, and what became of each proposed change. Offer it when you finish.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "simulate_write",
+        "description": "Dry-run a single DML statement (INSERT, UPDATE, DELETE, MERGE) inside a transaction that is ALWAYS rolled back, returning affected row count and safety warnings without committing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sql": {
+              "description": "DML statement (INSERT, UPDATE, DELETE, MERGE) to dry-run inside a rolled-back transaction.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "tour_database",
+        "description": "A first look at an unfamiliar database: size, the most connected tables, groups of tables that belong together, and what stands alone.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "trace_object",
+        "description": "What a table, view, procedure or function is made of and what depends on it: links, triggers, tables read and written, views and routines that use it, and its definition.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "object"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "object": {
+              "description": "A table, view, procedure or function.",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "trace_rows",
+        "description": "Find the join or filter where rows go missing or start to repeat. Counts rows after every step and names the step responsible. Use it when a report is short or a total is too high.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "from"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "database": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "from": {
+              "description": "The first table with its alias, such as \"Orders o\".",
+              "type": "string"
+            },
+            "joins": {
+              "description": "Each join in order, such as \"JOIN Customers c ON c.Id = o.CustomerId\".",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "filters": {
+              "description": "Each WHERE condition in order, without the word WHERE.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "key": {
+              "description": "What identifies a row of the first table, such as \"o.OrderID\". Needed to\ntell lost rows from repeated ones.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "description": "Follow only these rows, such as \"o.OrderID = 10248\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "translate_sql",
+        "description": "Translate SQL between database dialects (e.g. Postgres, T-SQL, MySQL, SQLite, Snowflake, Oracle, DuckDB) offline with structured translation notes.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "sql",
+            "source_dialect",
+            "target_dialect"
+          ],
+          "type": "object",
+          "properties": {
+            "sql": {
+              "description": "SQL statement(s) to translate between dialects.",
+              "type": "string"
+            },
+            "source_dialect": {
+              "description": "Source SQL dialect (e.g. `postgres`, `tsql`, `mysql`, `sqlite`, `snowflake`, `oracle`, `duckdb`).",
+              "type": "string"
+            },
+            "target_dialect": {
+              "description": "Target SQL dialect (e.g. `postgres`, `tsql`, `mysql`, `sqlite`, `snowflake`, `oracle`, `duckdb`).",
+              "type": "string"
             }
           }
         },

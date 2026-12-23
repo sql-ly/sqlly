@@ -715,6 +715,51 @@ pub enum SqlEditorEvent {
 
 impl EventEmitter<SqlEditorEvent> for SqlEditor {}
 
+/// Byte boundary for accepting the next word (or punctuation/newline token) of
+/// a FIM ghost-text suggestion. Consumes leading spaces/tabs, then either one
+/// identifier run (`[A-Za-z0-9_]`), a single newline, or one punctuation run.
+fn next_fim_word_cut(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut chars = text.char_indices().peekable();
+    let mut cut = 0;
+    while let Some(&(idx, c)) = chars.peek() {
+        if c == ' ' || c == '\t' {
+            cut = idx + c.len_utf8();
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&(idx, first)) = chars.peek() {
+        if first == '\n' {
+            return idx + first.len_utf8();
+        }
+        if first == '\r' {
+            chars.next();
+            let end = idx + 1;
+            if let Some(&(ni, '\n')) = chars.peek() {
+                return ni + 1;
+            }
+            return end;
+        }
+        let is_word = first.is_alphanumeric() || first == '_';
+        while let Some(&(i, c)) = chars.peek() {
+            if c == '\n' || c == '\r' || c == ' ' || c == '\t' {
+                break;
+            }
+            let c_word = c.is_alphanumeric() || c == '_';
+            if c_word != is_word {
+                break;
+            }
+            cut = i + c.len_utf8();
+            chars.next();
+        }
+    }
+    cut
+}
+
 /// The graph checks' inputs: engine, the connection's property graphs, and
 /// the caret's byte offset.
 type GraphLintInput = (
@@ -1682,6 +1727,63 @@ impl SqlEditor {
 
     pub fn database_type(&self) -> sqlly_lang::sqlmodel::DatabaseType {
         self.database_type
+    }
+
+    /// Build a compact SQL-comment schema header for FIM completion prompts,
+    /// prioritizing tables/views referenced in `query_text` and staying within
+    /// `max_chars`.
+    pub fn fim_schema_context(&self, query_text: &str, max_chars: usize) -> Option<String> {
+        if max_chars < 32 {
+            return None;
+        }
+        let mut lines = Vec::new();
+        if self.database_type_known {
+            lines.push(format!("-- Dialect: {:?}", self.database_type));
+        }
+        if !self.schema_snapshot.is_empty() {
+            let query_lower = query_text.to_lowercase();
+            let mut mentioned = Vec::new();
+            let mut others = Vec::new();
+            for entry in self.schema_snapshot.objects() {
+                let Some(table) = entry.table() else {
+                    continue;
+                };
+                if table.columns.is_empty() {
+                    continue;
+                }
+                let bare = entry.reference.name.spelling();
+                let full_name = if let Some(ns) = &entry.reference.namespace {
+                    format!("{}.{}", ns.spelling(), bare)
+                } else {
+                    bare.to_string()
+                };
+                let cols: Vec<&str> = table
+                    .columns
+                    .iter()
+                    .take(24)
+                    .map(|c| c.name.spelling())
+                    .collect();
+                let line = format!("-- Table {}({})", full_name, cols.join(", "));
+                if !bare.is_empty() && query_lower.contains(&bare.to_lowercase()) {
+                    mentioned.push(line);
+                } else if others.len() < 16 {
+                    others.push(line);
+                }
+            }
+            let mut used = lines.iter().map(|l| l.len() + 1).sum::<usize>();
+            for line in mentioned.into_iter().chain(others) {
+                if used + line.len() + 1 > max_chars {
+                    break;
+                }
+                used += line.len() + 1;
+                lines.push(line);
+            }
+        }
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
     }
 
     pub fn sqlcmd_mode(&self) -> bool {
@@ -3134,6 +3236,61 @@ impl SqlEditor {
             return true;
         }
         false
+    }
+
+    /// Accept just the next word (or punctuation/newline token) of the visible
+    /// FIM ghost text and leave the remainder visible at the updated cursor.
+    pub fn accept_fim_next_word(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.fim_visible {
+            return false;
+        }
+        let Some(full) = self.fim_suggestion.take() else {
+            return false;
+        };
+        let cut = next_fim_word_cut(&full);
+        if cut == 0 {
+            self.fim_visible = false;
+            return false;
+        }
+        let chunk = full[..cut].to_string();
+        let remainder = full[cut..].to_string();
+        self.fim_visible = false;
+        self.insert_at_all_cursors(&chunk, cx);
+        if !remainder.is_empty() {
+            self.fim_suggestion = Some(remainder);
+            self.fim_visible = true;
+            cx.notify();
+        }
+        cx.emit(SqlEditorEvent::FimAccepted { text: chunk });
+        true
+    }
+
+    /// Accept through the end of the current line of the visible FIM ghost text
+    /// and leave any following lines visible.
+    #[allow(dead_code)]
+    pub fn accept_fim_next_line(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.fim_visible {
+            return false;
+        }
+        let Some(full) = self.fim_suggestion.take() else {
+            return false;
+        };
+        let cut = match full.find('\n') {
+            Some(0) => full[1..].find('\n').map(|i| i + 1).unwrap_or(full.len()),
+            Some(i) => i + 1,
+            None => full.len(),
+        };
+        let chunk = full[..cut].to_string();
+        let remainder = full[cut..].to_string();
+        self.fim_visible = false;
+        self.insert_at_all_cursors(&chunk, cx);
+        if !remainder.is_empty() {
+            self.fim_suggestion = Some(remainder);
+            self.fim_visible = true;
+            cx.notify();
+        }
+        cx.emit(SqlEditorEvent::FimAccepted { text: chunk });
+        true
     }
 
     /// Current FIM suggestion text, if any. `None` when no suggestion is
@@ -5465,6 +5622,9 @@ impl SqlEditor {
     }
 
     fn move_word_right(&mut self, select: bool, cx: &mut Context<Self>) {
+        if !select && self.fim_visible && self.accept_fim_next_word(cx) {
+            return;
+        }
         self.close_completions(cx);
         self.hide_fim_suggestion(cx);
         self.clear_extra_cursors();

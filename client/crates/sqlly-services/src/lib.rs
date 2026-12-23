@@ -64,6 +64,7 @@ pub mod intellisense;
 pub mod lance_util;
 pub mod local_analytics;
 pub mod maintenance;
+pub mod masking;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,6 +79,7 @@ pub mod notebook_security;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod open_requests;
 pub mod pg_privileges;
+pub mod plan_capture;
 pub use sqlly_intel::plans;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod providers;

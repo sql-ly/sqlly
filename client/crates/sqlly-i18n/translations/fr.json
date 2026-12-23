@@ -31789,6 +31789,104 @@
         "value": "estimation indisponible : délai dépassé après 5 s",
         "location": "Workbench → Status bar and Notification Center → MCP write proposal pre-flight: reason text, inserted after “Estimate unavailable:”, used when the row count or plan query for an AI-proposed write took longer than 5 seconds and was abandoned; starts lowercase."
       }
+    },
+    "approval": {
+      "title": {
+        "value": "Examiner la proposition d'écriture MCP",
+        "location": "MCP Approval Modal → Header: dialog title shown when an MCP client proposes a write statement."
+      },
+      "connection_label": {
+        "value": "Connexion",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the target connection name."
+      },
+      "database_label": {
+        "value": "Base de données",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the target database name."
+      },
+      "client_label": {
+        "value": "Client",
+        "location": "MCP Approval Modal → Metadata bar: label preceding the MCP client identifier."
+      },
+      "expires_in": {
+        "value": "Expire dans {remaining}",
+        "location": "MCP Approval Modal → Header badge: live countdown showing how long until the write proposal auto-expires."
+      },
+      "expired": {
+        "value": "Expiré",
+        "location": "MCP Approval Modal → Header badge: status badge shown when the write proposal has passed its expiration time."
+      },
+      "risk_low": {
+        "value": "Risque faible",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for a bounded, low-impact write statement."
+      },
+      "risk_medium": {
+        "value": "Risque moyen",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for a moderate-impact write or DDL statement."
+      },
+      "risk_high": {
+        "value": "Risque élevé",
+        "location": "MCP Approval Modal → Blast-radius badge: risk level label for an unbounded, destructive, or high-impact write statement."
+      },
+      "target_table": {
+        "value": "Cible : {table}",
+        "location": "MCP Approval Modal → SQL header: pill naming the primary table targeted by the proposed statement."
+      },
+      "sql_label": {
+        "value": "SQL proposé",
+        "location": "MCP Approval Modal → SQL section: heading above the monospace SQL preview block."
+      },
+      "preflight_section_title": {
+        "value": "Pré-vérification en direct et simulation à blanc",
+        "location": "MCP Approval Modal → Verification card: heading above the preflight estimate and rolled-back dry-run results."
+      },
+      "preflight_loading": {
+        "value": "Exécution de la pré-vérification COUNT(*) et EXPLAIN…",
+        "location": "MCP Approval Modal → Verification card: inline status shown while the preflight estimate is running."
+      },
+      "simulation_loading": {
+        "value": "Exécution de la simulation à blanc avec annulation…",
+        "location": "MCP Approval Modal → Verification card: inline status shown while the dry-run transaction is executing."
+      },
+      "simulation_error": {
+        "value": "Échec de la simulation à blanc : {error}",
+        "location": "MCP Approval Modal → Verification card: danger alert showing the exact database constraint, trigger, or execution error from the rolled-back dry-run."
+      },
+      "simulation_unsupported": {
+        "value": "La simulation à blanc n'est pas disponible pour cette instruction ou ce moteur de base de données.",
+        "location": "MCP Approval Modal → Verification card: muted note shown when transactional dry-run simulation is not supported."
+      },
+      "simulation_affected_rows": {
+        "value": "La simulation à blanc a affecté {rows} ligne(s) ({duration_ms} ms) — annulée",
+        "location": "MCP Approval Modal → Verification card: summary line showing exact affected rows and elapsed time from a rolled-back dry-run transaction."
+      },
+      "simulation_succeeded_unknown_rows": {
+        "value": "La simulation à blanc a réussi ({duration_ms} ms) — annulée",
+        "location": "MCP Approval Modal → Verification card: summary line when a rolled-back dry-run succeeded without reporting an affected row count."
+      },
+      "simulation_sample_rows_label": {
+        "value": "Échantillon de lignes modifiées (annulées)",
+        "location": "MCP Approval Modal → Verification card: subheading above the sample rows returned by the dry-run simulation."
+      },
+      "deny_reason_label": {
+        "value": "Motif du refus (facultatif)",
+        "location": "MCP Approval Modal → Denial input: label above the optional reason text field sent back to the MCP client on deny."
+      },
+      "deny_reason_placeholder": {
+        "value": "Expliquez pourquoi cette écriture est refusée…",
+        "location": "MCP Approval Modal → Denial input: placeholder text inside the optional denial reason field."
+      },
+      "deny_button": {
+        "value": "Refuser",
+        "location": "MCP Approval Modal → Footer: danger button that rejects the MCP write proposal."
+      },
+      "approve_session_button": {
+        "value": "Approuver la session (15 min)",
+        "location": "MCP Approval Modal → Footer: secondary button that approves this write and grants a 15-minute write session for this connection and client."
+      },
+      "approve_once_button": {
+        "value": "Approuver une fois",
+        "location": "MCP Approval Modal → Footer: primary button that approves and executes only this single write proposal."
+      }
     }
   },
   "menu": {
@@ -57851,6 +57949,26 @@
         "only_i_press_key": {
           "value": "Seulement quand j'appuie sur une touche",
           "location": "Settings → AI → Autocomplete (FIM) → Trigger: option in the Trigger dropdown that requests inline completions only when the user presses the trigger shortcut."
+        },
+        "backend_local_ollama": {
+          "value": "Local (Ollama)",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: dropdown option selecting local offline Ollama completion."
+        },
+        "backend_cloud_profile": {
+          "value": "Fournisseur IA cloud",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: dropdown option selecting a configured cloud or custom AI provider profile."
+        },
+        "cloud_mode_auto": {
+          "value": "Automatique (Recommandé)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option letting SQLly pick the best FIM wire protocol for the selected provider."
+        },
+        "cloud_mode_chat": {
+          "value": "Complétion chat (prompt FIM)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option forcing structured FIM prompts over chat completions APIs."
+        },
+        "cloud_mode_native": {
+          "value": "FIM natif (/completions)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: dropdown option forcing native prompt + suffix /completions requests."
         }
       },
       "fim_check": {
@@ -57959,8 +58077,8 @@
           "location": "Settings → AI → On device → Local AI runtime section: help text shown after Check succeeds but the runtime has no models; keep the command untranslated."
         },
         "shortcuts_help": {
-          "value": "Définissez la touche de déclenchement et les touches d'acceptation dans le volet Raccourcis clavier.",
-          "location": "Settings → AI → Autocomplete (FIM) → Shortcuts section: help text pointing to the Keyboard Shortcuts pane for the autocomplete trigger and accept keys."
+          "value": "Tab accepte toute la suggestion, Alt+Droite accepte le mot suivant, Échap la ferme et Ctrl+Espace déclenche manuellement. Personnalisable dans Raccourcis clavier.",
+          "location": "Settings → AI → Autocomplete (FIM) → Shortcuts section: help text describing Tab, Alt+Right, Esc, and Ctrl+Space and pointing to Keyboard Shortcuts."
         },
         "suffix_budget_help": {
           "value": "Part de la fenêtre de contexte réservée au texte après le curseur.",
@@ -58011,8 +58129,8 @@
       },
       "intro": {
         "autocomplete": {
-          "value": "La complétion en ligne de type fill-in-the-middle (FIM) communique avec Ollama sur cette machine — le texte de l'éditeur ne quitte jamais votre ordinateur. Modèle, format d'invite, comportement de déclenchement et paramètres de génération ; les modifications prennent effet lorsque vous fermez les Préférences.",
-          "location": "Settings → AI → Autocomplete (FIM): introductory paragraph under the pane title explaining that inline autocomplete runs on local Ollama and when changes apply."
+          "value": "Complétion SQL en ligne par texte fantôme (FIM). Désactivée par défaut. Fonctionne hors ligne avec Ollama en local ou via un fournisseur IA cloud.",
+          "location": "Settings → AI → Autocomplete (FIM): introductory paragraph under the pane title explaining that inline autocomplete is off by default and supports local Ollama or cloud providers."
         },
         "coding_agent_cli": {
           "value": "Exécute une CLI locale qui communique avec le cloud du fournisseur. SQLLY ne donne jamais à la CLI vos identifiants de base de données ; il lit et écrit uniquement via le serveur MCP de SQLLY, et chaque écriture nécessite toujours votre confirmation.",
@@ -58445,6 +58563,188 @@
         "active_profile_no_model": {
           "value": "Ce profil n'a aucun modèle choisi — l'application reste locale jusqu'à ce que vous en choisissiez un.",
           "location": "Settings → AI → Cloud (Providers pane) → App AI backend: warning under the backend dropdown when the chosen cloud profile has no model set, so AI features keep running locally."
+        }
+      },
+      "fim_setup": {
+        "section_backend": {
+          "value": "Moteur",
+          "location": "Settings → AI → Autocomplete (FIM): section header above the local vs cloud backend selector."
+        },
+        "backend_label": {
+          "value": "Moteur de complétion",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: label for the dropdown choosing between Local (Ollama) and Cloud AI Provider."
+        },
+        "backend_hint": {
+          "value": "La complétion en ligne est désactivée par défaut. Exécutez-la localement avec Ollama ou connectez un profil depuis Paramètres → IA → Fournisseurs cloud.",
+          "location": "Settings → AI → Autocomplete (FIM) → Backend: helper text explaining that autocomplete is off by default and supports local Ollama or any configured cloud provider."
+        },
+        "section_wizard": {
+          "value": "Assistant de configuration locale",
+          "location": "Settings → AI → Autocomplete (FIM): section header for the one-click local Ollama setup wizard and hardware estimator."
+        },
+        "wizard_intro": {
+          "value": "Détecte votre CPU, RAM et GPU pour estimer la vitesse de chaque modèle SQL FIM recommandé, puis démarre Ollama, télécharge votre choix et active la complétion en un clic.",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short description explaining hardware detection, performance estimates, and one-click model installation."
+        },
+        "scan_button": {
+          "value": "Analyser le matériel et Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button to detect local hardware and probe the Ollama runtime."
+        },
+        "scanning_button": {
+          "value": "Analyse en cours…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button label while hardware detection and Ollama probe are running."
+        },
+        "start_ollama_button": {
+          "value": "Démarrer Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button to start the locally installed Ollama daemon."
+        },
+        "starting_ollama_button": {
+          "value": "Démarrage d'Ollama…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button label while starting the local Ollama daemon."
+        },
+        "download_ollama_button": {
+          "value": "Télécharger Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: button opening the Ollama download page when Ollama is not installed."
+        },
+        "hardware_summary": {
+          "value": "Matériel détecté : {summary}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: single-line summary of detected CPU, RAM, and GPU."
+        },
+        "ollama_running": {
+          "value": "Ollama est actif ({version}) — {count} modèle(s) installé(s).",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: status line when Ollama is reachable."
+        },
+        "ollama_stopped": {
+          "value": "Ollama est installé mais arrêté. Cliquez sur Démarrer Ollama ou choisissez un modèle ci-dessous pour le lancer automatiquement.",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: status line when Ollama binary is found on PATH but the daemon is not running."
+        },
+        "ollama_missing": {
+          "value": "Ollama n'a pas été détecté. Installez Ollama (gratuit, local), puis cliquez sur Analyser le matériel et Ollama.",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: warning when Ollama is neither running nor found on PATH."
+        },
+        "recommended_badge": {
+          "value": "Recommandé",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short badge shown next to the best-fit model for the user's hardware."
+        },
+        "installed_badge": {
+          "value": "Installé",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: short badge shown when a model is already pulled in Ollama."
+        },
+        "model_estimate_line": {
+          "value": "{size} · {tier} (~{tok_s} tok/s, ~{first_ms} ms 1er token) — {note}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: per-model hardware performance estimate line."
+        },
+        "use_and_enable_button": {
+          "value": "Utiliser et activer",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: one-click button to select an already-installed model and enable FIM."
+        },
+        "install_and_enable_button": {
+          "value": "Installer et activer",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: one-click button to download a model via Ollama and enable FIM."
+        },
+        "pulling_status": {
+          "value": "Téléchargement de {model} : {status} ({percent}%)",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: live progress status while downloading a model in Ollama."
+        },
+        "pulling_status_indeterminate": {
+          "value": "Téléchargement de {model} : {status}…",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: live progress status when Ollama has not reported total bytes yet."
+        },
+        "pull_complete": {
+          "value": "{model} est prêt et la complétion en ligne est activée.",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: confirmation message after a one-click model pull succeeds and FIM is enabled."
+        },
+        "pull_failed": {
+          "value": "Échec de la configuration : {error}",
+          "location": "Settings → AI → Autocomplete (FIM) → Local Setup Wizard: error message when downloading a model or starting Ollama fails."
+        },
+        "custom_model_label": {
+          "value": "Tag Ollama personnalisé",
+          "location": "Settings → AI → Autocomplete (FIM) → Model: label for custom Ollama model tag input when Custom is selected."
+        },
+        "ollama_url_label": {
+          "value": "URL du serveur Ollama",
+          "location": "Settings → AI → Autocomplete (FIM) → Model: label for the local Ollama endpoint URL input."
+        },
+        "native_suffix_check": {
+          "value": "Utiliser l'API native suffix d'Ollama (modèle géré par Ollama)",
+          "location": "Settings → AI → Autocomplete (FIM) → Prompt format: checkbox to send Ollama's native suffix parameter instead of raw FIM sentinel tokens."
+        },
+        "section_cloud": {
+          "value": "Fournisseur cloud",
+          "location": "Settings → AI → Autocomplete (FIM): section header when Cloud AI Provider backend is selected."
+        },
+        "cloud_profile_label": {
+          "value": "Profil de fournisseur",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for the dropdown picking a configured Cloud AI profile."
+        },
+        "cloud_no_profiles": {
+          "value": "Aucun profil configuré. Ajoutez-en un dans Paramètres → IA → Fournisseurs cloud (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini ou serveur compatible OpenAI).",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: warning shown when no cloud AI profiles exist yet."
+        },
+        "cloud_model_override_label": {
+          "value": "Modèle personnalisé (optionnel)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for optional fast-model override input."
+        },
+        "cloud_model_override_hint": {
+          "value": "Laissez vide pour utiliser le modèle du profil. Pour une faible latence, choisissez un modèle rapide (ex. deepseek-chat, gpt-4o-mini, claude-3-5-haiku ou gemini-2.5-flash).",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: helper text explaining why a smaller/faster model override is useful for inline autocomplete."
+        },
+        "cloud_mode_label": {
+          "value": "Protocole FIM cloud",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: label for the Cloud FIM transport mode selector."
+        },
+        "send_schema_cloud_check": {
+          "value": "Autoriser l'envoi des noms de tables et colonnes référencées au fournisseur cloud (désactivé par défaut)",
+          "location": "Settings → AI → Autocomplete (FIM) → Cloud Provider: opt-in checkbox allowing referenced table/column names to be sent to remote cloud FIM providers."
+        },
+        "section_context": {
+          "value": "Contexte de schéma et cache",
+          "location": "Settings → AI → Autocomplete (FIM): section header for schema context and completion caching controls."
+        },
+        "include_schema_check": {
+          "value": "Inclure le contexte des tables et colonnes référencées dans les suggestions",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: checkbox to include dialect and referenced table/column names in FIM prompts."
+        },
+        "schema_budget_label": {
+          "value": "Budget de contexte de schéma (jetons)",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: label for the schema context token budget input."
+        },
+        "enable_cache_check": {
+          "value": "Mettre en cache les complétions récentes en mémoire",
+          "location": "Settings → AI → Autocomplete (FIM) → Schema Context: checkbox to cache recent completions in memory."
+        },
+        "max_lines_label": {
+          "value": "Lignes de suggestion max.",
+          "location": "Settings → AI → Autocomplete (FIM) → Generation: label for max suggestion lines input."
+        },
+        "timeout_label": {
+          "value": "Délai d'expiration (s)",
+          "location": "Settings → AI → Autocomplete (FIM) → Generation: label for request timeout in seconds input."
+        },
+        "section_benchmark": {
+          "value": "Test et benchmark",
+          "location": "Settings → AI → Autocomplete (FIM): section header for live FIM test and latency benchmark."
+        },
+        "benchmark_button": {
+          "value": "Lancer le test",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: button that runs a live SQL FIM completion and measures latency."
+        },
+        "benchmarking_button": {
+          "value": "Mesure en cours…",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: button label while a benchmark request is in flight."
+        },
+        "benchmark_result": {
+          "value": "Terminé en {ms} ms (~{tok_s} tok/s) — exemple : {sample}",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: result line showing measured latency, estimated throughput, and sample SQL completion."
+        },
+        "benchmark_failed": {
+          "value": "Échec du test : {error}",
+          "location": "Settings → AI → Autocomplete (FIM) → Test & Benchmark: error shown when the test completion request fails."
+        },
+        "reset_defaults_button": {
+          "value": "Réinitialiser les réglages FIM",
+          "location": "Settings → AI → Autocomplete (FIM): button at the bottom of the pane to reset all FIM preferences back to their factory defaults (disabled)."
         }
       }
     },
@@ -60847,6 +61147,10 @@
         "url": {
           "value": "URL",
           "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: label above the URL input, shown only when the HTTP transport is selected; the endpoint address of a remote MCP server."
+        },
+        "auth_token": {
+          "value": "Jeton Bearer / OAuth (facultatif)",
+          "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: label above the masked Bearer/OAuth token input, shown only when HTTP transport is selected."
         }
       },
       "message": {
@@ -60910,9 +61214,9 @@
           "value": "(+{tools_truncated} de plus sur le serveur)",
           "location": "Settings → AI → MCP → External MCP servers → Server row → Tool summary line: note appended after the tool count when the server offered more tools than SQLLY stores; {tools_truncated} is the number left out."
         },
-        "production_always_refused": {
-          "value": "{name} (production — toujours refusé)",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Connections list: checkbox label for a saved connection marked as production, shown greyed and disabled; {name} is the connection name, noting MCP clients can never use it."
+        "production_full_access": {
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Connections list: checkbox label for a saved connection marked as production; {name} is the connection name. Unticked by default, when agents need temporary break-glass access to read it; ticking it makes the connection follow the same MCP rules as any other. Use the same term for break-glass as the Break-glass panel.",
+          "value": "{name} (production : cocher pour donner un accès complet, sans accès d’urgence)"
         },
         "server_answered_status_brief": {
           "value": "Le serveur a répondu {status} : {brief}",
@@ -60937,6 +61241,42 @@
         "tools_list_rejected": {
           "value": "Le serveur a rejeté tools/list : {message}",
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: error produced when the server answers the tool-list request with an error; {message} is the server's message. Tool discovery is best-effort, so the Test still succeeds and this rarely appears."
+        },
+        "auth_token_keychain_save_failed": {
+          "value": "Impossible d'enregistrer le jeton d'authentification dans le trousseau : {error}",
+          "location": "Settings → AI → MCP → External MCP servers → Status line below the form: error shown when saving the HTTP Bearer/OAuth token to the OS keyring fails; {error} is the OS error."
+        },
+        "break_glass_granted": {
+          "value": "Accès d'urgence en lecture seule accordé pendant {minutes} min pour {name}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after granting time-boxed read-only break-glass access; {minutes} is the duration and {name} is the connection name."
+        },
+        "break_glass_revoked": {
+          "value": "Accès d'urgence révoqué pour {name}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after revoking one production break-glass grant; {name} is the connection name."
+        },
+        "break_glass_revoked_all": {
+          "value": "{count} accès d'urgence révoqué(s)",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Status line: confirmation after revoking all active production break-glass grants; {count} is the number revoked."
+        },
+        "client_already_current": {
+          "value": "La configuration MCP de {client} est déjà à jour",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: notice shown when Repair finds the client config already points at the current sqlly-cli path; {client} is the client name."
+        },
+        "repaired_client_config": {
+          "value": "Configuration MCP de {client} réparée dans {path}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: confirmation after Repair updates a stale sqlly-cli path; {client} is the client name and {path} is the config file path."
+        },
+        "uninstall_client_failed": {
+          "value": "Impossible de désinstaller la configuration MCP de {client} : {error}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: error shown when removing SQLLY from a client config fails; {client} is the client name and {error} is the reason."
+        },
+        "uninstalled_client_config": {
+          "value": "SQLLY supprimé de la configuration MCP de {client}",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install status line: confirmation after removing SQLLY from a client config; {client} is the client name."
+        },
+        "cli_not_found": {
+          "value": "Aucun programme trouvé à l’emplacement « {path} » ; rien n’a été modifié. Saisissez le chemin complet de SQLLY ou de sqlly-cli.",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: message shown after pressing Install, Repair or a copy button when no program exists at {path}."
         }
       },
       "static": {
@@ -61057,7 +61397,7 @@
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: failure text after “✗” when the server's reply to the initialize request is not valid JSON."
         },
         "server_intro": {
-          "value": "Permet à Claude Code, Cursor et aux autres clients MCP d'utiliser vos connexions enregistrées en lecture seule. Les secrets restent dans le trousseau système. Les connexions de production sont toujours refusées. La lecture seule est appliquée directement par la base de données elle-même, pas seulement par la vérification SQL de SQLLY : chaque requête s'exécute dans une transaction en lecture seule qui est toujours annulée (PostgreSQL, MySQL, MariaDB), en mode query-only sur SQLite, et sur SQL Server — qui n'a pas de transaction en lecture seule — dans une transaction annulée, doublée d'un filtrage des instructions.",
+          "value": "Permet à Claude Code, Cursor et aux autres clients MCP d'utiliser vos connexions enregistrées en lecture seule. Les secrets restent dans le trousseau système. Les connexions de production sont refusées tant que vous ne les déverrouillez pas avec l'accès d'urgence ou ne leur donnez pas un accès complet ci-dessous. La lecture seule est appliquée directement par la base de données elle-même, pas seulement par la vérification SQL de SQLLY : chaque requête s'exécute dans une transaction en lecture seule qui est toujours annulée (PostgreSQL, MySQL, MariaDB), en mode query-only sur SQLite, et sur SQL Server — qui n'a pas de transaction en lecture seule — dans une transaction annulée, doublée d'un filtrage des instructions.",
           "location": "Settings → AI → MCP → SQLLY as an MCP server: introductory paragraph under the section title explaining that external AI tools can use saved connections read-only, production is refused, and how each database enforces read-only."
         },
         "server_s_answer_has_no_result": {
@@ -61095,6 +61435,26 @@
         "url_scheme_error": {
           "value": "L'URL doit être en https://, ou en http:// uniquement vers localhost / 127.0.0.1 / ::1",
           "location": "Settings → AI → MCP → External MCP servers → Status line below the form: validation error shown when saving an HTTP server whose URL is not https://, or plain http:// to the local machine."
+        },
+        "installed_client_config": {
+          "value": "Configuration MCP de SQLLY installée dans {path}",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after writing a client's MCP config file."
+        },
+        "install_client_failed": {
+          "value": "Impossible d'installer la configuration {client} : {error}",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown when writing a client's MCP config file fails."
+        },
+        "audit_log_cleared": {
+          "value": "Journal d'audit MCP effacé.",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after clearing the MCP audit log."
+        },
+        "audit_retention_saved": {
+          "value": "Rétention d'audit MCP enregistrée.",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after changing MCP audit log retention."
+        },
+        "sessions_revoked": {
+          "value": "Toutes les sessions d'écriture MCP actives ont été révoquées.",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: status message shown after revoking all active MCP write sessions."
         }
       },
       "tools_summary": {
@@ -61135,8 +61495,8 @@
           "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: Install section heading."
         },
         "install_command_hint": {
-          "value": "Installez avec : cargo install --path client/apps/cli --locked",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: hint below the sqlly-cli path input giving the terminal command that builds and installs sqlly-cli from source; keep the command itself unchanged."
+          "value": "Rempli automatiquement avec l’emplacement de cette application ; rien d’autre à installer. Ne le modifiez que pour utiliser un sqlly-cli distinct.",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: hint below the program path input explaining that it is filled in automatically."
         },
         "limits": {
           "value": "Limites",
@@ -61175,12 +61535,80 @@
           "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: heading for installing the local MCP server integration."
         },
         "sqlly_cli_path": {
-          "value": "Chemin de sqlly-cli",
-          "location": "Settings → AI → MCP → SQLLY as MCP server → Installation: sqlly-cli executable path input label."
+          "value": "Chemin du programme SQLLY",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: label above the input holding the full path of the program AI clients launch (this app, or a separate sqlly-cli)."
         },
         "transport": {
           "value": "Transport",
           "location": "Settings → AI → MCP → External MCP servers → Add or edit server: transport selector label."
+        },
+        "one_click_install": {
+          "value": "Installation en un clic (sauvegarde la configuration existante en .bak)",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: section heading above the one-click client config install buttons."
+        },
+        "audit_and_sessions": {
+          "value": "Rétention d'audit et sessions d'écriture actives",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: section heading above audit log retention and active write session controls."
+        },
+        "break_glass": {
+          "value": "Accès d'urgence en lecture seule à la production",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: section heading shown when at least one saved connection is marked as production."
+        },
+        "break_glass_active": {
+          "value": "Accès d'urgence actifs",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: subheading above the list of currently active time-boxed production grants."
+        },
+        "break_glass_connection": {
+          "value": "Connexion de production",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: label above the production connection selector buttons."
+        },
+        "break_glass_hint": {
+          "value": "Déverrouillez temporairement l'accès MCP en lecture seule à une connexion de production avec un motif d'audit obligatoire.",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: explanatory helper text below the break-glass heading."
+        },
+        "break_glass_reason": {
+          "value": "Motif d'audit (obligatoire)",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: label above the mandatory audit reason text input."
+        },
+        "discovered_prompts": {
+          "value": "Prompts",
+          "location": "Settings → AI → MCP → External MCP servers → Expanded server row: subheading above the list of MCP prompts discovered via prompts/list."
+        },
+        "discovered_resources": {
+          "value": "Ressources",
+          "location": "Settings → AI → MCP → External MCP servers → Expanded server row: subheading above the list of MCP resources discovered via resources/list."
+        },
+        "pii_masking": {
+          "value": "Masquage des données personnelles et colonnes sensibles",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for PII and sensitive column masking controls."
+        },
+        "pii_sensitive_columns": {
+          "value": "Motifs personnalisés de colonnes sensibles (séparés par des virgules)",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: label above the comma-separated custom sensitive column patterns input."
+        },
+        "saved_resources": {
+          "value": "Ressources des requêtes enregistrées et de l'historique",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for exposing saved queries and history as MCP resources."
+        },
+        "table_access_rules": {
+          "value": "Règles d'autorisation/refus des schémas et tables",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for global schema and table allow/deny glob rules."
+        },
+        "table_allow_patterns": {
+          "value": "Motifs autorisés (séparés par des virgules, facultatif)",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated allow patterns input."
+        },
+        "table_deny_patterns": {
+          "value": "Motifs refusés (séparés par des virgules, toujours prioritaires)",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated deny patterns input."
+        },
+        "http_access": {
+          "value": "Accès HTTP",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: section heading above the local-only checkbox."
+        },
+        "http_local_only_hint": {
+          "value": "S’applique lorsque SQLLY sert MCP via HTTP. Si cette option est désactivée, un démarrage avec --allow-remote l’ouvre à d’autres ordinateurs.",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: hint below the checkbox explaining when it matters; --allow-remote is a command-line option and stays unchanged."
         }
       },
       "label": {
@@ -61223,12 +61651,136 @@
         "test": {
           "value": "Tester",
           "location": "Settings → AI → MCP → External MCP servers → Server row: first small button on the row; connects to the server, performs the MCP handshake and lists its tools, showing the result under the row."
+        },
+        "retention_30d": {
+          "value": "30 jours",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 30 days."
+        },
+        "retention_90d": {
+          "value": "90 jours",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 90 days."
+        },
+        "retention_365d": {
+          "value": "365 jours",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button for 365 days."
+        },
+        "retention_forever": {
+          "value": "Illimité",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: audit log retention button to keep audit logs indefinitely."
+        },
+        "clear_audit_log": {
+          "value": "Effacer le journal d'audit",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: button that deletes all local MCP audit log files."
+        },
+        "revoke_sessions": {
+          "value": "Révoquer les sessions actives ({count})",
+          "location": "Settings → AI → MCP → SQLLY as MCP server: button that revokes all active time-boxed MCP write sessions."
+        },
+        "duration_10m": {
+          "value": "10 min",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: duration selector button for a 10-minute read-only grant."
+        },
+        "duration_30m": {
+          "value": "30 min",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: duration selector button for a 30-minute read-only grant."
+        },
+        "enable_pii_masking": {
+          "value": "Masquer les colonnes sensibles dans les résultats de requêtes MCP",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: checkbox label enabling automatic sensitive column masking."
+        },
+        "expose_saved_resources": {
+          "value": "Exposer les requêtes enregistrées et l'historique comme ressources MCP",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Saved queries & history resources: opt-in checkbox label."
+        },
+        "install": {
+          "value": "Installer",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button to install SQLLY into an external MCP client's config file."
+        },
+        "pii_mode_hash": {
+          "value": "Hachage",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that replaces sensitive cell values with a deterministic hash."
+        },
+        "pii_mode_partial": {
+          "value": "Partiel",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that partially masks sensitive cell values."
+        },
+        "pii_mode_redact": {
+          "value": "Masquer",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: mode button that fully redacts sensitive cell values."
+        },
+        "repair": {
+          "value": "Réparer",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button shown when a client config has a stale sqlly-cli path to update it."
+        },
+        "revoke": {
+          "value": "Révoquer",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants row: button to immediately revoke a single production break-glass grant."
+        },
+        "revoke_all": {
+          "value": "Tout révoquer",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants header: button to revoke all active production break-glass grants."
+        },
+        "uninstall": {
+          "value": "Désinstaller",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: button to remove SQLLY from an external MCP client's config file."
+        },
+        "unlock_break_glass": {
+          "value": "Déverrouiller l'accès d'urgence en lecture seule",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: primary action button that grants a time-boxed read-only break-glass window."
+        },
+        "http_local_only": {
+          "value": "Autoriser uniquement les connexions HTTP depuis cet ordinateur",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → HTTP access: checkbox label; when on, computers other than this one cannot connect over HTTP."
         }
       },
       "placeholder": {
         "sqlly_cli_path": {
-          "value": "Chemin de sqlly-cli",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: placeholder in the sqlly-cli path input, shown when empty; the file path to the sqlly-cli program used in the copied install snippets."
+          "value": "Chemin du programme SQLLY",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Install: placeholder in the program path input, shown when it is empty."
+        },
+        "auth_token": {
+          "value": "Stocké en toute sécurité dans le trousseau du système",
+          "location": "Settings → AI → MCP → External MCP servers → Add/edit server form: placeholder inside the masked Bearer/OAuth token input."
+        },
+        "break_glass_reason": {
+          "value": "ex. INC-1234 analyse de la latence du paiement",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass panel: placeholder inside the mandatory audit reason input."
+        },
+        "pii_sensitive_columns": {
+          "value": "ex. customer_ssn, *.tax_id, secret_*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → PII masking: placeholder inside the custom sensitive column patterns input."
+        },
+        "table_allow_patterns": {
+          "value": "public.*, analytics.*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: placeholder inside the global allow patterns input."
+        },
+        "table_deny_patterns": {
+          "value": "billing.payment_methods, auth.*",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: placeholder inside the global deny patterns input."
+        }
+      },
+      "message": {
+        "break_glass_remaining": {
+          "value": "{name} — {minutes} min restantes ({reason})",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → Break-glass active grants row: summary showing connection {name}, remaining {minutes}, and audit {reason}."
+        }
+      },
+      "status": {
+        "installed": {
+          "value": "Installé",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: green status badge when the client config points at the current sqlly-cli path."
+        },
+        "not_installed": {
+          "value": "Non installé",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: muted status badge when SQLLY is not configured in the client."
+        },
+        "stale_path": {
+          "value": "Chemin obsolète",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: warning status badge when the client config points at an outdated sqlly-cli path."
+        },
+        "unreadable_config": {
+          "value": "Configuration illisible",
+          "location": "Settings → AI → MCP → SQLLY as an MCP server → One-click install row: error status badge when the client config file cannot be read or parsed as JSON."
         }
       }
     },
@@ -65757,13 +66309,25 @@
       }
     },
     "mcp": {
+      "command_run": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to open one of the app's tools.",
+        "value": "Commande exécutée depuis un client MCP"
+      },
+      "diagram_opened": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, for a database diagram and it opened in a new tab.",
+        "value": "Diagramme ouvert depuis un client MCP"
+      },
       "production_rejected": {
-        "value": "Les connexions de production ne sont jamais pilotées par MCP.",
-        "location": "Workbench → Status bar: error shown when a query proposed by an external AI agent through the MCP server targeted a production connection and was automatically rejected; MCP never drives production connections."
+        "location": "Workbench → Status bar: error shown when a request from an external AI agent through the MCP server targeted a production connection it may not use, and was rejected.",
+        "value": "Requête MCP refusée sur une connexion de production."
       },
       "query_opened": {
         "value": "Requête ouverte depuis un client MCP",
         "location": "Workbench → Status bar: info message after a read-only query proposed by an external AI agent through the MCP server is opened in a new query tab for the user to review and run."
+      },
+      "result_opened": {
+        "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to show a query result and it opened in its own window.",
+        "value": "Résultat ouvert depuis un client MCP"
       }
     },
     "models": {
@@ -67906,6 +68470,72 @@
       "bundled_tooltip": {
         "value": "Ce serveur n'a pas listé ses commandes ; une liste de commandes intégrée est donc utilisée.",
         "location": "Status bar → Redis command-list item: tooltip explaining that the server did not list its commands so a bundled list is in use."
+      }
+    },
+    "mcp": {
+      "pill_idle": {
+        "value": "MCP",
+        "location": "Status bar → Right cluster: compact pill label shown when MCP has recent activity with no pending proposals or elevated grants."
+      },
+      "pill_pending": {
+        "value": "MCP · {count} en attente",
+        "location": "Status bar → Right cluster: highlighted pill label showing how many MCP write proposals are waiting for approval."
+      },
+      "pill_sessions": {
+        "value": "MCP · {count} session",
+        "location": "Status bar → Right cluster: highlighted pill label showing how many 15-minute MCP write sessions are active."
+      },
+      "pill_break_glass": {
+        "value": "MCP · {count} accès d'urgence",
+        "location": "Status bar → Right cluster: danger-highlighted pill label showing how many MCP break-glass windows are currently active."
+      },
+      "tooltip": {
+        "value": "Activité MCP et approbations d'écriture",
+        "location": "Status bar → Right cluster: tooltip on the MCP status pill."
+      },
+      "drawer_title": {
+        "value": "Activité MCP",
+        "location": "Status bar → MCP popover drawer: header title of the anchored MCP status drawer."
+      },
+      "pending_proposals_label": {
+        "value": "Propositions en attente",
+        "location": "Status bar → MCP popover drawer: metric row label for pending MCP write proposals."
+      },
+      "active_sessions_label": {
+        "value": "Sessions d'écriture actives",
+        "location": "Status bar → MCP popover drawer: metric row label for active 15-minute MCP write approval sessions."
+      },
+      "active_break_glass_label": {
+        "value": "Fenêtres d'accès d'urgence actives",
+        "location": "Status bar → MCP popover drawer: metric row label for active MCP production break-glass grants."
+      },
+      "review_pending_button": {
+        "value": "Examiner la proposition en attente",
+        "location": "Status bar → MCP popover drawer: action button that opens the approval modal for the next pending MCP write proposal."
+      },
+      "open_activity_log_button": {
+        "value": "Ouvrir le journal d'activité MCP",
+        "location": "Status bar → MCP popover drawer: action button that opens the full MCP Activity audit log dialog."
+      },
+      "kill_switch_button": {
+        "value": "Arrêt d'urgence (révoquer toutes les sessions et accès d'urgence)",
+        "location": "Status bar → MCP popover drawer: danger action button that immediately revokes every active MCP write session and break-glass grant."
+      },
+      "kill_switch_confirmed": {
+        "value": "Toutes les sessions d'écriture MCP et tous les accès d'urgence ont été révoqués.",
+        "location": "Status bar → Status message: confirmation message shown after triggering the MCP kill switch."
+      },
+      "pill_connected": {
+        "value": "MCP · {client} connecté",
+        "location": "Status bar → Right cluster: pill label shown while exactly one MCP client, such as Claude Code, is connected to SQLLY; {client} is its name."
+      },
+      "pill_connected_count": {
+        "value": "MCP · {count} connectés",
+        "location": "Status bar → Right cluster: pill label shown while two or more MCP clients are connected to SQLLY; {count} is how many."
+      },
+      "connected_clients_label": {
+        "value": "Clients connectés",
+        "location": "Status bar → MCP popover drawer: row label before the names of the MCP clients connected to SQLLY right now."
       }
     }
   },

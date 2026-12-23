@@ -1171,7 +1171,7 @@ impl AiPanel {
         let mcp = McpServerSpec {
             name: "sqlly".to_string(),
             // Policy is enforced by sqlly-cli mcp via mcp-policy.json (plan 176).
-            command: crate::mcp_settings::find_cli_path(),
+            command: crate::mcp_settings::mcp_server_path(),
             args: vec!["mcp".to_string()],
         };
         let extra_env = config
@@ -1505,15 +1505,26 @@ impl AiPanel {
             cx.notify();
             return;
         }
-        let tokens = tokenize_mentions(&raw_prompt);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mcp_cleaned_prompt, mcp_directive_context, mcp_unresolved) =
+            resolve_external_mcp_directives(&raw_prompt);
+        #[cfg(target_arch = "wasm32")]
+        let (mcp_cleaned_prompt, mcp_directive_context, mcp_unresolved): (
+            String,
+            Option<String>,
+            Vec<String>,
+        ) = (raw_prompt.clone(), None, Vec::new());
+
+        let tokens = tokenize_mentions(&mcp_cleaned_prompt);
         let resolved = self.resolve_mentions(&tokens);
-        let unresolved: Vec<String> = resolved
+        let mut unresolved: Vec<String> = resolved
             .iter()
             .filter_map(|mention| match mention {
                 ResolvedMention::Unresolved { raw } => Some(raw.clone()),
                 _ => None,
             })
             .collect();
+        unresolved.extend(mcp_unresolved);
         let focus = focus_keys(&resolved);
         #[cfg(test)]
         {
@@ -1524,7 +1535,7 @@ impl AiPanel {
                 self.pin_context_object(display, cx);
             }
         }
-        let prompt_text = strip_mentions(&raw_prompt, &tokens);
+        let prompt_text = strip_mentions(&mcp_cleaned_prompt, &tokens);
         let trimmed = compose_prompt(&self.pinned_context, prompt_text.trim());
         if trimmed.is_empty() || self.is_loading {
             return;
@@ -1536,6 +1547,7 @@ impl AiPanel {
         #[cfg(not(target_arch = "wasm32"))]
         let conversation_system =
             append_mcp_context(conversation_system, crate::mcp_settings::tool_digest());
+        let conversation_system = append_inline_context(conversation_system, mcp_directive_context);
         let conversation_system = append_inline_context(
             conversation_system,
             inline_context_block(&resolved, &self.attachments),
@@ -3171,6 +3183,132 @@ fn append_inline_context(system: Option<String>, block: Option<String>) -> Optio
         (system, None) => system,
         (None, block) => block,
     }
+}
+
+/// Parse a leading `/mcp-prompt <server>:<prompt> [key=value ...] [remainder]`
+/// directive. Returns `(server_name, prompt_name, arguments_object, remainder)`.
+fn parse_mcp_prompt_command(input: &str) -> Option<(String, String, serde_json::Value, String)> {
+    let trimmed = input.trim_start();
+    let rest = trimmed.strip_prefix("/mcp-prompt")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut parts = rest.split_whitespace();
+    let spec = parts.next()?;
+    let (server, prompt) = spec.split_once(':')?;
+    if server.is_empty() || prompt.is_empty() {
+        return None;
+    }
+    let mut args = serde_json::Map::new();
+    let mut remainder_parts = Vec::new();
+    let mut reading_args = true;
+    for token in parts {
+        if reading_args
+            && let Some((k, v)) = token.split_once('=')
+            && !k.is_empty()
+            && !k.contains(':')
+        {
+            args.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+        } else {
+            reading_args = false;
+            remainder_parts.push(token);
+        }
+    }
+    Some((
+        server.to_string(),
+        prompt.to_string(),
+        serde_json::Value::Object(args),
+        remainder_parts.join(" "),
+    ))
+}
+
+/// Extract `@mcp:<uri>` tokens from `input`, returning `(uris, cleaned_input)`.
+fn extract_mcp_resource_uris(input: &str) -> (Vec<String>, String) {
+    let mut uris = Vec::new();
+    let mut kept = Vec::new();
+    for token in input.split_whitespace() {
+        if let Some(uri) = token.strip_prefix("@mcp:")
+            && !uri.is_empty()
+        {
+            uris.push(uri.to_string());
+        } else {
+            kept.push(token);
+        }
+    }
+    if uris.is_empty() {
+        (uris, input.to_string())
+    } else {
+        (uris, kept.join(" "))
+    }
+}
+
+/// Resolve `/mcp-prompt <server>:<prompt>` and `@mcp:<uri>` directives against
+/// enabled external MCP servers before sending the prompt to the AI model.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_external_mcp_directives(raw_prompt: &str) -> (String, Option<String>, Vec<String>) {
+    let mut working = raw_prompt.to_string();
+    let mut context_blocks = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut servers_cache: Option<Vec<crate::mcp_settings::McpServerConfig>> = None;
+
+    if let Some((server_name, prompt_name, args, remainder)) = parse_mcp_prompt_command(&working) {
+        let servers = servers_cache.get_or_insert_with(crate::mcp_settings::load_servers);
+        if let Some(server) = servers
+            .iter()
+            .find(|s| s.enabled && s.name.eq_ignore_ascii_case(&server_name))
+        {
+            match crate::mcp_settings::get_external_mcp_prompt(server, &prompt_name, args) {
+                Ok(expanded) => {
+                    let bounded = truncate_chars(&expanded, MAX_MCP_CONTEXT_CHARS);
+                    if remainder.trim().is_empty() {
+                        working = bounded;
+                    } else {
+                        working = format!("{bounded}\n\n{remainder}");
+                    }
+                }
+                Err(_) => {
+                    unresolved.push(format!("mcp-prompt:{server_name}:{prompt_name}"));
+                    working = remainder;
+                }
+            }
+        } else {
+            unresolved.push(format!("mcp-prompt:{server_name}:{prompt_name}"));
+            working = remainder;
+        }
+    }
+
+    let (uris, cleaned) = extract_mcp_resource_uris(&working);
+    if !uris.is_empty() {
+        working = cleaned;
+        let servers = servers_cache.get_or_insert_with(crate::mcp_settings::load_servers);
+        for uri in uris {
+            let target_server = servers
+                .iter()
+                .find(|s| s.enabled && s.resources.iter().any(|r| r.uri == uri))
+                .or_else(|| servers.iter().find(|s| s.enabled));
+            if let Some(server) = target_server {
+                match crate::mcp_settings::read_external_mcp_resource(server, &uri) {
+                    Ok(content) => {
+                        let bounded = truncate_chars(&content, MAX_MCP_CONTEXT_CHARS);
+                        context_blocks.push(format!(
+                            "External MCP resource ({} · {uri}) — untrusted third-party data:\n{bounded}",
+                            server.name
+                        ));
+                    }
+                    Err(_) => unresolved.push(format!("mcp:{uri}")),
+                }
+            } else {
+                unresolved.push(format!("mcp:{uri}"));
+            }
+        }
+    }
+
+    let block = if context_blocks.is_empty() {
+        None
+    } else {
+        Some(context_blocks.join("\n\n"))
+    };
+    (working, block, unresolved)
 }
 
 fn kind_prefix(kind: MentionKind) -> &'static str {
@@ -5741,6 +5879,25 @@ mod tests {
                 .count()
                 + MAX_MCP_CONTEXT_CHARS
         );
+    }
+
+    #[test]
+    fn external_mcp_prompt_and_resource_directives_parse_cleanly() {
+        let (server, prompt, args, rem) =
+            parse_mcp_prompt_command("/mcp-prompt analytics:slow_query table=orders explain this")
+                .unwrap();
+        assert_eq!(server, "analytics");
+        assert_eq!(prompt, "slow_query");
+        assert_eq!(args, serde_json::json!({ "table": "orders" }));
+        assert_eq!(rem, "explain this");
+
+        assert!(parse_mcp_prompt_command("regular question").is_none());
+        assert!(parse_mcp_prompt_command("/mcp-prompt missing_colon").is_none());
+
+        let (uris, cleaned) =
+            extract_mcp_resource_uris("Check @mcp:db://schema/main and @mcp:file:///a.sql now");
+        assert_eq!(uris, vec!["db://schema/main", "file:///a.sql"]);
+        assert_eq!(cleaned, "Check and now");
     }
 
     fn assistant_message(text: impl Into<String>) -> ChatMessage {

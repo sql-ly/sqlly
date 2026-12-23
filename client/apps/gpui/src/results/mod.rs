@@ -974,6 +974,8 @@ pub struct ResultsView {
     /// Set while the grid shows restored query-history results: the banner
     /// text ("Viewing results from …"). Historical results are read-only —
     /// the row editor refuses to open and the next run clears the banner.
+    /// Set while an agent-opened window shows the result on its own.
+    bare: bool,
     historical_banner: Option<String>,
     pub(crate) formatting: Option<ResultFormattingPreferences>,
     masking_rules: Option<MaskingRules>,
@@ -2065,6 +2067,7 @@ impl ResultsView {
             timing_format: TimingFormat::default(),
             is_running: false,
             error: None,
+            bare: false,
             historical_banner: None,
             formatting: None,
             masking_rules: None,
@@ -5224,7 +5227,7 @@ impl ResultsView {
         self.masking_rules.clone().unwrap_or_else(|| {
             self.perf_cache()
                 .masking_rules_fallback
-                .get_or_init(MaskingRules::load)
+                .get_or_init(<MaskingRules as crate::preferences::MaskingRulesFile>::load)
                 .clone()
         })
     }
@@ -12637,11 +12640,17 @@ impl ResultsView {
             && self.run_started_wall.is_none()
     }
 
+    /// Show only the grid, chart or pivot, without any of the bars around it.
+    pub(crate) fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
+        self.bare = bare;
+        cx.notify();
+    }
+
     /// Results/Messages/Plan/History/DDL tabs stay hidden until the first run
     /// (or a message) lands — unless the user opened History or DDL from the
     /// command palette.
     pub fn results_chrome_visible(&self) -> bool {
-        !self.is_pristine() || self.show_history || self.show_ddl
+        !self.bare && (!self.is_pristine() || self.show_history || self.show_ddl)
     }
 
     /// Record `first_response_ms` from `query_start` if not already set.

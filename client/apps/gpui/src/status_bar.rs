@@ -1568,6 +1568,86 @@ fn badge_chip(badge: &StatusBarBadge, shrink: bool, surface: Hsla) -> gpui::Div 
     }
 }
 
+/// Lightweight snapshot of live MCP activity shown in the status-bar pill and
+/// its anchored popover drawer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpStatusSnapshot {
+    pub pending_proposals: usize,
+    pub active_sessions: usize,
+    pub active_break_glass: usize,
+    pub recent_activity: bool,
+    pub connected_clients: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpPillTone {
+    Quiet,
+    Connected,
+    Accent,
+    Warning,
+    Danger,
+}
+
+impl McpStatusSnapshot {
+    pub fn should_show(&self) -> bool {
+        self.recent_activity
+            || !self.connected_clients.is_empty()
+            || self.pending_proposals > 0
+            || self.active_sessions > 0
+            || self.active_break_glass > 0
+    }
+
+    #[allow(dead_code)]
+    pub fn is_highlighted(&self) -> bool {
+        self.pending_proposals > 0 || self.active_sessions > 0 || self.active_break_glass > 0
+    }
+
+    pub fn tone(&self) -> McpPillTone {
+        if self.active_break_glass > 0 {
+            McpPillTone::Danger
+        } else if self.pending_proposals > 0 {
+            McpPillTone::Warning
+        } else if self.active_sessions > 0 {
+            McpPillTone::Accent
+        } else if !self.connected_clients.is_empty() {
+            McpPillTone::Connected
+        } else {
+            McpPillTone::Quiet
+        }
+    }
+
+    pub fn pill_label(&self) -> String {
+        if self.pending_proposals > 0 {
+            crate::localization::format(
+                "status_bar.mcp.pill_pending",
+                &[("count", &self.pending_proposals.to_string())],
+            )
+        } else if self.active_break_glass > 0 {
+            crate::localization::format(
+                "status_bar.mcp.pill_break_glass",
+                &[("count", &self.active_break_glass.to_string())],
+            )
+        } else if self.active_sessions > 0 {
+            crate::localization::format(
+                "status_bar.mcp.pill_sessions",
+                &[("count", &self.active_sessions.to_string())],
+            )
+        } else {
+            match self.connected_clients.as_slice() {
+                [] => crate::localization::text("status_bar.mcp.pill_idle"),
+                [client] => crate::localization::format(
+                    "status_bar.mcp.pill_connected",
+                    &[("client", client)],
+                ),
+                clients => crate::localization::format(
+                    "status_bar.mcp.pill_connected_count",
+                    &[("count", &clients.len().to_string())],
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1578,6 +1658,20 @@ mod tests {
         assert_ne!(kql_command_chip_tone(true), READ_ONLY_CHIP_TONE);
         let state = StatusBarState::default().with_kql_command_mode(false, true);
         assert!(!state.kql_command_writes, "no command, no warning");
+    }
+
+    #[test]
+    fn mcp_pill_names_connected_clients_until_something_needs_attention() {
+        let mut snapshot = McpStatusSnapshot::default();
+        assert!(!snapshot.should_show());
+        snapshot.connected_clients = vec!["Claude Code".into()];
+        assert!(snapshot.should_show());
+        assert_eq!(snapshot.tone(), McpPillTone::Connected);
+        assert!(snapshot.pill_label().contains("Claude Code"));
+        snapshot.connected_clients.push("OpenCode".into());
+        assert!(snapshot.pill_label().contains('2'));
+        snapshot.pending_proposals = 1;
+        assert_eq!(snapshot.tone(), McpPillTone::Warning);
     }
 
     use super::*;

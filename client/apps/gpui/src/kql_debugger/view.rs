@@ -167,9 +167,9 @@ impl KqlDebuggerPanel {
     /// Indices of `columns` the connection's masking rules hide. Every grid
     /// and value shown outside the results pane goes through this.
     pub(super) fn masked_columns(&self, columns: &[sqlly_core::ResultColumn]) -> Vec<usize> {
-        let rules = self
-            .masking_rules
-            .get_or_init(crate::masking_rules::MaskingRules::load);
+        let rules = self.masking_rules.get_or_init(
+            <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load,
+        );
         let none = sqlly_core::MaskingOverrides::default();
         let overrides = self.profile.as_ref().map_or(&none, |p| &p.masking);
         crate::tool_dialog::masked_column_indices(columns, rules, overrides)

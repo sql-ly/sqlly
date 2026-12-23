@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -154,6 +154,34 @@ fn d2() -> u32 {
     2
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditRetention {
+    Days(u32),
+    Forever,
+}
+
+impl Default for AuditRetention {
+    fn default() -> Self {
+        Self::Days(90)
+    }
+}
+
+impl AuditRetention {
+    pub fn max_age(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Days(days) => Some(std::time::Duration::from_secs(
+                u64::from(days.max(1)) * 86_400,
+            )),
+            Self::Forever => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpPolicy {
     #[serde(default = "one")]
@@ -176,6 +204,26 @@ pub struct McpPolicy {
     pub max_ddl_per_minute: u32,
     #[serde(default)]
     pub connection_modes: BTreeMap<Uuid, ConnectionMode>,
+    #[serde(default)]
+    pub audit_retention: AuditRetention,
+    #[serde(default)]
+    pub pii_masking: crate::mcp::pii::PiiPolicy,
+    #[serde(default)]
+    pub global_table_policy: crate::mcp::table_policy::TablePolicy,
+    #[serde(default)]
+    pub table_policies: BTreeMap<Uuid, crate::mcp::table_policy::TablePolicy>,
+    #[serde(default)]
+    pub expose_saved_resources: bool,
+    /// Refuse HTTP clients on other machines, even with `--allow-remote`.
+    #[serde(default)]
+    pub http_local_only: bool,
+    #[serde(default = "default_true")]
+    pub allow_break_glass: bool,
+    /// Production connections the user has opened to agents without
+    /// break-glass. They then follow the same rules as any other connection;
+    /// every change is still confirmed in SQLLY, one at a time.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub production_full_access: BTreeSet<Uuid>,
 }
 
 impl Default for McpPolicy {
@@ -191,6 +239,14 @@ impl Default for McpPolicy {
             max_writes_per_minute: 5,
             max_ddl_per_minute: 2,
             connection_modes: BTreeMap::new(),
+            audit_retention: AuditRetention::default(),
+            pii_masking: crate::mcp::pii::PiiPolicy::default(),
+            global_table_policy: crate::mcp::table_policy::TablePolicy::default(),
+            table_policies: BTreeMap::new(),
+            expose_saved_resources: false,
+            http_local_only: false,
+            allow_break_glass: true,
+            production_full_access: BTreeSet::new(),
         }
     }
 }
@@ -222,6 +278,14 @@ impl McpPolicy {
                 .min(MAX_WRITES_PER_MINUTE_HARD_CAP),
             max_ddl_per_minute: self.max_ddl_per_minute.min(MAX_DDL_PER_MINUTE_HARD_CAP),
             connection_modes: self.connection_modes,
+            audit_retention: self.audit_retention,
+            pii_masking: self.pii_masking,
+            global_table_policy: self.global_table_policy,
+            table_policies: self.table_policies,
+            expose_saved_resources: self.expose_saved_resources,
+            http_local_only: self.http_local_only,
+            allow_break_glass: self.allow_break_glass,
+            production_full_access: self.production_full_access,
         }
     }
 
@@ -289,6 +353,10 @@ impl McpPolicy {
                         }
                     }
                 }
+                "SQLLY_MCP_NO_PRODUCTION" => {
+                    policy.production_full_access.clear();
+                    policy.allow_break_glass = false;
+                }
                 _ => {}
             }
         }
@@ -313,12 +381,27 @@ impl McpPolicy {
         }
     }
 
+    pub fn allows_full_production_access(&self, id: Uuid) -> bool {
+        self.allows_connection(id) && self.production_full_access.contains(&id)
+    }
+
     pub fn allows_writes_on(&self, id: Uuid) -> bool {
         self.effective_mode(id) == ConnectionMode::ReadWriteConfirm
     }
 
     pub fn allows_writes(&self) -> bool {
         self.mode == McpMode::ReadWriteConfirm
+    }
+
+    pub fn effective_table_policy(&self, id: Uuid) -> crate::mcp::table_policy::TablePolicy {
+        match self.table_policies.get(&id) {
+            Some(conn_policy) => self.global_table_policy.merge(conn_policy),
+            None => self.global_table_policy.clone(),
+        }
+    }
+
+    pub fn allows_table(&self, id: Uuid, schema: Option<&str>, table: &str) -> bool {
+        self.effective_table_policy(id).allows_table(schema, table)
     }
 }
 
@@ -693,5 +776,35 @@ mod tests {
         assert_eq!(p.max_writes_per_minute, 5);
         assert_eq!(p.max_ddl_per_minute, 2);
         assert!(p.connection_modes.is_empty());
+        assert!(p.pii_masking.enabled);
+        assert!(p.global_table_policy.is_empty());
+        assert!(p.table_policies.is_empty());
+        assert!(!p.expose_saved_resources);
+        assert!(p.allow_break_glass);
+    }
+
+    #[test]
+    fn effective_table_policy_merges_global_and_connection() {
+        let id = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let p = McpPolicy {
+            global_table_policy: crate::mcp::table_policy::TablePolicy {
+                allow: vec!["public.*".into()],
+                deny: vec!["public.secrets".into()],
+            },
+            table_policies: BTreeMap::from([(
+                id,
+                crate::mcp::table_policy::TablePolicy {
+                    allow: vec!["public.orders".into()],
+                    deny: vec!["public.internal_*".into()],
+                },
+            )]),
+            ..Default::default()
+        };
+        assert!(p.allows_table(id, Some("public"), "orders"));
+        assert!(!p.allows_table(id, Some("public"), "users"));
+        assert!(!p.allows_table(id, Some("public"), "secrets"));
+        assert!(p.allows_table(other, Some("public"), "users"));
+        assert!(!p.allows_table(other, Some("public"), "secrets"));
     }
 }

@@ -271,19 +271,31 @@ impl AppView {
         self.fim_request_token = token;
 
         let prefs = self.fim_prefs.clone();
-        let model = prefs.model;
         let weak_self = cx.weak_entity();
         let editor_entity = editor.clone();
         let async_cx = cx.to_async();
 
         self.fim_debounce_task = Some(cx.spawn(async move |_this, _cx| {
             // Debounce: wait for the configured delay before firing.
-            async_cx
-                .background_executor()
-                .timer(std::time::Duration::from_secs_f32(delay as f32))
-                .await;
-            // Snapshot the editor text + cursor at fire time, from the view
-            // the request targeted — its cursor is the insertion point.
+            if delay > 0.0 {
+                async_cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs_f32(delay as f32))
+                    .await;
+            }
+            // Build the configured local Ollama or cloud FIM service.
+            let service =
+                match crate::fim_completion::FimCompletionService::from_prefs(prefs.clone()) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+            let include_schema = prefs.may_send_schema(service.target_is_remote_cloud());
+            let schema_max_chars = prefs
+                .schema_context_max_tokens
+                .saturating_mul(crate::fim_completion::CHARS_PER_TOKEN_ESTIMATE);
+
+            // Snapshot the editor text, cursor, and optional schema context at
+            // fire time from the focused view.
             let snapshot = {
                 let mut cx = async_cx.clone();
                 let editor_entity = editor_entity.clone();
@@ -292,15 +304,21 @@ impl AppView {
                         let editor = editor_entity.read(cx);
                         let content = editor.text().to_string();
                         let cursor = editor.cursor();
+                        let schema_ctx = if include_schema {
+                            editor.fim_schema_context(&content, schema_max_chars)
+                        } else {
+                            None
+                        };
                         Some((
                             content[..cursor.min(content.len())].to_string(),
                             content[cursor.min(content.len())..].to_string(),
+                            schema_ctx,
                         ))
                     })
                     .ok()
                     .flatten()
             };
-            let (prefix, suffix) = match snapshot {
+            let (prefix, suffix, schema_ctx) = match snapshot {
                 Some(s) => s,
                 None => return,
             };
@@ -312,20 +330,54 @@ impl AppView {
             if prefix.trim().is_empty() {
                 return;
             }
-            // Build the service from env + prefs and request completion.
-            let service = crate::fim_completion::FimCompletionService::from_env(model, prefs);
-            match service.complete(&prefix, &suffix).await {
-                Ok(text) => {
-                    // Drop any leading restatement of the text before the
-                    // cursor — the base models sometimes re-emit the clause
-                    // they just read in the prefix.
-                    let text =
-                        crate::fim_completion::trim_prefix_repetition(&prefix, text.trim_end());
+
+            // Check in-memory LRU cache before hitting the network.
+            let cache_key = crate::fim_completion::FimCompletionCache::make_key(
+                &service.cache_id(),
+                &prefix,
+                &suffix,
+            );
+            if prefs.enable_cache {
+                let mut cx = async_cx.clone();
+                let cached = weak_self
+                    .update(&mut cx, |this, _cx| {
+                        if this.fim_request_token == token {
+                            this.fim_cache.get(&cache_key)
+                        } else {
+                            None
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(text) = cached {
+                    let mut cx = async_cx.clone();
+                    editor_entity.update(&mut cx, |e, cx| {
+                        e.show_fim_suggestion(&text, cx);
+                    });
+                    return;
+                }
+            }
+
+            match service
+                .complete_with_schema(&prefix, &suffix, schema_ctx.as_deref())
+                .await
+            {
+                Ok(raw) => {
+                    let text = crate::fim_completion::sanitize_fim_completion(
+                        &prefix,
+                        &suffix,
+                        &raw,
+                        prefs.max_suggestion_lines,
+                    );
                     if !text.trim().is_empty() {
-                        // Only show if the token still matches (not cancelled).
                         let mut cx = async_cx.clone();
                         let still_valid = weak_self
-                            .update(&mut cx, |this, _cx| this.fim_request_token == token)
+                            .update(&mut cx, |this, _cx| {
+                                if prefs.enable_cache {
+                                    this.fim_cache.insert(cache_key.clone(), text.clone());
+                                }
+                                this.fim_request_token == token
+                            })
                             .unwrap_or(false);
                         if still_valid {
                             let mut cx = async_cx.clone();

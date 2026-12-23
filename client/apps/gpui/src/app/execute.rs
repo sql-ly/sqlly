@@ -16,6 +16,9 @@ pub(super) enum ExecuteOrigin {
     AutoRefresh {
         sql: String,
     },
+    /// A query an agent asked to show. The session is read-only whatever the
+    /// connection allows.
+    AgentRead,
     NotebookCell {
         cell_id: String,
         sql: String,
@@ -99,6 +102,7 @@ pub(super) fn run_gate_decision(
         ExecuteOrigin::UserRun
         | ExecuteOrigin::AiRun
         | ExecuteOrigin::AgentGrant { .. }
+        | ExecuteOrigin::AgentRead
         | ExecuteOrigin::NotebookCell { .. }
         | ExecuteOrigin::AutoRefresh { .. } => {
             if pending_review.is_some_and(|review| review.tab_id == tab_id) {
@@ -261,9 +265,10 @@ pub(super) fn sql_for_execute_origin<'a>(
         ExecuteOrigin::MutationConfirm { sql }
         | ExecuteOrigin::AutoRefresh { sql }
         | ExecuteOrigin::NotebookCell { sql, .. } => sql.as_str(),
-        ExecuteOrigin::UserRun | ExecuteOrigin::AiRun | ExecuteOrigin::AgentGrant { .. } => {
-            buffer_sql
-        }
+        ExecuteOrigin::UserRun
+        | ExecuteOrigin::AiRun
+        | ExecuteOrigin::AgentGrant { .. }
+        | ExecuteOrigin::AgentRead => buffer_sql,
     }
 }
 
@@ -567,7 +572,33 @@ fn parse_count_from_event(event: &sqlly_services::QueryEvent) -> Option<u64> {
     }
 }
 
+fn mcp_write_unlock(
+    approved: Option<&(String, crate::agent_grant::WriteGrant)>,
+    tab_id: &str,
+    sql: &str,
+    profile: &ConnectionProfile,
+) -> Option<sqlly_intel::query::safety::WriteUnlock> {
+    let (tab, grant) = approved?;
+    (tab == tab_id && grant.clone().consume(sql, profile).is_ok()).then(|| {
+        sqlly_intel::query::safety::WriteUnlock::start(
+            sqlly_intel::query::safety::UnlockWindow::OneMinute,
+            sqlly_intel::query::safety::Instant::now(),
+        )
+    })
+}
+
 impl AppView {
+    /// Opens production for one run: the exact statement, tab and connection of
+    /// an agent change the user approved.
+    fn mcp_write_unlock(
+        &self,
+        tab_id: &str,
+        sql: &str,
+        profile: &ConnectionProfile,
+    ) -> Option<sqlly_intel::query::safety::WriteUnlock> {
+        mcp_write_unlock(self.mcp_production_write.as_ref(), tab_id, sql, profile)
+    }
+
     pub(super) fn query_cancelled_status(&mut self, _cx: &mut Context<Self>) {
         self.set_status(
             StatusLevel::Info,
@@ -1047,7 +1078,7 @@ impl AppView {
                 .and_then(|r| r.notebook_target.clone()),
             _ => None,
         };
-        let profile = match &notebook_target {
+        let mut profile = match &notebook_target {
             Some(target) => match self.notebook_cell_profile(tab_idx, target, cx) {
                 Ok(profile) => profile,
                 Err(message) => {
@@ -1069,6 +1100,10 @@ impl AppView {
                 }
             },
         };
+        if matches!(origin, ExecuteOrigin::AgentRead) {
+            profile.block_all_but_select = true;
+            profile.enforce_read_only = true;
+        }
         let notebook_read_only = notebook_target.as_ref().is_some_and(|t| t.read_only);
 
         let Some((editor_entity, results_entity)) = self.run_targets_for(tab_idx, &origin, cx)
@@ -1158,7 +1193,9 @@ impl AppView {
             Some(&profile),
             tenant_execute_block.as_deref(),
             store,
-            self.production_unlock.as_ref(),
+            self.mcp_write_unlock(&tab_id, &user_sql, &profile)
+                .as_ref()
+                .or(self.production_unlock.as_ref()),
             sqlly_intel::query::safety::Instant::now(),
         ) {
             RunGateDecision::ConfirmMutation {
@@ -1321,7 +1358,9 @@ impl AppView {
         // untouched — only the profile handed to this run drops the wrap.
         let bypass_rollback = std::mem::take(&mut self.execute_rollback_bypass_once);
         let history_provenance = match origin {
-            ExecuteOrigin::AiRun => crate::query_history::HistoryProvenance::Ai,
+            ExecuteOrigin::AiRun | ExecuteOrigin::AgentRead => {
+                crate::query_history::HistoryProvenance::Ai
+            }
             _ => crate::query_history::HistoryProvenance::Manual,
         };
         let tab_id = self.tabs[tab_idx].id.clone();
@@ -1359,10 +1398,14 @@ impl AppView {
                 .as_ref()
                 .and_then(|p| app.read_only_unlocks.get(&p.id.0.to_string()));
             crate::mutation_review::apply_read_only_unlock(&mut profile, read_only_unlock, now);
+            let mcp_unlock = app.mcp_write_unlock(&tab_id, &run_sql_for_locate, &profile);
+            if mcp_unlock.is_some() {
+                app.mcp_production_write = None;
+            }
             crate::mutation_review::apply_inherited_execution_policy(
                 &mut profile,
                 store,
-                app.production_unlock.as_ref(),
+                mcp_unlock.as_ref().or(app.production_unlock.as_ref()),
                 now,
             );
             app.toolbar.apply_to_run_profile(&mut profile);
@@ -2166,7 +2209,7 @@ impl AppView {
                         if last_error.is_some() {
                             this.complete_mcp_pending_write_if_tab(
                                 &tab_id_for_pump,
-                                last_error.clone(),
+                                last_error.as_ref().map(|error| format!("failed: {error}")),
                             );
                         } else if !saw_cancel {
                             let note = affected_rows.map(|rows| {
@@ -3823,6 +3866,47 @@ mod run_gate_tests {
             RunGateDecision::ConfirmMutation { .. } => {}
             other => panic!("expected ConfirmMutation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_approved_agent_change_opens_production_for_that_statement_only() {
+        let p = production_profile();
+        let store = production_store();
+        let sql = "UPDATE t SET a = 1 WHERE id = 1";
+        let approved = (
+            "tab-a".to_string(),
+            crate::agent_grant::WriteGrant::new(sql, &p),
+        );
+        let gate = |tab: &str, sql: &str| {
+            let unlock = super::mcp_write_unlock(Some(&approved), tab, sql, &p);
+            run_gate_decision(
+                sql,
+                &ExecuteOrigin::UserRun,
+                tab,
+                None,
+                Some(&p),
+                None,
+                &store,
+                unlock.as_ref(),
+                now(),
+            )
+        };
+        assert!(matches!(
+            gate("tab-a", sql),
+            RunGateDecision::ConfirmMutation {
+                production: true,
+                ..
+            }
+        ));
+        for (tab, sql) in [("tab-a", "DELETE FROM t"), ("tab-b", sql)] {
+            assert!(matches!(
+                gate(tab, sql),
+                RunGateDecision::BlockProductionReadOnly { .. }
+            ));
+        }
+        let mut other = production_profile();
+        other.id = sqlly_core::ConnectionId(uuid::Uuid::from_u128(99));
+        assert!(super::mcp_write_unlock(Some(&approved), "tab-a", sql, &other).is_none());
     }
 
     #[test]

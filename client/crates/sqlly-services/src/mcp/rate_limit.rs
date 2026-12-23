@@ -19,26 +19,63 @@ impl TokenBucket {
     }
 
     pub fn try_take(&mut self, now: Instant) -> Result<(), Duration> {
+        self.try_take_n(1, now)
+    }
+
+    pub fn try_take_n(&mut self, n: u32, now: Instant) -> Result<(), Duration> {
+        let cost = n.max(1) as f64;
         if self.capacity == 0 {
             return Err(Duration::from_secs(3600));
         }
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity as f64);
         self.last = now;
-        if self.tokens < 1.0 {
-            let needed = 1.0 - self.tokens;
+        // Clamp effective cost to capacity so a single call can still run once
+        // the bucket is full even when capacity < n.
+        let effective_cost = cost.min(self.capacity as f64);
+        if self.tokens < effective_cost {
+            let needed = effective_cost - self.tokens;
             let wait_secs = needed / self.refill_per_sec;
             return Err(Duration::from_secs_f64(wait_secs));
         }
-        self.tokens -= 1.0;
+        self.tokens -= effective_cost;
         Ok(())
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateClass {
     Query,
     Write,
     Ddl,
+}
+
+impl RateClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Write => "write",
+            Self::Ddl => "ddl",
+        }
+    }
+}
+
+/// Format a machine-parsable rate-limit refusal message carrying the wait
+/// duration in milliseconds and the bucket class.
+pub fn format_rate_limited(wait: Duration, class: RateClass) -> String {
+    let ms = (wait.as_millis() as u64).max(1);
+    format!("rate_limited: retry_after_ms={ms} class={}", class.as_str())
+}
+
+/// Extract `retry_after_ms` from a message produced by [`format_rate_limited`].
+pub fn parse_retry_after_ms(message: &str) -> Option<u64> {
+    let rest = message.strip_prefix("rate_limited:")?;
+    for token in rest.split_whitespace() {
+        if let Some(value) = token.strip_prefix("retry_after_ms=") {
+            return value.parse::<u64>().ok();
+        }
+    }
+    None
 }
 
 pub struct RateLimiter {
@@ -57,10 +94,14 @@ impl RateLimiter {
     }
 
     pub fn check(&self, class: RateClass, now: Instant) -> Result<(), Duration> {
+        self.check_n(class, 1, now)
+    }
+
+    pub fn check_n(&self, class: RateClass, n: u32, now: Instant) -> Result<(), Duration> {
         match class {
-            RateClass::Query => self.queries.lock().unwrap().try_take(now),
-            RateClass::Write => self.writes.lock().unwrap().try_take(now),
-            RateClass::Ddl => self.ddl.lock().unwrap().try_take(now),
+            RateClass::Query => self.queries.lock().unwrap().try_take_n(n, now),
+            RateClass::Write => self.writes.lock().unwrap().try_take_n(n, now),
+            RateClass::Ddl => self.ddl.lock().unwrap().try_take_n(n, now),
         }
     }
 }
@@ -116,5 +157,22 @@ mod tests {
         assert!(limiter.check(RateClass::Query, now).is_err());
         assert!(limiter.check(RateClass::Write, now).is_ok());
         assert!(limiter.check(RateClass::Ddl, now).is_err());
+    }
+
+    #[test]
+    fn parse_retry_after_round_trips() {
+        let msg = format_rate_limited(Duration::from_millis(2_500), RateClass::Query);
+        assert_eq!(msg, "rate_limited: retry_after_ms=2500 class=query");
+        assert_eq!(parse_retry_after_ms(&msg), Some(2_500));
+        assert_eq!(parse_retry_after_ms("refused: something else"), None);
+    }
+
+    #[test]
+    fn try_take_n_consumes_multiple_tokens() {
+        let mut bucket = TokenBucket::per_minute(10);
+        let now = Instant::now();
+        assert!(bucket.try_take_n(5, now).is_ok());
+        assert!(bucket.try_take_n(5, now).is_ok());
+        assert!(bucket.try_take_n(1, now).is_err());
     }
 }

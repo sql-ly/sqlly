@@ -1707,10 +1707,13 @@ checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core 0.5.6",
  "bytes",
+ "form_urlencoded",
  "futures-util",
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "itoa",
  "matchit 0.8.4",
  "memchr",
@@ -1718,10 +1721,15 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_urlencoded",
  "sync_wrapper",
+ "tokio",
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -1761,6 +1769,7 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -13473,7 +13482,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.62.1"
+version = "1.65.1"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13500,10 +13509,11 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.38.0"
+version = "1.40.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum 0.8.9",
  "chrono",
  "chrono-tz",
  "clap",
@@ -13512,6 +13522,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "parking_lot 0.13.0",
+ "rand 0.10.4",
  "reqwest 0.13.5",
  "rmcp",
  "rusqlite",
@@ -13535,6 +13546,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -13878,7 +13891,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.62.1"
+version = "1.65.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -13929,6 +13942,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "sqlly-ai",
+ "sqlly-cli",
  "sqlly-core",
  "sqlly-datatable",
  "sqlly-diagram-client",
@@ -13977,7 +13991,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.45.0"
+version = "1.49.0"
 dependencies = [
  "criterion",
  "serde",
@@ -14136,7 +14150,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.62.0"
+version = "1.65.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -14203,6 +14217,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "url",
  "uuid",
@@ -15207,8 +15222,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
 dependencies = [
  "indexmap 2.14.2",
+ "serde_core",
+ "serde_spanned 1.1.3",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

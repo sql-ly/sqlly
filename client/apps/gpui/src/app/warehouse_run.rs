@@ -43,7 +43,10 @@ pub(crate) struct PendingWarehouseStart {
     run: HeldRun,
 }
 
-/// One row in the interactive local cloud profile discovery modal.
+/// One row in the interactive local cloud profile discovery modal. Native
+/// only: profile discovery reads local CLI config files, which the browser
+/// build can't reach, so the modal never opens there.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct CloudDiscoveryRow {
     pub(crate) profile: sqlly_core::cloud_profile_discovery::DiscoveredCloudProfile,
     pub(crate) selected: bool,
@@ -51,6 +54,7 @@ pub(crate) struct CloudDiscoveryRow {
 }
 
 /// Interactive review state for locally discovered cloud warehouse profiles.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct CloudProfileDiscoveryModal {
     pub(crate) rows: Vec<CloudDiscoveryRow>,
 }
@@ -74,6 +78,7 @@ pub(crate) struct WarehouseRuns {
     /// Cached live roles and warehouses for interactive toolbar switchers.
     pub(crate) toolbar_cache: crate::app::warehouse_controls::WarehouseToolbarCache,
     /// Open state for the Discover Local Cloud Profiles review modal.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) discovery_modal: Option<CloudProfileDiscoveryModal>,
 }
 
@@ -442,6 +447,16 @@ impl AppView {
         cx.notify();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn render_cloud_profile_discovery_modal(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn render_cloud_profile_discovery_modal(
         &mut self,
         window: &mut Window,
