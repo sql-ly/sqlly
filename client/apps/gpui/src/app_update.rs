@@ -2,7 +2,11 @@
 //! changelog feed. Pure logic (no I/O); the fetch lives in [`crate::store`] and
 //! the UI in `app.rs`.
 
-use crate::store::{ChangelogFeedVersion, ChangelogSince, LatestVersion};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::store::{ChangelogFeedSection, ChangelogFeedVersion, ChangelogSince, LatestVersion};
 
 /// A detected update: the newest published version plus every version newer than
 /// what's installed, so the dialog can show everything the user would gain.
@@ -181,6 +185,132 @@ pub fn link_label(url: &str) -> String {
         .to_string()
 }
 
+/// Returns `true` when a changelog section describes purely internal
+/// release-engineering, CI, build-server, lint-gate, or public-source-export
+/// work that should not be shown in the desktop update dialog. Mirrors
+/// `ChangelogService.IsInternalBuildNote` on the server so existing desktop
+/// clients also filter already-published feeds.
+pub fn is_internal_build_note(section: &ChangelogFeedSection) -> bool {
+    static INTERNAL_MARKER_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<!--\s*internal\s*-->").expect("valid regex"));
+    static INTERNAL_BODY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\bno user-facing changes?\b",
+            r"|\bthe app itself is unchanged\b",
+            r"|\bthe app itself behaves the same\b",
+            r"|\bthe app is unchanged\b",
+            r"|\bnothing in the app(?: itself)? changed\b",
+            r"|\bno behaviou?r changes? (?:for|in) the app\b",
+            r"|\bnothing changes for users\b",
+            r"|\bno change to the app\b",
+            r"|\bbuild (?:server|servers|agent|agents|machine|machines|runner|runners)\b",
+            r"|\bci pipelines?\b",
+            r"|\bazure pipelines?\b",
+            r"|\bgithub actions?\b",
+            r"|\bci/cd\b",
+            r"|\bpublic source release\b",
+            r"|\bpublic copy of the [0-9.]+ source\b",
+            r"|\bstopped at (?:the|its) (?:release|lint|safety) checks?\b",
+            r"|\bno installers were (?:built|published)\b",
+        ))
+        .expect("valid regex")
+    });
+
+    if INTERNAL_MARKER_RE.is_match(&section.title) {
+        return true;
+    }
+
+    let normalized_title = normalize_for_filter(&section.title);
+    if is_internal_title(&normalized_title) {
+        return true;
+    }
+
+    let mut body = String::new();
+    for detail in &section.details {
+        if INTERNAL_MARKER_RE.is_match(&detail.text) {
+            return true;
+        }
+        if !body.is_empty() {
+            body.push(' ');
+        }
+        body.push_str(&detail.text);
+    }
+
+    if body.is_empty() {
+        return false;
+    }
+
+    let normalized_body = normalize_for_filter(&body);
+    INTERNAL_BODY_RE.is_match(&normalized_body)
+}
+
+fn is_internal_title(normalized_title: &str) -> bool {
+    static INTERNAL_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\brelease builds?\b",
+            r"|\bbuild (?:server|servers|agent|agents|machine|machines|runner|runners|pipeline|pipelines)\b",
+            r"|\b(?:ci|release) pipelines?\b",
+            r"|\bazure pipelines?\b",
+            r"|\bgithub actions?\b",
+            r"|\bpublic source release\b",
+            r"|\brelease (?:checks?|gate|gates)\b",
+            r"|\blint (?:check|checks|error|errors|cleanup|gate)\b",
+            r"|\btoolchain lint\b",
+            r"|\b(?:ci/cd|sccache)\b",
+            r"|\bfaster local builds?\b",
+            r"|\bbuild and test fix(?:es)?\b",
+        ))
+        .expect("valid regex")
+    });
+    static SAFETY_CHECKS_WORD_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bsafety checks?\b").expect("valid regex"));
+    static RELEASE_BUILD_SOURCE_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:release|releases|build|builds|source)\b").expect("valid regex")
+    });
+    static CHECKS_THAT_BLOCKED_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bchecks? that blocked\b").expect("valid regex"));
+    static RELEASE_OR_BUILD_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:build|builds|release|releases)\b").expect("valid regex")
+    });
+    static CI_WORD_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bci\b").expect("valid regex"));
+    static CI_CONTEXT_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(?:build|builds|check|checks|pipeline|pipelines|test|tests|runner|runners|workflow|workflows|fix|fixes)\b",
+        )
+        .expect("valid regex")
+    });
+
+    if normalized_title.is_empty() {
+        return false;
+    }
+
+    if INTERNAL_TITLE_RE.is_match(normalized_title) {
+        return true;
+    }
+
+    if SAFETY_CHECKS_WORD_RE.is_match(normalized_title)
+        && RELEASE_BUILD_SOURCE_WORD_RE.is_match(normalized_title)
+    {
+        return true;
+    }
+
+    if CHECKS_THAT_BLOCKED_RE.is_match(normalized_title)
+        && RELEASE_OR_BUILD_WORD_RE.is_match(normalized_title)
+    {
+        return true;
+    }
+
+    CI_WORD_RE.is_match(normalized_title) && CI_CONTEXT_WORD_RE.is_match(normalized_title)
+}
+
+fn normalize_for_filter(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Combines the two update endpoints into what the UI shows: the latest build
 /// downloadable for THIS machine's OS + architecture (already confirmed newer
 /// than the installed one) plus, when available, the changelog diff for the
@@ -190,8 +320,10 @@ pub fn link_label(url: &str) -> String {
 /// changelog's newest release: platforms publish independently (a macOS build
 /// can lag Windows/Linux), and announcing a release this machine can't download
 /// would send the user to a build older than promised. The changelog diff is
-/// trimmed to match, dropping releases newer than that build. A missing or
-/// empty changelog still surfaces the update, just without a change list.
+/// trimmed to match, dropping releases newer than that build, and purely
+/// internal build/CI notes (plus versions that contain nothing else) are
+/// filtered out. A missing or empty changelog still surfaces the update, just
+/// without a change list.
 pub fn build_update(download: &LatestVersion, since: Option<ChangelogSince>) -> UpdateAvailable {
     let latest = display_version(&download.version);
     let versions = since
@@ -200,6 +332,10 @@ pub fn build_update(download: &LatestVersion, since: Option<ChangelogSince>) -> 
                 .versions
                 .into_iter()
                 .filter(|v| !is_newer(&v.version, &latest))
+                .filter_map(|mut v| {
+                    v.sections.retain(|s| !is_internal_build_note(s));
+                    (!v.sections.is_empty()).then_some(v)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -210,7 +346,7 @@ pub fn build_update(download: &LatestVersion, since: Option<ChangelogSince>) -> 
 mod tests {
     use super::*;
 
-    use crate::store::{ChangelogFeedSection, ChangelogFeedVersion};
+    use crate::store::ChangelogFeedDetail;
 
     fn latest(version: &str) -> LatestVersion {
         LatestVersion {
@@ -424,5 +560,229 @@ mod tests {
         };
         assert!(!idle_install_ready(&open_tx));
         assert_eq!(open_tx.summary(), "1 open transaction");
+    }
+
+    fn section(title: &str, details: &[&str]) -> ChangelogFeedSection {
+        ChangelogFeedSection {
+            title: title.to_string(),
+            details: details
+                .iter()
+                .map(|text| ChangelogFeedDetail {
+                    text: (*text).to_string(),
+                    is_bullet: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn internal_build_notes_are_identified() {
+        let internal_cases = [
+            section(
+                "Let the public source release through its safety checks",
+                &[
+                    "The public copy of the 1.58.4 source was held back because the new Lance code contained sample keys and a sample address that look real.",
+                ],
+            ),
+            section(
+                "Stop failed releases from filling the Linux build server",
+                &[
+                    "The 1.58.2 build stopped when the Linux build server ran out of disk space. The app itself is unchanged.",
+                ],
+            ),
+            section(
+                "Fix the checks that blocked the 1.58.0 and 1.58.1 builds",
+                &[
+                    "Versions 1.58.0 and 1.58.1 stopped at the release checks, so no installers were built for them. The app itself behaves the same as in 1.58.1.",
+                ],
+            ),
+            section(
+                "Fix the Linux release build",
+                &[
+                    "The 1.58.0 release stopped at its lint check on Linux, so no installers were published for it.",
+                ],
+            ),
+            section(
+                "Release build fix for the multi-select explorer",
+                &["No user-facing change. The translation coverage check now passes again."],
+            ),
+            section(
+                "Keep Azure Pipelines cache warm",
+                &["Updated the GitHub Actions and Azure Pipelines cache keys."],
+            ),
+            section(
+                "Internal staging adjustment <!-- internal -->",
+                &["Adjusted release artifact upload retries."],
+            ),
+            section(
+                "Nightly packaging tweak",
+                &["<!-- internal -->", "Adjusted notarization retry count."],
+            ),
+        ];
+
+        for case in &internal_cases {
+            assert!(
+                is_internal_build_note(case),
+                "expected internal build note to be filtered: {}",
+                case.title
+            );
+        }
+    }
+
+    #[test]
+    fn user_facing_notes_are_never_filtered() {
+        let user_cases = [
+            section(
+                "Clearer error when a folder is passed to the command line on Windows",
+                &[
+                    "On Windows, giving `sqlly-cli retrieval trace-inspect` a folder instead of a file said \"Access is denied\". It now says the path is not a regular file.",
+                    "Three Lance tests used macOS and Linux style paths and failed on Windows, which stopped the 1.58.3 build. They now use a path that is valid on the system running them.",
+                ],
+            ),
+            section(
+                "UPDATE and DELETE through a FROM alias no longer flagged",
+                &[
+                    "In SQL Server, `UPDATE p SET ... FROM HR.Policy p JOIN ...` now resolves to the aliased table.",
+                ],
+            ),
+            section(
+                "Faster, non-blocking exports and Lance imports across desktop and CLI",
+                &[
+                    "Large result-set exports and ingestion pipelines now run in the background without freezing the desktop window.",
+                ],
+            ),
+            section(
+                "SQLly for Intel Macs",
+                &[
+                    "macOS now has a signed, notarized DMG for Intel Macs. The release pipeline cross-compiles it on the Apple Silicon build Mac.",
+                ],
+            ),
+            section(
+                "Fix: KQL lint false alarms and quick fixes",
+                &[
+                    "The KQL lint no longer reports GUID and datetime literals or declared query parameters as unknown columns.",
+                ],
+            ),
+            section(
+                "Fix: Pipeline Debugger crash, wrong database and unmasked columns",
+                &[
+                    "The KQL Pipeline Debugger no longer crashes when a stage fails after you deleted it from the query.",
+                ],
+            ),
+            section(
+                "Fabric Studio: compare Dev, Test and Prod through deployment pipelines",
+                &["Compare workspace items across deployment stages directly in Fabric Studio."],
+            ),
+            section(
+                "ClickHouse materialized views appear in the server explorer",
+                &[
+                    "Materialized views and engine metadata now load under each ClickHouse database.",
+                ],
+            ),
+        ];
+
+        for case in &user_cases {
+            assert!(
+                !is_internal_build_note(case),
+                "expected user-facing note to stay visible: {}",
+                case.title
+            );
+        }
+    }
+
+    #[test]
+    fn build_update_drops_internal_notes_and_internal_only_versions() {
+        let download = latest("1.58.5.0");
+        let feed = ChangelogSince {
+            versions: vec![
+                ChangelogFeedVersion {
+                    version: "1.58.5".to_string(),
+                    date: "Dec 16, 2026".to_string(),
+                    sections: vec![section(
+                        "Let the public source release through its safety checks",
+                        &["The public copy of the 1.58.4 source was held back."],
+                    )],
+                },
+                ChangelogFeedVersion {
+                    version: "1.58.4".to_string(),
+                    date: "Dec 15, 2026".to_string(),
+                    sections: vec![section(
+                        "Clearer error when a folder is passed to the command line on Windows",
+                        &[
+                            "On Windows, passing a folder now says the path is not a regular file.",
+                            "Three Lance tests failed on Windows, which stopped the 1.58.3 build.",
+                        ],
+                    )],
+                },
+                ChangelogFeedVersion {
+                    version: "1.58.3".to_string(),
+                    date: "Dec 15, 2026".to_string(),
+                    sections: vec![section(
+                        "Stop failed releases from filling the Linux build server",
+                        &["The app itself is unchanged."],
+                    )],
+                },
+                ChangelogFeedVersion {
+                    version: "1.58.2".to_string(),
+                    date: "Dec 15, 2026".to_string(),
+                    sections: vec![section(
+                        "Fix the checks that blocked the 1.58.0 and 1.58.1 builds",
+                        &["Versions 1.58.0 and 1.58.1 stopped at the release checks."],
+                    )],
+                },
+                ChangelogFeedVersion {
+                    version: "1.58.0".to_string(),
+                    date: "Dec 15, 2026".to_string(),
+                    sections: vec![
+                        section(
+                            "UPDATE and DELETE through a FROM alias no longer flagged",
+                            &["Resolves the target to the aliased table."],
+                        ),
+                        section(
+                            "Fix the Linux release build",
+                            &["The 1.58.0 release stopped at its lint check on Linux."],
+                        ),
+                    ],
+                },
+            ],
+        };
+
+        let update = build_update(&download, Some(feed));
+        assert_eq!(update.latest, "1.58.5");
+        assert_eq!(
+            update
+                .versions
+                .iter()
+                .map(|v| v.version.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1.58.4", "1.58.0"]
+        );
+        assert_eq!(
+            update.versions[1]
+                .sections
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["UPDATE and DELETE through a FROM alias no longer flagged"]
+        );
+    }
+
+    #[test]
+    fn build_update_keeps_latest_when_all_versions_are_internal() {
+        let download = latest("1.58.5.0");
+        let feed = ChangelogSince {
+            versions: vec![ChangelogFeedVersion {
+                version: "1.58.5".to_string(),
+                date: "Dec 16, 2026".to_string(),
+                sections: vec![section(
+                    "Let the public source release through its safety checks",
+                    &["The public copy of the 1.58.4 source was held back."],
+                )],
+            }],
+        };
+
+        let update = build_update(&download, Some(feed));
+        assert_eq!(update.latest, "1.58.5");
+        assert!(update.versions.is_empty());
     }
 }

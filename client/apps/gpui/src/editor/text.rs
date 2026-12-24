@@ -560,24 +560,66 @@ pub(super) fn completion_match_ranges(filter: &str, label: &str) -> Vec<(usize, 
     ranges
 }
 
+/// Normalize CRLF and bare CR line endings to LF in a single pass.
+/// Returns the input untouched (zero allocations) when it contains no `\r`.
+pub(super) fn normalize_line_endings(text: String) -> String {
+    let bytes = text.as_bytes();
+    let Some(first) = memchr::memchr(b'\r', bytes) else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0usize;
+    let mut pos = first;
+    loop {
+        out.push_str(&text[start..pos]);
+        out.push('\n');
+        if bytes.get(pos + 1) == Some(&b'\n') {
+            start = pos + 2;
+        } else {
+            start = pos + 1;
+        }
+        if start >= bytes.len() {
+            break;
+        }
+        match memchr::memchr(b'\r', &bytes[start..]) {
+            Some(rel) => pos = start + rel,
+            None => {
+                out.push_str(&text[start..]);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Normalize CRLF and bare CR line endings on a `SharedString` without
+/// allocating when no `\r` is present.
+pub(super) fn normalize_line_endings_shared(text: SharedString) -> SharedString {
+    if memchr::memchr(b'\r', text.as_bytes()).is_none() {
+        return text;
+    }
+    normalize_line_endings(text.to_string()).into()
+}
+
 /// Whether `text` opens with a statement keyword — the guard that keeps
 /// automatic formatting (on paste, as you go) off expression fragments it
 /// would mangle out of context. Leading comments are skipped, so a script
 /// that opens with a header comment still counts.
 pub(super) fn looks_like_statement(text: &str) -> bool {
-    let head = skip_leading_comments(text).to_ascii_lowercase();
-    [
+    let head = skip_leading_comments(text);
+    const KEYWORDS: &[&str] = &[
         "select", "insert", "update", "delete", "with", "create", "alter", "drop", "merge",
         "truncate", "grant", "revoke", "begin", "declare", "exec", "set", "use", "if", "while",
         "print", "throw", "commit", "rollback", "call", "explain",
-    ]
-    .iter()
-    .any(|kw| {
-        head.starts_with(kw)
-            && head[kw.len()..]
-                .chars()
-                .next()
-                .map(|c| !c.is_ascii_alphanumeric() && c != '_')
+    ];
+    let bytes = head.as_bytes();
+    KEYWORDS.iter().any(|kw| {
+        let len = kw.len();
+        bytes.len() >= len
+            && bytes[..len].eq_ignore_ascii_case(kw.as_bytes())
+            && bytes
+                .get(len)
+                .map(|&b| !b.is_ascii_alphanumeric() && b != b'_')
                 .unwrap_or(true)
     })
 }
@@ -865,4 +907,50 @@ pub(super) fn format_insert_in_context(
     let trailing = &insert[insert.trim_end().len()..];
     let result = format!("{leading}{body}{trailing}");
     (result != insert).then_some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_line_endings_handles_lf_crlf_cr_and_utf8() {
+        assert_eq!(normalize_line_endings(String::new()), "");
+        assert_eq!(
+            normalize_line_endings("SELECT 1\nSELECT 2".into()),
+            "SELECT 1\nSELECT 2"
+        );
+        assert_eq!(
+            normalize_line_endings("SELECT 1\r\nSELECT 2\r\n".into()),
+            "SELECT 1\nSELECT 2\n"
+        );
+        assert_eq!(
+            normalize_line_endings("a\rb\r\nc\r\r\nd\r".into()),
+            "a\nb\nc\n\nd\n"
+        );
+        assert_eq!(
+            normalize_line_endings("héllo\r\n世界\r!".into()),
+            "héllo\n世界\n!"
+        );
+    }
+
+    #[test]
+    fn looks_like_statement_matches_keywords_without_full_copy() {
+        assert!(looks_like_statement("SELECT 1"));
+        assert!(looks_like_statement(
+            "  \n-- header\n/* nested /* c */ */\nselect * from t"
+        ));
+        assert!(looks_like_statement("EXEC dbo.RunJob"));
+        assert!(looks_like_statement("SELECT"));
+        assert!(looks_like_statement("with(cte)"));
+        assert!(!looks_like_statement("selection = 1"));
+        assert!(!looks_like_statement("select_flag = 1"));
+        assert!(!looks_like_statement("a + b = 3"));
+        assert!(!looks_like_statement("   -- only a comment\n"));
+
+        // Large buffer fast check: matches at head without touching the tail.
+        let mut big = String::from("/* banner */\nINSERT INTO dbo.T VALUES (1);\n");
+        big.push_str(&"SELECT 1;\n".repeat(100_000));
+        assert!(looks_like_statement(&big));
+    }
 }

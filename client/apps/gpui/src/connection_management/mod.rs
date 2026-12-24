@@ -480,6 +480,7 @@ pub struct ConnectionManagement {
     /// Settings and sign-in for the cloud warehouses (empty for every other
     /// engine).
     warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
+    oracle_form: Entity<crate::connection_editor_oracle::OracleForm>,
     _subscriptions: Vec<Subscription>,
     environment: ConnectionEnvironment,
     auth_mode: AuthMode,
@@ -1511,6 +1512,52 @@ mod tests {
                 let built = form.build_profile(cx).unwrap();
                 assert_eq!(built.block_all_but_select, !writable);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn management_form_keeps_oracle_options(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        view.update_in(cx, |form, window, cx| {
+            let mut profile = ConnectionProfile::sql_login(
+                "Ora",
+                "PROD_HIGH",
+                "",
+                sqlly_core::SecretRef::empty_in_memory(),
+            );
+            profile.database_type = DatabaseType::Oracle;
+            profile.port = 1521;
+            profile.oracle_options = Some(sqlly_core::OracleConnectionOptions {
+                external_auth: true,
+                tns_admin: Some("/tns".into()),
+                ..Default::default()
+            });
+            let options = profile.oracle_options.clone();
+            form.load_profile(profile, window, cx);
+            let built = form.build_profile(cx).unwrap();
+            assert_eq!(built.oracle_options, options);
+            assert_eq!(built.authentication.username(), Some(""));
+
+            form.apply_engine(DatabaseType::Postgres, window, cx);
+            assert_eq!(form.build_profile(cx).unwrap().oracle_options, None);
         });
     }
 

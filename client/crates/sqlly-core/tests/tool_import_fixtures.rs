@@ -24,14 +24,18 @@ fn jetbrains_xml_fixture() {
         Some(ToolFileKind::JetBrainsDataSourcesXml)
     );
     let preview = parse_tool_file(ToolFileKind::JetBrainsDataSourcesXml, &text).unwrap();
-    assert_eq!(preview.connections.len(), 4);
-    assert_eq!(preview.skipped.len(), 1);
-    assert!(
-        preview
-            .skipped
-            .iter()
-            .any(|s| s.name == "oracle-skip" && s.reason.to_ascii_lowercase().contains("oracle"))
-    );
+    assert_eq!(preview.connections.len(), 5);
+    assert!(preview.skipped.is_empty());
+
+    let oracle = preview
+        .connections
+        .iter()
+        .find(|c| c.name == "oracle-xe")
+        .unwrap();
+    assert_eq!(oracle.parsed.engine, DatabaseType::Oracle);
+    assert_eq!(oracle.parsed.server, "ora");
+    assert_eq!(oracle.parsed.port, Some(1521));
+    assert_eq!(oracle.parsed.database.as_deref(), Some("XE"));
 
     let pg = preview
         .connections

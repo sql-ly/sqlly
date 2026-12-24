@@ -1,4 +1,5 @@
 use super::*;
+use sqlly_intel::metadata::insert_columns::InsertColumn;
 
 #[cfg(not(target_arch = "wasm32"))]
 use gpui::Styled;
@@ -497,12 +498,31 @@ async fn collect_table_rows(
     Ok((columns, rows))
 }
 
+/// Build a script that writes rows. When the identity and computed columns
+/// could not be read the script still comes out, and says so.
+fn with_column_check(
+    insert_columns: &Result<Vec<InsertColumn>, String>,
+    build: impl FnOnce(&[InsertColumn]) -> String,
+) -> String {
+    match insert_columns {
+        Ok(info) => build(info),
+        Err(error) => format!(
+            "-- Could not check this table for identity or computed columns: {}
+-- Review the column list before running.
+{}",
+            error.replace(['\r', '\n'], " "),
+            build(&[])
+        ),
+    }
+}
+
 async fn collect_table_script(
     handle: sqlly_services::QueryHandle,
     db_type: sqlly_lang::sqlmodel::DatabaseType,
     table: &crate::table_actions::QualifiedTable,
     kind: &crate::schema_tree::TableScriptKind,
     key_columns: &[String],
+    insert_columns: &Result<Vec<InsertColumn>, String>,
 ) -> Result<String, TableWorkFailure> {
     use crate::schema_tree::TableScriptKind;
     use crate::table_actions::{ColumnDescriptor, insert_into_sql_for, upsert_sql_for};
@@ -557,9 +577,10 @@ async fn collect_table_script(
         )));
     }
 
-    let col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let script = match kind {
-        TableScriptKind::Insert => insert_into_sql_for(db_type, table, &columns, &[], &rows),
+        TableScriptKind::Insert => with_column_check(insert_columns, |info| {
+            insert_into_sql_for(db_type, table, &columns, info, &rows)
+        }),
         TableScriptKind::TempTable => crate::result_export::temp_table_sql_for(
             db_type,
             &raw_columns,
@@ -573,21 +594,35 @@ async fn collect_table_script(
             // knows to review the match key.
             let discovered: Vec<String> = key_columns
                 .iter()
-                .filter(|key| col_names.iter().any(|c| c.eq_ignore_ascii_case(key)))
-                .cloned()
+                .filter_map(|key| {
+                    columns
+                        .iter()
+                        .find(|c| c.name == *key)
+                        .or_else(|| columns.iter().find(|c| c.name.eq_ignore_ascii_case(key)))
+                })
+                .map(|c| c.name.clone())
                 .collect();
-            if discovered.is_empty() {
-                let key = col_names.first().cloned().unwrap_or_default();
-                let script =
-                    upsert_sql_for(db_type, table, &columns, std::slice::from_ref(&key), &rows);
-                format!(
-                    "-- No primary key was discovered for this table; the merge matches on the first column ({key}).
+            with_column_check(insert_columns, |info| {
+                if discovered.is_empty() {
+                    let key = columns.first().map(|c| c.name.clone()).unwrap_or_default();
+                    let script = upsert_sql_for(
+                        db_type,
+                        table,
+                        &columns,
+                        std::slice::from_ref(&key),
+                        info,
+                        &rows,
+                    );
+                    format!(
+                        "-- No primary key was discovered for this table; the merge matches on the first column ({}).
 -- Review the match key before running.
-{script}"
-                )
-            } else {
-                upsert_sql_for(db_type, table, &columns, &discovered, &rows)
-            }
+{script}",
+                        key.replace(['\r', '\n'], " ")
+                    )
+                } else {
+                    upsert_sql_for(db_type, table, &columns, &discovered, info, &rows)
+                }
+            })
         }
     };
     Ok(script)
@@ -2833,6 +2868,22 @@ impl AppView {
                         } else {
                             Vec::new()
                         };
+                    // A failed check still produces a script, which says so.
+                    let insert_columns =
+                        if !matches!(kind, crate::schema_tree::TableScriptKind::TempTable) {
+                            services
+                                .metadata
+                                .list_insert_columns(
+                                    &profile,
+                                    profile.database.as_deref().unwrap_or_default(),
+                                    qt.schema.as_deref().unwrap_or_default(),
+                                    &qt.table,
+                                )
+                                .await
+                                .map_err(|error| error.to_string())
+                        } else {
+                            Ok(Vec::new())
+                        };
                     // Full values: a data script must INSERT every value whole.
                     let result = match services
                         .queries
@@ -2840,7 +2891,15 @@ impl AppView {
                         .await
                     {
                         Ok(handle) => {
-                            collect_table_script(handle, db_type, &qt, &kind, &key_columns).await
+                            collect_table_script(
+                                handle,
+                                db_type,
+                                &qt,
+                                &kind,
+                                &key_columns,
+                                &insert_columns,
+                            )
+                            .await
                         }
                         Err(e) => Err(TableWorkFailure::ScriptQuery(e.message())),
                     };

@@ -466,9 +466,12 @@ pub async fn build_model_snapshot(
         .list_tables(profile, database, None)
         .await
         .unwrap_or_default();
-    // SQL Server lists external tables apart from tables; IntelliSense still
-    // completes them, marked so the explorer can keep them in their folder.
-    let external_tables = if dialect == Dialect::SqlServer {
+    // SQL Server and Oracle list external tables apart from tables;
+    // IntelliSense still completes them, marked so the explorer can keep them
+    // in their folder.
+    let external_tables = if dialect == Dialect::SqlServer
+        || profile.database_type == sqlly_core::DatabaseType::Oracle
+    {
         metadata
             .list_external_tables(profile, database, None)
             .await
@@ -608,11 +611,15 @@ pub async fn build_model_snapshot(
         } else {
             Vec::new()
         };
+        let mut body = routine_body(&params, dialect);
+        if node.detail.as_deref() == Some(sqlly_intel::metadata::PACKAGE_ROUTINE_LANGUAGE) {
+            body.language = node.detail.clone();
+        }
         fragments.push(ObjectFragment {
             reference: ref_for(node, dialect),
             kind: model_kind,
             dialect,
-            body: ObjectBody::Routine(routine_body(&params, dialect)),
+            body: ObjectBody::Routine(body),
             provenance: Provenance::Database {
                 profile: profile_id.clone(),
             },

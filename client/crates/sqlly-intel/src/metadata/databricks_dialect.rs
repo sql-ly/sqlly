@@ -190,6 +190,7 @@ impl CatalogRequest {
                 "is_nullable",
                 "is_identity",
                 "is_computed",
+                "is_identity_always",
             ],
             Self::AllColumns => &[
                 "schema_name",
@@ -555,14 +556,17 @@ mod tests {
             databricks_request(&MetadataQuery::Databases),
             CatalogRequest::Catalogs
         );
+        // The shared eight-cell row, then whether an identity column rejects
+        // values.
+        let columns = databricks_request(&MetadataQuery::Columns {
+            schema: "s".into(),
+            object: "t".into(),
+        })
+        .columns();
+        assert_eq!(columns.len(), 9);
         assert_eq!(
-            databricks_request(&MetadataQuery::Columns {
-                schema: "s".into(),
-                object: "t".into()
-            })
-            .columns()
-            .len(),
-            8
+            columns[6..],
+            ["is_identity", "is_computed", "is_identity_always"]
         );
     }
 

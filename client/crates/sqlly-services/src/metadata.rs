@@ -7,7 +7,9 @@
 use async_trait::async_trait;
 use sqlly_core::{CellValue, ConnectionProfile, ObjectKind, StudioError, StudioResult};
 use sqlly_intel::metadata::{
-    MetadataDialect, MetadataQuery, ObjectPropertiesSpec, ddl::render_sql_type,
+    MetadataDialect, MetadataQuery, ObjectPropertiesSpec,
+    ddl::render_sql_type,
+    insert_columns::{IdentityKind, InsertColumn, insert_columns_sql},
     object_properties_spec, sql_for_engine,
 };
 
@@ -222,6 +224,20 @@ pub trait MetadataService: Send + Sync {
         Err(StudioError::NotImplemented("list_primary_keys"))
     }
 
+    /// The columns of a table as an insert script needs them: which ones the
+    /// server numbers itself (and whether it accepts a value for them), and
+    /// which ones no insert can write.
+    async fn list_insert_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<InsertColumn>> {
+        let _ = (profile, database, schema, table);
+        Err(StudioError::NotImplemented("list_insert_columns"))
+    }
+
     /// List the parameters of a stored procedure (or function), parsed into
     /// [`ProcedureParameter`] descriptors ready to attach to a
     /// `ProcedureInfo` via
@@ -360,7 +376,7 @@ pub trait MetadataService: Send + Sync {
         Err(StudioError::NotImplemented("list_materialized_views"))
     }
 
-    /// MariaDB packages (`CREATE PACKAGE`); an empty list elsewhere.
+    /// MariaDB and Oracle packages (`CREATE PACKAGE`); an empty list elsewhere.
     async fn list_packages(
         &self,
         profile: &ConnectionProfile,
@@ -371,7 +387,7 @@ pub trait MetadataService: Send + Sync {
         Err(StudioError::NotImplemented("list_packages"))
     }
 
-    /// SQL Server / Azure SQL external tables, which `list_tables` leaves
+    /// SQL Server / Azure SQL / Oracle external tables, which `list_tables` leaves
     /// out; an empty list elsewhere.
     async fn list_external_tables(
         &self,
@@ -582,7 +598,11 @@ impl MetadataService for DefaultMetadataService {
                     "TR" => ObjectKind::Trigger,
                     _ => ObjectKind::StoredProcedure,
                 };
-                Some(MetadataNode::new(name, kind).with_schema(schema))
+                let mut node = MetadataNode::new(name, kind).with_schema(schema);
+                if type_code == "PK" {
+                    node.detail = Some(sqlly_intel::metadata::PACKAGE_ROUTINE_LANGUAGE.to_string());
+                }
+                Some(node)
             })
             .collect())
     }
@@ -669,6 +689,39 @@ impl MetadataService for DefaultMetadataService {
                 })
             })
             .collect())
+    }
+
+    async fn list_insert_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<InsertColumn>> {
+        // Lance has neither identity nor computed columns.
+        if profile.database_type.is_lance() {
+            return Ok(Vec::new());
+        }
+        let own = insert_columns_sql(profile.database_type, schema, table);
+        let row: fn(Vec<CellValue>) -> Option<InsertColumn> = if own.is_some() {
+            insert_column
+        } else {
+            insert_column_from_listing
+        };
+        let sql = match own {
+            Some(sql) => sql,
+            None => Self::sql(
+                profile,
+                &MetadataQuery::Columns {
+                    schema: schema.to_string(),
+                    object: table.to_string(),
+                },
+            )?,
+        };
+        let rows = self
+            .collect_rows(profile_with_db(profile, database), &sql)
+            .await?;
+        Ok(rows.into_iter().filter_map(row).collect())
     }
 
     async fn list_foreign_keys(
@@ -1268,6 +1321,41 @@ pub async fn load_object_comments(
         .run_metadata_query(profile, database, &query)
         .await?;
     Ok(object_comment_rows(rows))
+}
+
+/// One [`insert_columns_sql`] row: name, identity kind, read-only flag.
+pub(crate) fn insert_column(row: Vec<CellValue>) -> Option<InsertColumn> {
+    let mut cells = row.into_iter();
+    Some(InsertColumn {
+        name: cell_to_string(cells.next())?,
+        identity: match cell_to_string(cells.next()).as_deref() {
+            Some("always") => IdentityKind::Always,
+            Some("default") => IdentityKind::ByDefault,
+            _ => IdentityKind::None,
+        },
+        read_only: cell_to_bool(cells.next()).unwrap_or(false),
+    })
+}
+
+/// One `MetadataQuery::Columns` row: the name, then `is_identity`,
+/// `is_computed` and (Databricks only) `is_identity_always` from the seventh
+/// cell on.
+fn insert_column_from_listing(row: Vec<CellValue>) -> Option<InsertColumn> {
+    let mut cells = row.into_iter();
+    let name = cell_to_string(cells.next())?;
+    let mut flags = cells.skip(5);
+    let identity = cell_to_bool(flags.next()).unwrap_or(false);
+    let read_only = cell_to_bool(flags.next()).unwrap_or(false);
+    let always = cell_to_bool(flags.next()).unwrap_or(false);
+    Some(InsertColumn {
+        name,
+        identity: match (identity, always) {
+            (_, true) => IdentityKind::Always,
+            (true, false) => IdentityKind::ByDefault,
+            (false, false) => IdentityKind::None,
+        },
+        read_only,
+    })
 }
 
 /// Clone the profile with the database overridden for metadata queries.

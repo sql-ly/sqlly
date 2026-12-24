@@ -1013,11 +1013,14 @@ impl AppView {
         {
             return;
         }
-        // Marked natural-language dates ("yesterday") re-resolve against
-        // today before the text is read, when that preference is on.
+        // Dismiss any open completion popup and re-resolve natural-language
+        // dates ("yesterday") against today before reading the text.
         if let Some(tab) = self.tabs.get(tab_idx) {
             let editor = tab.editor.clone();
-            editor.update(cx, |ed, cx| ed.refresh_dates_before_run(cx));
+            editor.update(cx, |ed, cx| {
+                ed.close_completions(cx);
+                ed.refresh_dates_before_run(cx);
+            });
         }
         // Check for a pending resume connection confirmation. Mirrors Swift
         // `executeQuery()` (line 3029): only prompt when the app is
@@ -1574,29 +1577,6 @@ impl AppView {
             .notebook_history_redactions
             .remove(&run_sql)
             .unwrap_or_else(|| sql.clone());
-        // Seal a Run version at dispatch. The version id is parked on the tab
-        // so `attach_run_results` can hang the results snapshot on it when the
-        // query completes.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.query_history_prefs.enabled {
-                let now = chrono::Utc::now().timestamp_millis();
-                let sealed = self.history_store_for_tab(tab_idx).and_then(|store| {
-                    match store.seal(
-                        crate::query_version_history::VersionKind::Run,
-                        &history_sql,
-                        now,
-                    ) {
-                        Ok(crate::query_version_history::SealOutcome::Sealed(id)) => Some(id),
-                        _ => None,
-                    }
-                });
-                if let Some(tab) = self.tabs.get_mut(tab_idx) {
-                    tab.pending_run_version_id = sealed;
-                }
-                self.refresh_history_panel(tab_idx, cx);
-            }
-        }
         // The connection this run executes against — used to guard a late
         // `DatabaseChanged` from retargeting the db picker after the user has
         // already switched to a different connection.
@@ -1635,6 +1615,83 @@ impl AppView {
             r.start_query(cx);
             r.run_generation()
         });
+        // Seal a Run version off the UI thread so dispatch never blocks on
+        // disk I/O or atomic-rename fsyncs. The version id is parked on the tab
+        // (or attached immediately if the query already completed while the
+        // background seal was in flight).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                tab.pending_run_version_id = None;
+            }
+            if self.query_history_prefs.enabled
+                && let Some(tab) = self.tabs.get(tab_idx)
+            {
+                let history_tab_id = Self::history_tab_id(&self.history_session_id, tab);
+                let key = crate::query_version_history::VersionStore::store_key(
+                    &history_tab_id,
+                    tab.file_path.as_deref(),
+                );
+                let dir = crate::query_version_history::VersionStore::base_dir().join(&key);
+                let caps = self.query_history_prefs.caps();
+                let seal_sql = history_sql.clone();
+                let now = chrono::Utc::now().timestamp_millis();
+                let seal_tab_id = tab_id.clone();
+                let seal_results = results_entity.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut store =
+                                crate::query_version_history::VersionStore::open(dir, caps).ok()?;
+                            let sealed = match store.seal(
+                                crate::query_version_history::VersionKind::Run,
+                                &seal_sql,
+                                now,
+                            ) {
+                                Ok(crate::query_version_history::SealOutcome::Sealed(id)) => {
+                                    Some(id)
+                                }
+                                _ => None,
+                            };
+                            Some((store, sealed))
+                        })
+                        .await;
+                    if let Some((store, sealed)) = result {
+                        let _ = this.update(cx, |this, cx| {
+                            this.history_stores.insert(key, store);
+                            let Some(tab_idx) = this.tab_index_by_id(&seal_tab_id) else {
+                                return;
+                            };
+                            if seal_results.read(cx).run_generation() == run
+                                && let Some(version_id) = sealed
+                            {
+                                if seal_results.read(cx).completed_successfully() {
+                                    if this.query_history_prefs.enabled
+                                        && this.query_history_prefs.store_results
+                                    {
+                                        let sets = std::sync::Arc::new(
+                                            seal_results.read(cx).snapshot_sets(cx),
+                                        );
+                                        this.attach_run_results_snapshot(
+                                            tab_idx,
+                                            version_id,
+                                            &seal_results,
+                                            sets,
+                                            cx,
+                                        );
+                                    }
+                                } else if let Some(tab) = this.tabs.get_mut(tab_idx) {
+                                    tab.pending_run_version_id = Some(version_id);
+                                }
+                            }
+                            this.refresh_history_panel(tab_idx, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.last_run_sql = Some(sql.clone());
         }
@@ -1856,12 +1913,33 @@ impl AppView {
             const MAX_EVENT_BATCH: usize = 64;
             let mut raw_batch: Vec<sqlly_services::QueryEvent> =
                 Vec::with_capacity(MAX_EVENT_BATCH);
+            let mut yielded_first_rows = false;
             while let Some(first_event) = rx.recv().await {
                 raw_batch.clear();
+                let mut batch_has_rows =
+                    matches!(
+                        &first_event,
+                        sqlly_services::QueryEvent::Rows { rows, .. } if !rows.is_empty()
+                    ) || matches!(&first_event, sqlly_services::QueryEvent::SpillWindow { .. });
                 raw_batch.push(first_event);
                 while raw_batch.len() < MAX_EVENT_BATCH {
+                    // On the very first rows batch, flush immediately so GPUI
+                    // can paint the first rows instead of starving first paint
+                    // until the full stream drains.
+                    if !yielded_first_rows && batch_has_rows {
+                        break;
+                    }
                     match rx.try_recv() {
-                        Ok(next) => raw_batch.push(next),
+                        Ok(next) => {
+                            if matches!(
+                                &next,
+                                sqlly_services::QueryEvent::Rows { rows, .. } if !rows.is_empty()
+                            ) || matches!(&next, sqlly_services::QueryEvent::SpillWindow { .. })
+                            {
+                                batch_has_rows = true;
+                            }
+                            raw_batch.push(next);
+                        }
                         Err(_) => break,
                     }
                 }
@@ -1978,7 +2056,31 @@ impl AppView {
                         }
                         _ => {}
                     }
-                    ui_events.push(event);
+                    // Coalesce consecutive `Rows` (and `RowsProgress`) events
+                    // targeting the same result set so a multi-batch drain calls
+                    // `refresh_grid_data` / `append_rows` once per tick instead
+                    // of up to `MAX_EVENT_BATCH` times.
+                    match (ui_events.last_mut(), event) {
+                        (
+                            Some(sqlly_services::QueryEvent::Rows {
+                                index: prev_idx,
+                                rows: prev_rows,
+                            }),
+                            sqlly_services::QueryEvent::Rows { index, rows },
+                        ) if *prev_idx == index => {
+                            prev_rows.extend(rows);
+                        }
+                        (
+                            Some(sqlly_services::QueryEvent::RowsProgress {
+                                index: prev_idx,
+                                rows_seen: prev_seen,
+                            }),
+                            sqlly_services::QueryEvent::RowsProgress { index, rows_seen },
+                        ) if *prev_idx == index => {
+                            *prev_seen = (*prev_seen).max(rows_seen);
+                        }
+                        (_, event) => ui_events.push(event),
+                    }
                     if let Some(truncation) = capped {
                         let elapsed = (chrono::Utc::now() - pump_started)
                             .num_milliseconds()
@@ -2079,6 +2181,15 @@ impl AppView {
                 if stop_pump {
                     break;
                 }
+                if !yielded_first_rows && batch_has_rows {
+                    yielded_first_rows = true;
+                    // Yield one turn so GPUI paints the first rows immediately
+                    // before the pump drains subsequent streaming batches.
+                    async_cx
+                        .background_executor()
+                        .timer(std::time::Duration::ZERO)
+                        .await;
+                }
             }
             let mut cx = async_cx.clone();
             weak_self
@@ -2090,6 +2201,28 @@ impl AppView {
                     } else {
                         crate::query_history::HistoryOutcome::Succeeded
                     };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let history = std::sync::Arc::clone(&this.query_history);
+                        let sql = history_sql.clone();
+                        let server = history_server.clone();
+                        let database = history_database.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                history.log(&crate::query_history::HistoryRecord {
+                                    sql: &sql,
+                                    server: &server,
+                                    database: database.as_deref(),
+                                    duration_ms: completed_ms,
+                                    outcome: history_outcome,
+                                    provenance: history_provenance,
+                                    affected_rows,
+                                    rollback_sql: None,
+                                });
+                            })
+                            .detach();
+                    }
+                    #[cfg(target_arch = "wasm32")]
                     this.query_history
                         .log(&crate::query_history::HistoryRecord {
                             sql: &history_sql,
@@ -2754,18 +2887,45 @@ impl AppView {
                                     crate::query_history::HistoryOutcome::Cancelled
                                 }
                             };
-                            let _ = weak_self.update(&mut cx, |this, _cx| {
-                                this.query_history
-                                    .log(&crate::query_history::HistoryRecord {
-                                        sql: &history_sql,
-                                        server,
-                                        database: database.as_deref(),
-                                        duration_ms: None,
-                                        outcome: history_outcome,
-                                        provenance: crate::query_history::HistoryProvenance::Manual,
-                                        affected_rows: None,
-                                        rollback_sql: None,
-                                    });
+                            let _ = weak_self.update(&mut cx, |this, cx| {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                {
+                                    let history = std::sync::Arc::clone(&this.query_history);
+                                    let sql = history_sql.clone();
+                                    let server = server.clone();
+                                    let database = database.clone();
+                                    cx.background_executor()
+                                        .spawn(async move {
+                                            history.log(&crate::query_history::HistoryRecord {
+                                                sql: &sql,
+                                                server: &server,
+                                                database: database.as_deref(),
+                                                duration_ms: None,
+                                                outcome: history_outcome,
+                                                provenance:
+                                                    crate::query_history::HistoryProvenance::Manual,
+                                                affected_rows: None,
+                                                rollback_sql: None,
+                                            });
+                                        })
+                                        .detach();
+                                }
+                                #[cfg(target_arch = "wasm32")]
+                                {
+                                    let _ = cx;
+                                    this.query_history
+                                        .log(&crate::query_history::HistoryRecord {
+                                            sql: &history_sql,
+                                            server,
+                                            database: database.as_deref(),
+                                            duration_ms: None,
+                                            outcome: history_outcome,
+                                            provenance:
+                                                crate::query_history::HistoryProvenance::Manual,
+                                            affected_rows: None,
+                                            rollback_sql: None,
+                                        });
+                                }
                             });
                         }
                     }

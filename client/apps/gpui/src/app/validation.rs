@@ -44,9 +44,9 @@ fn map_validation_result(
 }
 
 /// What a validation pass lists in the results' Messages tab. An explicit
-/// Validate SQL lists every finding there, the GROUP BY lint included (the
-/// editor underlines that one live, as a Lint entry it keeps across
-/// validations), so the command shows everything. The silent pass that
+/// Validate SQL lists every finding there, the GROUP BY and Oracle lints
+/// included (the editor underlines those live, as Lint entries it keeps
+/// across validations), so the command shows everything. The silent pass that
 /// follows typing lists nothing and leaves the tab alone (`None`): its
 /// findings are the editor's squiggles, and Messages belongs to runs and to
 /// the explicit command. Without this, a half-typed GROUP BY query filled
@@ -54,15 +54,18 @@ fn map_validation_result(
 fn messages_findings(
     silent: bool,
     diagnostics: Vec<crate::editor::ValidationDiagnostic>,
-    group_by_lint: Option<(&str, sqlly_lang::sqlmodel::Dialect)>,
+    live_lint: Option<(&str, sqlly_lang::sqlmodel::DatabaseType)>,
 ) -> Option<Vec<crate::editor::ValidationDiagnostic>> {
     if silent {
         return None;
     }
     let mut findings = diagnostics;
-    if let Some((sql, dialect)) = group_by_lint {
-        findings.extend(crate::editor::group_by_lint::group_by_lint_diagnostics(
-            sql, dialect,
+    if let Some((sql, db)) = live_lint {
+        use crate::editor::{group_by_lint, oracle_lint};
+        findings.extend(group_by_lint::group_by_lint_diagnostics(sql, db.family()));
+        findings.extend(oracle_lint::oracle_lint_diagnostics(
+            sql,
+            oracle_lint::oracle_findings(sql, db),
         ));
     }
     Some(findings)
@@ -689,9 +692,11 @@ impl AppView {
                                 editor_entity.update(cx, |e, cx| {
                                     e.set_diagnostics(diagnostics.clone(), cx);
                                 });
-                                if let Some(findings) =
-                                    messages_findings(silent, diagnostics, Some((&sql, dialect)))
-                                {
+                                if let Some(findings) = messages_findings(
+                                    silent,
+                                    diagnostics,
+                                    Some((&sql, graph_database_type)),
+                                ) {
                                     results_entity.update(cx, |r, cx| {
                                         r.set_diagnostics(findings, cx);
                                     });
@@ -1177,8 +1182,8 @@ mod mapping_tests {
     use sqlly_ai::catalog::{
         SqlIntent, SqlIssueCode, SqlIssueSeverity, SqlValidationIssue, SqlValidationResult,
     };
-    use sqlly_lang::sqlmodel::Dialect;
     use sqlly_lang::sqlmodel::Span;
+    use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
     #[test]
     fn map_validation_result_maps_severities_and_span_line() {
@@ -1249,10 +1254,24 @@ mod mapping_tests {
                 .is_empty(),
             "the fixture must trip the GROUP BY lint"
         );
-        assert!(messages_findings(true, Vec::new(), Some((sql, Dialect::SqlServer))).is_none());
-        let explicit = messages_findings(false, Vec::new(), Some((sql, Dialect::SqlServer)))
+        assert!(
+            messages_findings(true, Vec::new(), Some((sql, DatabaseType::SqlServer))).is_none()
+        );
+        let explicit = messages_findings(false, Vec::new(), Some((sql, DatabaseType::SqlServer)))
             .expect("Validate SQL lists its findings");
         assert!(!explicit.is_empty());
+    }
+
+    #[test]
+    fn validate_sql_lists_oracle_findings_on_oracle_only() {
+        let sql = "SELECT 1 FROM dual;\nDELETE FROM emp;";
+        let listed = |db| messages_findings(false, Vec::new(), Some((sql, db))).expect("listed");
+        let found = listed(DatabaseType::Oracle);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line, 1);
+        assert_eq!(found[0].identifier.as_deref(), Some("ORA-LINT-012"));
+        assert!(listed(DatabaseType::SqlServer).is_empty());
+        assert!(messages_findings(true, Vec::new(), Some((sql, DatabaseType::Oracle))).is_none());
     }
 
     #[test]

@@ -2348,6 +2348,19 @@ impl AppView {
                     app.open_clickhouse_health_doctor(db_scope, cx);
                 });
             }
+            ExplorerMenuAction::OracleEnterpriseStudio => {
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                self.with_explorer_target_active(target, cx, move |app, cx| {
+                    app.open_oracle_enterprise_studio(
+                        sqlly_services::oracle_enterprise::OracleStudioTab::HealthCheck,
+                        cx,
+                    );
+                });
+            }
             ExplorerMenuAction::ClickHouseStorageStudio => {
                 let target = self.resolve_explorer_target(
                     context.server_id.as_ref(),
@@ -2581,7 +2594,7 @@ impl AppView {
             ExplorerMenuAction::InstallExtension => {
                 self.handle_install_extension(&context, cx);
             }
-            ExplorerMenuAction::RefreshMaterializedView => {}
+            ExplorerMenuAction::RefreshMaterializedView | ExplorerMenuAction::OracleCompile(_) => {}
             ExplorerMenuAction::Maintenance { op, mode } => {
                 self.handle_maintenance(&context, *op, *mode, cx);
             }
@@ -2904,6 +2917,13 @@ impl AppView {
                         cx.notify();
                         return;
                     }
+                    let body = if db_type == sqlly_core::DatabaseType::Oracle
+                        && usage != DefinitionUse::Design
+                    {
+                        crate::oracle_scripts::create_script(script_kind, &qt, &body)
+                    } else {
+                        body
+                    };
                     if usage == DefinitionUse::Design {
                         let definition = match view_options.as_deref() {
                             Some(options) => {
@@ -3116,6 +3136,7 @@ impl AppView {
         let services = self.services_for_profile(&profile);
         let target_profile = profile.clone();
         let kind = context.kind.clone();
+        let status_schema = context.schema.clone().unwrap_or_default();
 
         self.set_status(StatusLevel::Busy, fetching_create_script_status(&name));
         cx.notify();
@@ -3125,6 +3146,15 @@ impl AppView {
             crate::tokio_handle()
                 .spawn(async move {
                     let sql = match &kind {
+                        // Oracle scripts every kind from its own dictionary.
+                        _ if db_type == sqlly_core::DatabaseType::Oracle
+                            && !matches!(kind, NodeKind::Constraint { .. }) =>
+                        {
+                            crate::oracle_scripts::fetch_create_script(
+                                &services, &profile, &database, &kind,
+                            )
+                            .await
+                        }
                         NodeKind::Trigger { schema, name, .. } => services
                             .metadata
                             .object_definition_text(
@@ -3270,12 +3300,20 @@ impl AppView {
         let async_cx = cx.to_async();
         let weak_self = cx.weak_entity();
         cx.spawn(async move |_this, _cx| {
-            let Ok(Some(sql)) = rx.await else {
+            let Ok(sql) = rx.await else {
                 return;
             };
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |this, cx| {
+                    let Some(sql) = sql else {
+                        this.set_status(
+                            StatusLevel::Warning,
+                            definition_unavailable_status(&status_schema, &name),
+                        );
+                        cx.notify();
+                        return;
+                    };
                     this.with_explorer_target_active(Some(target_profile), cx, move |app, cx| {
                         app.new_tab(cx, Some(sql));
                         app.set_status(

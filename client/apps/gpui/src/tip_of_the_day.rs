@@ -481,6 +481,17 @@ pub fn startup_suppressed_by_env(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some(v) if !v.is_empty() && v != "0")
 }
 
+/// Fast pre-check before arming the startup tip timer: returns `false` when
+/// tips are disabled in preferences or suppressed by [`SUPPRESS_ENV`], so
+/// disabled profiles do not arm a startup timer or touch disk.
+#[cfg_attr(any(test, target_arch = "wasm32"), allow(dead_code))]
+pub fn startup_tip_enabled() -> bool {
+    if startup_suppressed_by_env(std::env::var(SUPPRESS_ENV).ok().as_deref()) {
+        return false;
+    }
+    prefs().show_on_startup
+}
+
 /// Claim the once-per-process startup tip. Returns the index to show, or
 /// `None` when tips are off, suppressed, or a window already showed one
 /// (File ▸ New Window must not re-show it).
@@ -494,8 +505,11 @@ pub fn claim_startup_tip() -> Option<usize> {
     if startup_suppressed_by_env(std::env::var(SUPPRESS_ENV).ok().as_deref()) {
         return None;
     }
-    let mut shown = None;
-    update_prefs(|p| shown = p.take_startup_tip());
+    let mut guard = store().lock();
+    let shown = guard.take_startup_tip();
+    if shown.is_some() {
+        guard.save_to_disk();
+    }
     shown
 }
 

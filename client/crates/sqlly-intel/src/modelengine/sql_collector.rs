@@ -124,9 +124,13 @@ impl CatalogCollector for SqlCatalogCollector {
 
         if unit.label.ends_with("tables") {
             let tables = run(pool, md, &MetadataQuery::Tables { schema: None }).await?;
-            // SQL Server lists external tables apart from tables; they still
-            // complete like tables, marked for the explorer.
-            let external = if md == crate::metadata::MetadataDialect::SqlServer {
+            // SQL Server and Oracle list external tables apart from tables;
+            // they still complete like tables, marked for the explorer.
+            let external = if matches!(
+                md,
+                crate::metadata::MetadataDialect::SqlServer
+                    | crate::metadata::MetadataDialect::Oracle
+            ) {
                 run(pool, md, &MetadataQuery::ExternalTables { schema: None }).await?
             } else {
                 Vec::new()
@@ -306,8 +310,9 @@ impl CatalogCollector for SqlCatalogCollector {
             let (Some(schema), Some(name)) = (cell(row, 0), cell(row, 1)) else {
                 continue;
             };
-            let kind = match cell(row, 2).unwrap_or_default() {
-                "P" => ObjectKind::Procedure,
+            let type_code = cell(row, 2).unwrap_or_default();
+            let kind = match type_code {
+                "P" | "PK" => ObjectKind::Procedure,
                 "IF" | "TF" => ObjectKind::TableFunction,
                 "TR" => ObjectKind::Trigger,
                 _ => ObjectKind::ScalarFunction,
@@ -319,7 +324,8 @@ impl CatalogCollector for SqlCatalogCollector {
                 body: ObjectBody::Routine(RoutineBody {
                     params: Vec::<ParamDef>::new(),
                     returns: None,
-                    language: None,
+                    language: (type_code == "PK")
+                        .then(|| crate::metadata::PACKAGE_ROUTINE_LANGUAGE.to_string()),
                     body_text: None,
                 }),
                 provenance: provenance(),

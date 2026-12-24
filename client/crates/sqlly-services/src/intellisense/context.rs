@@ -787,6 +787,8 @@ pub enum AutoTriggerBlock {
     AfterStar,
     /// The caret touches a comma.
     AfterComma,
+    /// The caret follows a statement-terminating semicolon (`;`).
+    AfterSemicolon,
     /// The word at the caret is a whole SQL keyword (`SELECT`, `FROM`, `IN`).
     CompletedKeyword,
 }
@@ -848,6 +850,14 @@ pub fn auto_trigger_block(
     // and the popup is welcome again.
     if before.ends_with(',') {
         return Some(AutoTriggerBlock::AfterComma);
+    }
+
+    // Suppress right after a statement terminator (`SELECT 1;▏` or `SELECT 1; ▏`)
+    // so finishing a statement does not pop up completions before the user
+    // presses Enter or starts the next statement. Manual Ctrl+Space bypasses
+    // this gate above.
+    if before.trim_end_matches([' ', '\t']).ends_with(';') {
+        return Some(AutoTriggerBlock::AfterSemicolon);
     }
 
     // Suppress when the current word is a completed SQL keyword.
@@ -1472,6 +1482,32 @@ mod tests {
             sql,
             sql.len(),
             IntelliSenseTriggerKind::ManualShortcut
+        ));
+    }
+
+    #[test]
+    fn auto_trigger_after_semicolon_false_and_manual_true() {
+        for sql in ["SELECT 1;", "SELECT 1; ", "SELECT 1;\t  "] {
+            assert_eq!(
+                auto_trigger_block(sql, sql.len(), IntelliSenseTriggerKind::AutomaticTyping),
+                Some(AutoTriggerBlock::AfterSemicolon),
+                "{sql:?}"
+            );
+            assert!(
+                !should_auto_trigger(sql, sql.len(), IntelliSenseTriggerKind::AutomaticTyping),
+                "{sql:?}"
+            );
+            assert!(
+                should_auto_trigger(sql, sql.len(), IntelliSenseTriggerKind::ManualShortcut),
+                "manual trigger must stay enabled after semicolon: {sql:?}"
+            );
+        }
+        // Typing the next statement resumes auto-triggering.
+        let next = "SELECT 1; sel";
+        assert!(should_auto_trigger(
+            next,
+            next.len(),
+            IntelliSenseTriggerKind::AutomaticTyping
         ));
     }
 

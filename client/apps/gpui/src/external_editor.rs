@@ -761,12 +761,16 @@ pub fn launch(binary_path: &str, file_path: &Path) -> Result<(), LaunchError> {
     if !crate::distribution::can_launch_user_programs() {
         return Err(LaunchError::SandboxBlocked { terminal: false });
     }
-    std::process::Command::new(binary_path)
-        .arg(file_path)
-        .status()
-        .map_err(|e| LaunchError::LaunchFailed {
-            reason: e.to_string(),
-        })?;
+    let mut cmd = std::process::Command::new(binary_path);
+    cmd.arg(file_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.status().map_err(|e| LaunchError::LaunchFailed {
+        reason: e.to_string(),
+    })?;
     Ok(())
 }
 
@@ -893,15 +897,19 @@ pub fn open_stdin(
         return Err(LaunchError::SandboxBlocked { terminal: false });
     }
     use std::io::Write;
-    let mut child = std::process::Command::new(&resolved)
-        .arg("--stdin-filename")
+    let mut cmd = std::process::Command::new(&resolved);
+    cmd.arg("--stdin-filename")
         .arg(file_label)
         .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| LaunchError::LaunchFailed {
-            reason: e.to_string(),
-        })?;
+        .stdin(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| LaunchError::LaunchFailed {
+        reason: e.to_string(),
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(text.as_bytes());
     }

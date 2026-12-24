@@ -728,6 +728,9 @@ fn tile_link_tooltip(tool: AdminToolLink) -> String {
                 AdminToolLink::ClickHouseStorageStudio => {
                     crate::capabilities::AdminTool::ClickHouseStorageStudio.label()
                 }
+                AdminToolLink::OracleEnterpriseStudio => {
+                    crate::capabilities::AdminTool::OracleEnterpriseStudio.label()
+                }
             },
         )],
     )
@@ -1882,6 +1885,15 @@ impl Render for ServerDashboardPane {
                 "ch-storage",
                 crate::capabilities::AdminTool::ClickHouseStorageStudio.label(),
                 AdminToolLink::ClickHouseStorageStudio,
+            ));
+        }
+        if self.context.profile.database_type.connection_kind()
+            == sqlly_lang::sqlmodel::ConnectionKind::OracleNet
+        {
+            links.push((
+                "oracle-studio",
+                crate::capabilities::AdminTool::OracleEnterpriseStudio.label(),
+                AdminToolLink::OracleEnterpriseStudio,
             ));
         }
         for (id, label, tool) in links {

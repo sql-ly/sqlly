@@ -29,6 +29,7 @@ pub mod kql;
 pub mod matching;
 pub mod metadata;
 pub mod natural_date;
+pub mod oracle;
 pub mod plans;
 pub mod query;
 pub mod redis_complete;

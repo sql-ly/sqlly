@@ -160,7 +160,10 @@ pub(crate) fn database_extra_folders(
             child_depth,
         ));
     }
-    if matches!(db, DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase) {
+    if matches!(
+        db,
+        DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase | DatabaseType::Oracle
+    ) {
         folders.push(TreeNode::new(
             format!("{node_id}:externaltables"),
             crate::localization::text("explorer.schema_tree.external_tables_folder"),
@@ -182,9 +185,9 @@ pub(crate) fn database_extra_folders(
             child_depth,
         ));
     }
-    // Packages are MariaDB's alone (CREATE PACKAGE: 11.4+, or any version
+    // Packages: Oracle, and MariaDB (CREATE PACKAGE: 11.4+, or any version
     // in Oracle mode); MySQL has none.
-    if db == DatabaseType::MariaDb {
+    if matches!(db, DatabaseType::MariaDb | DatabaseType::Oracle) {
         folders.push(TreeNode::new(
             format!("{node_id}:packages"),
             crate::localization::text("explorer.schema_tree.packages_folder"),
@@ -199,6 +202,19 @@ pub(crate) fn database_extra_folders(
             NodeKind::EventsFolder,
             child_depth,
         ));
+    }
+    // Oracle's counterpart of an event is a DBMS_SCHEDULER job.
+    if db == DatabaseType::Oracle {
+        let mut jobs = TreeNode::new(
+            format!("{node_id}:events"),
+            String::new(),
+            NodeKind::EventsFolder,
+            child_depth,
+        );
+        jobs.set_localized_title(|| {
+            crate::localization::text("explorer.schema_tree.scheduler_jobs_folder")
+        });
+        folders.push(jobs);
     }
     if db.supports_feature(DbFeature::Triggers) {
         folders.push(TreeNode::new(
@@ -803,6 +819,15 @@ async fn load_children_unfiltered(
                 .list_programmable_objects(profile, &db, schema_scope.as_deref())
                 .await
                 .map_err(|e| e.to_string())?;
+            if profile.database_type == DatabaseType::Oracle {
+                // Packages have their own folder, and triggers are listed
+                // under their table and in Database Triggers.
+                procs.retain(|p| {
+                    p.kind != ObjectKind::Trigger
+                        && p.detail.as_deref()
+                            != Some(sqlly_intel::metadata::PACKAGE_ROUTINE_LANGUAGE)
+                });
+            }
             sort_listed_objects(&mut procs);
             // User-defined types sit in their own lazy folder, ahead of the
             // procedure/function rows like SSMS's Programmability layout.
@@ -2241,7 +2266,15 @@ fn build_hydrated_db_children_inner(
     }
 }
 
-/// A data-model table marked as a SQL Server external table; it belongs in
+/// A data-model routine marked as an Oracle package; it belongs in the
+/// Packages folder, not with the procedures.
+fn is_package_entry(entry: &sqlly_lang::sqlmodel::ObjectEntry) -> bool {
+    entry.routine().is_some_and(|r| {
+        r.language.as_deref() == Some(sqlly_intel::metadata::PACKAGE_ROUTINE_LANGUAGE)
+    })
+}
+
+/// A data-model table marked as a SQL Server or Oracle external table; it belongs in
 /// the External Tables folder, not Tables.
 fn is_external_table_entry(entry: &sqlly_lang::sqlmodel::ObjectEntry) -> bool {
     matches!(
@@ -2272,6 +2305,11 @@ pub(crate) fn fill_folder_from_snapshot(
     ) {
         return;
     }
+    // Oracle's snapshot carries no materialized views, so that folder lists
+    // them from the server too.
+    if db_type == DatabaseType::Oracle && matches!(folder.kind, NodeKind::MaterializedViewsFolder) {
+        return;
+    }
     let node_id = folder.id.clone();
     let child_depth = folder.depth + 1;
     let scoped = schema_scope.is_some();
@@ -2289,7 +2327,14 @@ pub(crate) fn fill_folder_from_snapshot(
             (NodeKind::ViewsFolder, MK::View) => true,
             (NodeKind::ViewsFolder, MK::MaterializedView) => !matviews_in_own_folder,
             (NodeKind::MaterializedViewsFolder, MK::MaterializedView) => matviews_in_own_folder,
-            (NodeKind::ProgrammabilityFolder, MK::Procedure | MK::Function) => true,
+            (
+                NodeKind::ProgrammabilityFolder,
+                MK::Procedure
+                | MK::Function
+                | MK::ScalarFunction
+                | MK::TableFunction
+                | MK::AggregateFunction,
+            ) => !is_package_entry(e),
             _ => false,
         })
         .map(|e| {

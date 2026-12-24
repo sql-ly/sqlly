@@ -263,6 +263,9 @@ pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostVali
             HostValidationResult::InvalidHost
         };
     }
+    if engine == DatabaseType::Oracle {
+        return validate_oracle_server(text);
+    }
     if !crate::engine_form::uses_key_delimiter(engine) || !text.contains(',') {
         return validate_host(text);
     }
@@ -281,6 +284,33 @@ pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostVali
         HostValidationResult::Valid
     } else {
         HostValidationResult::Empty
+    }
+}
+
+/// Oracle's Server field takes a host, a `tnsnames.ora` alias, an Easy
+/// Connect string (`host:1521/service`) or a whole connect descriptor.
+fn validate_oracle_server(text: &str) -> HostValidationResult {
+    let text = text.trim();
+    let valid = if text.starts_with('(') {
+        let mut depth = 0i32;
+        text.chars().all(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth >= 0
+        }) && depth == 0
+    } else if text.contains('/') {
+        !text.contains(char::is_whitespace)
+    } else {
+        let alias = |c: char| c.is_ascii_alphanumeric() || "_-.$#".contains(c);
+        text.chars().all(alias) || validate_host(text) == HostValidationResult::Valid
+    };
+    match (text.is_empty(), valid) {
+        (true, _) => HostValidationResult::Empty,
+        (_, true) => HostValidationResult::Valid,
+        (_, false) => HostValidationResult::InvalidHost,
     }
 }
 
@@ -443,6 +473,7 @@ pub struct ConnectionEditor {
     /// Settings and sign-in for the cloud warehouses (empty for every other
     /// engine).
     warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
+    oracle_form: Entity<crate::connection_editor_oracle::OracleForm>,
     /// ClickHouse native-protocol port for Open in Terminal (blank = the
     /// conventional mapping from the HTTP port).
     clickhouse_native_port: String,
@@ -949,6 +980,24 @@ impl ConnectionEditor {
              _,
              _: &crate::connection_editor_warehouse::WarehouseFormChanged,
              cx| {
+                this.clear_test_outcome();
+                this.error = None;
+                cx.notify();
+            },
+        ));
+        let oracle_form = cx.new(|cx| crate::connection_editor_oracle::OracleForm::new(window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &oracle_form,
+            window,
+            |this: &mut Self,
+             _,
+             event: &crate::connection_editor_oracle::OracleFormEvent,
+             window,
+             cx| {
+                if let crate::connection_editor_oracle::OracleFormEvent::AliasChosen(alias) = event
+                {
+                    this.apply_oracle_alias(alias.clone(), window, cx);
+                }
                 this.clear_test_outcome();
                 this.error = None;
                 cx.notify();
@@ -1791,6 +1840,7 @@ impl ConnectionEditor {
             display_time_zone: None,
             lance_cloud,
             warehouse_form,
+            oracle_form,
             clickhouse_native_port: String::new(),
             environment: ConnectionEnvironment::Unset,
             auth_mode: AuthMode::SqlLogin,
@@ -1966,6 +2016,14 @@ impl ConnectionEditor {
         editor
             .warehouse_form
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        editor.oracle_form.update(cx, |form, cx| {
+            form.fill(
+                profile.database_type,
+                profile.oracle_options.as_ref(),
+                window,
+                cx,
+            )
+        });
         editor.environment = profile.environment;
         editor.database_type = profile.database_type;
         let server_placeholder = crate::engine_form::server_placeholder(profile.database_type);
@@ -2933,7 +2991,14 @@ impl ConnectionEditor {
             let (tunnel_profile, transport) = self.build_transport_inputs(cx, true)?;
             (route, tunnel_profile, transport)
         };
-        let sql_account = Some(self.sql_account.unwrap_or_else(Uuid::new_v4));
+        // Reuse the existing account id when one is bound; when editing without
+        // one, prefer the profile's own id (if free) so credentials live
+        // deterministically at `credential.<profile.id>`; for a brand-new
+        // profile pass `None` so `assemble_profile` uses the new profile's id.
+        let sql_account = self.sql_account.or_else(|| {
+            self.editing_id
+                .map(|id| ConnectionStore::global().preferred_auth_secret_id(id))
+        });
         let (server, port) = self.sentinel_host_fallback(cx);
         // A blank Name saves under the suggestion its placeholder shows
         // (engine-aware, e.g. a Kusto cluster URI), else the generic one.
@@ -2967,7 +3032,7 @@ impl ConnectionEditor {
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
             clickhouse_native_port: self.clickhouse_native_port.clone(),
-            username: self.username.clone(),
+            username: self.sign_in_username(cx),
             aws_region: self.aws_region.clone(),
             aws_profile: self.aws_profile.clone(),
             pg_oauth_issuer: self.pg_oauth_issuer.clone(),
@@ -3003,6 +3068,7 @@ impl ConnectionEditor {
         self.warehouse_form
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Save)?;
+        self.oracle_form.read(cx).apply(&mut profile);
         self.with_sentinel(profile, true, cx)
     }
 
@@ -3140,7 +3206,7 @@ impl ConnectionEditor {
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
             clickhouse_native_port: self.clickhouse_native_port.clone(),
-            username: self.username.clone(),
+            username: self.sign_in_username(cx),
             aws_region: self.aws_region.clone(),
             aws_profile: self.aws_profile.clone(),
             pg_oauth_issuer: self.pg_oauth_issuer.clone(),
@@ -3180,7 +3246,32 @@ impl ConnectionEditor {
         self.warehouse_form
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Test)?;
+        self.oracle_form.read(cx).apply(&mut profile);
         self.with_sentinel(profile, false, cx)
+    }
+
+    /// The user name for the profile. An external Oracle sign-in has none;
+    /// `/` is Oracle's own spelling of that and only passes the required-name
+    /// check here, since the Oracle section clears it.
+    fn sign_in_username(&self, cx: &gpui::App) -> String {
+        if self.oracle_form.read(cx).external_auth() {
+            "/".to_string()
+        } else {
+            self.username.clone()
+        }
+    }
+
+    /// Point the form at a `tnsnames.ora` alias: it stands in the Server
+    /// field on its own, because it already names the service.
+    fn apply_oracle_alias(&mut self, alias: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.server = alias.clone();
+        self.server_input
+            .update(cx, |state, cx| state.set_value(alias, window, cx));
+        self.database.clear();
+        self.database_all = true;
+        self.database_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.host_validation = validate_server_text(self.database_type, &self.server);
     }
 
     /// The typed name, or the suggestion shown under a blank Name field.
@@ -3293,10 +3384,10 @@ impl ConnectionEditor {
         // Cloud Lance secrets go to the keychain before the profile (which
         // holds only their references) is stored.
         let store = ConnectionStore::global();
-        let previous_cloud = self
-            .editing_id
-            .and_then(|id| store.get(id))
-            .and_then(|saved| saved.lance_remote);
+        let previous_profile = self.editing_id.and_then(|id| store.get(id));
+        let previous_cloud = previous_profile
+            .as_ref()
+            .and_then(|saved| saved.lance_remote.clone());
         if profile.is_lance_remote() {
             let cloud = self.lance_cloud.read(cx);
             let stored = match cloud.issues(true).into_iter().next() {
@@ -3376,20 +3467,26 @@ impl ConnectionEditor {
             // The form does not expose observed status or the favorite star;
             // carry both forward so saving an edit never clears health history
             // or unstars the profile.
-            if let Some(existing) = store.get(id) {
-                profile.status = existing.status;
+            if let Some(existing) = &previous_profile {
+                profile.status = existing.status.clone();
                 profile.favorite = existing.favorite;
                 // Redis database names and the visible-databases list are
                 // set from the explorer, not this form.
-                profile.redis_db_aliases = existing.redis_db_aliases;
-                profile.redis_visible_databases = existing.redis_visible_databases;
+                profile.redis_db_aliases = existing.redis_db_aliases.clone();
+                profile.redis_visible_databases = existing.redis_visible_databases.clone();
                 // Schemas hidden from the explorer are set there too.
-                profile.hidden_schemas = existing.hidden_schemas;
+                profile.hidden_schemas = existing.hidden_schemas.clone();
             }
             store.update(id, profile.clone());
             // Saving a session-only connection (one opened from a URL) keeps
             // it; its password just went to the keyring above.
             store.keep_unsaved(id);
+            // Delete any OS-keyring secrets (and orphaned SQL auth accounts)
+            // the previous profile referenced that are no longer used by the
+            // updated profile or any other saved profile.
+            if let Some(previous) = &previous_profile {
+                store.cleanup_orphaned_secrets(previous, Some(&profile));
+            }
         } else if let Some(original) = self.duplicate_of {
             // A duplicate lands beside the profile it was copied from.
             store.add_after(original, profile.clone());
@@ -4018,6 +4115,8 @@ impl ConnectionEditor {
         });
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.warehouse_form
+            .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        self.oracle_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
         if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
             self.server = server.to_string();
@@ -4829,10 +4928,16 @@ impl ConnectionEditor {
             // A libsql:// URL's authToken lands in the token field below.
             self.set_auth_mode(AuthMode::AuthToken, window, cx);
             self.sql_account = None;
-        } else if parsed.username.is_some() || parsed.password.is_some() {
+        } else if parsed.username.is_some()
+            || parsed.password.is_some()
+            || parsed.oracle_options.is_some()
+        {
             self.set_auth_mode(AuthMode::SqlLogin, window, cx);
             self.sql_account = None;
         }
+        self.oracle_form.update(cx, |form, cx| {
+            form.fill(parsed.engine, parsed.oracle_options.as_ref(), window, cx)
+        });
         if self.name.trim().is_empty() {
             self.name = crate::engine_form::derived_connection_name(&parsed);
             self.name_input
@@ -7221,7 +7326,8 @@ impl ConnectionEditor {
                 self.tls_trust_os_roots,
                 self.tls_direct,
                 self.lance_cloud.read(cx).fingerprint(),
-                self.warehouse_form.read(cx).fingerprint()
+                self.warehouse_form.read(cx).fingerprint(),
+                self.oracle_form.read(cx).fingerprint()
             ),
         )
     }
@@ -7282,6 +7388,7 @@ impl Render for ConnectionEditor {
         let lance_engine = self.database_type.is_lance();
         let lance_cloud = lance_engine && self.lance_cloud.read(cx).is_active();
         let database_type = self.database_type;
+        let oracle_external = self.oracle_form.read(cx).external_auth();
         // Wire-compatible labels carry an honesty note; first-party engines
         // with outside requirements (Oracle's Instant Client) a setup note.
         let compat_note = connection_engine_note(database_type);
@@ -7675,8 +7782,11 @@ impl Render for ConnectionEditor {
             )
             .into_any_element();
         // SQLite and DuckDB open a local file: there is nothing to encrypt.
-        let security_section = (!file_engine && !lance_engine)
-            .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
+        // Oracle's TLS settings are in its own section; these two boxes never
+        // reached its driver.
+        let security_section =
+            (!file_engine && !lance_engine && database_type != DatabaseType::Oracle)
+                .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
         let network_present = routing_section.is_some() || ssh_section.is_some();
         let network_body = div()
             .flex()
@@ -8154,8 +8264,16 @@ impl Render for ConnectionEditor {
                             .update(cx, |form, _| form.set_server_host(host));
                         body.child(self.warehouse_form.clone())
                     })
+                    .when(database_type == DatabaseType::Oracle, |body| {
+                        body.child(Self::section_label(&crate::localization::text(
+                            "connections.editor.oracle.section_label",
+                        )))
+                        .child(self.oracle_form.clone())
+                    })
                     // 4. Authentication options
-                    .when(!lance_engine && auth_mode != AuthMode::Warehouse, |body| {
+                    .when(
+                        !lance_engine && auth_mode != AuthMode::Warehouse && !oracle_external,
+                        |body| {
                         body.child(Self::section_label(&crate::localization::text(
                             "connections.editor.authentication_section",
                         )))
@@ -8166,7 +8284,7 @@ impl Render for ConnectionEditor {
                         ))
                     })
                     // 5/6. Username / Password (SQL Login) or auth hint
-                    .when(!file_engine && auth_mode == AuthMode::SqlLogin, |d| {
+                    .when(!file_engine && auth_mode == AuthMode::SqlLogin && !oracle_external, |d| {
                         let d = d.child(Self::render_sql_account_picker(self, cx)).child(
                             div()
                                 .flex()
@@ -9282,6 +9400,17 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         ));
     }
 
+    if let Some(id) = input.editing_id {
+        profile.id.0 = id;
+    }
+    let default_auth_secret_id = || {
+        if profile.id.0.is_nil() {
+            Uuid::new_v4()
+        } else {
+            profile.id.0
+        }
+    };
+
     profile.authentication = match input.auth_mode {
         // An empty field is an account that has no password (a saved one
         // shows the mask, never an empty field): the profile carries an empty
@@ -9291,7 +9420,7 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
             let account_id = if password.is_empty() {
                 None
             } else if input.persistable {
-                Some(input.sql_account.unwrap_or_else(Uuid::new_v4))
+                Some(input.sql_account.unwrap_or_else(default_auth_secret_id))
             } else {
                 input.sql_account
             };
@@ -9307,15 +9436,15 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
                 },
             }
         }
-        // A libSQL token is stored like a password (keyring entry keyed by a
-        // fresh id, or the saved entry's id when editing); a blank field is
+        // A libSQL token is stored like a password (keyring entry keyed by the
+        // profile id, or the saved entry's id when editing); a blank field is
         // an anonymous local server and needs no keyring entry at all.
         AuthMode::AuthToken => {
             let blank = password.trim().is_empty();
             let account_id = if blank {
                 None
             } else if input.persistable {
-                Some(input.sql_account.unwrap_or_else(Uuid::new_v4))
+                Some(input.sql_account.unwrap_or_else(default_auth_secret_id))
             } else {
                 input.sql_account
             };
@@ -9375,7 +9504,7 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
             let account_id = if blank {
                 None
             } else if input.persistable {
-                Some(input.sql_account.unwrap_or_else(Uuid::new_v4))
+                Some(input.sql_account.unwrap_or_else(default_auth_secret_id))
             } else {
                 input.sql_account
             };
@@ -9440,9 +9569,6 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         profile.ssh_tunnel = input.transport.ssh.clone();
     }
 
-    if let Some(id) = input.editing_id {
-        profile.id.0 = id;
-    }
     Ok(profile)
 }
 
@@ -10908,7 +11034,60 @@ mod tests {
         };
         assert_eq!(secret_ref.provider, SecretProvider::MacOsKeychain);
         assert_ne!(secret_ref.key, "must-not-persist");
-        assert!(Uuid::parse_str(&secret_ref.key).is_ok());
+        assert_eq!(secret_ref.key, profile.id.0.to_string());
+    }
+
+    #[test]
+    fn persistable_new_auth_token_uses_profile_id_and_edit_reuses_existing_account_id() {
+        let mut token_input = inputs();
+        token_input.database_type = DatabaseType::LibSql;
+        token_input.port = "443".to_string();
+        token_input.auth_mode = AuthMode::AuthToken;
+        token_input.password = "jwt-secret".to_string();
+        token_input.persistable = true;
+        token_input.sql_account = None;
+
+        let token_profile = assemble_profile(token_input).unwrap();
+        let AuthenticationType::AuthToken { secret_ref } = token_profile.authentication else {
+            panic!("expected AuthToken");
+        };
+        assert_eq!(secret_ref.provider, SecretProvider::MacOsKeychain);
+        assert_eq!(secret_ref.key, token_profile.id.0.to_string());
+
+        let existing_profile_id = Uuid::new_v4();
+        let existing_account_id = Uuid::new_v4();
+        let mut edit_input = inputs();
+        edit_input.editing_id = Some(existing_profile_id);
+        edit_input.sql_account = Some(existing_account_id);
+        edit_input.password = "updated-password".to_string();
+        edit_input.persistable = true;
+
+        let edited = assemble_profile(edit_input).unwrap();
+        let AuthenticationType::SqlLogin { secret_ref, .. } = edited.authentication else {
+            panic!("expected SQL login");
+        };
+        assert_eq!(edited.id.0, existing_profile_id);
+        assert_eq!(secret_ref.provider, SecretProvider::MacOsKeychain);
+        assert_eq!(
+            secret_ref.key,
+            existing_account_id.to_string(),
+            "editing a profile with an existing account id must never mint a new UUID"
+        );
+    }
+
+    #[test]
+    fn non_persistable_test_profile_keeps_typed_password_in_memory_without_keychain_ref() {
+        let mut input = inputs();
+        input.persistable = false;
+        input.sql_account = None;
+        input.password = "unsaved-test-password".to_string();
+
+        let profile = assemble_profile(input).unwrap();
+        let AuthenticationType::SqlLogin { secret_ref, .. } = profile.authentication else {
+            panic!("expected SQL login");
+        };
+        assert_eq!(secret_ref.provider, SecretProvider::InMemory);
+        assert_eq!(secret_ref.key, "unsaved-test-password");
     }
 
     #[test]
@@ -12000,6 +12179,124 @@ mod tests {
     // The palette's "Open Lance Dataset or LanceDB…" opened the form with
     // the engine picker still on Microsoft SQL Server while the fields below
     // were already Lance's.
+    #[test]
+    fn oracle_server_field_takes_hosts_aliases_and_connect_strings() {
+        for valid in [
+            "db.example.com",
+            "10.0.0.5",
+            "MYDB_HIGH",
+            "prod.corp.com",
+            "db:1521/SALES",
+            "//db/SALES",
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=h)(PORT=1))(CONNECT_DATA=(SID=X)))",
+        ] {
+            assert_eq!(
+                validate_server_text(DatabaseType::Oracle, valid),
+                HostValidationResult::Valid,
+                "{valid}"
+            );
+        }
+        for invalid in ["(DESCRIPTION=(ADDRESS=(HOST=h))", "my db", "db!"] {
+            assert_eq!(
+                validate_server_text(DatabaseType::Oracle, invalid),
+                HostValidationResult::InvalidHost,
+                "{invalid}"
+            );
+        }
+        assert_eq!(
+            validate_server_text(DatabaseType::Oracle, " "),
+            HostValidationResult::Empty
+        );
+    }
+
+    #[gpui::test]
+    fn pasted_oracle_url_fills_the_oracle_section_and_builds_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            editor.prefill_from_parsed(
+                sqlly_core::parse_connection_url(
+                    "oracle://app:pw@db.example.com:2484/SALES?role=sysoper&proxy_user=hr&protocol=tcps&wallet=/w",
+                )
+                .unwrap(),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |editor, window, cx| {
+            let built = editor.build_profile(cx).expect("saveable");
+            let options = built.oracle_options.expect("options");
+            assert_eq!(options.session_role, sqlly_core::OracleSessionRole::Sysoper);
+            assert_eq!(options.proxy_user.as_deref(), Some("hr"));
+            assert!(options.use_tcps && options.ssl_server_dn_match);
+            assert_eq!(options.wallet_dir.as_deref(), Some("/w"));
+            assert_eq!(built.authentication.username(), Some("app"));
+
+            // Another engine takes none of it along.
+            editor.apply_engine(DatabaseType::Postgres, window, cx);
+            assert_eq!(editor.build_profile(cx).unwrap().oracle_options, None);
+        });
+    }
+
+    #[gpui::test]
+    fn oracle_profile_with_external_sign_in_reopens_without_a_user_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut profile =
+            ConnectionProfile::sql_login("Ora", "db", "", sqlly_core::SecretRef::empty_in_memory());
+        profile.database_type = DatabaseType::Oracle;
+        profile.port = 1521;
+        profile.database = Some("S".into());
+        profile.oracle_options = Some(sqlly_core::OracleConnectionOptions {
+            external_auth: true,
+            module: Some("nightly".into()),
+            ..Default::default()
+        });
+        let options = profile.oracle_options.clone();
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        cx.run_until_parked();
+        view.update(cx, |editor, cx| {
+            let built = editor.build_profile(cx).expect("saveable without a user");
+            assert_eq!(built.oracle_options, options);
+            assert_eq!(built.authentication.username(), Some(""));
+        });
+    }
+
+    #[gpui::test]
+    fn picked_tns_alias_replaces_the_address_and_remembers_its_folder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(
+            folder.path().join("tnsnames.ora"),
+            "SALES_HIGH=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=a)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=s)))",
+        )
+        .unwrap();
+        let entry = sqlly_core::resolve_tns_alias("sales_high", Some(folder.path())).unwrap();
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            editor.name = "Sales".into();
+            editor.username = "app".into();
+            editor.apply_engine(DatabaseType::Oracle, window, cx);
+            editor.database = "OLD".into();
+            editor.database_all = false;
+            editor
+                .oracle_form
+                .update(cx, |form, cx| form.choose_alias(&entry, window, cx));
+        });
+        cx.run_until_parked();
+        view.update(cx, |editor, cx| {
+            assert_eq!(editor.host_validation, HostValidationResult::Valid);
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(built.server, "SALES_HIGH");
+            assert_eq!(built.database, None);
+            assert_eq!(
+                built.oracle_options.unwrap().tns_admin,
+                Some(folder.path().to_string_lossy().into_owned())
+            );
+        });
+    }
+
     #[gpui::test]
     fn palette_lance_entry_moves_the_engine_picker_too(cx: &mut gpui::TestAppContext) {
         let (view, cx, _temp) = make_editor(cx);

@@ -2643,6 +2643,9 @@ fn spill_page_burst_coalesces_to_one_read_of_last_window(cx: &mut gpui::TestAppC
     let gen_before = view.read_with(cx, |v, _cx| v.spill_paging[0].generation);
 
     // Three scroll targets in quick succession — no clock advance between.
+    // The first far jump dispatches immediately (zero debounce on a blank
+    // teleport like Ctrl+End), while subsequent jumps in the burst coalesce
+    // behind one debounce timer so only the final target runs next.
     for target in [50_000usize, 100_000, 150_000] {
         grid_state.update(cx, |s, cx| {
             let row_h = s.row_height;
@@ -2657,10 +2660,14 @@ fn spill_page_burst_coalesces_to_one_read_of_last_window(cx: &mut gpui::TestAppC
     view.read_with(cx, |v, _cx| {
         let st = &v.spill_paging[0];
         assert!(st.pending.is_some(), "latest request recorded");
-        assert!(st.debounce.is_some(), "one timer armed for the whole burst");
+        assert!(
+            st.debounce.is_some(),
+            "one timer armed for the trailing burst"
+        );
         assert_eq!(
-            st.generation, gen_before,
-            "no read spawned before the debounce fires"
+            st.generation,
+            gen_before + 1,
+            "first teleport dispatched immediately; trailing burst debounced"
         );
     });
 
@@ -2671,8 +2678,8 @@ fn spill_page_burst_coalesces_to_one_read_of_last_window(cx: &mut gpui::TestAppC
     view.read_with(cx, |v, cx| {
         assert_eq!(
             v.spill_paging[0].generation,
-            gen_before + 1,
-            "the burst spawned exactly one read"
+            gen_before + 2,
+            "trailing burst coalesced to one additional read"
         );
         assert!(
             v.spill_paging[0].read.is_none(),
@@ -2888,8 +2895,8 @@ fn clear_mid_flight_cancels_spill_paging_and_applies_nothing(cx: &mut gpui::Test
     view.update(cx, |v, cx| v.maybe_page_spill(0, cx));
     view.read_with(cx, |v, _cx| {
         assert!(
-            v.spill_paging[0].debounce.is_some(),
-            "page request scheduled before the clear"
+            v.spill_paging[0].debounce.is_some() || v.spill_paging[0].read.is_some(),
+            "page request scheduled or in flight before the clear"
         );
     });
 
@@ -4363,24 +4370,28 @@ fn streaming_notify_coalesces_rows_bursts(cx: &mut gpui::TestAppContext) {
         for i in 0..50i64 {
             v.handle_event(rows_batch(i..i + 1), cx);
         }
-        assert!(v.streaming_notify_pending, "repaint owed");
+        assert!(v.streaming_notify_pending, "trailing repaint owed");
         assert!(
             v.streaming_notify_task.is_some(),
-            "one timer armed for the whole burst"
+            "one timer armed for the trailing burst"
         );
     });
     cx.run_until_parked();
     assert_eq!(
         notify_count.get(),
-        0,
-        "no view repaint until the frame timer fires"
+        1,
+        "first rows batch paints immediately; remaining 49 wait for the frame timer"
     );
 
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(20));
     cx.run_until_parked();
 
-    assert_eq!(notify_count.get(), 1, "burst coalesced to a single notify");
+    assert_eq!(
+        notify_count.get(),
+        2,
+        "first batch painted immediately and trailing burst coalesced to one notify"
+    );
     view.read_with(cx, |v, _cx| {
         assert_eq!(v.total_rows(), 50);
     });

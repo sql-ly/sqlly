@@ -204,6 +204,24 @@ impl<'a> StrictLexer<'a> {
         out
     }
 
+    /// The leading tokens of `src`, up to and including the first one
+    /// `keep_going` returns false for.
+    pub(crate) fn tokenize_while(
+        src: &'a str,
+        dialect: Dialect,
+        mut keep_going: impl FnMut(&Token<'a>) -> bool,
+    ) -> Vec<Token<'a>> {
+        let mut lexer = Self::new(src, dialect);
+        let mut out = Vec::new();
+        while let Some(t) = lexer.next_token() {
+            out.push(t);
+            if !keep_going(&t) {
+                break;
+            }
+        }
+        out
+    }
+
     /// [`StrictLexer::tokenize`], letting `claim` read text first. It is
     /// called at the start of every token with the offset and the tokens so
     /// far; it either pushes tokens covering the text it recognises and

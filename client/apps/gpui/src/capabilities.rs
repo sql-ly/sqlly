@@ -100,6 +100,10 @@ pub enum AdminTool {
     /// ClickHouse Storage Studio: partitions, active parts, merges, mutations,
     /// per-column codec breakdown, and A/B query benchmarking.
     ClickHouseStorageStudio,
+    /// Oracle Enterprise Studio: Toad-grade DBA & PL/SQL workspace (Health Check,
+    /// Session Browser, Storage & Tablespaces, AWR/ASH/Tuning, Invalid Objects,
+    /// Scheduler Jobs, Data Pump & SQL*Loader, Parameters/SGA/PGA, PDBs/Links/Recycle Bin).
+    OracleEnterpriseStudio,
 }
 
 impl AdminTool {
@@ -131,6 +135,7 @@ impl AdminTool {
             "tools.redisCommands" => Some(Self::RedisCommandHelper),
             "tools.clickhouseHealthDoctor" => Some(Self::ClickHouseHealthDoctor),
             "tools.clickhouseStorageStudio" => Some(Self::ClickHouseStorageStudio),
+            "tools.oracleEnterpriseStudio" => Some(Self::OracleEnterpriseStudio),
             _ => None,
         }
     }
@@ -163,6 +168,7 @@ impl AdminTool {
             Self::RedisCommandHelper => "explorer.capabilities.tool_redis_command_helper",
             Self::ClickHouseHealthDoctor => "explorer.capabilities.tool_clickhouse_health_doctor",
             Self::ClickHouseStorageStudio => "explorer.capabilities.tool_clickhouse_storage_studio",
+            Self::OracleEnterpriseStudio => "explorer.capabilities.tool_oracle_enterprise_studio",
         })
     }
 }
@@ -646,6 +652,12 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
                 "explorer.capabilities.reason_clickhouse_storage_studio_unsupported",
             ),
         },
+        OracleEnterpriseStudio => match db.connection_kind() {
+            ConnectionKind::OracleNet => Capability::Available,
+            _ => Capability::Unavailable(
+                "explorer.capabilities.reason_oracle_enterprise_studio_unsupported",
+            ),
+        },
         // SQLite has no sessions or counters, but the file's size, free list
         // and contents make a real (if smaller) dashboard.
         ServerDashboard => match db.connection_kind() {
@@ -1051,6 +1063,7 @@ mod tests {
             RedisClusterTopology,
             ClickHouseHealthDoctor,
             ClickHouseStorageStudio,
+            OracleEnterpriseStudio,
         ];
         let mut checked = 0;
         for db in DatabaseType::ALL {

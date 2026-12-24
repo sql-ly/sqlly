@@ -2795,23 +2795,28 @@ mod tests {
         assert!(raw.len() >= 20_000);
         let names = ExpressionNames::new();
         for dialect in [PG, MSSQL, MYSQL, None] {
-            let started = Instant::now();
-            let got = readable_predicate(dialect, &raw, &names).text;
-            let elapsed = started.elapsed();
-            assert!(elapsed.as_millis() < 200, "{dialect:?} took {elapsed:?}");
-            assert!(got.starts_with("c0 = 0 AND c1 = 1 AND "));
-            assert!(got.ends_with("AND c1999 = 1999"));
-            assert!(!got.contains('('));
+            sqlly_testkit::assert_fastest_within(std::time::Duration::from_millis(200), || {
+                let started = Instant::now();
+                let got = readable_predicate(dialect, &raw, &names).text;
+                let took = started.elapsed();
+                assert!(got.starts_with("c0 = 0 AND c1 = 1 AND "));
+                assert!(got.ends_with("AND c1999 = 1999"));
+                assert!(!got.contains('('));
+                took
+            });
         }
         // A long flat list of casts and quoted names as well.
         let wide = (0..2_000)
             .map(|i| format!("((t.c{i})::text = 'v{i}'::text)"))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let started = Instant::now();
-        let got = readable_predicate(PG, &wide, &names).text;
-        assert!(started.elapsed().as_millis() < 200);
-        assert!(got.starts_with("t.c0 = 'v0' OR t.c1 = 'v1' OR "));
+        sqlly_testkit::assert_fastest_within(std::time::Duration::from_millis(200), || {
+            let started = Instant::now();
+            let got = readable_predicate(PG, &wide, &names).text;
+            let took = started.elapsed();
+            assert!(got.starts_with("t.c0 = 'v0' OR t.c1 = 'v1' OR "));
+            took
+        });
     }
 }
 

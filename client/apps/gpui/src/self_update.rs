@@ -637,6 +637,22 @@ impl InstallState {
             Self::Downloading { .. } | Self::Preparing | Self::CleaningUp
         )
     }
+
+    /// How full the dialog's progress button is (0 to 1) while the install is
+    /// busy, or `None` when the ordinary button shows. A download whose size
+    /// the server didn't send stays empty (its label counts the megabytes);
+    /// every byte is in once the update is being checked.
+    pub fn progress_fraction(&self) -> Option<f32> {
+        match self {
+            Self::Downloading {
+                received,
+                total: Some(total),
+            } if *total > 0 => Some((*received as f64 / *total as f64).min(1.0) as f32),
+            Self::Downloading { .. } | Self::CleaningUp => Some(0.0),
+            Self::Preparing => Some(1.0),
+            Self::Idle | Self::Ready(_) | Self::Failed(_) => None,
+        }
+    }
 }
 
 /// A staged update, ready for [`launch_installer`].
@@ -1373,10 +1389,13 @@ fn windows_signature(path: &Path) -> Option<(String, String)> {
          \"$($s.Status)|$($s.SignerCertificate.Subject)\"",
         ps_quote(&path.to_string_lossy())
     );
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let (status, subject) = text.split_once('|')?;
     Some((status.to_string(), subject.to_string()))
@@ -1391,15 +1410,13 @@ fn prepare_windows(zip: &Path, dir: &Path, exe: &Path) -> Result<PreparedUpdate,
         ps_quote(&zip.to_string_lossy()),
         ps_quote(&staging.to_string_lossy())
     );
-    run(
-        std::process::Command::new("powershell.exe").args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &script,
-        ]),
-        "updates.errors.unpack_update",
-    )?;
+    let mut expand_cmd = std::process::Command::new("powershell.exe");
+    expand_cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    {
+        use std::os::windows::process::CommandExt;
+        expand_cmd.creation_flags(0x0800_0000);
+    }
+    run(&mut expand_cmd, "updates.errors.unpack_update")?;
     let new_exe = staging.join("SQLLY.exe");
     if !new_exe.is_file() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -2692,6 +2709,24 @@ mod tests {
         assert_eq!(parse_sha256(&hex[..62]), None);
         assert_eq!(parse_sha256(&format!("zz{}", &hex[2..])), None);
         assert_eq!(parse_sha256(&"é".repeat(32)), None);
+    }
+
+    #[test]
+    fn progress_fraction_follows_the_download() {
+        let downloading =
+            |received, total| InstallState::Downloading { received, total }.progress_fraction();
+        assert_eq!(downloading(0, Some(200)), Some(0.0));
+        assert_eq!(downloading(50, Some(200)), Some(0.25));
+        assert_eq!(downloading(300, Some(200)), Some(1.0));
+        assert_eq!(downloading(300, None), Some(0.0));
+        assert_eq!(downloading(300, Some(0)), Some(0.0));
+        assert_eq!(InstallState::Preparing.progress_fraction(), Some(1.0));
+        assert_eq!(InstallState::CleaningUp.progress_fraction(), Some(0.0));
+        assert_eq!(InstallState::Idle.progress_fraction(), None);
+        assert_eq!(
+            InstallState::Failed("nope".into()).progress_fraction(),
+            None
+        );
     }
 
     #[test]

@@ -461,28 +461,52 @@ impl ConnectionStore {
     /// Lifts legacy cleartext SQL Login passwords from `connections.json` into
     /// the platform secret store and rewrites the profile to a keychain
     /// account reference.
+    ///
+    /// Uses `profile.id` as the keyring account UUID whenever it is non-nil
+    /// and not already taken by another account or secret slot, so re-seeding
+    /// or re-launching a profile with the same id updates its entry in place
+    /// instead of minting unbounded orphan entries in the OS keyring.
     fn migrate_in_memory_sql_passwords(path: &Path, data: &mut ConnectionStoreData) {
         let mut migrated = false;
-        for profile in &mut data.profiles {
-            // A libSQL auth token moves to the keyring the same way, but
-            // owns no reusable SQL account (it has no user name).
-            let username = match &profile.authentication {
-                AuthenticationType::SqlLogin { username, .. } => Some(username.clone()),
-                AuthenticationType::AuthToken { .. } | AuthenticationType::Warehouse(_) => None,
-                _ => continue,
+        for idx in 0..data.profiles.len() {
+            // A libSQL auth token, PostgreSQL OAuth secret or warehouse secret
+            // moves to the keyring the same way, but owns no reusable SQL
+            // account.
+            let (profile_id, name, username, password) = {
+                let profile = &data.profiles[idx];
+                let username = match &profile.authentication {
+                    AuthenticationType::SqlLogin { username, .. } => Some(username.clone()),
+                    AuthenticationType::AuthToken { .. }
+                    | AuthenticationType::PostgresOAuth { .. }
+                    | AuthenticationType::Warehouse(_) => None,
+                    _ => continue,
+                };
+                let Some(secret_ref) = profile.authentication.secret_ref() else {
+                    continue;
+                };
+                if secret_ref.provider != SecretProvider::InMemory || secret_ref.key.is_empty() {
+                    continue;
+                }
+                (
+                    profile.id.0,
+                    profile.name.clone(),
+                    username,
+                    secret_ref.key.clone(),
+                )
             };
-            let name = profile.name.clone();
-            let Some(secret_ref) = profile.authentication.secret_ref_mut() else {
-                continue;
+            let stored = if !profile_id.is_nil()
+                && !is_secret_id_taken_for_auth(data, profile_id, None)
+            {
+                crate::sql_credentials::store_password(profile_id, &password).map(|()| profile_id)
+            } else {
+                crate::sql_credentials::migrate_legacy_password(&password)
             };
-            if secret_ref.provider != SecretProvider::InMemory || secret_ref.key.is_empty() {
-                continue;
-            }
-            let password = secret_ref.key.clone();
-            match crate::sql_credentials::migrate_legacy_password(&password) {
+            match stored {
                 Ok(account_id) => {
-                    secret_ref.provider = SecretProvider::MacOsKeychain;
-                    secret_ref.key = account_id.to_string();
+                    if let Some(secret_ref) = data.profiles[idx].authentication.secret_ref_mut() {
+                        secret_ref.provider = SecretProvider::MacOsKeychain;
+                        secret_ref.key = account_id.to_string();
+                    }
                     if let Some(username) = username {
                         let account = SqlAuthAccount {
                             id: account_id,
@@ -503,7 +527,7 @@ impl ConnectionStore {
                     eprintln!(
                         "warning: failed to migrate SQL password to keychain for \
                          connection \"{}\": {error}",
-                        profile.name
+                        data.profiles[idx].name
                     );
                 }
             }
@@ -819,6 +843,94 @@ impl ConnectionStore {
         self.persist();
     }
 
+    /// Pick a deterministic keyring secret id for `profile_id`'s primary auth
+    /// secret: `profile_id` itself whenever it is non-nil and not already
+    /// claimed by another profile, tunnel profile, non-auth secret slot, or
+    /// unrelated `SqlAuthAccount`; otherwise a fresh random UUID.
+    pub fn preferred_auth_secret_id(&self, profile_id: Uuid) -> Uuid {
+        if profile_id.is_nil() {
+            return Uuid::new_v4();
+        }
+        let guard = self.inner.read();
+        if is_secret_id_taken_for_auth(&guard, profile_id, Some(profile_id)) {
+            Uuid::new_v4()
+        } else {
+            profile_id
+        }
+    }
+
+    /// Whether any other saved profile (excluding `exclude_profile_id`) or any
+    /// saved tunnel profile references `secret_id` in the OS keyring.
+    pub fn is_keychain_secret_referenced_by_other(
+        &self,
+        secret_id: Uuid,
+        exclude_profile_id: Option<Uuid>,
+    ) -> bool {
+        let guard = self.inner.read();
+        is_secret_id_referenced_in_store(&guard, secret_id, exclude_profile_id)
+    }
+
+    /// Delete every OS-keyring secret (and matching `SqlAuthAccount` entry)
+    /// that `previous` referenced and `current` no longer references, provided
+    /// no other profile or tunnel profile in this store still references it.
+    pub fn cleanup_orphaned_secrets(
+        &self,
+        previous: &ConnectionProfile,
+        current: Option<&ConnectionProfile>,
+    ) {
+        let old_ids = profile_keychain_secret_ids(previous);
+        let kept_ids = current.map(profile_keychain_secret_ids).unwrap_or_default();
+        let exclude_id = Some(previous.id.0);
+
+        let mut removed_account = false;
+        for secret_id in old_ids {
+            if kept_ids.contains(&secret_id) {
+                continue;
+            }
+            if self.is_keychain_secret_referenced_by_other(secret_id, exclude_id) {
+                continue;
+            }
+            let _ = crate::sql_credentials::delete_password(secret_id);
+            let mut guard = self.inner.write();
+            let before = guard.sql_auth_accounts.len();
+            guard
+                .sql_auth_accounts
+                .retain(|account| account.id != secret_id);
+            if guard.sql_auth_accounts.len() != before {
+                removed_account = true;
+            }
+        }
+        if removed_account {
+            self.persist();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let was_pg_oauth = previous.authentication.is_pg_oauth_device_flow();
+            let still_pg_oauth =
+                current.is_some_and(|profile| profile.authentication.is_pg_oauth_device_flow());
+            if was_pg_oauth && !still_pg_oauth {
+                crate::pg_oauth_token::forget(previous.id.0);
+            }
+        }
+    }
+
+    /// Remove profile `id` from the store and delete every OS-keyring secret
+    /// (and matching `SqlAuthAccount` metadata) referenced exclusively by it,
+    /// leaving shared SQL auth accounts and shared tunnel secrets intact.
+    pub fn remove_with_secrets(&self, id: Uuid) -> Option<ConnectionProfile> {
+        if self.is_proxied() {
+            return None;
+        }
+        let removed = self.get(id)?;
+        self.remove(id);
+        self.cleanup_orphaned_secrets(&removed, None);
+        // Drop any cached PostgreSQL OAuth sign-in token even if the profile's
+        // auth mode changed earlier without clearing it.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::pg_oauth_token::forget(id);
+        Some(removed)
+    }
+
     // ---- Entity management (clients / projects / environments) ----
 
     pub fn clients(&self) -> Vec<ClientEntity> {
@@ -1042,6 +1154,7 @@ impl ConnectionStore {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            oracle_options: None,
             masking: sqlly_core::MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1127,6 +1240,150 @@ impl ConnectionStore {
         }
         imported
     }
+}
+
+fn push_keychain_secret_id(secret_ref: &SecretRef, ids: &mut Vec<Uuid>) {
+    if secret_ref.provider == SecretProvider::MacOsKeychain
+        && let Ok(id) = Uuid::parse_str(&secret_ref.key)
+    {
+        ids.push(id);
+    }
+}
+
+fn collect_ssh_hop_secret_ids(hop: &sqlly_core::connection::SshHop, ids: &mut Vec<Uuid>) {
+    match &hop.auth {
+        sqlly_core::connection::SshAuth::Password { secret_ref } => {
+            push_keychain_secret_id(secret_ref, ids);
+        }
+        sqlly_core::connection::SshAuth::KeyFile {
+            passphrase: Some(secret_ref),
+            ..
+        } => {
+            push_keychain_secret_id(secret_ref, ids);
+        }
+        _ => {}
+    }
+}
+
+fn collect_ssh_tunnel_secret_ids(
+    tunnel: &sqlly_core::connection::SshTunnelConfig,
+    ids: &mut Vec<Uuid>,
+) {
+    collect_ssh_hop_secret_ids(&tunnel.target, ids);
+    if let Some(jump) = &tunnel.jump {
+        collect_ssh_hop_secret_ids(jump, ids);
+    }
+}
+
+fn collect_transport_secret_ids(transport: &TransportChain, ids: &mut Vec<Uuid>) {
+    if let Some(ssh) = &transport.ssh {
+        collect_ssh_tunnel_secret_ids(ssh, ids);
+    }
+    if let Some(password) = transport.proxy.as_ref().and_then(|p| p.password.as_ref()) {
+        push_keychain_secret_id(password, ids);
+    }
+}
+
+fn collect_non_auth_profile_secret_ids(profile: &ConnectionProfile, ids: &mut Vec<Uuid>) {
+    if let Some(secret_ref) = profile
+        .redis_sentinel
+        .as_ref()
+        .and_then(|s| s.sentinel_password_ref.as_ref())
+    {
+        push_keychain_secret_id(secret_ref, ids);
+    }
+    if let Some(tunnel) = &profile.ssh_tunnel {
+        collect_ssh_tunnel_secret_ids(tunnel, ids);
+    }
+    collect_transport_secret_ids(&profile.transport, ids);
+    if let Some(config) = &profile.lance_remote {
+        for secret_ref in config.credentials.secret_refs() {
+            push_keychain_secret_id(secret_ref, ids);
+        }
+    }
+}
+
+/// Every OS-keyring (`MacOsKeychain`) secret UUID referenced anywhere on
+/// `profile` (primary auth password/token, Redis Sentinel password, SSH
+/// tunnel password/passphrase, proxy password, warehouse secrets, and cloud
+/// Lance credentials),
+/// sorted and deduplicated.
+pub fn profile_keychain_secret_ids(profile: &ConnectionProfile) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    if let Some(secret_ref) = profile.authentication.secret_ref() {
+        push_keychain_secret_id(secret_ref, &mut ids);
+    }
+    collect_non_auth_profile_secret_ids(profile, &mut ids);
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+fn profile_auth_keychain_secret_id(profile: &ConnectionProfile) -> Option<Uuid> {
+    let secret_ref = profile.authentication.secret_ref()?;
+    if secret_ref.provider == SecretProvider::MacOsKeychain {
+        Uuid::parse_str(&secret_ref.key).ok()
+    } else {
+        None
+    }
+}
+
+fn is_secret_id_referenced_in_store(
+    data: &ConnectionStoreData,
+    secret_id: Uuid,
+    exclude_profile_id: Option<Uuid>,
+) -> bool {
+    if data.profiles.iter().any(|profile| {
+        Some(profile.id.0) != exclude_profile_id
+            && profile_keychain_secret_ids(profile).contains(&secret_id)
+    }) {
+        return true;
+    }
+    let mut tunnel_ids = Vec::new();
+    for tunnel in &data.tunnel_profiles {
+        tunnel_ids.clear();
+        collect_transport_secret_ids(&tunnel.chain, &mut tunnel_ids);
+        if tunnel_ids.contains(&secret_id) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `candidate` is already claimed by another profile, a tunnel
+/// profile, a non-auth secret slot on `owner_profile_id`, or an existing
+/// `SqlAuthAccount` that does not already belong to `owner_profile_id`'s
+/// primary auth slot.
+fn is_secret_id_taken_for_auth(
+    data: &ConnectionStoreData,
+    candidate: Uuid,
+    owner_profile_id: Option<Uuid>,
+) -> bool {
+    if is_secret_id_referenced_in_store(data, candidate, owner_profile_id) {
+        return true;
+    }
+    if let Some(owner_id) = owner_profile_id
+        && let Some(owner) = data.profiles.iter().find(|p| p.id.0 == owner_id)
+    {
+        let mut non_auth_ids = Vec::new();
+        collect_non_auth_profile_secret_ids(owner, &mut non_auth_ids);
+        if non_auth_ids.contains(&candidate) {
+            return true;
+        }
+    }
+    if data
+        .sql_auth_accounts
+        .iter()
+        .any(|account| account.id == candidate)
+    {
+        let owned_by_profile = owner_profile_id
+            .and_then(|owner_id| data.profiles.iter().find(|p| p.id.0 == owner_id))
+            .is_some_and(|owner| profile_auth_keychain_secret_id(owner) == Some(candidate));
+        if !owned_by_profile {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1754,6 +2011,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
                 tls_direct: false,
@@ -1940,6 +2198,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
                 tls_direct: false,
@@ -2034,6 +2293,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
                 tls_direct: false,
@@ -2767,6 +3027,376 @@ mod tests {
         assert!(store.tunnel_profiles().is_empty());
         assert!(store.get(profile_id).unwrap().tunnel_profile.is_none());
 
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn remove_with_secrets_deletes_unique_sql_login_and_auth_token_secrets_and_account() {
+        keyring::mock::install();
+        let tmp =
+            std::env::temp_dir().join(format!("sqlly-test-rm-unique-{}.json", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+
+        let sql_secret_id = Uuid::new_v4();
+        crate::sql_credentials::store_password(sql_secret_id, "sql-secret").unwrap();
+        let sql_profile = ConnectionProfile::sql_login(
+            "SQL Unique",
+            "db.example.com",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: sql_secret_id.to_string(),
+            },
+        );
+        let sql_profile_id = sql_profile.id.0;
+        store.add(sql_profile);
+        store.upsert_sql_auth_account(SqlAuthAccount {
+            id: sql_secret_id,
+            name: "SQL Unique".into(),
+            username: "sa".into(),
+        });
+
+        let token_secret_id = Uuid::new_v4();
+        crate::sql_credentials::store_password(token_secret_id, "jwt-token").unwrap();
+        let token_profile = ConnectionProfile::auth_token(
+            "Turso Unique",
+            "shop.turso.io",
+            443,
+            SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: token_secret_id.to_string(),
+            },
+        );
+        let token_profile_id = token_profile.id.0;
+        store.add(token_profile);
+
+        assert!(store.remove_with_secrets(sql_profile_id).is_some());
+        assert!(store.get(sql_profile_id).is_none());
+        assert_eq!(
+            crate::sql_credentials::load_password(sql_secret_id).unwrap(),
+            None,
+            "deleting a profile must delete its unique SqlLogin keyring entry"
+        );
+        assert!(
+            store.sql_auth_accounts().is_empty(),
+            "deleting a profile must remove its orphaned SqlAuthAccount"
+        );
+
+        assert!(store.remove_with_secrets(token_profile_id).is_some());
+        assert!(store.get(token_profile_id).is_none());
+        assert_eq!(
+            crate::sql_credentials::load_password(token_secret_id).unwrap(),
+            None,
+            "deleting a profile must delete its unique AuthToken keyring entry"
+        );
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn remove_with_secrets_keeps_shared_sql_account_and_shared_tunnel_secrets() {
+        keyring::mock::install();
+        let tmp =
+            std::env::temp_dir().join(format!("sqlly-test-rm-shared-{}.json", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+
+        let shared_sql_id = Uuid::new_v4();
+        let shared_ssh_id = Uuid::new_v4();
+        let unique_sentinel_id = Uuid::new_v4();
+        crate::sql_credentials::store_password(shared_sql_id, "shared-sql-pw").unwrap();
+        crate::sql_credentials::store_password(shared_ssh_id, "shared-ssh-pw").unwrap();
+        crate::sql_credentials::store_password(unique_sentinel_id, "unique-sentinel-pw").unwrap();
+
+        let shared_ssh = sqlly_core::connection::SshTunnelConfig {
+            target: sqlly_core::connection::SshHop {
+                host: "bastion.example.com".into(),
+                port: 22,
+                username: "deploy".into(),
+                auth: sqlly_core::connection::SshAuth::Password {
+                    secret_ref: SecretRef {
+                        provider: SecretProvider::MacOsKeychain,
+                        key: shared_ssh_id.to_string(),
+                    },
+                },
+            },
+            jump: None,
+            keepalive: Default::default(),
+        };
+
+        let mut profile_a = ConnectionProfile::sql_login(
+            "App A",
+            "a.example.com",
+            "shared_user",
+            SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: shared_sql_id.to_string(),
+            },
+        );
+        profile_a.ssh_tunnel = Some(shared_ssh.clone());
+        profile_a.transport.ssh = Some(shared_ssh.clone());
+        profile_a.redis_sentinel = Some(sqlly_core::RedisSentinelConfig {
+            master_name: "mymaster".into(),
+            sentinels: vec!["10.0.0.1:26379".into()],
+            sentinel_password_ref: Some(SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: unique_sentinel_id.to_string(),
+            }),
+            prefer_replica_reads: false,
+        });
+        let id_a = profile_a.id.0;
+
+        let mut profile_b = ConnectionProfile::sql_login(
+            "App B",
+            "b.example.com",
+            "shared_user",
+            SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: shared_sql_id.to_string(),
+            },
+        );
+        profile_b.ssh_tunnel = Some(shared_ssh.clone());
+        profile_b.transport.ssh = Some(shared_ssh);
+        let id_b = profile_b.id.0;
+
+        store.add(profile_a);
+        store.add(profile_b);
+        store.upsert_sql_auth_account(SqlAuthAccount {
+            id: shared_sql_id,
+            name: "Shared".into(),
+            username: "shared_user".into(),
+        });
+
+        // Removing A must keep shared SQL and SSH secrets intact, while still
+        // deleting A's unique Sentinel secret.
+        assert!(store.remove_with_secrets(id_a).is_some());
+        assert_eq!(
+            crate::sql_credentials::load_password(shared_sql_id)
+                .unwrap()
+                .as_deref(),
+            Some("shared-sql-pw"),
+            "shared SQL account password must survive when another profile still uses it"
+        );
+        assert_eq!(
+            store.sql_auth_accounts().len(),
+            1,
+            "shared SqlAuthAccount metadata must survive while another profile uses it"
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(shared_ssh_id)
+                .unwrap()
+                .as_deref(),
+            Some("shared-ssh-pw"),
+            "shared SSH secret must survive when another profile still uses it"
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(unique_sentinel_id).unwrap(),
+            None,
+            "unshared Sentinel secret must be deleted with its profile"
+        );
+
+        // Removing the last referencing profile cleans up the shared secrets too.
+        assert!(store.remove_with_secrets(id_b).is_some());
+        assert_eq!(
+            crate::sql_credentials::load_password(shared_sql_id).unwrap(),
+            None
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(shared_ssh_id).unwrap(),
+            None
+        );
+        assert!(store.sql_auth_accounts().is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn cleanup_orphaned_secrets_deletes_secret_when_switching_auth_away_from_sql_login() {
+        keyring::mock::install();
+        let tmp =
+            std::env::temp_dir().join(format!("sqlly-test-edit-auth-{}.json", Uuid::new_v4()));
+        let store = ConnectionStore::from_path(&tmp);
+
+        let old_secret_id = Uuid::new_v4();
+        crate::sql_credentials::store_password(old_secret_id, "old-pw").unwrap();
+        let previous = ConnectionProfile::sql_login(
+            "Server",
+            "sql01.example.com",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::MacOsKeychain,
+                key: old_secret_id.to_string(),
+            },
+        );
+        let profile_id = previous.id.0;
+        store.add(previous.clone());
+        store.upsert_sql_auth_account(SqlAuthAccount {
+            id: old_secret_id,
+            name: "Server".into(),
+            username: "sa".into(),
+        });
+
+        let mut updated = previous.clone();
+        updated.authentication = AuthenticationType::Integrated;
+        store.update(profile_id, updated.clone());
+        store.cleanup_orphaned_secrets(&previous, Some(&updated));
+
+        assert_eq!(
+            crate::sql_credentials::load_password(old_secret_id).unwrap(),
+            None,
+            "switching auth away from SqlLogin must delete the unreferenced keyring entry"
+        );
+        assert!(
+            store.sql_auth_accounts().is_empty(),
+            "orphaned SqlAuthAccount must be removed when no profile references it"
+        );
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn migrate_in_memory_password_uses_profile_id_deterministically_and_updates_in_place() {
+        keyring::mock::install();
+        let tmp_a =
+            std::env::temp_dir().join(format!("sqlly-test-mig-det-a-{}.json", Uuid::new_v4()));
+        let tmp_b =
+            std::env::temp_dir().join(format!("sqlly-test-mig-det-b-{}.json", Uuid::new_v4()));
+        let profile_id = Uuid::new_v4();
+
+        let make_seeded = |password: &str| {
+            let mut profile = ConnectionStore::create_sql_login(
+                "Seeded",
+                "localhost",
+                1433,
+                None,
+                "sa",
+                password,
+                true,
+                false,
+            );
+            profile.id = ConnectionId(profile_id);
+            ConnectionStoreData {
+                version: STORE_VERSION,
+                profiles: vec![profile],
+                ..ConnectionStoreData::default()
+            }
+        };
+
+        std::fs::write(
+            &tmp_a,
+            serde_json::to_string_pretty(&make_seeded("first-password")).unwrap(),
+        )
+        .unwrap();
+        let store_a = ConnectionStore::from_path(&tmp_a);
+        let secret_a = store_a
+            .get(profile_id)
+            .unwrap()
+            .authentication
+            .secret_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(secret_a.provider, SecretProvider::MacOsKeychain);
+        assert_eq!(
+            secret_a.key,
+            profile_id.to_string(),
+            "migrated credential must be keyed deterministically by profile.id"
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(profile_id)
+                .unwrap()
+                .as_deref(),
+            Some("first-password")
+        );
+
+        // Re-seeding a fresh profile folder with the same profile.id must
+        // update the same keyring entry in place instead of minting a second one.
+        std::fs::write(
+            &tmp_b,
+            serde_json::to_string_pretty(&make_seeded("second-password")).unwrap(),
+        )
+        .unwrap();
+        let store_b = ConnectionStore::from_path(&tmp_b);
+        let secret_b = store_b
+            .get(profile_id)
+            .unwrap()
+            .authentication
+            .secret_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(secret_b.provider, SecretProvider::MacOsKeychain);
+        assert_eq!(secret_b.key, profile_id.to_string());
+        assert_eq!(
+            crate::sql_credentials::load_password(profile_id)
+                .unwrap()
+                .as_deref(),
+            Some("second-password")
+        );
+
+        let _ = crate::sql_credentials::delete_password(profile_id);
+        let _ = std::fs::remove_file(&tmp_a);
+        let _ = std::fs::remove_file(&tmp_b);
+    }
+
+    #[test]
+    fn migrate_in_memory_password_falls_back_to_fresh_uuid_on_account_id_collision() {
+        keyring::mock::install();
+        let tmp =
+            std::env::temp_dir().join(format!("sqlly-test-mig-collide-{}.json", Uuid::new_v4()));
+        let colliding_id = Uuid::new_v4();
+        crate::sql_credentials::store_password(colliding_id, "existing-account-secret").unwrap();
+
+        let mut profile = ConnectionStore::create_sql_login(
+            "Colliding",
+            "localhost",
+            1433,
+            None,
+            "new_user",
+            "migrated-secret",
+            true,
+            false,
+        );
+        profile.id = ConnectionId(colliding_id);
+        let data = ConnectionStoreData {
+            version: STORE_VERSION,
+            profiles: vec![profile],
+            sql_auth_accounts: vec![SqlAuthAccount {
+                id: colliding_id,
+                name: "Existing Account".into(),
+                username: "existing_user".into(),
+            }],
+            ..ConnectionStoreData::default()
+        };
+        std::fs::write(&tmp, serde_json::to_string_pretty(&data).unwrap()).unwrap();
+
+        let store = ConnectionStore::from_path(&tmp);
+        let secret_ref = store
+            .get(colliding_id)
+            .unwrap()
+            .authentication
+            .secret_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(secret_ref.provider, SecretProvider::MacOsKeychain);
+        let minted = Uuid::parse_str(&secret_ref.key).expect("uuid key");
+        assert_ne!(
+            minted, colliding_id,
+            "must fall back to a fresh UUID when profile.id is already taken by another account"
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(colliding_id)
+                .unwrap()
+                .as_deref(),
+            Some("existing-account-secret"),
+            "colliding existing account's secret must stay untouched"
+        );
+        assert_eq!(
+            crate::sql_credentials::load_password(minted)
+                .unwrap()
+                .as_deref(),
+            Some("migrated-secret")
+        );
+
+        let _ = crate::sql_credentials::delete_password(colliding_id);
+        let _ = crate::sql_credentials::delete_password(minted);
         let _ = std::fs::remove_file(&tmp);
     }
 }

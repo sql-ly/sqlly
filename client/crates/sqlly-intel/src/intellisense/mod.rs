@@ -25,6 +25,7 @@ mod values;
 
 pub mod goto;
 pub mod hover;
+pub mod oracle_catalog;
 pub mod signature;
 pub use builtins::{
     BuiltinCatalog, BuiltinFunction, FunctionParam, FunctionSignature, WordDoc, builtins,

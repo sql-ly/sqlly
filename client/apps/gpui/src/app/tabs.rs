@@ -130,7 +130,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Entity<ResultsView> {
         let results = cx.new(|cx| {
-            let mut rv = ResultsView::new(cx);
+            let mut rv = match (&self.startup_perf_prefs, &self.startup_gesture_prefs) {
+                (Some(perf), Some(gesture)) => {
+                    ResultsView::new_with_prefs(*perf, gesture.clone(), cx)
+                }
+                _ => ResultsView::new(cx),
+            };
             rv.set_formatting(self.formatting.clone(), cx);
             rv.set_show_detailed_timing(self.show_detailed_query_timing, cx);
             rv
@@ -1289,23 +1294,27 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn maybe_auto_name_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+    pub(super) fn maybe_auto_name_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.tabs.get(tab_idx) else {
-            return;
+            return false;
         };
         if !should_auto_name(tab.auto_named, tab.user_named, tab.is_file_backed()) {
-            return;
+            return false;
         }
-        let sql = tab.editor.read(cx).text().to_string();
         let fallback = tab_idx + 1;
-        let name = auto_name_from_sql(&sql, fallback);
+        let name = auto_name_from_sql(tab.editor.read(cx).text(), fallback);
         let number = u32::try_from(fallback)
             .ok()
             .filter(|number| name == crate::tabs::auto_query_title(*number));
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
+            if tab.name == name && tab.auto_number == number {
+                return false;
+            }
             tab.name = name;
             tab.auto_number = number;
+            return true;
         }
+        false
     }
 
     /// Rename by user action. Trims; ignores empty/unchanged; sets `user_named` and clears `auto_named`.

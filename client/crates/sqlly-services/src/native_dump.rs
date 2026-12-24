@@ -816,6 +816,10 @@ async fn run_child(
     let output_path = output_to_delete_on_cancel.clone();
 
     let mut cmd = Command::new(&spec.program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.args(&spec.args);
     for (k, v) in &spec.env {
         cmd.env(k, v);

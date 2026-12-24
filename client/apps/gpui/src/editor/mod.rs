@@ -176,6 +176,7 @@ mod insert_hints;
 pub(crate) mod kql;
 mod markdown;
 mod markdown_syntax;
+pub(crate) mod oracle_lint;
 #[cfg(test)]
 pub(crate) mod perf_fixture;
 #[cfg(test)]
@@ -210,6 +211,54 @@ use sql_text::*;
 use text::*;
 use types::*;
 use vim::*;
+
+/// Paste-specific cap for `format_on_paste` so pasting a multi-megabyte schema
+/// dump or script never freezes the UI thread (manual Format Document still
+/// uses `FormatLimits::DEFAULT`).
+const FORMAT_ON_PASTE_MAX_BYTES: usize = 64 * 1024;
+
+/// Buffers above this size compute full-document statement spans asynchronously
+/// on the background executor rather than synchronously inside render/paint.
+const LARGE_STATEMENT_SCAN_BYTES: usize = 256 * 1024;
+
+const LINE_NUMBER_SMALL_CACHE_LIMIT: usize = 512;
+const LINE_NUMBER_LARGE_CACHE_CAP: usize = 2048;
+
+/// On-demand cache of `"{n}"` gutter labels. Keeps a flat `Vec` for small line
+/// numbers (`1..=512`) and a bounded `HashMap` for higher visible lines so
+/// jumping to line 50,000 never eagerly allocates 50,000 `SharedString`s.
+#[derive(Default)]
+struct LineNumberLabelCache {
+    small: Vec<SharedString>,
+    large: std::collections::HashMap<usize, SharedString>,
+}
+
+impl LineNumberLabelCache {
+    fn get_or_insert(&mut self, n: usize) -> SharedString {
+        if n == 0 {
+            return SharedString::from("0");
+        }
+        if n <= LINE_NUMBER_SMALL_CACHE_LIMIT {
+            while self.small.len() < n {
+                let next = self.small.len() + 1;
+                let mut buf = itoa::Buffer::new();
+                self.small
+                    .push(SharedString::from(buf.format(next).to_owned()));
+            }
+            return self.small[n - 1].clone();
+        }
+        if let Some(existing) = self.large.get(&n) {
+            return existing.clone();
+        }
+        if self.large.len() >= LINE_NUMBER_LARGE_CACHE_CAP {
+            self.large.clear();
+        }
+        let mut buf = itoa::Buffer::new();
+        let label = SharedString::from(buf.format(n).to_owned());
+        self.large.insert(n, label.clone());
+        label
+    }
+}
 
 /// One occurrence-highlight cache entry: `(selection start, selection end,
 /// content revision, ranges)`.
@@ -286,8 +335,12 @@ pub struct SqlEditor {
     insert_hints_version: u64,
     /// Generation counter for debounced insert-hint recomputes.
     insert_hints_generation: u64,
+    /// Active debounced insert-hint task; replaced on each edit to cancel superseded timers.
+    insert_hints_task: Option<gpui::Task<()>>,
     /// Generation counter for debounced auto-completion tasks.
     completion_generation: u64,
+    /// Active debounced auto-completion task; replaced on each edit to cancel superseded timers.
+    completion_debounce_task: Option<gpui::Task<()>>,
     /// Occurrence-highlight cache: the ranges painted for the current
     /// selection, keyed by `(selection start, selection end,
     /// content_revision)` so a paint pass never rescans the buffer for a
@@ -462,7 +515,7 @@ pub struct SqlEditor {
     /// Inclusive buffer-line span per diagnostic, rebuilt when diagnostics are set.
     diag_spans: std::rc::Rc<Vec<(usize, usize)>>,
     /// Cached `"{n}"` labels so paint does not `format!` line numbers per frame.
-    line_number_labels: std::cell::RefCell<Vec<SharedString>>,
+    line_number_labels: std::cell::RefCell<LineNumberLabelCache>,
     hovered_diagnostic: Option<usize>,
     /// Byte range `(start, end)` of the `-- sqlly …` formatting directive the
     /// mouse is hovering, if any. Drives the info popup that explains the
@@ -596,6 +649,10 @@ pub struct SqlEditor {
     result_columns: std::sync::Arc<Vec<Vec<String>>>,
     /// `statement_spans` cache keyed by `content_revision`.
     statement_cache: std::cell::RefCell<(Option<u64>, Vec<statements::StatementSpan>)>,
+    /// Active background task computing full-document statement spans for large buffers.
+    statement_spans_task: Option<gpui::Task<()>>,
+    /// Generation counter guarding background statement-span tasks.
+    statement_spans_generation: u64,
 }
 
 /// Outcome of the last run, for the gutter glyph tint.
@@ -780,6 +837,8 @@ enum LintWork {
             std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
             bool,
             GraphLintInput,
+            // Only the Oracle checks are wanted.
+            bool,
         ),
     ),
     Redis(RedisLintWork),
@@ -796,7 +855,12 @@ struct RedisLintWork {
 
 /// The lint half of a finished pass.
 enum Lints {
-    Sql(Vec<ValidationDiagnostic>),
+    /// Finished diagnostics, and the Oracle findings still to be worded on
+    /// the main thread.
+    Sql(
+        Vec<ValidationDiagnostic>,
+        Vec<sqlly_intel::oracle::lint::OracleLintDiagnostic>,
+    ),
     Redis(
         u64,
         Vec<sqlly_intel::redis_complete::RedisDiagnostic>,
@@ -832,7 +896,9 @@ impl SqlEditor {
             insert_hints_revision: None,
             insert_hints_version: 0,
             insert_hints_generation: 0,
+            insert_hints_task: None,
             completion_generation: 0,
+            completion_debounce_task: None,
             occurrence_cache: std::cell::RefCell::new(None),
             stage_highlight: None,
             source_mark: None,
@@ -899,7 +965,7 @@ impl SqlEditor {
             diagnostics: std::rc::Rc::new(Vec::new()),
             diag_by_line: std::rc::Rc::new(std::collections::HashMap::new()),
             diag_spans: std::rc::Rc::new(Vec::new()),
-            line_number_labels: std::cell::RefCell::new(Vec::new()),
+            line_number_labels: std::cell::RefCell::new(LineNumberLabelCache::default()),
             hovered_diagnostic: None,
             hovered_sqlly_directive: None,
             hover_info: None,
@@ -952,6 +1018,8 @@ impl SqlEditor {
             result_source: None,
             result_columns: std::sync::Arc::new(Vec::new()),
             statement_cache: std::cell::RefCell::new((None, Vec::new())),
+            statement_spans_task: None,
+            statement_spans_generation: 0,
         }
     }
 
@@ -1717,10 +1785,13 @@ impl SqlEditor {
         self.database_type_known = true;
         if self.database_type != db {
             self.database_type = db;
-            self.statement_cache.borrow_mut().0 = None;
+            *self.statement_cache.borrow_mut() = (None, Vec::new());
+            self.schedule_statement_spans(false, cx);
             // KQL and SQL keep different per-line states (Kusto borrows the
             // SQL Server dialect, so the dialect key alone cannot tell).
             *self.comment_state_cache.borrow_mut() = None;
+            // Another engine, other lint rules.
+            self.schedule_insert_hints(cx);
             cx.notify();
         }
     }
@@ -1830,6 +1901,10 @@ impl SqlEditor {
 
     /// Number of runnable statements in the buffer (dialect-aware).
     pub fn statement_count(&self) -> usize {
+        if self.content.len() > LARGE_STATEMENT_SCAN_BYTES {
+            let cache = self.statement_cache.borrow();
+            return cache.1.len();
+        }
         self.with_statement_spans(|spans| spans.len())
     }
 
@@ -2549,6 +2624,7 @@ impl SqlEditor {
 
     fn trigger_completions_manual(&mut self, cx: &mut Context<Self>) {
         self.completion_generation = self.completion_generation.wrapping_add(1);
+        self.completion_debounce_task = None;
         // Latch "manually opened" so the popup stays up (as "No suggestions")
         // through empty automatic passes until dismissed or accepted.
         self.completion_manual_open = true;
@@ -2570,6 +2646,7 @@ impl SqlEditor {
         // otherwise it fires ~120 ms later, hits the line-start suppression in
         // `should_auto_trigger`, and hides the popup we are opening here.
         self.completion_generation = self.completion_generation.wrapping_add(1);
+        self.completion_debounce_task = None;
         self.completion_manual_open = false;
         self.trigger_completions_with_kind(IntelliSenseTriggerKind::ManualShortcut, true, cx);
     }
@@ -2733,6 +2810,7 @@ impl SqlEditor {
                         if let Some(refs) = &editor.notebook_refs {
                             crate::notebook::editing::intel::unmask_items(refs, &mut items);
                         }
+                        let was_visible = editor.completion_visible;
                         editor.completions = std::rc::Rc::new(items);
                         editor.completion_index = 0;
                         editor.completion_scroll_offset = 0;
@@ -2747,7 +2825,9 @@ impl SqlEditor {
                                 || (response.should_render && !editor.completions.is_empty()),
                         );
                         editor.completion_user_navigated = false;
-                        cx.notify();
+                        if was_visible || editor.completion_visible {
+                            cx.notify();
+                        }
                     })
                     .ok();
             })
@@ -3354,6 +3434,10 @@ impl SqlEditor {
     }
 
     fn after_text_change(&mut self, cx: &mut Context<Self>) {
+        self.after_text_change_with_options(true, cx);
+    }
+
+    fn after_text_change_with_options(&mut self, trigger_completion: bool, cx: &mut Context<Self>) {
         self.goal_column = None;
         self.hide_fim_suggestion(cx);
         self.scroll_cursor_into_view();
@@ -3371,6 +3455,14 @@ impl SqlEditor {
             self.schedule_find_rescan(cx);
         }
         self.schedule_insert_hints(cx);
+        self.schedule_statement_spans(true, cx);
+
+        if !trigger_completion {
+            self.completion_generation = self.completion_generation.wrapping_add(1);
+            self.completion_debounce_task = None;
+            self.close_completions(cx);
+            return;
+        }
 
         // Typing a natural-language date: the card previews it; no
         // completion popup while the phrase is being typed.
@@ -3413,20 +3505,18 @@ impl SqlEditor {
         if (self.services.is_some() || self.notebook_refs.is_some()) && self.marked_range.is_none()
         {
             self.schedule_automatic_completion(cx);
-        } else {
-            cx.notify();
         }
     }
 
     /// Schedule a debounced automatic completion (120 ms after the last
-    /// keystroke). Rapid edits supersede pending tasks via a generation
-    /// counter — only the most recent schedule fires.
+    /// keystroke). Rapid edits cancel the prior task immediately by replacing
+    /// `completion_debounce_task` instead of accumulating detached timers.
     fn schedule_automatic_completion(&mut self, cx: &mut Context<Self>) {
         self.completion_generation = self.completion_generation.wrapping_add(1);
         let generation = self.completion_generation;
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
-        cx.spawn(async move |_this, _cx| {
+        self.completion_debounce_task = Some(cx.spawn(async move |_this, _cx| {
             async_cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(120))
@@ -3445,8 +3535,7 @@ impl SqlEditor {
                     editor.refresh_signature_help(cx);
                 })
                 .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Run the Redis command checks now (the debounced pass, inline), for
@@ -3535,7 +3624,7 @@ impl SqlEditor {
         let generation = self.insert_hints_generation;
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
-        cx.spawn(async move |_this, _cx| {
+        self.insert_hints_task = Some(cx.spawn(async move |_this, _cx| {
             async_cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(80))
@@ -3573,7 +3662,13 @@ impl SqlEditor {
                     }
                     // Graph syntax (cached per edit by the highlighter).
                     let graph_text = !editor.graph_highlights().is_empty();
-                    if !insert_hints::may_contain_insert(&editor.content) && !graph_text {
+                    // Oracle's own checks apply to any script; the rest of
+                    // the pass has nothing to say about one without either.
+                    let oracle_only =
+                        !insert_hints::may_contain_insert(&editor.content) && !graph_text;
+                    if oracle_only
+                        && editor.database_type != sqlly_lang::sqlmodel::DatabaseType::Oracle
+                    {
                         let had = !editor.insert_hints.is_empty();
                         editor.insert_hints = std::rc::Rc::new(Vec::new());
                         editor.insert_hints_revision = Some(editor.content_revision);
@@ -3596,6 +3691,7 @@ impl SqlEditor {
                             editor.graph_context.clone(),
                             editor.cursor,
                         ),
+                        oracle_only,
                     )))
                 })
                 .ok()
@@ -3613,10 +3709,15 @@ impl SqlEditor {
                         snapshot,
                         hints_enabled,
                         (database_type, graph_context, caret),
+                        oracle_only,
                     ) = work;
-                    let (hints, lints) = async_cx
+                    let (hints, lints, oracle) = async_cx
                         .background_executor()
                         .spawn(async move {
+                            let oracle = oracle_lint::oracle_findings(&content, database_type);
+                            if oracle_only {
+                                return (Vec::new(), Vec::new(), oracle);
+                            }
                             // Graph grammar errors and pattern lint.
                             let graph_lints = crate::graph::editor_intel::diagnostics(
                                 &content,
@@ -3650,10 +3751,10 @@ impl SqlEditor {
                                 !sqlserver_lints.iter().any(|s| diagnostics_overlap(d, s))
                             }));
                             lints.extend(sqlserver_lints);
-                            (hints, lints)
+                            (hints, lints, oracle)
                         })
                         .await;
-                    ((hints, Lints::Sql(lints)), revision)
+                    ((hints, Lints::Sql(lints, oracle)), revision)
                 }
                 LintWork::Redis(work) => {
                     async_cx
@@ -3703,7 +3804,12 @@ impl SqlEditor {
                     editor.insert_hints = std::rc::Rc::new(hints);
                     editor.insert_hints_version = editor.insert_hints_version.wrapping_add(1);
                     match lints {
-                        Lints::Sql(lints) => {
+                        Lints::Sql(mut lints, oracle) => {
+                            // The same revision, so the offsets fit.
+                            lints.extend(oracle_lint::oracle_lint_diagnostics(
+                                &editor.content,
+                                oracle,
+                            ));
                             editor.insert_hints_revision = Some(revision);
                             editor.apply_lint_diagnostics(lints, cx);
                         }
@@ -3717,8 +3823,7 @@ impl SqlEditor {
                     cx.notify();
                 })
                 .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Apply a diagnostic's "Fix this" link. The fix is recomputed from the
@@ -3801,6 +3906,10 @@ impl SqlEditor {
             &self.content,
             self.database_type.family(),
         ));
+        lints.extend(oracle_lint::oracle_lint_diagnostics(
+            &self.content,
+            oracle_lint::oracle_findings(&self.content, self.database_type),
+        ));
         self.apply_lint_diagnostics(lints, cx);
     }
 
@@ -3874,7 +3983,14 @@ impl SqlEditor {
         self.undo_group = None;
         let start = pre_range.start.min(self.content.len());
         let end = pre_range.end.min(self.content.len()).max(start);
-        let replaced_text = SharedString::from(self.content[start..end].to_string());
+        let replaced_text = if start == 0 && end == self.content.len() {
+            // Whole-buffer replace/clear (e.g. Ctrl+A + Delete): O(1) refcount bump.
+            self.content.clone()
+        } else if start == end {
+            SharedString::default()
+        } else {
+            SharedString::from(self.content[start..end].to_string())
+        };
         self.undo_stack.push_back(EditorSnapshot {
             payload: SnapshotPayload::Delta {
                 range: start..start + new_len,
@@ -3913,12 +4029,17 @@ impl SqlEditor {
             } => {
                 let start = range.start.min(self.content.len());
                 let end = range.end.min(self.content.len()).max(start);
-                let mut new_content =
-                    String::with_capacity(self.content.len() - (end - start) + replaced_text.len());
-                new_content.push_str(&self.content[..start]);
-                new_content.push_str(&replaced_text);
-                new_content.push_str(&self.content[end..]);
-                self.content = new_content.into();
+                if start == 0 && end == self.content.len() {
+                    self.content = replaced_text;
+                } else {
+                    let mut new_content = String::with_capacity(
+                        self.content.len().saturating_sub(end - start) + replaced_text.len(),
+                    );
+                    new_content.push_str(&self.content[..start]);
+                    new_content.push_str(&replaced_text);
+                    new_content.push_str(&self.content[end..]);
+                    self.content = new_content.into();
+                }
             }
         }
         self.invalidate_text_derived_caches();
@@ -3946,7 +4067,13 @@ impl SqlEditor {
             } => {
                 let start = range.start.min(self.content.len());
                 let end = range.end.min(self.content.len()).max(start);
-                let new_text = SharedString::from(self.content[start..end].to_string());
+                let new_text = if start == 0 && end == self.content.len() {
+                    self.content.clone()
+                } else if start == end {
+                    SharedString::default()
+                } else {
+                    SharedString::from(self.content[start..end].to_string())
+                };
                 EditorSnapshot {
                     payload: SnapshotPayload::Delta {
                         range: start..start + replaced_text.len(),
@@ -4020,13 +4147,12 @@ impl SqlEditor {
         // Normalize CRLF/CR to LF: the whole editor (line index, column math,
         // rendering) assumes LF-only. Windows clipboards and files are the
         // common source of stray \r.
-        let text: SharedString = text.into();
-        self.content = if text.contains('\r') {
-            text.replace("\r\n", "\n").replace('\r', "\n").into()
-        } else {
-            text
-        };
+        self.content = normalize_line_endings_shared(text.into());
         self.invalidate_text_derived_caches();
+        if self.content.len() > LARGE_STATEMENT_SCAN_BYTES {
+            *self.statement_cache.borrow_mut() = (None, Vec::new());
+        }
+        self.schedule_statement_spans(false, cx);
         // Clamp to length AND snap to a char boundary — shrinking content can
         // otherwise leave the caret mid-UTF-8-sequence, which panics later.
         let clamped = self.content.len().min(self.cursor);
@@ -4037,6 +4163,10 @@ impl SqlEditor {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.snippet_session = None;
+        // A script just opened has findings before its first edit.
+        if self.database_type == sqlly_lang::sqlmodel::DatabaseType::Oracle {
+            self.schedule_insert_hints(cx);
+        }
         cx.notify();
     }
 
@@ -4049,12 +4179,7 @@ impl SqlEditor {
     /// caret to a char boundary, and drops selection/extra cursors, and it emits
     /// no `Change` event (callers drive follow-up work themselves).
     pub fn replace_document(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text: SharedString = text.into();
-        let normalized: SharedString = if text.contains('\r') {
-            text.replace("\r\n", "\n").replace('\r', "\n").into()
-        } else {
-            text
-        };
+        let normalized = normalize_line_endings_shared(text.into());
         // Identical content: no edit, so leave undo history untouched rather
         // than pushing a redundant snapshot.
         if normalized == self.content {
@@ -4066,6 +4191,10 @@ impl SqlEditor {
         self.push_history();
         self.content = normalized;
         self.invalidate_text_derived_caches();
+        if self.content.len() > LARGE_STATEMENT_SCAN_BYTES {
+            *self.statement_cache.borrow_mut() = (None, Vec::new());
+        }
+        self.schedule_statement_spans(false, cx);
         let clamped = self.content.len().min(self.cursor);
         self.cursor = utf8_safe_edit_range(&self.content, clamped..clamped).start;
         self.selection_anchor = None;
@@ -4299,12 +4428,31 @@ impl SqlEditor {
     }
 
     fn replace_selection(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace_selection_with_options(text, true, cx);
+    }
+
+    fn replace_selection_with_options(
+        &mut self,
+        text: &str,
+        trigger_completion: bool,
+        cx: &mut Context<Self>,
+    ) {
         let range = self.selection().unwrap_or(self.cursor..self.cursor);
         let range = utf8_safe_edit_range(&self.content, range);
-        let mut new_content = String::with_capacity(self.content.len() + text.len());
-        new_content.push_str(&self.content[..range.start]);
-        new_content.push_str(text);
-        new_content.push_str(&self.content[range.end..]);
+        let new_content: SharedString = if range.start == 0 && range.end == self.content.len() {
+            if text.is_empty() {
+                SharedString::default()
+            } else {
+                SharedString::from(text.to_owned())
+            }
+        } else {
+            let cap = self.content.len().saturating_sub(range.end - range.start) + text.len();
+            let mut buf = String::with_capacity(cap);
+            buf.push_str(&self.content[..range.start]);
+            buf.push_str(text);
+            buf.push_str(&self.content[range.end..]);
+            buf.into()
+        };
         // Plain typing (one non-newline char, nothing replaced) coalesces
         // into word-granular undo groups; anything else snapshots hard.
         let mut chars = text.chars();
@@ -4317,11 +4465,11 @@ impl SqlEditor {
             ),
             _ => self.push_delta(range.clone(), text.len()),
         }
-        self.content = new_content.into();
+        self.content = new_content;
         self.invalidate_text_derived_caches();
         self.cursor = range.start + text.len();
         self.selection_anchor = None;
-        self.after_text_change(cx);
+        self.after_text_change_with_options(trigger_completion, cx);
     }
 
     fn delete_backward(&mut self, cx: &mut Context<Self>) {
@@ -4333,7 +4481,8 @@ impl SqlEditor {
             self.replace_selection("", cx);
         } else if self.cursor > 0 {
             let prev = self.previous_grapheme_boundary(self.cursor);
-            let mut new_content = String::with_capacity(self.content.len());
+            let mut new_content =
+                String::with_capacity(self.content.len().saturating_sub(self.cursor - prev));
             new_content.push_str(&self.content[..prev]);
             new_content.push_str(&self.content[self.cursor..]);
             self.push_history_grouped(UndoGroupKind::DeleteBackward, self.cursor, prev, false);
@@ -4616,7 +4765,16 @@ impl SqlEditor {
     /// the same offset (e.g. backspace at adjacent carets) merge.
     fn apply_edits_at_all_cursors(
         &mut self,
+        edits: Vec<(Range<usize>, String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_edits_at_all_cursors_with_options(edits, true, cx);
+    }
+
+    fn apply_edits_at_all_cursors_with_options(
+        &mut self,
         mut edits: Vec<(Range<usize>, String, bool)>,
+        trigger_completion: bool,
         cx: &mut Context<Self>,
     ) {
         if edits.is_empty() {
@@ -4647,8 +4805,13 @@ impl SqlEditor {
             }
         }
         self.push_history();
+        let removed: usize = edits
+            .iter()
+            .map(|(r, _, _)| r.end.saturating_sub(r.start))
+            .sum();
         let added: usize = edits.iter().map(|(_, t, _)| t.len()).sum();
-        let mut new_content = String::with_capacity(self.content.len() + added);
+        let mut new_content =
+            String::with_capacity(self.content.len().saturating_sub(removed) + added);
         let mut carets: Vec<(usize, bool)> = Vec::with_capacity(edits.len());
         let mut last = 0usize;
         for (range, text, is_primary) in &edits {
@@ -4673,7 +4836,7 @@ impl SqlEditor {
             .collect();
         self.last_added_extra = None;
         self.normalize_extra_cursors();
-        self.after_text_change(cx);
+        self.after_text_change_with_options(trigger_completion, cx);
     }
 
     /// Insert `text` at every caret, replacing per-caret selections — the
@@ -4861,7 +5024,8 @@ impl SqlEditor {
             self.replace_selection("", cx);
         } else if self.cursor < self.content.len() {
             let next = self.next_grapheme_boundary(self.cursor);
-            let mut new_content = String::with_capacity(self.content.len());
+            let mut new_content =
+                String::with_capacity(self.content.len().saturating_sub(next - self.cursor));
             new_content.push_str(&self.content[..self.cursor]);
             new_content.push_str(&self.content[next..]);
             self.push_history_grouped(
@@ -4965,15 +5129,7 @@ impl SqlEditor {
     }
 
     fn line_number_label(&self, n: usize) -> SharedString {
-        if n == 0 {
-            return SharedString::from("0");
-        }
-        let mut labels = self.line_number_labels.borrow_mut();
-        while labels.len() < n {
-            let next = labels.len() + 1;
-            labels.push(SharedString::from(next.to_string()));
-        }
-        labels[n - 1].clone()
+        self.line_number_labels.borrow_mut().get_or_insert(n)
     }
 
     // ── Code folding ───────────────────────────────────────────────────────
@@ -4998,27 +5154,138 @@ impl SqlEditor {
         f(&mut cache.1)
     }
 
+    fn compute_statement_spans(
+        content: &str,
+        is_markdown: bool,
+        database_type: sqlly_lang::sqlmodel::DatabaseType,
+    ) -> Vec<statements::StatementSpan> {
+        if is_markdown {
+            // Markdown has no statements to run.
+            Vec::new()
+        } else if database_type.is_command_engine() {
+            // One command per line.
+            crate::mutation_review::command_line_spans(content)
+                .into_iter()
+                .map(|(start, end)| statements::StatementSpan { start, end })
+                .collect()
+        } else if database_type.is_kql() {
+            // Kusto runs blank-line separated query blocks.
+            kql::statement_spans(content)
+        } else {
+            statements::statement_spans_for(content, database_type.family())
+        }
+    }
+
+    /// For buffers above [`LARGE_STATEMENT_SCAN_BYTES`], compute full-document
+    /// statement spans asynchronously on `background_executor` keyed by
+    /// `content_revision` so Frame 1 and typing never block the UI thread.
+    fn schedule_statement_spans(&mut self, debounced: bool, cx: &mut Context<Self>) {
+        self.statement_spans_generation = self.statement_spans_generation.wrapping_add(1);
+        if self.content.len() <= LARGE_STATEMENT_SCAN_BYTES || self.is_markdown() {
+            self.statement_spans_task = None;
+            return;
+        }
+        if self.statement_cache.borrow().0 == Some(self.content_revision) {
+            self.statement_spans_task = None;
+            return;
+        }
+        let generation = self.statement_spans_generation;
+        let revision = self.content_revision;
+        let content = self.content.clone();
+        let is_markdown = self.is_markdown();
+        let database_type = self.database_type;
+        let weak_self = cx.weak_entity();
+        let async_cx = cx.to_async();
+        self.statement_spans_task = Some(cx.spawn(async move |_this, _cx| {
+            if debounced {
+                async_cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+            }
+            let spans = async_cx
+                .background_executor()
+                .spawn(async move {
+                    Self::compute_statement_spans(&content, is_markdown, database_type)
+                })
+                .await;
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |editor, cx| {
+                    if editor.statement_spans_generation != generation
+                        || editor.content_revision != revision
+                        || editor.database_type != database_type
+                        || editor.is_markdown() != is_markdown
+                    {
+                        return;
+                    }
+                    *editor.statement_cache.borrow_mut() = (Some(revision), spans);
+                    cx.notify();
+                })
+                .ok();
+        }));
+    }
+
     fn with_statement_spans<R>(&self, f: impl FnOnce(&[statements::StatementSpan]) -> R) -> R {
         let mut cache = self.statement_cache.borrow_mut();
         if cache.0 != Some(self.content_revision) {
-            cache.1 = if self.is_markdown() {
-                // Markdown has no statements to run.
-                Vec::new()
-            } else if self.database_type.is_command_engine() {
-                // One command per line.
-                crate::mutation_review::command_line_spans(&self.content)
-                    .into_iter()
-                    .map(|(start, end)| statements::StatementSpan { start, end })
-                    .collect()
-            } else if self.database_type.is_kql() {
-                // Kusto runs blank-line separated query blocks.
-                kql::statement_spans(&self.content)
-            } else {
-                statements::statement_spans_for(&self.content, self.database_type.family())
-            };
+            if self.content.len() > LARGE_STATEMENT_SCAN_BYTES {
+                // Full-buffer statement lexing runs asynchronously on the
+                // background executor for large scripts; never expose stale
+                // offsets from a previous revision or block paint on the UI
+                // thread.
+                drop(cache);
+                return f(&[]);
+            }
+            cache.1 = Self::compute_statement_spans(
+                &self.content,
+                self.is_markdown(),
+                self.database_type,
+            );
             cache.0 = Some(self.content_revision);
         }
         f(&cache.1)
+    }
+
+    /// Bounded local statement scan around `offset` used as a fallback on
+    /// huge buffers while full-document background statement spans are pending.
+    fn local_statement_span_at(&self, offset: usize) -> Option<statements::StatementSpan> {
+        if self.is_markdown() || self.content.is_empty() {
+            return None;
+        }
+        let len = self.content.len();
+        let offset = offset.min(len);
+        const WINDOW_RADIUS: usize = 8 * 1024;
+        let raw_start = offset.saturating_sub(WINDOW_RADIUS);
+        let win_start = if raw_start == 0 {
+            0
+        } else {
+            memchr::memchr(b'\n', &self.content.as_bytes()[raw_start..offset]).map_or_else(
+                || utf8_safe_edit_range(&self.content, raw_start..raw_start).start,
+                |p| raw_start + p + 1,
+            )
+        };
+        let raw_end = (offset + WINDOW_RADIUS).min(len);
+        let win_end = if raw_end == len {
+            len
+        } else {
+            memchr::memrchr(b'\n', &self.content.as_bytes()[offset..raw_end]).map_or_else(
+                || utf8_safe_edit_range(&self.content, raw_end..raw_end).end,
+                |p| offset + p + 1,
+            )
+        };
+        if win_start >= win_end {
+            return None;
+        }
+        let slice = &self.content[win_start..win_end];
+        let local_offset = offset.saturating_sub(win_start);
+        let spans = Self::compute_statement_spans(slice, self.is_markdown(), self.database_type);
+        let idx = statements::statement_index_at(&spans, local_offset)?;
+        let span = spans[idx];
+        Some(statements::StatementSpan {
+            start: win_start + span.start,
+            end: win_start + span.end,
+        })
     }
 
     /// Byte bounds `(start, end)` of the cached statement containing `offset`,
@@ -5029,6 +5296,19 @@ impl SqlEditor {
     pub(super) fn statement_slice_bounds(&self, offset: usize) -> (usize, usize) {
         let len = self.content.len();
         let offset = offset.min(len);
+        if self.content.len() > LARGE_STATEMENT_SCAN_BYTES
+            && self.statement_cache.borrow().0 != Some(self.content_revision)
+        {
+            if let Some(span) = self.local_statement_span_at(offset) {
+                return (span.start.min(len), span.end.min(len));
+            }
+            const FALLBACK_RADIUS: usize = 8 * 1024;
+            let range = utf8_safe_edit_range(
+                &self.content,
+                offset.saturating_sub(FALLBACK_RADIUS)..(offset + FALLBACK_RADIUS).min(len),
+            );
+            return (range.start, range.end);
+        }
         self.with_statement_spans(|spans| {
             if spans.is_empty() {
                 return (0, len);
@@ -5059,6 +5339,15 @@ impl SqlEditor {
     pub fn statement_span_at_cursor(&self) -> Option<(usize, usize)> {
         if self.has_selection() {
             return None;
+        }
+        if self.content.len() > LARGE_STATEMENT_SCAN_BYTES
+            && self.statement_cache.borrow().0 != Some(self.content_revision)
+        {
+            let span = self.local_statement_span_at(self.cursor)?;
+            return Some((
+                statements::span_content_start(&self.content, span),
+                span.end,
+            ));
         }
         self.with_statement_spans(|spans| {
             let idx = statements::statement_index_at(spans, self.cursor)?;
@@ -5130,6 +5419,7 @@ impl SqlEditor {
     }
 
     /// Buffer lines that head a runnable statement (play-glyph rows).
+    #[allow(dead_code)]
     pub fn statement_first_lines(&self) -> Vec<usize> {
         self.with_statement_spans(|spans| {
             let idx = self.line_index();
@@ -5143,9 +5433,75 @@ impl SqlEditor {
         })
     }
 
+    /// Buffer lines within `visible_lines` that head a runnable statement
+    /// (sorted ascending). Binary-searches cached `statement_spans` so painting
+    /// the gutter inspects only the statements overlapping the viewport.
+    pub(super) fn statement_first_lines_in_range(
+        &self,
+        visible_lines: std::ops::RangeInclusive<usize>,
+    ) -> Vec<usize> {
+        let first_line = *visible_lines.start();
+        let last_line = *visible_lines.end();
+        if first_line > last_line {
+            return Vec::new();
+        }
+        self.with_statement_spans(|spans| {
+            if spans.is_empty() {
+                return Vec::new();
+            }
+            let idx = self.line_index();
+            let range_start = idx.line_start(first_line);
+            let range_end = idx.line_end(&self.content, last_line);
+            let start_idx = spans.partition_point(|s| s.end <= range_start);
+            let mut out = Vec::new();
+            for span in &spans[start_idx..] {
+                if span.start > range_end {
+                    break;
+                }
+                let off = statements::span_content_start(&self.content, *span);
+                let line = idx.line_col_for_offset(off).0;
+                if line > last_line {
+                    break;
+                }
+                if line >= first_line && out.last().copied() != Some(line) {
+                    out.push(line);
+                }
+            }
+            out
+        })
+    }
+
+    /// First non-blank byte offset of a runnable statement whose content starts
+    /// on `buffer_line`, located in O(log S) via binary search.
+    fn statement_start_on_line(&self, buffer_line: usize) -> Option<usize> {
+        self.with_statement_spans(|spans| {
+            if spans.is_empty() {
+                return None;
+            }
+            let idx = self.line_index();
+            let line_start = idx.line_start(buffer_line);
+            let line_end = idx.line_end(&self.content, buffer_line);
+            let start_idx = spans.partition_point(|s| s.end <= line_start);
+            for span in &spans[start_idx..] {
+                if span.start > line_end {
+                    break;
+                }
+                let off = statements::span_content_start(&self.content, *span);
+                let line = idx.line_col_for_offset(off).0;
+                if line == buffer_line {
+                    return Some(off);
+                }
+                if line > buffer_line {
+                    break;
+                }
+            }
+            None
+        })
+    }
+
     fn display_line_heads_statement(&self, display: usize) -> bool {
         let buffer_line = self.buffer_line_of_display(display);
-        self.statement_first_lines().contains(&buffer_line)
+        self.statement_start_on_line(buffer_line).is_some()
     }
 
     /// Play-column hit that maps to a statement's first non-blank byte.
@@ -5163,14 +5519,7 @@ impl SqlEditor {
             self.display_line_count(),
         )?;
         let buffer_line = self.buffer_line_of_display(display);
-        self.with_statement_spans(|spans| {
-            let idx = self.line_index();
-            spans.iter().find_map(|span| {
-                let off = statements::span_content_start(&self.content, *span);
-                let first = idx.line_col_for_offset(off).0;
-                (first == buffer_line).then_some(off)
-            })
-        })
+        self.statement_start_on_line(buffer_line)
     }
 
     /// Number of lines the editor currently displays (total minus collapsed).
@@ -5269,21 +5618,43 @@ impl SqlEditor {
             return *cols;
         }
         let mut cols = 0usize;
-        let mut hint_i = 0usize;
-        let mut line_start = 0usize;
-        for line in self.content.split('\n') {
-            let line_end = line_start + line.len();
-            let tabs = line.matches('\t').count();
-            // Hints are sorted by offset; each label paints as "label + one
-            // space" inside this line's display form.
-            let mut inlay_chars = 0usize;
-            while hint_i < hints.len() && hints[hint_i].offset < line_end {
-                inlay_chars += hints[hint_i].label.chars().count() + 1;
-                hint_i += 1;
+        let bytes = self.content.as_bytes();
+        if hints.is_empty() && self.content.is_ascii() && memchr::memchr(b'\t', bytes).is_none() {
+            // Fast SIMD path for ASCII scripts with no tabs or inlay hints:
+            // display width of each line is its exact byte length.
+            let mut line_start = 0usize;
+            for pos in memchr::memchr_iter(b'\n', bytes) {
+                cols = cols.max(pos - line_start);
+                line_start = pos + 1;
             }
-            cols =
-                cols.max(line.chars().count() + tabs * tab_width.saturating_sub(1) + inlay_chars);
-            line_start = line_end + 1;
+            cols = cols.max(bytes.len() - line_start);
+        } else {
+            let mut hint_i = 0usize;
+            let mut line_start = 0usize;
+            let extra_per_tab = tab_width.saturating_sub(1);
+            for line in self.content.split('\n') {
+                let line_end = line_start + line.len();
+                let line_bytes = line.as_bytes();
+                let tabs = if extra_per_tab > 0 && memchr::memchr(b'\t', line_bytes).is_some() {
+                    memchr::memchr_iter(b'\t', line_bytes).count()
+                } else {
+                    0
+                };
+                // Hints are sorted by offset; each label paints as "label + one
+                // space" inside this line's display form.
+                let mut inlay_chars = 0usize;
+                while hint_i < hints.len() && hints[hint_i].offset < line_end {
+                    inlay_chars += hints[hint_i].label.chars().count() + 1;
+                    hint_i += 1;
+                }
+                let char_count = if line.is_ascii() {
+                    line.len()
+                } else {
+                    line.chars().count()
+                };
+                cols = cols.max(char_count + tabs * extra_per_tab + inlay_chars);
+                line_start = line_end + 1;
+            }
         }
         *cache = Some((
             self.content_revision,
@@ -6722,11 +7093,7 @@ impl SqlEditor {
             && let Some(text) = item.text()
         {
             // Windows clipboards carry CRLF; the editor is LF-only.
-            let text = if text.contains('\r') {
-                text.replace("\r\n", "\n").replace('\r', "\n")
-            } else {
-                text
-            };
+            let text = normalize_line_endings(text);
             if !self.extra_cursors.is_empty() {
                 // Multi-cursor paste (format-on-paste is skipped — the text
                 // is spliced into per-caret fragments): a clipboard with
@@ -6754,11 +7121,11 @@ impl SqlEditor {
                         )
                     })
                     .collect();
-                self.apply_edits_at_all_cursors(edits, cx);
+                self.apply_edits_at_all_cursors_with_options(edits, false, cx);
                 return;
             }
             let (text, status) = self.maybe_format_pasted(text);
-            self.replace_selection(&text, cx);
+            self.replace_selection_with_options(&text, false, cx);
             if let Some((level, message)) = status {
                 cx.emit(SqlEditorEvent::Status { level, message });
             }
@@ -6777,10 +7144,14 @@ impl SqlEditor {
         // The SQL formatter would mangle Redis command lines and Markdown.
         // A suppressed editor (the SQL to KQL translator's SQL pane) keeps
         // pasted SQL exactly as written: its caveats point at those lines.
+        // Large scripts (> 64 KB) skip automatic format-on-paste so pasting
+        // a multi-MB schema dump never stalls the UI thread (manual Format
+        // Document still uses `FormatLimits::DEFAULT`).
         if self.completions_suppressed
             || self.database_type.is_command_engine()
             || self.database_type.is_kql()
             || self.is_markdown()
+            || text.len() > FORMAT_ON_PASTE_MAX_BYTES
             || !looks_like_statement(&text)
         {
             return (text, None);
@@ -6874,9 +7245,11 @@ impl SqlEditor {
             self.close_completions(cx);
         }
         let range = self.selection().unwrap_or(self.cursor..self.cursor);
-        let (line_idx, col) = self.line_col_for_offset(range.start);
-        let lines: Vec<&str> = self.content.split('\n').collect();
-        let current_line = lines.get(line_idx).copied().unwrap_or("");
+        let idx = self.line_index();
+        let (line_idx, col) = idx.line_col_for_offset(range.start);
+        let line_start = idx.line_start(line_idx);
+        let line_end = idx.line_end(&self.content, line_idx);
+        let current_line = &self.content[line_start..line_end];
         let before_cursor = &current_line[..col.min(current_line.len())];
         let indent: String = before_cursor
             .chars()
@@ -9899,10 +10272,12 @@ impl SqlEditor {
         if !prev_is_comma {
             return false;
         }
-        let (line_idx, col) = self.line_col_for_offset(cursor_pos);
-        let lines: Vec<&str> = self.content.split('\n').collect();
-        let current_line = lines.get(line_idx).copied().unwrap_or("");
-        let after_cursor = &current_line[col..];
+        let idx = self.line_index();
+        let (line_idx, col) = idx.line_col_for_offset(cursor_pos);
+        let line_start = idx.line_start(line_idx);
+        let line_end = idx.line_end(&self.content, line_idx);
+        let current_line = &self.content[line_start..line_end];
+        let after_cursor = &current_line[col.min(current_line.len())..];
         if !after_cursor.trim().is_empty() {
             return false;
         }
@@ -9934,7 +10309,7 @@ impl SqlEditor {
                 return true;
             }
         }
-        let indent: String = current_line
+        let indent: String = self.content[line_start..line_end]
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();

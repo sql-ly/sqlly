@@ -1106,7 +1106,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | spki | 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | sqlite-wasm-rs | 0.6.3 | MIT | https://github.com/Spxg/sqlite-wasm-rs |
-| sqlly-datatable | 13.4.0 | MIT | https://github.com/mattvanhorn/sqlly-datatable |
+| sqlly-datatable | 13.5.1 | MIT | https://github.com/mattvanhorn/sqlly-datatable |
 | sqlparser | 0.62.0 | Apache-2.0 | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser | 0.64.0 | Apache-2.0 | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser_derive | 0.5.0 | Apache-2.0 | https://github.com/sqlparser-rs/sqlparser-rs |

@@ -479,6 +479,7 @@ impl ConnectionManagement {
             )),
         };
 
+        let oracle_external = self.oracle_form.read(cx).external_auth();
         let mut auth_rows: Vec<AnyElement> = if file_engine {
             vec![Self::card_row_stacked(
                 &crate::localization::text("connections.management.credentials_section"),
@@ -501,13 +502,15 @@ impl ConnectionManagement {
                     .child(self.warehouse_form.clone())
                     .into_any_element(),
             ]
+        } else if oracle_external {
+            Vec::new()
         } else {
             vec![Self::card_row_stacked(
                 &crate::localization::text("connections.management.auth_mode_label"),
                 auth_segmented,
             )]
         };
-        if !file_engine && auth_mode == AuthMode::SqlLogin {
+        if !file_engine && auth_mode == AuthMode::SqlLogin && !oracle_external {
             auth_rows.push(self.render_sql_account_choices(cx));
             auth_rows.push(Self::card_row(
                 &crate::localization::text("connections.management.username_label"),
@@ -680,6 +683,10 @@ impl ConnectionManagement {
                         cx,
                     ),
                 ]
+            } else if self.database_type == DatabaseType::Oracle {
+                // Oracle's TLS settings are in its own card; the two boxes
+                // below never reached its driver.
+                Vec::new()
             } else {
                 vec![
                     Self::card_row(
@@ -1012,10 +1019,22 @@ impl ConnectionManagement {
                     ],
                 ))
             })
-            .when(!lance_engine, |body| {
+            .when(!lance_engine && !oracle_external, |body| {
                 body.child(Self::group(
                     &crate::localization::text("connections.management.authentication_section"),
                     auth_rows,
+                ))
+            })
+            .when(self.database_type == DatabaseType::Oracle, |body| {
+                body.child(Self::group(
+                    &crate::localization::text("connections.management.oracle_section"),
+                    vec![
+                        div()
+                            .px(px(s(12.0)))
+                            .py(px(s(8.0)))
+                            .child(self.oracle_form.clone())
+                            .into_any_element(),
+                    ],
                 ))
             })
             .when(!lance_engine, |body| {

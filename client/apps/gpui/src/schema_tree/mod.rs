@@ -23,6 +23,8 @@ mod load;
 mod menu_layout_tests;
 mod menus;
 mod model;
+#[cfg(test)]
+mod oracle_tests;
 mod pin_groups;
 pub(crate) mod redis;
 mod render;

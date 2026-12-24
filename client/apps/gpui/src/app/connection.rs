@@ -1318,12 +1318,7 @@ impl AppView {
         let Some(pending) = self.pending.connection_deletion.take() else {
             return;
         };
-        if let Some(profile) = ConnectionStore::global().get(pending.id)
-            && let Some(tunnel) = &profile.ssh_tunnel
-        {
-            let _ = crate::sql_credentials::delete_ssh_secrets(tunnel);
-        }
-        ConnectionStore::global().remove(pending.id);
+        ConnectionStore::global().remove_with_secrets(pending.id);
         // Same eviction as the management workspace's delete: a deleted
         // profile's relay session must not stay cached.
         self.clear_remote_services(&sqlly_core::ConnectionId(pending.id));

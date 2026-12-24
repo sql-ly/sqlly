@@ -186,6 +186,8 @@ pub(super) struct OverlayHost {
     )>,
     pub(super) query_store_pane: Option<Entity<crate::query_store::QueryStorePane>>,
     pub(super) disk_usage_pane: Option<Entity<crate::database_disk_usage::DiskUsagePane>>,
+    pub(super) oracle_studio_pane:
+        Option<Entity<crate::oracle_enterprise_studio::OracleEnterpriseStudioPane>>,
     /// Graph Statistics and Graph Index Advisor panes (one of each).
     pub(super) graph_stats_pane: Option<Entity<crate::graph::stats_panel::GraphStatsPane>>,
     pub(super) graph_index_advisor_pane:

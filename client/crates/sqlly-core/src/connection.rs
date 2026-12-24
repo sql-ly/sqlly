@@ -1331,6 +1331,11 @@ pub struct ConnectionProfile {
     /// every other engine and on profiles saved before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    /// Oracle Database only: enterprise session options (administrative role,
+    /// proxy user, edition, `TNS_ADMIN`, wallet directory, TCPS, external
+    /// auth, and `V$SESSION` instrumentation tags). Secret-free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
 }
 
 /// A connection's own display time zone for result grids (see
@@ -1749,6 +1754,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1867,6 +1873,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -1997,6 +2004,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
             tls_direct: false,
@@ -2100,7 +2108,7 @@ impl ConnectionProfile {
             AuthenticationType::PostgresOAuth { username, .. } => format!("pg-oauth:{username}"),
             AuthenticationType::Warehouse(auth) => format!("warehouse:{}", auth.method()),
         };
-        format!(
+        let mut identity = format!(
             "{}|{}|{}|{}|{}|{}",
             self.server.trim(),
             self.port,
@@ -2108,7 +2116,39 @@ impl ConnectionProfile {
             auth,
             self.encrypt,
             self.trust_server_certificate,
-        )
+        );
+        // A proxy user, a role or an edition sees other objects, and one
+        // alias can name another server in another TNS_ADMIN folder. Added
+        // only when set, so existing Oracle catalogs keep their key.
+        if self.database_type == DatabaseType::Oracle
+            && let Some(options) = &self.oracle_options
+        {
+            use crate::oracle_tns::OracleSessionRole;
+            let role = match options.session_role {
+                OracleSessionRole::Normal => "",
+                role => role.label(),
+            };
+            let external = if options.external_auth {
+                "external"
+            } else {
+                ""
+            };
+            let part = |value: &Option<String>| value.clone().unwrap_or_default();
+            let parts = [
+                role.to_string(),
+                external.to_string(),
+                part(&options.proxy_user),
+                part(&options.edition),
+                part(&options.tns_admin),
+            ];
+            if parts.iter().any(|value| !value.is_empty()) {
+                identity.push_str("|oracle");
+                for value in parts {
+                    identity.push_str(&format!("|{}:{value}", value.len()));
+                }
+            }
+        }
+        identity
     }
 
     /// Catalog identity of a cloud warehouse. What a sign-in can see depends
@@ -2758,6 +2798,7 @@ mod tests {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            oracle_options: None,
             masking: MaskingOverrides {
                 include: vec![MaskRule {
                     pattern: "ssn".into(),
@@ -3867,6 +3908,34 @@ mod tests {
         assert_ne!(a.pool_identity(), b.pool_identity());
         // The same profile's identity is stable across calls.
         assert_eq!(a.pool_identity(), a.pool_identity());
+    }
+
+    #[test]
+    fn oracle_options_are_optional_and_split_catalogs_only_when_they_change_the_view() {
+        use crate::oracle_tns::OracleConnectionOptions;
+        let mut profile =
+            ConnectionProfile::sql_login("o", "db", "app", SecretRef::empty_in_memory());
+        profile.database_type = DatabaseType::Oracle;
+        let before = profile.catalog_identity();
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(!json.contains("oracle_options"), "{json}");
+        let restored: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.oracle_options, None);
+
+        profile.oracle_options = Some(OracleConnectionOptions {
+            module: Some("m".into()),
+            ..Default::default()
+        });
+        assert_eq!(profile.catalog_identity(), before);
+        let json = serde_json::to_string(&profile).unwrap();
+        let restored: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.oracle_options, profile.oracle_options);
+
+        profile.oracle_options = Some(OracleConnectionOptions {
+            proxy_user: Some("hr".into()),
+            ..Default::default()
+        });
+        assert_ne!(profile.catalog_identity(), before);
     }
 
     #[test]

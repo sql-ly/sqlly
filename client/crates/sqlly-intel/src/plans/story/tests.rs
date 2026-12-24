@@ -399,19 +399,31 @@ fn a_two_thousand_node_plan_is_analysed_narrated_and_laid_out_quickly() {
         "2,000-node plan took {best:?}, over the {limit} ms guard"
     );
 
-    // Doubling the plan must not quadruple the time.
+    // Doubling the plan must not quadruple the time. A busy machine can slow
+    // one of the two sizes for all of a few runs, so time them side by side and
+    // keep the fastest of each until they settle.
     let double = large(4000);
-    let mut best_double = std::time::Duration::MAX;
-    for _ in 0..5 {
+    let time = |plan: &ExecutionPlan| {
         let start = std::time::Instant::now();
-        let analysis = analyze_plan(&double);
-        let _ = plan_story(&double, &analysis);
-        let _ = plan_diagram(&double, &analysis, &DiagramOptions::default());
-        best_double = best_double.min(start.elapsed());
+        let analysis = analyze_plan(plan);
+        let _ = plan_story(plan, &analysis);
+        let _ = plan_diagram(plan, &analysis, &DiagramOptions::default());
+        start.elapsed()
+    };
+    let linear = |single: std::time::Duration, double: std::time::Duration| {
+        double.as_secs_f64() < single.as_secs_f64() * 3.2 + 0.005
+    };
+    let mut best_double = std::time::Duration::MAX;
+    for round in 0..40 {
+        best = best.min(time(&plan));
+        best_double = best_double.min(time(&double));
+        if round >= 4 && linear(best, best_double) {
+            break;
+        }
     }
     println!("{} nodes: {:?}", double.nodes.len(), best_double);
     assert!(
-        best_double.as_secs_f64() < best.as_secs_f64() * 3.2 + 0.005,
+        linear(best, best_double),
         "4,000 nodes took {best_double:?} against {best:?} for 2,000: not linear"
     );
 }

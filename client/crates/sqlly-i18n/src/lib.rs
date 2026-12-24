@@ -7,8 +7,6 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     fmt::{Display, Write as _},
-    hash::{BuildHasherDefault, Hasher},
-    sync::OnceLock,
 };
 
 mod catalog;
@@ -350,62 +348,13 @@ fn with_template<R>(key: &str, resolve: impl FnOnce(Option<&str>) -> R) -> R {
     })
 }
 
-/// FxHash-style word-at-a-time hasher for the compiled key index. The keys
-/// are trusted, build-time constants, so SipHash's DoS resistance buys nothing
-/// on this per-lookup path; this hashes a long dotted key several times faster.
-#[derive(Default, Clone, Copy)]
-struct KeyHasher(u64);
-
-impl KeyHasher {
-    const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-
-    #[inline]
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
-    }
-}
-
-impl Hasher for KeyHasher {
-    #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
-            self.add(u64::from_le_bytes(*chunk));
-            bytes = rest;
-        }
-        if !bytes.is_empty() {
-            let mut tail = [0u8; 8];
-            tail[..bytes.len()].copy_from_slice(bytes);
-            self.add(u64::from_le_bytes(tail));
-        }
-    }
-
-    #[inline]
-    fn write_u8(&mut self, byte: u8) {
-        self.add(u64::from(byte));
-    }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-type KeyIndex = HashMap<&'static str, u32, BuildHasherDefault<KeyHasher>>;
-
 /// Position of `key` in every compiled catalog. The build script emits one
 /// sorted `KEYS` table and a same-length value table per language, so one
-/// index serves every language by construction.
+/// index serves every language by construction. Binary search over the static
+/// sorted slice avoids faulting in all ~22k keys and allocating a multi-megabyte
+/// hash table at startup.
 fn key_index(key: &str) -> Option<usize> {
-    static INDEX: OnceLock<KeyIndex> = OnceLock::new();
-    INDEX
-        .get_or_init(|| {
-            KEYS.iter()
-                .enumerate()
-                .map(|(index, key)| (*key, index as u32))
-                .collect()
-        })
-        .get(key)
-        .map(|index| *index as usize)
+    KEYS.binary_search(&key).ok()
 }
 
 pub fn compiled_value(language: Language, key: &str) -> Option<&'static str> {
@@ -848,21 +797,8 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn key_hasher_distinguishes_shared_prefixes_and_tails() {
-        use std::hash::BuildHasher;
-        let build = BuildHasherDefault::<KeyHasher>::default();
-        let hashes = [
-            "settings.appearance.language.title",
-            "settings.appearance.language.titl",
-            "settings.appearance.language.title2",
-            "",
-        ]
-        .map(|key| build.hash_one(key));
-        let unique = hashes.iter().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(unique.len(), hashes.len());
+        assert_eq!(key_index(""), None);
+        assert_eq!(key_index("missing.key"), None);
     }
 
     #[test]

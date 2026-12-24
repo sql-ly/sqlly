@@ -339,6 +339,7 @@ actions!(
         ActivityMonitor,
         ServerDashboard,
         DiskUsageTool,
+        OracleEnterpriseStudio,
         RedisMemoryAnalyzerTool,
         ObjectBrowserTool,
         IndexAnalyzerTool,
@@ -737,7 +738,7 @@ pub struct AppView {
     status_level: StatusLevel,
     ai_visible: bool,
     ai_width: f32,
-    query_history: QueryHistory,
+    query_history: Arc<QueryHistory>,
     pub(crate) param_history: crate::param_history::ParamHistory,
     command_registry: CommandRegistry,
     /// User snippets and quick-action slots. Reloaded when Preferences saves.
@@ -753,6 +754,11 @@ pub struct AppView {
     /// the results status bar. Pushed into every `ResultsView` alongside
     /// `formatting`; off by default.
     show_detailed_query_timing: bool,
+    /// Startup-only snapshots of performance & gesture prefs shared across
+    /// tabs restored during `AppView::new`, avoiding redundant disk reads per
+    /// tab; cleared immediately after session restore finishes.
+    startup_perf_prefs: Option<crate::preferences::PerformancePreferences>,
+    startup_gesture_prefs: Option<crate::gesture_prefs::GesturePreferences>,
     editor_prefs: crate::preferences::EditorPreferences,
     appearance_prefs: crate::preferences::AppearancePreferences,
     /// DDL navigation (modifier-click → go to definition) preferences.
@@ -1304,8 +1310,10 @@ impl AppView {
         let sidebar = cx.new(|cx| Sidebar::new(services.clone(), log.clone(), window, cx));
         let ai_panel = cx.new(|cx| AiPanel::new(services.clone(), cx));
         let formatting = crate::preferences::ResultFormattingPreferences::load();
-        let show_detailed_query_timing =
-            crate::preferences::PerformancePreferences::load().show_detailed_query_timing;
+        let perf_prefs = crate::preferences::PerformancePreferences::load();
+        let gesture_prefs = crate::gesture_prefs::load_default_preferences();
+        let ai_summary_prefs = crate::preferences::AiSummaryPreferences::load();
+        let show_detailed_query_timing = perf_prefs.show_detailed_query_timing;
         let editor_prefs = crate::preferences::EditorPreferences::load();
         editor_prefs.apply_completion_options();
         let snippet_prefs = crate::snippets::SnippetPreferences::load();
@@ -1451,15 +1459,36 @@ impl AppView {
             crate::distribution::keychain_service!("SQLLY.entra"),
         );
         // Older Windows builds left every account's token in one shared
-        // Credential Manager entry; clear it off the startup path.
+        // Credential Manager entry; clear it once, deferred off the startup
+        // critical path so normal launches never spawn an OS thread or query
+        // Windows Credential Manager.
         #[cfg(target_os = "windows")]
         {
             let cache = entra_token_cache.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = cache.delete_legacy_shared_entry() {
-                    tracing::warn!(error = %e, "could not delete the legacy shared Entra entry");
-                }
-            });
+            let bg = cx.background_executor().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    bg.timer(std::time::Duration::from_secs(10)).await;
+                    let marker =
+                        dirs::data_dir().map(|d| d.join("SQLLY").join("entra-legacy-cleaned"));
+                    if marker.as_ref().is_some_and(|p| p.exists()) {
+                        return;
+                    }
+                    match cache.delete_legacy_shared_entry() {
+                        Ok(()) => {
+                            if let Some(path) = marker {
+                                if let Some(parent) = path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let _ = std::fs::write(&path, b"1");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "could not delete the legacy shared Entra entry");
+                        }
+                    }
+                })
+                .detach();
         }
         #[cfg(not(target_arch = "wasm32"))]
         let entra_http_transport = crate::azure_http::ReqwestHttpTransport::build_default()
@@ -1558,7 +1587,7 @@ impl AppView {
             // `apply_workspace_session`.)
             ai_visible: false,
             ai_width: session.layout.ai_assistant_width,
-            query_history: QueryHistory::new(),
+            query_history: Arc::new(QueryHistory::new()),
             param_history: crate::param_history::ParamHistory::load(),
             command_registry: CommandRegistry::default_registry(),
             snippet_prefs,
@@ -1568,6 +1597,8 @@ impl AppView {
             dbt: Default::default(),
             formatting,
             show_detailed_query_timing,
+            startup_perf_prefs: Some(perf_prefs),
+            startup_gesture_prefs: Some(gesture_prefs),
             editor_prefs,
             appearance_prefs,
             ddl_nav_prefs: crate::preferences::DdlNavigationPreferences::load(),
@@ -1582,7 +1613,7 @@ impl AppView {
             menus_reflect_connected: false,
             menus_reflect_engine: None,
             menus_reflect_localization_revision: crate::localization::chrome_revision(),
-            menus_reflect_theme: None,
+            menus_reflect_theme: Some(crate::menu_bar::ThemeMenuState::current()),
             lsp_debug,
             lsp_debug_debounce_task: None,
             pending: PendingDialogs {
@@ -1747,15 +1778,12 @@ impl AppView {
             // Real persisted settings (Preferences ▸ AI ▸ On device); an empty
             // model override falls back to the FIM default model. Refreshed on
             // prefs-close like the other preference caches.
-            ai_summary_enabled: crate::preferences::AiSummaryPreferences::load().enabled,
-            ai_summary_model: {
-                let prefs = crate::preferences::AiSummaryPreferences::load();
-                match prefs.model_override() {
-                    Some(model) => model.to_string(),
-                    None => crate::fim_completion::FimAiModel::Qwen25Coder15BBase
-                        .ollama_model_name()
-                        .to_string(),
-                }
+            ai_summary_enabled: ai_summary_prefs.enabled,
+            ai_summary_model: match ai_summary_prefs.model_override() {
+                Some(model) => model.to_string(),
+                None => crate::fim_completion::FimAiModel::Qwen25Coder15BBase
+                    .ollama_model_name()
+                    .to_string(),
             },
             ai_summary_request_token: 0,
             ai_summary_debounce_task: None,
@@ -1926,10 +1954,68 @@ impl AppView {
                 app.active_tab = selected.min(app.tabs.len() - 1);
             }
         }
+        // Release startup-only preference snapshots so later manually opened
+        // tabs pick up any preferences changed after launch.
+        app.startup_perf_prefs = None;
+        app.startup_gesture_prefs = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             app.restore_cached_result_sets(cx);
-            app.purge_orphaned_result_caches();
+            let weak = cx.weak_entity();
+            let async_cx = cx.to_async();
+            cx.spawn(async move |_this, _cx| {
+                // Defer the orphan sweep off the launch critical path, then
+                // snapshot live tab keys right before scanning on the
+                // background executor so a run completed during startup is
+                // never mistaken for an orphan.
+                async_cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                let mut cx = async_cx.clone();
+                let Ok(live_tab_keys) = weak.update(&mut cx, |this: &mut Self, _| {
+                    this.tabs
+                        .iter()
+                        .filter_map(|tab| tab.result_cache_key.clone())
+                        .collect::<Vec<String>>()
+                }) else {
+                    return;
+                };
+                async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut keys: std::collections::HashSet<String> =
+                            live_tab_keys.into_iter().collect();
+                        let session = crate::workspace_session::load_session(
+                            &crate::workspace_session::session_file(),
+                        );
+                        for tab in session.tabs {
+                            if let Some(key) = tab.result_cache_key {
+                                keys.insert(key);
+                            }
+                        }
+                        let workspace_store =
+                            crate::workspace_session::NamedWorkspaceStore::at_default();
+                        let store_index = workspace_store.load_index();
+                        for workspace in store_index.workspaces {
+                            if let Some(session) = workspace_store.load(&workspace.id) {
+                                for tab in session.tabs {
+                                    if let Some(key) = tab.result_cache_key {
+                                        keys.insert(key);
+                                    }
+                                }
+                            }
+                        }
+                        let live: Vec<String> = keys.into_iter().collect();
+                        let cache = crate::result_cache::ResultCache::default_store();
+                        if let Err(error) = cache.retain_keys(&live) {
+                            tracing::warn!(%error, "failed to purge orphaned result caches");
+                        }
+                    })
+                    .await;
+            })
+            .detach();
+            const _: fn(&AppView) = AppView::purge_orphaned_result_caches;
         }
         app.seed_tab_navigation();
         app.sync_pinned_editor_languages(cx);
@@ -2044,6 +2130,8 @@ impl AppView {
                 // sign-in window while this one was in the background — re-read
                 // the session so the account control reflects it on return.
                 this.refresh_account_session(cx);
+                #[cfg(target_os = "macos")]
+                this.poll_open_requests(cx);
             } else if this.tab_switcher_session.is_some() {
                 this.cancel_tab_switcher(cx);
             }
@@ -2086,17 +2174,19 @@ impl AppView {
                 !STARTUP_UPDATE_NOTICE_CLAIMED.swap(true, std::sync::atomic::Ordering::SeqCst);
         }
         app.report_previous_update_failure(cx);
-        app.check_for_update(false, cx);
         {
+            const STARTUP_UPDATE_DELAY_SECS: u64 = 15;
             const UPDATE_RECHECK_SECS: u64 = 30 * 60;
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
+                // Defer the initial update check so startup HTTPS fetches
+                // never contend with first paint or startup settle times.
+                async_cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs(STARTUP_UPDATE_DELAY_SECS))
+                    .await;
                 loop {
-                    async_cx
-                        .background_executor()
-                        .timer(std::time::Duration::from_secs(UPDATE_RECHECK_SECS))
-                        .await;
                     let mut cx = async_cx.clone();
                     if weak
                         .update(&mut cx, |this: &mut Self, cx| {
@@ -2106,6 +2196,10 @@ impl AppView {
                     {
                         break;
                     }
+                    async_cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_secs(UPDATE_RECHECK_SECS))
+                        .await;
                 }
             })
             .detach();
@@ -2122,6 +2216,23 @@ impl AppView {
                         .background_executor()
                         .timer(std::time::Duration::from_secs(MCP_PROPOSAL_POLL_SECS))
                         .await;
+                    if weak.upgrade().is_none() {
+                        break;
+                    }
+                    // Run the filesystem sweep + directory scan off the UI
+                    // thread; only wake AppView when a proposal is pending.
+                    let has_pending = async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            let _ =
+                                sqlly_services::mcp::proposals::sweep_expired(chrono::Utc::now());
+                            sqlly_services::mcp::proposals::list_pending()
+                                .is_ok_and(|pending| !pending.is_empty())
+                        })
+                        .await;
+                    if !has_pending {
+                        continue;
+                    }
                     let mut cx = async_cx.clone();
                     if weak
                         .update(&mut cx, |this: &mut Self, cx| {
@@ -2183,10 +2294,34 @@ impl AppView {
                         .background_executor()
                         .timer(std::time::Duration::from_secs(OPEN_REQUEST_POLL_SECS))
                         .await;
+                    if weak.upgrade().is_none() {
+                        break;
+                    }
+                    // Keep the filesystem instance-marker touch and request
+                    // directory scan off the UI thread.
+                    let requests = async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            let _ = sqlly_services::open_requests::touch_instance_marker();
+                            sqlly_services::open_requests::take_requests(chrono::Utc::now())
+                                .unwrap_or_default()
+                        })
+                        .await;
+                    if requests.is_empty() {
+                        continue;
+                    }
                     let mut cx = async_cx.clone();
                     if weak
                         .update(&mut cx, |this: &mut Self, cx| {
-                            this.poll_open_requests(cx);
+                            for request in requests {
+                                if let Ok(link) = sqlly_core::parse_deep_link(&request.raw) {
+                                    tracing::debug!(
+                                        action = %sqlly_core::describe_deep_link(&link),
+                                        "open request received"
+                                    );
+                                }
+                                this.handle_deep_link_raw(request.raw, cx);
+                            }
                         })
                         .is_err()
                     {
@@ -2195,6 +2330,7 @@ impl AppView {
                 }
             })
             .detach();
+            const _: fn(&mut AppView, &mut Context<AppView>) = AppView::poll_open_requests;
             app.handle_startup_deep_links(cx);
         }
 
@@ -2528,9 +2664,14 @@ impl AppView {
     /// that routing is precisely what breaks when the last window closes.
     pub(crate) fn register_global_actions(cx: &mut gpui::App, services: Services) {
         // Sweep untitled-tab history stores left behind by a crashed or
-        // force-quit session — untitled history must never persist.
+        // force-quit session — untitled history must never persist. Run on the
+        // background executor so startup never blocks on directory scans.
         #[cfg(not(target_arch = "wasm32"))]
-        crate::query_version_history::VersionStore::purge_untitled_stores();
+        cx.background_executor()
+            .spawn(async move {
+                crate::query_version_history::VersionStore::purge_untitled_stores();
+            })
+            .detach();
         sqlly_diagram_ui_gpui::studio::DiagramStudioView::register_keybindings(cx);
         // Actions that operate on a window, dispatched to whichever `AppView`
         // is frontmost. These no-op when no window is open, which is correct:
@@ -2680,6 +2821,7 @@ impl AppView {
         g!(ImportFromClipboard, handle_import_from_clipboard);
         g!(QueryStore, handle_query_store);
         g!(DiskUsageTool, handle_disk_usage);
+        g!(OracleEnterpriseStudio, handle_oracle_enterprise_studio);
         g!(RedisMemoryAnalyzerTool, handle_redis_memory_analyzer);
         g!(ObjectBrowserTool, handle_object_browser);
         g!(IndexAnalyzerTool, handle_index_analyzer);
@@ -3021,19 +3163,38 @@ impl AppView {
                 self.execute_query(tab_idx, cx);
             }
             crate::editor::SqlEditorEvent::Change => {
+                // `SqlEditor` already notified itself for the edit. Only
+                // invalidate `AppView` when shell chrome actually changed
+                // (dirty dot flip, tab auto-rename, procedure-mode toggle/strip,
+                // welcome-screen visibility, or maximized results pane) so
+                // typing keeps the tab bar, status bar, sidebar, and results
+                // frame-cached.
+                let mut chrome_changed = self.active_profile.is_none()
+                    || self.results_pane == crate::results_pane_state::ResultsPaneState::Maximized;
                 if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                    let was_dirty = tab.dirty;
                     tab.dirty = true;
+                    chrome_changed |= !was_dirty;
                     if notebook_cell_id.is_none() {
                         tab.ai_summary.mark_content_changed();
                     }
                 }
                 if notebook_cell_id.is_none() {
-                    self.maybe_auto_name_tab(tab_idx, cx);
+                    chrome_changed |= self.maybe_auto_name_tab(tab_idx, cx);
                     let proc_script = editor.read(cx).shared_text();
                     let proc_dialect = self.active_proc_dialect();
                     if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                        let was_detected = tab.proc_mode.detected;
+                        let was_enabled = tab.proc_mode.enabled;
+                        let prev_rev = tab.proc_mode.parse_revision;
                         tab.proc_mode
                             .refresh_from_script_for(&proc_script, proc_dialect);
+                        if tab.proc_mode.detected != was_detected
+                            || was_enabled
+                            || tab.proc_mode.parse_revision != prev_rev
+                        {
+                            chrome_changed = true;
+                        }
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     self.schedule_history_seal(tab_idx, cx);
@@ -3049,14 +3210,19 @@ impl AppView {
                 if notebook_cell_id.is_none() && self.active_profile.is_some() {
                     self.schedule_validation(tab_idx, cx);
                 }
-                cx.notify();
+                if chrome_changed {
+                    cx.notify();
+                }
             }
             crate::editor::SqlEditorEvent::FimAccepted { text: _ } => {
                 // The editor already inserted the text; just mark the tab dirty.
                 if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                    let was_dirty = tab.dirty;
                     tab.dirty = true;
+                    if !was_dirty {
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             }
             crate::editor::SqlEditorEvent::FimTriggerRequested => {
                 self.trigger_fim_completion_manually(tab_idx, cx);
@@ -8638,7 +8804,7 @@ impl AppView {
                 cx,
             )
         } else {
-            results.clone().into_any_element()
+            Self::frame_cached(results.clone(), results.read(cx).needs_live_frames())
         };
         let results_pane = if !self.results_visible() {
             None
@@ -9162,6 +9328,7 @@ impl Render for AppView {
         let template_explorer_dialog = self.overlays.template_explorer_dialog.clone();
         let query_store_pane = self.overlays.query_store_pane.clone();
         let disk_usage_pane = self.overlays.disk_usage_pane.clone();
+        let oracle_studio_pane = self.overlays.oracle_studio_pane.clone();
         let graph_stats_pane = self.overlays.graph_stats_pane.clone();
         let graph_index_advisor_pane = self.overlays.graph_index_advisor_pane.clone();
         let redis_memory_pane = self.overlays.redis_memory_pane.clone();
@@ -10126,6 +10293,9 @@ impl Render for AppView {
         }
         if let Some(dup) = disk_usage_pane {
             stack = stack.child(dup);
+        }
+        if let Some(osp) = oracle_studio_pane {
+            stack = stack.child(osp);
         }
         if let Some(gsp) = graph_stats_pane {
             stack = stack.child(gsp);

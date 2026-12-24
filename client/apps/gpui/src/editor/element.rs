@@ -529,22 +529,36 @@ impl Element for EditorElement {
         // edit, not once per frame.
         let tab_width = editor.editor_prefs.spaces_per_tab() as usize;
         let max_chars = editor.max_display_cols(tab_width);
-        let em = window
-            .text_system()
-            .shape_line(
-                gpui::SharedString::from("M"),
+        let em = if let Some(cached) = editor
+            .shape_cache
+            .borrow()
+            .get_em_width(&editor.font, editor.font_size)
+        {
+            cached
+        } else {
+            let width = window
+                .text_system()
+                .shape_line(
+                    gpui::SharedString::from("M"),
+                    editor.font_size,
+                    &[gpui::TextRun {
+                        len: 1,
+                        font: editor.font.clone(),
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width;
+            editor.shape_cache.borrow_mut().set_em_width(
+                editor.font.clone(),
                 editor.font_size,
-                &[gpui::TextRun {
-                    len: 1,
-                    font: editor.font.clone(),
-                    color: gpui::black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
-            .width;
+                width,
+            );
+            width
+        };
         let gutter_width = SqlEditor::fitted_gutter_width(
             editor.editor_prefs.show_line_numbers,
             editor.line_count(),
@@ -1003,37 +1017,68 @@ impl Element for EditorElement {
         let line_index = self.editor.read(cx).line_index();
         // ↻ chips for `--sqlly date:` markers, and a "Refresh dates" chip on
         // the first line of each statement that has any, by buffer line.
+        // Skip allocating a HashMap on the common path where no markers exist.
         #[allow(clippy::type_complexity)]
-        let date_chips: std::collections::HashMap<
-            usize,
-            (Vec<usize>, Option<(usize, usize)>),
+        let date_chips: Option<
+            std::collections::HashMap<usize, (Vec<usize>, Option<(usize, usize)>)>,
         > = {
             let editor = self.editor.read(cx);
             editor.date_chip_bounds.borrow_mut().clear();
-            let mut map: std::collections::HashMap<usize, (Vec<usize>, Option<(usize, usize)>)> =
-                std::collections::HashMap::new();
             if editor.show_date_refresh_buttons() {
-                for marker in editor.date_markers().iter() {
-                    let line = line_index.line_col_for_offset(marker.marker.start).0;
-                    map.entry(line).or_default().0.push(marker.marker.start);
+                let markers = editor.date_markers();
+                if markers.is_empty() {
+                    None
+                } else {
+                    let mut map: std::collections::HashMap<
+                        usize,
+                        (Vec<usize>, Option<(usize, usize)>),
+                    > = std::collections::HashMap::new();
+                    for marker in markers.iter() {
+                        let line = line_index.line_col_for_offset(marker.marker.start).0;
+                        map.entry(line).or_default().0.push(marker.marker.start);
+                    }
+                    for (start, line, count) in editor.statements_with_date_markers() {
+                        map.entry(line).or_default().1 = Some((start, count));
+                    }
+                    Some(map)
                 }
-                for (start, line, count) in editor.statements_with_date_markers() {
-                    map.entry(line).or_default().1 = Some((start, count));
-                }
+            } else {
+                None
             }
-            map
         };
+        // Visible buffer-line range covered by this paint pass.
+        let vis_buf_range = layouts
+            .lines
+            .first()
+            .zip(layouts.lines.last())
+            .map(|(a, b)| a.absolute_line..=b.absolute_line);
         // Fold display map for the pass: `dline` turns a buffer line into the
         // display index its content paints at (identity when nothing is
         // folded). Fold headers drive the gutter chevrons and the `⋯` chip.
+        // Only collect fold headers overlapping the visible line range (and
+        // skip allocating a HashMap when there are none).
         let fold_map = self.editor.read(cx).fold_map_snapshot();
         let dline = |line: usize| fold_map.buffer_to_display(line);
-        let fold_headers: std::collections::HashMap<usize, bool> =
-            self.editor.read(cx).with_folds(|f| {
-                f.regions()
-                    .iter()
-                    .map(|r| (r.start_line, f.is_collapsed(r.start_line)))
-                    .collect()
+        let fold_headers: Option<std::collections::HashMap<usize, bool>> =
+            vis_buf_range.as_ref().and_then(|vis| {
+                let first_buf = *vis.start();
+                let last_buf = *vis.end();
+                self.editor.read(cx).with_folds(|f| {
+                    let regions = f.regions();
+                    if regions.is_empty() {
+                        return None;
+                    }
+                    let lo = regions.partition_point(|r| r.start_line < first_buf);
+                    let mut map: Option<std::collections::HashMap<usize, bool>> = None;
+                    for r in &regions[lo..] {
+                        if r.start_line > last_buf {
+                            break;
+                        }
+                        map.get_or_insert_with(std::collections::HashMap::new)
+                            .insert(r.start_line, f.is_collapsed(r.start_line));
+                    }
+                    map
+                })
             });
         // Find-bar match highlights: the shared `Rc` avoids cloning up to
         // 10k ranges per frame; painted per visible line below.
@@ -1066,24 +1111,12 @@ impl Element for EditorElement {
         let dcol = move |rel: usize, col: usize| -> usize {
             tab_maps.get(rel).map_or(col, |m| m.to_display(col))
         };
-        let (
-            hovered_play_line,
-            result_source,
-            statement_first_lines,
-            show_statement_frame,
-            cursor_statement,
-            last_mouse_position,
-        ) = {
+        let (hovered_play_line, result_source, show_statement_frame, last_mouse_position) = {
             let editor = self.editor.read(cx);
             (
                 editor.hovered_play_line,
                 editor.result_source().cloned(),
-                editor
-                    .statement_first_lines()
-                    .into_iter()
-                    .collect::<std::collections::HashSet<_>>(),
                 editor.editor_prefs.show_statement_frame,
-                editor.statement_span_at_cursor(),
                 editor.last_mouse_position,
             )
         };
@@ -1092,6 +1125,30 @@ impl Element for EditorElement {
             let y = p.y - bounds.origin.y;
             x >= px(0.0) && x < line_number_width && y >= px(0.0) && y < bounds.size.height
         });
+        let outcome_first_line = result_source.as_ref().map(|src| {
+            super::statements::span_lines(
+                &content,
+                super::statements::StatementSpan {
+                    start: src.span.0,
+                    end: src.span.1,
+                },
+                |o| line_index.line_col_for_offset(o).0,
+            )
+            .0
+        });
+        let statement_first_lines = if show_line_numbers
+            && (gutter_hovered || outcome_first_line.is_some())
+            && let Some(vis) = vis_buf_range
+        {
+            self.editor.read(cx).statement_first_lines_in_range(vis)
+        } else {
+            Vec::new()
+        };
+        let cursor_statement = if show_statement_frame && is_focused {
+            self.editor.read(cx).statement_span_at_cursor()
+        } else {
+            None
+        };
 
         // The gutter shares the editor background: no band, no divider.
 
@@ -1260,20 +1317,9 @@ impl Element for EditorElement {
                     cx,
                 );
 
-                let outcome_first_line = result_source.as_ref().map(|src| {
-                    super::statements::span_lines(
-                        &content,
-                        super::statements::StatementSpan {
-                            start: src.span.0,
-                            end: src.span.1,
-                        },
-                        |o| line_index.line_col_for_offset(o).0,
-                    )
-                    .0
-                });
                 let show_outcome_glyph = outcome_first_line == Some(line_idx);
-                if statement_first_lines.contains(&line_idx)
-                    && (gutter_hovered || show_outcome_glyph)
+                if (gutter_hovered || show_outcome_glyph)
+                    && statement_first_lines.binary_search(&line_idx).is_ok()
                 {
                     let play = "\u{25B6}";
                     let color = if show_outcome_glyph {
@@ -1337,7 +1383,7 @@ impl Element for EditorElement {
                 // Fold chevron: ▸ when collapsed, ▾ when expandable. Painted
                 // over the diagnostic-dot slot at the gutter's right edge —
                 // the fold affordance is interactive, so it wins the pixels.
-                if let Some(collapsed) = fold_headers.get(&line_idx) {
+                if let Some(collapsed) = fold_headers.as_ref().and_then(|m| m.get(&line_idx)) {
                     let glyph = if *collapsed { "\u{25B8}" } else { "\u{25BE}" };
                     let chevron = window.text_system().shape_line(
                         SharedString::from(glyph),
@@ -1545,7 +1591,7 @@ impl Element for EditorElement {
             // Collapsed fold: a dim `⋯` chip after the header text marks the
             // hidden lines (click the chevron or press the unfold shortcut
             // to reopen).
-            if fold_headers.get(&line_idx) == Some(&true) {
+            if fold_headers.as_ref().and_then(|m| m.get(&line_idx)) == Some(&true) {
                 let chip_text = SharedString::from("\u{22EF}");
                 let chip_len = chip_text.len();
                 let shaped_chip = window.text_system().shape_line(
@@ -1582,7 +1628,7 @@ impl Element for EditorElement {
                 );
             }
 
-            if let Some((markers, statement)) = date_chips.get(&line_idx) {
+            if let Some((markers, statement)) = date_chips.as_ref().and_then(|m| m.get(&line_idx)) {
                 let mut chips: Vec<(String, super::date_helper::DateChip)> = markers
                     .iter()
                     .map(|m| {
@@ -2736,7 +2782,9 @@ impl Element for EditorElement {
         }
 
         if let Some(line) = fold_preview
-            && fold_headers.get(&line) == Some(&true)
+            && fold_headers
+                .as_ref()
+                .is_some_and(|map| map.get(&line) == Some(&true))
         {
             let region = self.editor.read(cx).with_folds(|f| f.region_at(line));
             let chip = self

@@ -10,6 +10,7 @@ pub mod dialect;
 pub mod dialect_ddl;
 pub mod error;
 pub mod explorer;
+pub mod insert_columns;
 pub mod kusto_dialect;
 pub mod node;
 pub mod redshift_dialect;
@@ -17,10 +18,15 @@ pub mod snowflake_dialect;
 
 pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine};
 
-/// `TableBody::options` key marking a SQL Server / Azure SQL external table
+/// `TableBody::options` key marking a SQL Server / Azure SQL / Oracle external table
 /// in the data model. IntelliSense completes it like any table; the explorer
 /// lists it in its External Tables folder instead of Tables.
 pub const EXTERNAL_TABLE_OPTION: &str = "sqlserver.external_table";
+
+/// `RoutineBody::language` value marking an Oracle package, which the data
+/// model holds as a procedure so completion offers it; the explorer lists it
+/// in its Packages folder instead of with the procedures.
+pub const PACKAGE_ROUTINE_LANGUAGE: &str = "oracle.package";
 
 /// `TableBody::options` key holding a Kusto table's `TotalRowCount` as the
 /// cluster's `.show tables details` reported it when the data model was

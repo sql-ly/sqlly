@@ -1450,6 +1450,7 @@ pub fn preview_to_bundle(
                 .warehouse
                 .clone()
                 .or_else(|| crate::warehouse::WarehouseSettings::default_for(conn.parsed.engine)),
+            oracle_options: conn.parsed.oracle_options.clone(),
         });
     }
 

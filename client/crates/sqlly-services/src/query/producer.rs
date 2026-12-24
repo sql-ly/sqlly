@@ -5,6 +5,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sqlly_core::{ConnectionProfile, EventBus, EventSubscription, StudioError, StudioResult};
@@ -284,9 +285,15 @@ async fn run_on_pinned_tds(
         ));
     };
     let mut probe = events.subscribe();
-    match sqlly_engines::tds::cancel_handle(warm, profile).await {
-        Ok(handle) => register_tds_cancel(cancel_slot, handle),
-        Err(error) => tracing::debug!(%error, "sql server cancel handle unavailable"),
+    if warm.idle_for() < WARM_TDS_LIVENESS_PROBE_INTERVAL
+        && let Some(handle) = warm.cached_cancel_handle(profile)
+    {
+        register_tds_cancel(cancel_slot, handle);
+    } else {
+        match sqlly_engines::tds::cancel_handle(warm, profile).await {
+            Ok(handle) => register_tds_cancel(cancel_slot, handle),
+            Err(error) => tracing::debug!(%error, "sql server cancel handle unavailable"),
+        }
     }
     match sqlly_engines::tds::execute_on_client_keep_transaction(
         warm,
@@ -394,7 +401,7 @@ async fn run_on_pinned_mysql(
         // The session ended under the transaction. A server error on the
         // first statement (permission denied, syntax) is not this: the
         // session and its transaction are still there.
-        Err(err) if sqlly_engines::driver::is_connection_lost(&err) => {
+        Err(err) if sqlly_engines::driver::is_connection_lost(&err) || warm.is_closed() => {
             pinned.mark_lost(key);
             Err(err)
         }
@@ -434,6 +441,14 @@ pub fn register_tds_cancel(cancel_slot: &CancelSlot, handle: sqlly_engines::tds:
 /// opens a fresh connection.
 const WARM_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a warm SQL Server client may sit idle before we re-run the
+/// `SELECT @@SPID` liveness probe on checkout. Within this window we already
+/// know the session's immutable `@@SPID` from the initial probe, so skipping
+/// the round-trip saves a full RTT on every warm query; if the socket somehow
+/// died during that brief window, `run_tds_query`'s stale-warm retry catches
+/// it cleanly before any event is published.
+const WARM_TDS_LIVENESS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Runs a warm-client probe, failing it once `limit` passes (the caller
 /// passes [`WARM_PROBE_TIMEOUT`]).
 async fn within_warm_probe_timeout<T>(
@@ -469,6 +484,12 @@ async fn checkout_probed_tds_client(
     cancel_slot: &CancelSlot,
 ) -> Option<sqlly_engines::tds::TdsClient> {
     let mut warm = pool.checkout(key)?;
+    if warm.idle_for() < WARM_TDS_LIVENESS_PROBE_INTERVAL
+        && let Some(handle) = warm.cached_cancel_handle(profile)
+    {
+        register_tds_cancel(cancel_slot, handle);
+        return Some(warm);
+    }
     match within_warm_probe_timeout(
         WARM_PROBE_TIMEOUT,
         sqlly_engines::tds::cancel_handle(&mut warm, profile),
@@ -629,8 +650,76 @@ pub fn register_pg_cancel(cancel_slot: &CancelSlot, client: &sqlly_engines::pg::
     }));
 }
 
+/// Whether a pooled PG/MySQL client that returned an error can safely be
+/// checked back into its warm pool rather than dropped. Clean server SQL
+/// errors (syntax, constraint, permission) and client-side policy refusals
+/// leave the wire connection healthy; connection loss, closed sockets, a
+/// database change (`USE`), or a user/timeout cancel must drop the client.
+fn should_repool_on_error(
+    err: &StudioError,
+    is_closed: bool,
+    left_profile_database: bool,
+    cancel_fired: bool,
+) -> bool {
+    !cancel_fired
+        && !is_closed
+        && !left_profile_database
+        && !sqlly_engines::driver::is_connection_lost(err)
+}
+
+fn register_pg_cancel_tracked(
+    cancel_slot: &CancelSlot,
+    client: &sqlly_engines::pg::PgClient,
+) -> Arc<AtomicBool> {
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_clone = fired.clone();
+    let handle = sqlly_engines::pg::cancel_handle(client);
+    *cancel_slot.lock().expect("cancel slot poisoned") = Some(Box::new(move || {
+        fired_clone.store(true, Ordering::Relaxed);
+        tokio::spawn(async move {
+            if let Err(error) = handle.cancel().await {
+                tracing::debug!(%error, "postgres cancel request failed");
+            }
+        });
+    }));
+    fired
+}
+
+async fn maybe_repool_pg_on_error(
+    pg_pool: &PgPool,
+    key: String,
+    client: sqlly_engines::pg::PgClient,
+    profile: &ConnectionProfile,
+    err: &StudioError,
+    cancel_fired: &AtomicBool,
+) {
+    if !should_repool_on_error(
+        err,
+        client.is_closed(),
+        false,
+        cancel_fired.load(Ordering::Relaxed),
+    ) {
+        return;
+    }
+    // When the connection policy wrapped the batch in `BEGIN; …; ROLLBACK;`,
+    // a server error aborts the batch before the closing `ROLLBACK`, leaving
+    // PostgreSQL in an aborted transaction (`25P02`). Clear it before check-in;
+    // if cleanup fails, drop the connection.
+    if matches!(err, StudioError::QueryExecution(_))
+        && (profile.auto_wrap_rollback || profile.enforce_read_only)
+        && (sqlly_engines::pg::execute_batch_on_client(&client, "ROLLBACK")
+            .await
+            .is_err()
+            || client.is_closed())
+    {
+        return;
+    }
+    pg_pool.checkin(key, client);
+}
+
 /// PostgreSQL arm: warm-pool checkout with the same stale-warm retry
-/// contract as TDS, fresh connection otherwise.
+/// contract as TDS, fresh connection otherwise. Clean server errors re-pool
+/// the healthy connection so follow-up queries skip reconnecting.
 #[allow(clippy::too_many_arguments)]
 async fn run_pg_query(
     profile: &ConnectionProfile,
@@ -663,7 +752,7 @@ async fn run_pg_query(
         // Same stale-warm retry contract as TDS: only a connection lost
         // before the server answered is retried.
         let mut probe = events.subscribe();
-        register_pg_cancel(cancel_slot, &warm);
+        let cancel_fired = register_pg_cancel_tracked(cancel_slot, &warm);
         match sqlly_engines::pg::execute_on_client(&warm, profile, sql, events, Some(rows_tx)).await
         {
             Ok(()) => {
@@ -678,17 +767,26 @@ async fn run_pg_query(
                 drop(warm);
                 drop(probe);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                maybe_repool_pg_on_error(pg_pool, key, warm, profile, &err, &cancel_fired).await;
+                return Err(err);
+            }
         }
     }
     let client = sqlly_engines::pg::open_client(profile).await?;
-    register_pg_cancel(cancel_slot, &client);
+    let cancel_fired = register_pg_cancel_tracked(cancel_slot, &client);
     let result =
         sqlly_engines::pg::execute_on_client(&client, profile, sql, events, Some(rows_tx)).await;
-    if result.is_ok() {
-        pg_pool.checkin(key, client);
+    match result {
+        Ok(()) => {
+            pg_pool.checkin(key, client);
+            Ok(None)
+        }
+        Err(err) => {
+            maybe_repool_pg_on_error(pg_pool, key, client, profile, &err, &cancel_fired).await;
+            Err(err)
+        }
     }
-    result.map(|()| None)
 }
 
 /// Stores the MySQL `KILL QUERY <id>` hook into the shared cancel slot. The
@@ -701,9 +799,20 @@ pub async fn register_mysql_cancel(
     profile: &ConnectionProfile,
     cancel_slot: &CancelSlot,
 ) {
+    let _ = register_mysql_cancel_tracked(client, profile, cancel_slot).await;
+}
+
+async fn register_mysql_cancel_tracked(
+    client: &sqlly_engines::mysql::MySqlClient,
+    profile: &ConnectionProfile,
+    cancel_slot: &CancelSlot,
+) -> Arc<AtomicBool> {
+    let fired = Arc::new(AtomicBool::new(false));
     match sqlly_engines::mysql::cancel_handle(client, profile).await {
         Ok(handle) => {
+            let fired_clone = fired.clone();
             *cancel_slot.lock().expect("cancel slot poisoned") = Some(Box::new(move || {
+                fired_clone.store(true, Ordering::Relaxed);
                 tokio::spawn(async move {
                     if let Err(error) = handle.cancel().await {
                         tracing::debug!(%error, "mysql cancel request failed");
@@ -713,10 +822,30 @@ pub async fn register_mysql_cancel(
         }
         Err(error) => tracing::debug!(%error, "mysql cancel handle unavailable"),
     }
+    fired
+}
+
+fn maybe_repool_mysql_on_error(
+    mysql_pool: &MySqlPool,
+    key: String,
+    client: sqlly_engines::mysql::MySqlClient,
+    err: &StudioError,
+    cancel_fired: &AtomicBool,
+) {
+    if should_repool_on_error(
+        err,
+        client.is_closed(),
+        client.left_profile_database(),
+        cancel_fired.load(Ordering::Relaxed),
+    ) {
+        mysql_pool.checkin(key, client);
+    }
 }
 
 /// MySQL arm: warm-pool checkout with the same stale-warm retry contract as
-/// TDS/PG, fresh connection otherwise.
+/// TDS/PG, fresh connection otherwise. Clean server errors re-pool the healthy
+/// connection unless the session closed, was cancelled, or left the profile's
+/// database.
 #[allow(clippy::too_many_arguments)]
 async fn run_mysql_query(
     profile: &ConnectionProfile,
@@ -749,7 +878,7 @@ async fn run_mysql_query(
         // Same stale-warm retry contract as TDS/PG: only a connection lost
         // before the server answered is retried.
         let mut probe = events.subscribe();
-        register_mysql_cancel(&warm, profile, cancel_slot).await;
+        let cancel_fired = register_mysql_cancel_tracked(&warm, profile, cancel_slot).await;
         match sqlly_engines::mysql::execute_on_client(&warm, profile, sql, events, Some(rows_tx))
             .await
         {
@@ -769,19 +898,28 @@ async fn run_mysql_query(
                 drop(warm);
                 drop(probe);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                maybe_repool_mysql_on_error(mysql_pool, key, warm, &err, &cancel_fired);
+                return Err(err);
+            }
         }
     }
     let client = sqlly_engines::mysql::open_client(profile).await?;
-    register_mysql_cancel(&client, profile, cancel_slot).await;
+    let cancel_fired = register_mysql_cancel_tracked(&client, profile, cancel_slot).await;
     let result =
         sqlly_engines::mysql::execute_on_client(&client, profile, sql, events, Some(rows_tx)).await;
-    if let Ok(outcome) = &result
-        && !outcome.should_discard_client()
-    {
-        mysql_pool.checkin(key, client);
+    match result {
+        Ok(outcome) => {
+            if !outcome.should_discard_client() {
+                mysql_pool.checkin(key, client);
+            }
+            Ok(None)
+        }
+        Err(err) => {
+            maybe_repool_mysql_on_error(mysql_pool, key, client, &err, &cancel_fired);
+            Err(err)
+        }
     }
-    result.map(|_| None)
 }
 
 /// SQLite arm: in-process, no pool — the cancel hook is the connection's
@@ -1102,5 +1240,18 @@ mod tests {
         })
         .unwrap();
         assert!(!warm_failure_is_retryable(&mut after_output, &lost()));
+    }
+
+    #[test]
+    fn clean_server_errors_repool_while_broken_cancelled_or_moved_sessions_drop() {
+        let syntax = StudioError::QueryExecution("syntax error at or near \"FROM\"".into());
+        let refused = StudioError::PermissionDenied("SELECT-only connection".into());
+        assert!(should_repool_on_error(&syntax, false, false, false));
+        assert!(should_repool_on_error(&refused, false, false, false));
+        // Broken connection, closed client, `USE` off profile DB, or cancel all drop.
+        assert!(!should_repool_on_error(&lost(), false, false, false));
+        assert!(!should_repool_on_error(&syntax, true, false, false));
+        assert!(!should_repool_on_error(&syntax, false, true, false));
+        assert!(!should_repool_on_error(&syntax, false, false, true));
     }
 }

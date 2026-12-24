@@ -62,14 +62,17 @@ pub fn statement_spans(sql: &str) -> Vec<StatementSpan> {
 }
 
 /// Index into `statement_spans` of the statement containing `offset`.
+/// Spans are sorted and non-overlapping, so binary search runs in O(log S).
 pub fn statement_index_at(spans: &[StatementSpan], offset: usize) -> Option<usize> {
     if spans.is_empty() {
         return None;
     }
-    for (i, span) in spans.iter().enumerate() {
-        if offset >= span.start && offset < span.end {
-            return Some(i);
-        }
+    let idx = spans.partition_point(|s| s.end <= offset);
+    if let Some(span) = spans.get(idx)
+        && offset >= span.start
+        && offset < span.end
+    {
+        return Some(idx);
     }
     let last = spans.last()?;
     if offset >= last.end {
@@ -357,6 +360,46 @@ mod tests {
         let semi = sql.find(';').expect("semicolon");
         assert_eq!(statement_index_at(&spans, semi), Some(0));
         assert_eq!(statement_index_at(&spans, sql.len()), Some(spans.len() - 1));
+    }
+
+    #[test]
+    fn statement_index_at_binary_search_edge_cases() {
+        // Empty spans
+        assert_eq!(statement_index_at(&[], 0), None);
+        assert_eq!(statement_index_at(&[], 10), None);
+
+        // Non-adjacent spans with gaps before, between, and after
+        let spans = [
+            StatementSpan { start: 5, end: 10 },
+            StatementSpan { start: 15, end: 20 },
+            StatementSpan { start: 20, end: 30 },
+        ];
+        // Before first span
+        assert_eq!(statement_index_at(&spans, 0), None);
+        assert_eq!(statement_index_at(&spans, 4), None);
+        // Start, middle, end of span 0
+        assert_eq!(statement_index_at(&spans, 5), Some(0));
+        assert_eq!(statement_index_at(&spans, 7), Some(0));
+        assert_eq!(statement_index_at(&spans, 9), Some(0));
+        // Gap between span 0 and span 1 (including span[0].end)
+        assert_eq!(statement_index_at(&spans, 10), None);
+        assert_eq!(statement_index_at(&spans, 14), None);
+        // Span 1 and adjacent span 2 boundary
+        assert_eq!(statement_index_at(&spans, 15), Some(1));
+        assert_eq!(statement_index_at(&spans, 19), Some(1));
+        assert_eq!(statement_index_at(&spans, 20), Some(2));
+        assert_eq!(statement_index_at(&spans, 29), Some(2));
+        // At and past last span end
+        assert_eq!(statement_index_at(&spans, 30), Some(2));
+        assert_eq!(statement_index_at(&spans, 99), Some(2));
+
+        // Empty span defensive check
+        let empty_first = [
+            StatementSpan { start: 5, end: 5 },
+            StatementSpan { start: 10, end: 20 },
+        ];
+        assert_eq!(statement_index_at(&empty_first, 5), None);
+        assert_eq!(statement_index_at(&empty_first, 10), Some(1));
     }
 
     #[test]

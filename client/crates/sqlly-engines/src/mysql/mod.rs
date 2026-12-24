@@ -44,6 +44,9 @@ pub struct MySqlClient {
     /// than the profile's database, or somewhere it could not confirm. Set on
     /// failed runs too, where there is no [`ExecuteOutcome`] to carry it.
     left_profile_database: std::sync::atomic::AtomicBool,
+    /// Set when a transport/protocol failure or failed rollback leaves this
+    /// connection unusable so pooled callers drop it instead of reusing it.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl MySqlClient {
@@ -54,6 +57,12 @@ impl MySqlClient {
     pub fn left_profile_database(&self) -> bool {
         self.left_profile_database
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the connection behind this client has suffered a transport or
+    /// protocol error (or failed cleanup) and must not be re-pooled.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -236,6 +245,7 @@ async fn open_with(profile: &ConnectionProfile, found_rows: bool) -> StudioResul
     let client = MySqlClient {
         conn: tokio::sync::Mutex::new(conn),
         left_profile_database: std::sync::atomic::AtomicBool::new(false),
+        closed: std::sync::atomic::AtomicBool::new(false),
     };
     apply_startup_sql(&client, profile).await?;
     Ok(client)
@@ -343,7 +353,11 @@ pub async fn execute_on_client(
         // connection — where a later implicit commit (DDL, START
         // TRANSACTION) would make the "rolled back" work stick. Close it
         // now; best effort, the original error is what the user sees.
-        let _ = conn.query_drop("ROLLBACK").await;
+        if conn.query_drop("ROLLBACK").await.is_err() {
+            client
+                .closed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     outcome
 }
@@ -364,6 +378,11 @@ async fn run_batch(
     // constraint) is an answer and stays a query error. Only a connection
     // that was already gone is reported in the form pooled callers retry on.
     let mut result = conn.query_iter(sql).await.map_err(|error| {
+        if is_connection_breaking_error(&error) {
+            client
+                .closed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if lost_before_answer(&error) {
             crate::driver::connection_lost(error)
         } else {
@@ -375,7 +394,7 @@ async fn run_batch(
     // A failure mid-batch must not skip the confirmation below: in
     // `USE other; SELECT * FROM missing` the USE has already moved the session
     // by the time the SELECT fails.
-    let streamed = stream_result_sets(&mut result, &mut streamer).await;
+    let streamed = stream_result_sets(&mut result, client, &mut streamer).await;
 
     // MySQL's `USE db` silently retargets the session, and the profile (and the
     // warm-pool key built from it) still names the old database. SQL Server
@@ -431,15 +450,32 @@ async fn run_batch(
 /// Stops early (with `Ok`) when the consumer stops accepting rows.
 async fn stream_result_sets(
     result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+    client: &MySqlClient,
     streamer: &mut QueryStreamer<'_>,
 ) -> StudioResult<()> {
+    let map_stream_err = |error: mysql_async::Error| {
+        if is_connection_breaking_error(&error) {
+            client
+                .closed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        to_query_error(error)
+    };
+    let flush_timer = tokio::time::sleep(crate::driver::ROW_FLUSH_INTERVAL);
+    tokio::pin!(flush_timer);
+
     'sets: loop {
-        let columns: Vec<ResultColumn> = result
+        let (columns, decode_kinds): (Vec<ResultColumn>, Vec<TextKind>) = result
             .columns()
-            .map(|cols| cols.iter().map(column_to_result_column).collect())
+            .map(|cols| {
+                (
+                    cols.iter().map(column_to_result_column).collect(),
+                    cols.iter().map(text_kind_for).collect(),
+                )
+            })
             .unwrap_or_default();
         let affected = result.affected_rows();
-        let Some(mut rows) = result.stream::<Row>().await.map_err(to_query_error)? else {
+        let Some(mut rows) = result.stream::<Row>().await.map_err(map_stream_err)? else {
             break 'sets;
         };
         if columns.is_empty() {
@@ -450,31 +486,45 @@ async fn stream_result_sets(
                 .next()
                 .await
                 .transpose()
-                .map_err(to_query_error)?
+                .map_err(map_stream_err)?
                 .is_some()
             {}
             continue 'sets;
         }
-        streamer.begin_result_set(columns.clone()).await?;
+        streamer.begin_result_set(columns).await?;
+        let mut armed_deadline: Option<std::time::Instant> = None;
         loop {
             // Race the next row against the pending batch's flush deadline so
             // a slow producer still surfaces buffered rows at the shared
             // cadence instead of holding them until the next row arrives.
-            let row = match streamer.pending_flush_deadline() {
-                Some(deadline) => tokio::select! {
+            // Reuse a single pinned `Sleep` reset only when the batch's
+            // deadline changes (once per batch instead of once per row).
+            let deadline = streamer.pending_flush_deadline();
+            if deadline != armed_deadline {
+                if let Some(d) = deadline {
+                    flush_timer
+                        .as_mut()
+                        .reset(tokio::time::Instant::from_std(d));
+                }
+                armed_deadline = deadline;
+            }
+            let row = if armed_deadline.is_some() {
+                tokio::select! {
                     biased;
                     row = rows.next() => row,
-                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                    _ = &mut flush_timer => {
                         streamer.flush_now().await;
+                        armed_deadline = None;
                         continue;
                     }
-                },
-                None => rows.next().await,
+                }
+            } else {
+                rows.next().await
             };
-            let Some(row) = row.transpose().map_err(to_query_error)? else {
+            let Some(row) = row.transpose().map_err(map_stream_err)? else {
                 break;
             };
-            let cells = row_to_cells(&row);
+            let cells = row_to_cells_with_kinds(row, &decode_kinds);
             if !streamer.push_row(cells).await? {
                 break 'sets;
             }
@@ -512,7 +562,7 @@ pub async fn query_rows_on_client(
     let rows: Vec<Row> = result.collect().await.map_err(to_query_error)?;
     Ok(vec![MaterializedResultSet {
         columns,
-        rows: rows.iter().map(row_to_cells).collect(),
+        rows: rows.into_iter().map(row_to_cells).collect(),
     }])
 }
 
@@ -665,13 +715,50 @@ fn column_type_to_sql_name(column: &Column) -> &'static str {
     }
 }
 
-fn row_to_cells(row: &Row) -> Vec<CellValue> {
-    let columns = row.columns_ref();
-    (0..columns.len())
-        .map(|i| {
-            row.as_ref(i)
-                .map(|value| value_to_cell(value, &columns[i]))
-                .unwrap_or(CellValue::Null)
+/// How a text-protocol `Value::Bytes` payload converts, decided once per
+/// column from its wire metadata (mirroring `pg::TextKind`). Integers and
+/// floats parse directly into `I64`/`F64` without allocating a `String`;
+/// `DECIMAL`/`NEWDECIMAL` stays `Text` so exact digits are never lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Binary,
+    Integer,
+    Float,
+    Text,
+}
+
+fn text_kind_for(column: &Column) -> TextKind {
+    if is_binary_column(column) {
+        return TextKind::Binary;
+    }
+    if column.flags().contains(ColumnFlags::ZEROFILL_FLAG) {
+        return TextKind::Text;
+    }
+    use ColumnType::*;
+    match column.column_type() {
+        MYSQL_TYPE_TINY | MYSQL_TYPE_SHORT | MYSQL_TYPE_INT24 | MYSQL_TYPE_LONG
+        | MYSQL_TYPE_LONGLONG => TextKind::Integer,
+        MYSQL_TYPE_FLOAT | MYSQL_TYPE_DOUBLE => TextKind::Float,
+        _ => TextKind::Text,
+    }
+}
+
+fn row_to_cells(row: Row) -> Vec<CellValue> {
+    let columns = row.columns();
+    row.unwrap()
+        .into_iter()
+        .zip(columns.iter())
+        .map(|(value, column)| value_to_cell(value, column))
+        .collect()
+}
+
+fn row_to_cells_with_kinds(row: Row, kinds: &[TextKind]) -> Vec<CellValue> {
+    row.unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let kind = kinds.get(i).copied().unwrap_or(TextKind::Text);
+            value_to_cell_with_kind(value, kind)
         })
         .collect()
 }
@@ -700,16 +787,21 @@ fn is_binary_column(column: &Column) -> bool {
 
 /// Map a text/binary protocol value to the canonical `CellValue` shape:
 /// native for ints/floats, strings for text and temporal values, bytes only
-/// for genuinely binary columns.
-fn value_to_cell(value: &Value, column: &Column) -> CellValue {
+/// for genuinely binary columns. Takes `Value` by value so `Value::Bytes`
+/// moves zero-copy into `CellValue::String` / `CellValue::Bytes`.
+fn value_to_cell(value: Value, column: &Column) -> CellValue {
+    value_to_cell_with_kind(value, text_kind_for(column))
+}
+
+fn value_to_cell_with_kind(value: Value, kind: TextKind) -> CellValue {
     match value {
         Value::NULL => CellValue::Null,
-        Value::Int(n) => CellValue::I64(*n),
-        Value::UInt(n) => i64::try_from(*n)
+        Value::Int(n) => CellValue::I64(n),
+        Value::UInt(n) => i64::try_from(n)
             .map(CellValue::I64)
             .unwrap_or_else(|_| CellValue::String(n.to_string())),
-        Value::Float(f) => CellValue::F64((*f).into()),
-        Value::Double(f) => CellValue::F64(*f),
+        Value::Float(f) => CellValue::F64(f.into()),
+        Value::Double(f) => CellValue::F64(f),
         Value::Bytes(bytes) => {
             // The text protocol hands every value over as bytes, so the column
             // metadata is all we have to tell a real blob from a rendered
@@ -718,24 +810,49 @@ fn value_to_cell(value: &Value, column: &Column) -> CellValue {
             // TIME/TIMESTAMP and every computed expression (`COUNT(*)`, `SUM`,
             // a literal). Only a genuinely binary *type* — and charset 63, which
             // separates BLOB from TEXT and VARBINARY from VARCHAR — is bytes.
-            if is_binary_column(column) {
-                CellValue::Bytes(bytes.clone())
-            } else {
-                match std::str::from_utf8(bytes) {
-                    Ok(text) => CellValue::String(text.to_string()),
+            match kind {
+                TextKind::Binary => CellValue::Bytes(bytes),
+                TextKind::Integer => {
+                    if let Ok(text) = std::str::from_utf8(&bytes)
+                        && let Ok(n) = text.parse::<i64>()
+                    {
+                        return CellValue::I64(n);
+                    }
+                    // Unsigned BIGINT values exceeding i64::MAX (or unexpected
+                    // non-integer text) degrade cleanly to String without losing
+                    // precision.
+                    match String::from_utf8(bytes) {
+                        Ok(text) => CellValue::String(text),
+                        Err(err) => CellValue::Bytes(err.into_bytes()),
+                    }
+                }
+                TextKind::Float => {
+                    if let Ok(text) = std::str::from_utf8(&bytes)
+                        && let Ok(v) = text.parse::<f64>()
+                        && v.is_finite()
+                    {
+                        return CellValue::F64(v);
+                    }
+                    match String::from_utf8(bytes) {
+                        Ok(text) => CellValue::String(text),
+                        Err(err) => CellValue::Bytes(err.into_bytes()),
+                    }
+                }
+                TextKind::Text => match String::from_utf8(bytes) {
+                    Ok(text) => CellValue::String(text),
                     // The server labeled the column with a text charset but
                     // the payload is not valid UTF-8 (e.g. binary parameter
                     // echoes, mis-declared columns). Preserve the bytes
                     // verbatim rather than corrupting them with lossy
                     // replacement characters.
-                    Err(_) => CellValue::Bytes(bytes.clone()),
-                }
+                    Err(err) => CellValue::Bytes(err.into_bytes()),
+                },
             }
         }
         Value::Date(year, month, day, hour, minute, second, micros) => {
-            if *hour == 0 && *minute == 0 && *second == 0 && *micros == 0 {
+            if hour == 0 && minute == 0 && second == 0 && micros == 0 {
                 CellValue::String(format!("{year:04}-{month:02}-{day:02}"))
-            } else if *micros == 0 {
+            } else if micros == 0 {
                 CellValue::String(format!(
                     "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
                 ))
@@ -746,9 +863,9 @@ fn value_to_cell(value: &Value, column: &Column) -> CellValue {
             }
         }
         Value::Time(negative, days, hours, minutes, seconds, micros) => {
-            let sign = if *negative { "-" } else { "" };
-            let total_hours = u32::from(*hours) + days * 24;
-            if *micros == 0 {
+            let sign = if negative { "-" } else { "" };
+            let total_hours = u32::from(hours) + days * 24;
+            if micros == 0 {
                 CellValue::String(format!("{sign}{total_hours:02}:{minutes:02}:{seconds:02}"))
             } else {
                 CellValue::String(format!(
@@ -773,6 +890,20 @@ const ER_CLIENT_INTERACTION_TIMEOUT: u16 = 4031;
 /// MariaDB's `ER_CONNECTION_KILLED`, its answer on a session another
 /// connection killed.
 const ER_CONNECTION_KILLED: u16 = 1927;
+
+/// Whether an error on an active MySQL connection means the transport or wire
+/// framing can no longer be trusted (so pooled callers must drop the client).
+/// Ordinary server SQL errors (syntax, permission, constraint) leave the wire
+/// protocol cleanly synchronized and return `false`.
+fn is_connection_breaking_error(error: &mysql_async::Error) -> bool {
+    match error {
+        mysql_async::Error::Server(server) => matches!(
+            server.code,
+            ER_CLIENT_INTERACTION_TIMEOUT | ER_CONNECTION_KILLED
+        ),
+        _ => true,
+    }
+}
 
 /// Whether a failure of a run's first request means the connection was
 /// already gone, with no statement of the run started: a socket or TLS
@@ -883,10 +1014,10 @@ mod tests {
             .with_character_set(224)
             .with_flags(ColumnFlags::BINARY_FLAG);
         assert_eq!(
-            value_to_cell(&Value::Bytes(b"null".to_vec()), &json_col),
+            value_to_cell(Value::Bytes(b"null".to_vec()), &json_col),
             CellValue::String("null".into())
         );
-        assert_eq!(value_to_cell(&Value::NULL, &json_col), CellValue::Null);
+        assert_eq!(value_to_cell(Value::NULL, &json_col), CellValue::Null);
     }
 
     #[test]
@@ -1259,7 +1390,7 @@ mod tests {
                 .with_flags(ColumnFlags::UNSIGNED_FLAG);
             for raw in [vec![0x00], vec![0x05], vec![0x01, 0x00]] {
                 assert_eq!(
-                    value_to_cell(&Value::Bytes(raw.clone()), &bit),
+                    value_to_cell(Value::Bytes(raw.clone()), &bit),
                     CellValue::Bytes(raw),
                     "charset {charset}"
                 );
@@ -1279,30 +1410,94 @@ mod tests {
     #[test]
     fn value_mapping_scalars() {
         let col = column_stub();
-        assert_eq!(value_to_cell(&Value::NULL, &col), CellValue::Null);
-        assert_eq!(value_to_cell(&Value::Int(-7), &col), CellValue::I64(-7));
-        assert_eq!(value_to_cell(&Value::UInt(7), &col), CellValue::I64(7));
+        assert_eq!(value_to_cell(Value::NULL, &col), CellValue::Null);
+        assert_eq!(value_to_cell(Value::Int(-7), &col), CellValue::I64(-7));
+        assert_eq!(value_to_cell(Value::UInt(7), &col), CellValue::I64(7));
         assert_eq!(
-            value_to_cell(&Value::UInt(u64::MAX), &col),
+            value_to_cell(Value::UInt(u64::MAX), &col),
             CellValue::String(u64::MAX.to_string()),
             "u64 overflow degrades to string, not a wrong number"
         );
-        assert_eq!(
-            value_to_cell(&Value::Double(1.5), &col),
-            CellValue::F64(1.5)
-        );
+        assert_eq!(value_to_cell(Value::Double(1.5), &col), CellValue::F64(1.5));
     }
 
     #[test]
     fn text_bytes_become_strings_binary_bytes_stay_bytes() {
         assert_eq!(
-            value_to_cell(&Value::Bytes(b"hello".to_vec()), &column_stub()),
+            value_to_cell(Value::Bytes(b"hello".to_vec()), &column_stub()),
             CellValue::String("hello".into())
         );
         assert_eq!(
-            value_to_cell(&Value::Bytes(vec![0xDE, 0xAD]), &binary_column_stub()),
+            value_to_cell(Value::Bytes(vec![0xDE, 0xAD]), &binary_column_stub()),
             CellValue::Bytes(vec![0xDE, 0xAD])
         );
+    }
+
+    #[test]
+    fn text_protocol_numeric_columns_parse_to_typed_cells_and_keep_decimals_exact() {
+        use mysql_async::consts::ColumnType::*;
+        for ty in [
+            MYSQL_TYPE_TINY,
+            MYSQL_TYPE_SHORT,
+            MYSQL_TYPE_INT24,
+            MYSQL_TYPE_LONG,
+            MYSQL_TYPE_LONGLONG,
+        ] {
+            let col = Column::new(ty).with_name(b"n").with_character_set(63);
+            assert_eq!(
+                value_to_cell(Value::Bytes(b"-42".to_vec()), &col),
+                CellValue::I64(-42),
+                "{ty:?}"
+            );
+        }
+        // Unsigned BIGINT fitting i64 parses to I64; exceeding i64::MAX stays String.
+        let unsigned_bigint = Column::new(MYSQL_TYPE_LONGLONG)
+            .with_name(b"u")
+            .with_character_set(63)
+            .with_flags(ColumnFlags::UNSIGNED_FLAG);
+        assert_eq!(
+            value_to_cell(Value::Bytes(b"42".to_vec()), &unsigned_bigint),
+            CellValue::I64(42)
+        );
+        assert_eq!(
+            value_to_cell(
+                Value::Bytes(u64::MAX.to_string().into_bytes()),
+                &unsigned_bigint
+            ),
+            CellValue::String(u64::MAX.to_string())
+        );
+        // ZEROFILL integer keeps leading zeros as String.
+        let zerofill = Column::new(MYSQL_TYPE_LONG)
+            .with_name(b"z")
+            .with_character_set(63)
+            .with_flags(ColumnFlags::ZEROFILL_FLAG);
+        assert_eq!(
+            value_to_cell(Value::Bytes(b"00042".to_vec()), &zerofill),
+            CellValue::String("00042".into())
+        );
+        // FLOAT and DOUBLE parse finite values to F64 and leave non-finite as String.
+        for ty in [MYSQL_TYPE_FLOAT, MYSQL_TYPE_DOUBLE] {
+            let col = Column::new(ty).with_name(b"f").with_character_set(63);
+            assert_eq!(
+                value_to_cell(Value::Bytes(b"1.5".to_vec()), &col),
+                CellValue::F64(1.5),
+                "{ty:?}"
+            );
+            assert_eq!(
+                value_to_cell(Value::Bytes(b"NaN".to_vec()), &col),
+                CellValue::String("NaN".into()),
+                "{ty:?}"
+            );
+        }
+        // DECIMAL / NEWDECIMAL stay exact Strings so precision is never lost.
+        for ty in [MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL] {
+            let col = Column::new(ty).with_name(b"d").with_character_set(63);
+            assert_eq!(
+                value_to_cell(Value::Bytes(b"12345678901234567890.50".to_vec()), &col),
+                CellValue::String("12345678901234567890.50".into()),
+                "{ty:?}"
+            );
+        }
     }
 
     // https://github.com/vrana/adminer/issues/1297
@@ -1310,10 +1505,7 @@ mod tests {
     fn non_ascii_text_decodes_as_utf8_not_latin1() {
         let expression = "concat(`price`, _utf8mb4'\u{FFE5}')";
         assert_eq!(
-            value_to_cell(
-                &Value::Bytes(expression.as_bytes().to_vec()),
-                &column_stub()
-            ),
+            value_to_cell(Value::Bytes(expression.as_bytes().to_vec()), &column_stub()),
             CellValue::String(expression.into())
         );
     }
@@ -1330,15 +1522,15 @@ mod tests {
     fn temporal_values_render_canonically() {
         let col = column_stub();
         assert_eq!(
-            value_to_cell(&Value::Date(2026, 7, 19, 0, 0, 0, 0), &col),
+            value_to_cell(Value::Date(2026, 7, 19, 0, 0, 0, 0), &col),
             CellValue::String("2026-07-19".into())
         );
         assert_eq!(
-            value_to_cell(&Value::Date(2026, 7, 19, 13, 5, 9, 0), &col),
+            value_to_cell(Value::Date(2026, 7, 19, 13, 5, 9, 0), &col),
             CellValue::String("2026-07-19 13:05:09".into())
         );
         assert_eq!(
-            value_to_cell(&Value::Time(true, 1, 2, 3, 4, 0), &col),
+            value_to_cell(Value::Time(true, 1, 2, 3, 4, 0), &col),
             CellValue::String("-26:03:04".into())
         );
     }
@@ -1348,11 +1540,11 @@ mod tests {
         // https://github.com/antares-sql/antares/issues/860
         let col = column_stub();
         assert_eq!(
-            value_to_cell(&Value::Date(0, 0, 0, 0, 0, 0, 0), &col),
+            value_to_cell(Value::Date(0, 0, 0, 0, 0, 0, 0), &col),
             CellValue::String("0000-00-00".into())
         );
         assert_eq!(
-            value_to_cell(&Value::Bytes(b"0000-00-00".to_vec()), &col),
+            value_to_cell(Value::Bytes(b"0000-00-00".to_vec()), &col),
             CellValue::String("0000-00-00".into())
         );
     }

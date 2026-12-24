@@ -11789,6 +11789,10 @@
         "clickhouse_storage_studio": {
           "value": "ClickHouse ストレージスタジオ…",
           "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
+        },
+        "oracle_enterprise_studio": {
+          "value": "Oracle Enterprise Studio…",
+          "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
         }
       },
       "transaction": {
@@ -13653,6 +13657,100 @@
         "value": "サービス名 (または SID:ORCL)",
         "location": "Connection editor → Connection details → Database field: placeholder shown only for Oracle, asking for the service name, or a SID written with the “SID:” prefix (e.g. SID:ORCL); keep “SID:ORCL” unchanged."
       },
+      "oracle": {
+        "section_label": {
+          "value": "Oracle のオプション",
+          "location": "Connection form → Oracle options: heading above the Oracle settings."
+        },
+        "alias_pick": {
+          "value": "tnsnames.ora のエイリアスを選択",
+          "location": "Connection form → Oracle options: button that opens the list of aliases found in tnsnames.ora files."
+        },
+        "alias_none": {
+          "value": "tnsnames.ora のエイリアスが見つかりません",
+          "location": "Connection form → Oracle options: text of the disabled alias button when no tnsnames.ora file or no alias was found."
+        },
+        "alias_searching": {
+          "value": "tnsnames.ora を検索中…",
+          "location": "Connection form → Oracle options: text of the disabled alias button while tnsnames.ora files are read."
+        },
+        "alias_search_again": {
+          "value": "再検索",
+          "location": "Connection form → Oracle options: button that reads the tnsnames.ora files again."
+        },
+        "browse_button": {
+          "value": "参照…",
+          "location": "Connection form → Oracle options: button beside a folder field that opens the folder picker."
+        },
+        "browse_folder_prompt": {
+          "value": "フォルダーを選択",
+          "location": "Connection form → Oracle options: title of the folder picker for the TNS_ADMIN and wallet folders."
+        },
+        "tns_admin_label": {
+          "value": "TNS_ADMIN フォルダー",
+          "location": "Connection form → Oracle options: label of the folder that holds tnsnames.ora. TNS_ADMIN is Oracle's name for it."
+        },
+        "tns_admin_note": {
+          "value": "SQLly は「サーバー」欄のエイリアスをこのフォルダーの tnsnames.ora で探し、同じ場所にある cwallet.sso を使います。空欄にすると Oracle Client がエイリアスを探します。sqlnet.ora のその他の設定は Oracle Client 自身のフォルダーから読み込まれます。",
+          "location": "Connection form → Oracle options: note under the TNS_ADMIN folder field."
+        },
+        "external_auth_label": {
+          "value": "ユーザー名とパスワードなしでサインイン",
+          "location": "Connection form → Oracle options: checkbox for external authentication; hides the user name and password fields."
+        },
+        "external_auth_note": {
+          "value": "Oracle Client がオペレーティングシステムのアカウント、Kerberos、またはウォレットでサインインします。Oracle Client 自身が読み込む sqlnet.ora で設定してください。",
+          "location": "Connection form → Oracle options: note shown while external authentication is on."
+        },
+        "role_label": {
+          "value": "接続時のロール",
+          "location": "Connection form → Oracle options: label of the dropdown with the administrative role (Normal, SYSDBA, SYSOPER…) to connect with."
+        },
+        "role_normal": {
+          "value": "通常",
+          "location": "Connection form → Oracle options: role dropdown choice for an ordinary session without an administrative role."
+        },
+        "proxy_user_label": {
+          "value": "プロキシユーザー",
+          "location": "Connection form → Oracle options: label of the field for the user a proxy sign-in becomes."
+        },
+        "tcps_label": {
+          "value": "TLS で接続 (TCPS)",
+          "location": "Connection form → Oracle options: checkbox that connects with TLS. TCPS is Oracle's name for the protocol."
+        },
+        "dn_match_label": {
+          "value": "サーバー名を証明書と照合する",
+          "location": "Connection form → Oracle options: checkbox that makes the client compare the server's host name with its certificate."
+        },
+        "tcps_note": {
+          "value": "TLS のチェックはホストとポートの指定に適用されます。エイリアスや接続記述子のプロトコルはそれ自体で決まります。",
+          "location": "Connection form → Oracle options: note under the two TLS checkboxes."
+        },
+        "wallet_dir_label": {
+          "value": "ウォレットのフォルダー",
+          "location": "Connection form → Oracle options: label of the Oracle Wallet folder field."
+        },
+        "wallet_note": {
+          "value": "フォルダーには自動ログインウォレット (cwallet.sso) が必要です。SQLly はウォレットのパスワードを求めません。",
+          "location": "Connection form → Oracle options: note under the wallet folder field."
+        },
+        "edition_label": {
+          "value": "エディション",
+          "location": "Connection form → Oracle options: label of the field for the Edition-Based Redefinition edition the session uses."
+        },
+        "client_identifier_label": {
+          "value": "クライアント識別子",
+          "location": "Connection form → Oracle options: label of the field for the session's CLIENT_IDENTIFIER, which DBAs see in V$SESSION."
+        },
+        "module_label": {
+          "value": "モジュール",
+          "location": "Connection form → Oracle options: label of the field for the session's MODULE, which DBAs see in V$SESSION."
+        },
+        "action_label": {
+          "value": "アクション",
+          "location": "Connection form → Oracle options: label of the field for the session's ACTION, which DBAs see in V$SESSION."
+        }
+      },
       "password_label": {
         "value": "パスワード",
         "location": "Connection editor → Authentication section: label above the password input for SQL Login, shown below the Username field; the password is stored in the system keychain."
@@ -15132,6 +15230,10 @@
       "authentication_section": {
         "value": "認証",
         "location": "Connections & Settings dialog → Connections pane → Connection form: heading of the settings group that holds the sign-in mode and credential fields."
+      },
+      "oracle_section": {
+        "value": "Oracle のオプション",
+        "location": "Connection manager → connection form: title of the card that holds the Oracle settings."
       },
       "aws_iam_hint": {
         "value": "`aws sso login` または `aws configure` が必要です。トークンは接続時に発行され、15 分間有効です。",
@@ -18730,6 +18832,178 @@
         "location": "SQL editor → Convert delimited list dialog → Preview: warning shown in place of the preview when the selection splits into more values than allowed; {actual_count} is the count, {limit_count} the maximum."
       }
     },
+    "oracle_lint": {
+      "bulk_collect_without_limit": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "この FETCH は残りのすべての行を一度にセッションのメモリへ読み込みます。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: advice paragraph under the message.",
+          "value": "LIMIT 500 のように LIMIT を追加し、コレクションが空になるまでループで取得してください。"
+        }
+      },
+      "commit_in_loop": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "ループのたびに COMMIT すると遅くなり、ORA-01555(スナップショットが古すぎます)の原因になることがあります。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: advice paragraph under the message.",
+          "value": "ループの後で 1 回だけ、または数千行ごとに COMMIT してください。"
+        }
+      },
+      "count_for_existence": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "COUNT(*) は一致するすべての行を読みますが、結果はゼロと比較されるだけです。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: advice paragraph under the message.",
+          "value": "クエリに AND ROWNUM = 1 を追加すると、最初の行で停止します。"
+        }
+      },
+      "delete_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "この DELETE には WHERE 句がなく、テーブルのすべての行を削除します。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: advice paragraph under the message.",
+          "value": "WHERE 句を追加してください。意図的にテーブルを空にするなら TRUNCATE TABLE の方が高速ですが、ロールバックできません。"
+        }
+      },
+      "deprecated_long": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "LONG と LONG RAW は非推奨で、多くの SQL 関数や機能では使えません。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: advice paragraph under the message.",
+          "value": "LONG の代わりに CLOB を、LONG RAW の代わりに BLOB を使ってください。"
+        }
+      },
+      "deprecated_wm_concat": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "WM_CONCAT は文書化されていない関数で、Oracle 12c で削除されました。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: advice paragraph under the message.",
+          "value": "LISTAGG(column, ',') WITHIN GROUP (ORDER BY column) を使ってください。"
+        }
+      },
+      "dynamic_sql_concatenation": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "この動的 SQL には値が連結されています。SQL インジェクションの恐れがあり、値ごとに再解析が必要になります。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: advice paragraph under the message.",
+          "value": "テキストに :1 のようなプレースホルダーを置き、値は USING で渡してください。"
+        }
+      },
+      "function_on_filtered_column": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE; {function_name} is UPPER, LOWER, TRUNC or NVL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "列を {function_name}() で囲むと、Oracle はその列の通常の索引を使えません。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE: advice paragraph under the message.",
+          "value": "関数を使わずに列を範囲と比較するか、同じ式にファンクション索引を作成してください。"
+        }
+      },
+      "legacy_varchar": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "Oracle は VARCHAR ではなく VARCHAR2 を推奨しています。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: advice paragraph under the message.",
+          "value": "VARCHAR2(...) と書いてください。VARCHAR の動作は将来変更される可能性があります。"
+        }
+      },
+      "not_in_subquery": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "サブクエリが NULL を 1 つでも返すと、NOT IN は 1 行も返しません。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: advice paragraph under the message.",
+          "value": "NOT EXISTS を使うか、サブクエリに IS NOT NULL を追加してください。列が NULL になり得ない場合は、このままで問題ありません。"
+        }
+      },
+      "rownum_before_order_by": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "ROWNUM は ORDER BY より先に適用されるため、任意の行が残り、その後で並べ替えられます。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: advice paragraph under the message.",
+          "value": "ORDER BY をサブクエリに入れて外側で ROWNUM を絞り込むか、FETCH FIRST n ROWS ONLY(Oracle 12c 以降)を使ってください。"
+        }
+      },
+      "select_star_into": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT * INTO は、テーブルに列が追加されるとすぐに失敗します。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: advice paragraph under the message.",
+          "value": "列を列挙するか、%ROWTYPE で宣言したレコードに読み込んでください。"
+        }
+      },
+      "swallowed_exception": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "この WHEN OTHERS ハンドラーはエラーを隠しています。再発生もログ記録も行われません。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: advice paragraph under the message.",
+          "value": "予期しないエラーを見失わないように、ハンドラーの最後に RAISE; または RAISE_APPLICATION_ERROR(...) を置くか、SQLERRM をログに記録してください。"
+        }
+      },
+      "to_date_without_format": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "書式のない TO_DATE は、各セッションの NLS_DATE_FORMAT に依存します。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: advice paragraph under the message.",
+          "value": "TO_DATE(value, 'YYYY-MM-DD') のように書式を追加してください。"
+        }
+      },
+      "transaction_control_in_trigger": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger; {keyword} is that SQL keyword: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "トリガー内の {keyword} は、トリガーの起動時に ORA-04092 で失敗します。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger: advice paragraph under the message.",
+          "value": "トランザクションは呼び出し元に任せるか、トリガー自身で保存する必要がある場合は PRAGMA AUTONOMOUS_TRANSACTION を宣言してください。"
+        }
+      },
+      "unhandled_no_data_found": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT ... INTO は一致する行がないと NO_DATA_FOUND を発生させますが、ここでは処理されていません。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: advice paragraph under the message.",
+          "value": "行がないことが普通にあり得るなら EXCEPTION WHEN NO_DATA_FOUND THEN を追加してください。エラーにすべき場合は、このままで問題ありません。"
+        }
+      },
+      "update_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "この UPDATE には WHERE 句がなく、テーブルのすべての行を変更します。"
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: advice paragraph under the message.",
+          "value": "すべての行を変更する場合を除き、WHERE 句を追加してください。"
+        }
+      }
+    },
     "render": {
       "convert_copy_button": {
         "value": "コピー",
@@ -20330,6 +20604,14 @@
       "reason_clickhouse_storage_studio_unsupported": {
         "value": "ClickHouse ストレージスタジオは ClickHouse 接続でのみ利用できます",
         "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection."
+      },
+      "tool_oracle_enterprise_studio": {
+        "value": "Oracle Enterprise Studio",
+        "location": "Tools menu → Oracle Enterprise Studio: menu item and Server Dashboard button label for the Oracle DBA workspace."
+      },
+      "reason_oracle_enterprise_studio_unsupported": {
+        "value": "Oracle Enterprise Studio は Oracle Database 接続でのみ利用できます。",
+        "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
       }
     },
     "connection_health": {
@@ -23091,6 +23373,10 @@
         "value": "ALTER スクリプトを生成",
         "location": "Explorer → Function context menu → Script As: command scripting ALTER FUNCTION."
       },
+      "function_script_compile": {
+        "location": "Explorer → Oracle function context menu → Script As: command that opens an ALTER FUNCTION … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE スクリプトを生成"
+      },
       "function_script_drop": {
         "value": "DROP スクリプトを生成",
         "location": "Explorer → Function context menu → Script As: command scripting DROP FUNCTION."
@@ -23123,29 +23409,41 @@
         "value": "DROP スクリプトを生成",
         "location": "Explorer → Explorer leaf-object context menu: command scripting DROP for the selected object."
       },
+      "trigger_script_compile": {
+        "location": "Explorer → Oracle trigger context menu: command that opens an ALTER TRIGGER … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE スクリプトを生成"
+      },
       "package_script_create": {
         "value": "CREATE スクリプトを生成",
-        "location": "Explorer → MariaDB package context menu: command that opens the package's specification and body as a CREATE script in a new query tab."
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens the package's specification and body as a CREATE script in a new query tab."
+      },
+      "package_script_compile": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE スクリプトを生成"
+      },
+      "package_script_compile_body": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE BODY script, which recompiles only the package body, for review in a new query tab. COMPILE BODY is an SQL keyword.",
+        "value": "COMPILE BODY スクリプトを生成"
       },
       "package_script_drop": {
         "value": "DROP スクリプトを生成",
-        "location": "Explorer → MariaDB package context menu: command that opens a DROP PACKAGE script for review in a new query tab."
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens a DROP PACKAGE script for review in a new query tab."
       },
       "external_table_select_top": {
         "value": "上位 1000 行を選択",
-        "location": "Explorer → SQL Server external table context menu: command that opens a query selecting the external table's first 1000 rows."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query selecting the external table's first 1000 rows."
       },
       "external_table_count_rows": {
         "value": "行数をカウント",
-        "location": "Explorer → SQL Server external table context menu: command that opens a query counting the external table's rows."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query counting the external table's rows."
       },
       "external_table_script_create": {
         "value": "CREATE スクリプトを生成",
-        "location": "Explorer → SQL Server external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab."
       },
       "external_table_script_drop": {
         "value": "DROP スクリプトを生成",
-        "location": "Explorer → SQL Server external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab."
       },
       "maintenance_group": {
         "value": "メンテナンス",
@@ -23222,6 +23520,10 @@
       "procedure_script_alter": {
         "value": "ALTER スクリプトを生成",
         "location": "Explorer → Procedure context menu → Script As: command scripting ALTER PROCEDURE."
+      },
+      "procedure_script_compile": {
+        "location": "Explorer → Oracle procedure context menu → Script As: command that opens an ALTER PROCEDURE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE スクリプトを生成"
       },
       "procedure_script_drop": {
         "value": "DROP スクリプトを生成",
@@ -23746,6 +24048,10 @@
       "view_script_alter": {
         "value": "ALTER スクリプトを生成",
         "location": "Explorer → View context menu → Script As: command scripting ALTER VIEW."
+      },
+      "view_script_compile": {
+        "location": "Explorer → Oracle view context menu → Script As: command that opens an ALTER VIEW … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE スクリプトを生成"
       },
       "view_script_drop": {
         "value": "DROP スクリプトを生成",
@@ -27669,13 +27975,17 @@
         "value": "イベント",
         "location": "Explorer → Database or schema: folder containing database events."
       },
+      "scheduler_jobs_folder": {
+        "location": "Explorer → Oracle database or schema: folder containing the DBMS_SCHEDULER jobs.",
+        "value": "スケジューラジョブ"
+      },
       "packages_folder": {
         "value": "パッケージ",
-        "location": "Explorer → MariaDB database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE)."
+        "location": "Explorer → MariaDB or Oracle database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE)."
       },
       "external_tables_folder": {
         "value": "外部テーブル",
-        "location": "Explorer → SQL Server or Azure SQL database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables."
+        "location": "Explorer → SQL Server, Azure SQL or Oracle database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables."
       },
       "extensions_folder": {
         "value": "拡張機能",
@@ -42730,6 +43040,26 @@
       "client_missing_detail": {
         "value": "Oracle Instant Client が見つかりません — SQLLY は接続時に Oracle のクライアントライブラリ（{library_name}）を読み込みます。https://www.oracle.com/database/technologies/instant-client/downloads.html から Oracle Instant Client（Basic または Basic Light）をインストールし、{library_name} を見つけられる場所（{search_paths}）に置くか、{environment_variable} にそのフォルダを設定して、SQLLY を再起動してください。（{detail}）",
         "location": "Oracle Connection → Missing Client: installation guidance with the Oracle loader's raw diagnostic detail."
+      },
+      "alias_not_found": {
+        "value": "エイリアス「{alias}」を含む tnsnames.ora が見つかりませんでした。この接続の TNS_ADMIN フォルダーを設定してください。",
+        "location": "Oracle Connection → Alias: error when no tnsnames.ora on this machine has the alias in the Server field."
+      },
+      "alias_not_found_in_folder": {
+        "value": "エイリアス「{alias}」は {folder} の tnsnames.ora にありません。",
+        "location": "Oracle Connection → Alias: error when the tnsnames.ora in the connection's TNS_ADMIN folder is missing or lacks the alias."
+      },
+      "ezconnect_options": {
+        "value": "TLS とウォレットの設定を「{server}」に追加できません。ホスト、ポート、サービスをそれぞれの欄に入力するか、設定を接続文字列に含めてください。",
+        "location": "Oracle Connection → Easy Connect: error when TLS or wallet options are set for an Easy Connect string that cannot take them."
+      },
+      "name_check_through_tunnel": {
+        "value": "トンネルやプロキシを経由すると接続先がローカルアドレスになるため、サーバー名の照合は成功しません。照合をオフにするか、直接接続してください。",
+        "location": "Oracle Connection → TLS: error when the server name check is on for a connection that goes through an SSH tunnel, proxy or port-forward."
+      },
+      "wallet_folder_invalid": {
+        "value": "ウォレットのフォルダー「{folder}」に Oracle で使えない文字が含まれています。",
+        "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
       }
     },
     "pg": {
@@ -97447,6 +97777,864 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "結果の不一致 (A: {rows_a} 行 vs B: {rows_b} 行)"
+    }
+  },
+  "oracle_studio": {
+    "window_title": {
+      "value": "Oracle Enterprise Studio — {connection}",
+      "location": "Oracle Enterprise Studio → Dialog/Window header: title showing the connected Oracle profile."
+    },
+    "refresh": {
+      "value": "更新",
+      "location": "Oracle Enterprise Studio → Toolbar: button to re-run the active telemetry query."
+    },
+    "loading": {
+      "value": "Oracle Database を照会中…",
+      "location": "Oracle Enterprise Studio → Grid area: status text while querying Oracle dictionary views."
+    },
+    "empty": {
+      "value": "このビューの行は返されませんでした。",
+      "location": "Oracle Enterprise Studio → Grid area: placeholder when the active telemetry view returns zero rows."
+    },
+    "row_count": {
+      "value": "{count} 行",
+      "location": "Oracle Enterprise Studio → Footer: row count returned by the active telemetry query."
+    },
+    "tabs": {
+      "health_check": {
+        "value": "ヘルスチェック",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Health Check."
+      },
+      "sessions": {
+        "value": "セッションとロック",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Sessions & Locks."
+      },
+      "storage": {
+        "value": "ストレージ",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Storage & Tablespaces."
+      },
+      "performance_awr": {
+        "value": "AWR・ASH・チューニング",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for AWR, ASH & Tuning."
+      },
+      "invalid_objects": {
+        "value": "無効なオブジェクト",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Invalid Objects."
+      },
+      "plsql_source": {
+        "value": "PL/SQL ソース",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for browsing stored PL/SQL source."
+      },
+      "scheduler_jobs": {
+        "value": "スケジューラジョブ",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Scheduler Jobs."
+      },
+      "data_pump_loader": {
+        "value": "Data Pump / SQL*Loader",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Data Pump & SQL*Loader."
+      },
+      "parameters_memory": {
+        "value": "パラメータとメモリ",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Parameters & Memory."
+      },
+      "database_objects": {
+        "value": "PDB・リンク・ごみ箱",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for PDBs, Links & Recycle Bin."
+      },
+      "backup_recovery": {
+        "value": "バックアップ・RMAN",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for RMAN backups, archive logs, and restore points."
+      },
+      "dataguard_rac": {
+        "value": "Data Guard・RAC",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Data Guard standby lag and RAC cluster telemetry."
+      },
+      "security_audit": {
+        "value": "セキュリティ・監査",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Unified Auditing, password profiles, VPD, and TDE."
+      },
+      "partitioning_mviews": {
+        "value": "パーティション・MV",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for table/index partitions, materialized views, and refresh groups."
+      },
+      "plsql_profiler": {
+        "value": "PL/SQL プロファイラ",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for PL/SQL Hierarchical Profiler, utPLSQL, and compile settings."
+      },
+      "aq_resource_flashback": {
+        "value": "AQ・RM・Flashback",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Advanced Queuing, Resource Manager, Flashback, and redo history."
+      }
+    },
+    "views": {
+      "health_summary": {
+        "value": "ヘルス概要",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Health Summary."
+      },
+      "active_sessions": {
+        "value": "アクティブセッション",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Sessions."
+      },
+      "blocking_locks": {
+        "value": "ブロッキングロック",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Blocking Locks."
+      },
+      "long_operations": {
+        "value": "長時間操作",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Long Operations."
+      },
+      "open_cursors": {
+        "value": "オープンカーソル",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Open Cursors."
+      },
+      "tablespace_usage": {
+        "value": "表領域",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Tablespaces."
+      },
+      "datafiles": {
+        "value": "データファイル",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Datafiles & Tempfiles."
+      },
+      "fast_recovery_area": {
+        "value": "高速リカバリ領域",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Fast Recovery Area."
+      },
+      "undo_extents": {
+        "value": "UNDO エクステント",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Undo Extents."
+      },
+      "top_segments": {
+        "value": "上位セグメント",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top Segments."
+      },
+      "active_session_history": {
+        "value": "ASH 履歴",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Session History (ASH)."
+      },
+      "awr_snapshots": {
+        "value": "AWR スナップショット",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to AWR Snapshots."
+      },
+      "addm_findings": {
+        "value": "ADDM 検出結果",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to ADDM Findings."
+      },
+      "sql_plan_baselines": {
+        "value": "SQL 計画ベースライン",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SQL Plan Baselines."
+      },
+      "top_sql_area": {
+        "value": "上位 SQL (V$SQLAREA)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top SQL (V$SQLAREA)."
+      },
+      "invalid_object_list": {
+        "value": "無効オブジェクト",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Invalid Objects."
+      },
+      "compilation_errors": {
+        "value": "コンパイルエラー",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Compilation Errors."
+      },
+      "scheduler_job_list": {
+        "value": "ジョブ一覧",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Jobs."
+      },
+      "scheduler_run_history": {
+        "value": "実行履歴",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Run History."
+      },
+      "data_pump_jobs": {
+        "value": "Data Pump ジョブ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Data Pump Jobs."
+      },
+      "oracle_directories": {
+        "value": "ディレクトリ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Directories."
+      },
+      "non_default_parameters": {
+        "value": "変更済みパラメータ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Modified Parameters."
+      },
+      "all_parameters": {
+        "value": "すべてのパラメータ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to All Parameters."
+      },
+      "sga_info": {
+        "value": "SGA メモリ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SGA Memory."
+      },
+      "pga_stat": {
+        "value": "PGA メモリ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to PGA Memory."
+      },
+      "redo_logs": {
+        "value": "REDO ログ",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Redo Logs."
+      },
+      "pluggable_databases": {
+        "value": "プラガブル DB (PDB)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Pluggable DBs (PDBs)."
+      },
+      "database_links": {
+        "value": "データベースリンク",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Database Links."
+      },
+      "synonyms": {
+        "value": "シノニム",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Synonyms."
+      },
+      "recycle_bin": {
+        "value": "ごみ箱",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Recycle Bin."
+      },
+      "alert_log": {
+        "value": "アラートログ (ORA-)",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for recent ORA- errors from V$DIAG_ALERT_EXT."
+      },
+      "unindexed_foreign_keys": {
+        "value": "未インデックス外部キー",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for unindexed foreign key constraints."
+      },
+      "sequence_exhaustion": {
+        "value": "シーケンス枯渇",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for non-cycling sequences approaching max value."
+      },
+      "tablespace_hwm_map": {
+        "value": "表領域 HWM マップ",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces: sub-view pill for datafile high-water mark and reclaimable space."
+      },
+      "trace_files": {
+        "value": "トレースファイル",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for recent diagnostic trace files."
+      },
+      "shared_pool_pinned": {
+        "value": "共有プールオブジェクト",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for Shared Pool cached and pinned PL/SQL objects."
+      },
+      "rman_backups": {
+        "value": "RMAN バックアップジョブ",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for RMAN backup job history."
+      },
+      "fra_breakdown": {
+        "value": "FRA 使用状況",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for Fast Recovery Area usage by file type."
+      },
+      "archive_log_rate": {
+        "value": "アーカイブログ生成量",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for how much archive log is generated over time."
+      },
+      "restore_points": {
+        "value": "リストアポイント",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for normal and guaranteed restore points."
+      },
+      "dataguard_stats": {
+        "value": "Data Guard ラグ",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for Data Guard transport and apply lag."
+      },
+      "managed_standby": {
+        "value": "スタンバイプロセス",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for managed standby processes."
+      },
+      "rac_instances": {
+        "value": "RAC インスタンス",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC cluster instances."
+      },
+      "rac_global_cache_waits": {
+        "value": "RAC キャッシュ待機",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC global cache wait events."
+      },
+      "unified_audit_trail": {
+        "value": "統合監査証跡",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Unified Audit Trail records."
+      },
+      "user_profiles_security": {
+        "value": "パスワードプロファイル",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for user password and resource profiles."
+      },
+      "vpd_policies": {
+        "value": "VPD ポリシー",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Virtual Private Database policies."
+      },
+      "tde_encryption": {
+        "value": "TDE 暗号化",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for TDE tablespace encryption status."
+      },
+      "table_partitions": {
+        "value": "テーブルパーティション",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for partitioned table inventory."
+      },
+      "index_partitions": {
+        "value": "インデックスパーティション",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for index partitions and usability status."
+      },
+      "materialized_views": {
+        "value": "マテリアライズドビュー",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized views and staleness."
+      },
+      "materialized_view_logs": {
+        "value": "MV ログ",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized view logs."
+      },
+      "hprof_runs": {
+        "value": "HPROF 実行",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for DBMS_HPROF profiler runs."
+      },
+      "hprof_hot_functions": {
+        "value": "HPROF ホットスポット",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for top PL/SQL subtree hotspots."
+      },
+      "plsql_compile_settings": {
+        "value": "PL/SQL コンパイル設定",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for PL/SQL unit optimization and debug settings."
+      },
+      "utplsql_suites": {
+        "value": "utPLSQL スイート",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for discovered utPLSQL unit test packages."
+      },
+      "aq_queues": {
+        "value": "AQ キュー",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Oracle Advanced Queuing queues."
+      },
+      "resource_plans": {
+        "value": "リソースマネージャ",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Resource Manager consumer group plans."
+      },
+      "flashback_undo_stats": {
+        "value": "Flashback・Undo",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for flashback undo retention and longest query stats."
+      },
+      "redo_log_history": {
+        "value": "REDO ログ履歴",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for redo log switch history."
+      },
+      "plsql_outline": {
+        "value": "パッケージとルーチン",
+        "location": "Oracle Enterprise Studio → PL/SQL Source: sub-view pill for the list of packages, procedures and functions with the outline of the selected one."
+      },
+      "trace_analyzer": {
+        "value": "トレース分析",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning: sub-view pill for the analyzer that opens an Oracle 10046 trace file from this computer."
+      }
+    },
+    "actions": {
+      "compile_schema": {
+        "value": "スキーマ再コンパイルSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Schema into a new editor tab."
+      },
+      "compile_object": {
+        "value": "オブジェクト再コンパイルSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Object into a new editor tab."
+      },
+      "gather_stats": {
+        "value": "統計収集SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Gather Stats into a new editor tab."
+      },
+      "kill_session": {
+        "value": "セッション終了SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Kill Session into a new editor tab."
+      },
+      "enable_trace": {
+        "value": "SQL トレース有効化",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Enable SQL Trace into a new editor tab."
+      },
+      "disable_trace": {
+        "value": "SQL トレース無効化",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Disable SQL Trace into a new editor tab."
+      },
+      "add_datafile": {
+        "value": "データファイル追加SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Add Datafile into a new editor tab."
+      },
+      "awr_report": {
+        "value": "AWR レポートSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script AWR Snapshot & Report into a new editor tab."
+      },
+      "sql_tuning_advisor": {
+        "value": "SQL チューニングアドバイザSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script SQL Tuning Advisor into a new editor tab."
+      },
+      "create_job": {
+        "value": "ジョブ作成SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Create Job into a new editor tab."
+      },
+      "run_job": {
+        "value": "ジョブ実行SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Run Job into a new editor tab."
+      },
+      "stop_job": {
+        "value": "ジョブ停止SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Stop Job into a new editor tab."
+      },
+      "datapump_export": {
+        "value": "Data Pump エクスポート生成",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Export into a new editor tab."
+      },
+      "datapump_import": {
+        "value": "Data Pump インポート生成",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Import into a new editor tab."
+      },
+      "sqlldr_control": {
+        "value": "SQL*Loader .ctl 生成",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate SQL*Loader .ctl into a new editor tab."
+      },
+      "alter_parameter": {
+        "value": "パラメータ変更SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Alter Parameter into a new editor tab."
+      },
+      "switch_logfile": {
+        "value": "ログファイル切替SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Switch Logfile into a new editor tab."
+      },
+      "open_pdb": {
+        "value": "PDB オープンSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Open PDB into a new editor tab."
+      },
+      "flashback_table": {
+        "value": "フラッシュバック表SQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Flashback Table into a new editor tab."
+      },
+      "purge_recyclebin": {
+        "value": "ごみ箱パージSQL",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Purge Recycle Bin into a new editor tab."
+      },
+      "open_query_sql": {
+        "value": "エディタでクエリを開く",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Open Query in Editor into a new editor tab."
+      },
+      "segment_advisor": {
+        "value": "セグメントアドバイザ",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces toolbar: button that scripts a DBMS_ADVISOR Segment Advisor shrink analysis."
+      },
+      "awr_diff_spm": {
+        "value": "AWR 差分・SPM",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts an AWR Diff report and SPM baseline evolution."
+      },
+      "pin_shared_pool": {
+        "value": "共有プールに固定",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts DBMS_SHARED_POOL.KEEP for the selected object."
+      },
+      "export_schema_ddl": {
+        "value": "スキーマ DDL エクスポート",
+        "location": "Oracle Enterprise Studio → PDBs, Links & Recycle Bin toolbar: button that scripts a full DBMS_METADATA schema DDL export."
+      },
+      "rman_backup": {
+        "value": "RMAN バックアップスクリプト",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a compressed RMAN backup run block."
+      },
+      "restore_point": {
+        "value": "リストアポイント作成",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a guaranteed restore point."
+      },
+      "logminer": {
+        "value": "LogMiner セッション",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a DBMS_LOGMNR redo log mining session."
+      },
+      "dg_broker": {
+        "value": "DGMGRL スイッチオーバー",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC toolbar: button that scripts DGMGRL validation and switchover commands."
+      },
+      "unified_audit": {
+        "value": "統合監査ポリシー",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a Unified Audit Policy."
+      },
+      "vpd_policy": {
+        "value": "VPD ポリシースクリプト",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a DBMS_RLS Virtual Private Database policy."
+      },
+      "partition_maint": {
+        "value": "パーティション保守",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts partition split, move, and drop commands."
+      },
+      "mview_refresh": {
+        "value": "MV リフレッシュ",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts a DBMS_MVIEW.REFRESH call."
+      },
+      "hprof_session": {
+        "value": "DBMS_HPROF スクリプト",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a DBMS_HPROF profiling session."
+      },
+      "utplsql_run": {
+        "value": "utPLSQL 実行",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a utPLSQL test suite run."
+      },
+      "flashback_query": {
+        "value": "Flashback クエリ",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback toolbar: button that scripts a Flashback AS OF TIMESTAMP query."
+      }
+    },
+    "outline": {
+      "pick_object": {
+        "value": "パッケージ、プロシージャ、またはファンクションを選択すると、アウトラインが表示されます。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint before an object is selected in the list on the left."
+      },
+      "loading": {
+        "value": "ソースを読み込んでいます…",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: status while the selected object's source is read."
+      },
+      "no_source": {
+        "value": "このログインでは、このオブジェクトのソースを表示できません。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when ALL_SOURCE returns nothing for the selected object."
+      },
+      "no_members": {
+        "value": "このソースにメンバーは見つかりませんでした。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when the source was read but declares nothing to list."
+      },
+      "wrapped": {
+        "value": "このソースは Oracle の wrap ユーティリティで難読化されているため、メンバーを読み取れません。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the object was obfuscated with Oracle's wrap utility."
+      },
+      "truncated": {
+        "value": "ソースの先頭 {count} 行だけを読み込みました。アウトラインが不完全な可能性があり、パッケージの比較は行っていません。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the source has more lines than the view reads."
+      },
+      "list_limit": {
+        "value": "先頭の {count} 個のオブジェクトを表示中",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Footer: row count when the object list reached its size limit."
+      },
+      "test_script": {
+        "value": "テストスクリプト",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: button that opens a generated block calling the selected procedure or function in a new editor tab."
+      },
+      "test_script_hint": {
+        "value": "テストスクリプトを作成するには、公開プロシージャまたはファンクションを選択してください。",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint next to the disabled Test script button."
+      },
+      "columns": {
+        "kind": {
+          "value": "種類",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the kind of member, such as PROCEDURE or TYPE."
+        },
+        "name": {
+          "value": "名前",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the member name."
+        },
+        "parameters": {
+          "value": "パラメータ",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the parameter list of a procedure, function or cursor."
+        },
+        "data_type": {
+          "value": "型 / 戻り値",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the return type of a function, or type of a constant or variable."
+        },
+        "visibility": {
+          "value": "可視性",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the whether the member is public or private to the package body."
+        },
+        "line": {
+          "value": "行",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the declaration in the specification or standalone source."
+        },
+        "body_line": {
+          "value": "本体の行",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the implementation in the package body."
+        }
+      },
+      "visibility": {
+        "public": {
+          "value": "公開",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member declared in the package specification."
+        },
+        "private": {
+          "value": "非公開",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member found only in the package body."
+        }
+      },
+      "parity": {
+        "matches": {
+          "value": "仕様部と本体は一致しています。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when every public member is implemented with the same signature."
+        },
+        "no_body": {
+          "value": "パッケージ本体が見えません。本体がないか、このログインに読み取り権限がありません。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when no package body was returned."
+        },
+        "no_spec": {
+          "value": "パッケージ仕様部が見えないため、本体と比較できません。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when a package body was returned without its specification."
+        },
+        "body_wrapped": {
+          "value": "パッケージ本体は難読化 (wrap) されているため、仕様部と比較できません。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when the body is obfuscated with Oracle's wrap utility while the specification is readable."
+        },
+        "missing": {
+          "value": "{kind} {name} ({line} 行目) は仕様部で宣言されていますが、本体に実装がありません。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member without an implementation. kind is a PL/SQL keyword such as FUNCTION."
+        },
+        "mismatch": {
+          "value": "{kind} {name} (仕様部 {line} 行目、本体 {body_line} 行目): {difference}",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member whose signature differs. difference is one of the difference texts of this section."
+        },
+        "param_count": {
+          "value": "パラメータ数は仕様部が {spec}、本体が {body} です。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, number of parameters."
+        },
+        "param_name": {
+          "value": "{position} 番目のパラメータ名は仕様部が {spec}、本体が {body} です。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, name of the parameter at a position."
+        },
+        "param_mode": {
+          "value": "パラメータ {param} のモードは仕様部が {spec}、本体が {body} です。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, IN / OUT / IN OUT mode of a parameter."
+        },
+        "param_type": {
+          "value": "パラメータ {param} の型は仕様部が {spec}、本体が {body} です。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, data type of a parameter."
+        },
+        "return_type": {
+          "value": "戻り値の型は仕様部が {spec}、本体が {body} です。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, return type of a function."
+        },
+        "kind": {
+          "value": "一方ではプロシージャ、もう一方ではファンクションです。",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, procedure on one side and function on the other."
+        }
+      }
+    },
+    "trace": {
+      "open_file": {
+        "value": "トレースファイルを開く…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: button that opens the file picker."
+      },
+      "open_prompt": {
+        "value": "トレースを開く",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → File picker: confirm button or prompt of the system dialog."
+      },
+      "intro": {
+        "value": "このコンピュータにある Oracle SQL トレース (イベント 10046、.trc) を開くと、時間を要した文と待機を確認できます。サーバーには何も送信されません。",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: text before a file is opened."
+      },
+      "reading": {
+        "value": "{path} を読み込んでいます…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: status while a file is read."
+      },
+      "empty_section": {
+        "value": "このトレースには、このセクションの情報がありません。",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: message when the opened trace holds nothing for the selected section."
+      },
+      "unknown_statement": {
+        "value": "(トレース開始前に解析済み)",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Statement column: stands in for the SQL text of a statement parsed before tracing began."
+      },
+      "truncated": {
+        "value": "Oracle がこのトレースの書き込みを途中で停止したため (ファイルサイズ制限またはディスク不足)、合計は不完全です。",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: warning when Oracle stopped writing the trace early."
+      },
+      "row_limit": {
+        "value": "{total} 行中 {shown} 行を、コストの高い文から順に表示しています。",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: note above a grid that shows only its first rows."
+      },
+      "sections": {
+        "summary": {
+          "value": "概要",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals of the whole trace."
+        },
+        "statements": {
+          "value": "文",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals per SQL statement."
+        },
+        "waits": {
+          "value": "待機",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events of the whole trace."
+        },
+        "statement_waits": {
+          "value": "文ごとの待機",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events per SQL statement."
+        },
+        "plan_steps": {
+          "value": "計画ステップ",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the execution plan lines with actual rows and time."
+        }
+      },
+      "columns": {
+        "measure": {
+          "value": "項目",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of a total in the summary."
+        },
+        "measure_value": {
+          "value": "値",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the value of a total in the summary."
+        },
+        "sql_id": {
+          "value": "SQL ID",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the Oracle SQL ID of the statement."
+        },
+        "statement": {
+          "value": "文",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the SQL text of the statement."
+        },
+        "elapsed_ms": {
+          "value": "経過時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total elapsed time of the statement."
+        },
+        "cpu_ms": {
+          "value": "CPU (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total CPU time of the statement."
+        },
+        "parses": {
+          "value": "解析回数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of parse calls."
+        },
+        "parse_ms": {
+          "value": "解析 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of parse calls."
+        },
+        "executions": {
+          "value": "実行回数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of execute calls."
+        },
+        "execute_ms": {
+          "value": "実行 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of execute calls."
+        },
+        "fetches": {
+          "value": "フェッチ回数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of fetch calls."
+        },
+        "fetch_ms": {
+          "value": "フェッチ (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of fetch calls."
+        },
+        "rows": {
+          "value": "行数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows processed by the statement."
+        },
+        "disk_reads": {
+          "value": "ディスク読取り",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from disk."
+        },
+        "logical_reads": {
+          "value": "論理読取り",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from memory."
+        },
+        "top_wait": {
+          "value": "最大の待機",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the wait event that cost the statement the most time."
+        },
+        "depth": {
+          "value": "深さ",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the recursion depth: 0 for statements the client sent, higher for ones run by PL/SQL or Oracle."
+        },
+        "wait_event": {
+          "value": "待機イベント",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of the Oracle wait event."
+        },
+        "wait_count": {
+          "value": "待機回数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of waits on the event."
+        },
+        "wait_total_ms": {
+          "value": "合計 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total time waited."
+        },
+        "wait_average_ms": {
+          "value": "平均 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the average time of one wait."
+        },
+        "wait_max_ms": {
+          "value": "最長 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the longest single wait."
+        },
+        "step_id": {
+          "value": "ステップ",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the plan step."
+        },
+        "step_parent": {
+          "value": "親ステップ",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the parent plan step."
+        },
+        "step_operation": {
+          "value": "操作",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the plan operation, such as TABLE ACCESS FULL."
+        },
+        "step_rows": {
+          "value": "行数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows the plan step returned."
+        },
+        "step_ms": {
+          "value": "経過時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of the plan step including the steps below it."
+        },
+        "step_disk": {
+          "value": "ディスク読取り",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the plan step read from disk."
+        },
+        "step_gets": {
+          "value": "読取り一貫性ブロック",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the consistent gets of the plan step."
+        }
+      },
+      "summary": {
+        "duration_ms": {
+          "value": "トレース期間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time between the first and last event."
+        },
+        "elapsed_ms": {
+          "value": "クライアント文の経過時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of statements the client sent."
+        },
+        "cpu_ms": {
+          "value": "クライアント文の CPU 時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of statements the client sent."
+        },
+        "recursive_elapsed_ms": {
+          "value": "うち再帰的 SQL の経過時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of recursive statements, which is part of the client statements' time."
+        },
+        "recursive_cpu_ms": {
+          "value": "うち再帰的 SQL の CPU 時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of recursive statements, which is part of the client statements' time."
+        },
+        "waited_ms": {
+          "value": "待機時間 (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time spent in all wait events."
+        },
+        "statements": {
+          "value": "異なる文の数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of different statements."
+        },
+        "executions": {
+          "value": "実行回数",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of executions."
+        },
+        "errors": {
+          "value": "エラー",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of statements that failed."
+        },
+        "disk_reads": {
+          "value": "ディスク読取り",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from disk."
+        },
+        "logical_reads": {
+          "value": "論理読取り",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from memory."
+        }
+      },
+      "errors": {
+        "empty": {
+          "value": "{path} は空です。",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that has no content."
+        },
+        "not_a_trace": {
+          "value": "{path} は Oracle SQL トレースではありません。tkprof レポートではなく、元の .trc ファイルを開いてください。",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is not an Oracle trace."
+        },
+        "no_sql_events": {
+          "value": "{path} は Oracle トレースファイルですが、SQL トレース (イベント 10046) が有効でなかったため、分析する内容がありません。",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is an Oracle trace file without SQL trace records."
+        },
+        "too_large": {
+          "value": "{path} は {size} GB です。分析できるトレースは {limit} GB までです。",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file over the size limit. size and limit are gigabytes."
+        },
+        "cancelled": {
+          "value": "読み込みを中止しました。",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file: reading was stopped."
+        },
+        "read_failed": {
+          "value": "{path} を読み込めませんでした: {error}",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file the system could not read. error is the system's own message."
+        }
+      }
     }
   },
   "warehouse": {

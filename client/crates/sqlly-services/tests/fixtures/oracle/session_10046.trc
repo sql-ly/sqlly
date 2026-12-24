@@ -1,0 +1,122 @@
+Trace file /opt/oracle/diag/rdbms/free/FREE/trace/FREE_ora_7795_SQLLYSTUDIOTR.trc
+Oracle AI Database 26ai Free Release 23.26.4.0.0 - Develop, Learn, and Run for Free
+Version 23.26.4.0.0
+Build label:    RDBMS_23.26.4.0.0DBRU_LINUX.ARM64_261007.1
+ORACLE_HOME:    /opt/oracle/product/26ai/dbhomeFree
+System name:	Linux
+Node name:	dbhost01
+Release:	7.0.14-linuxkit
+Version:	#1 SMP PREEMPT Thu Nov 26 13:02:35 UTC 2026
+Machine:	aarch64
+CLID:	P
+Instance name: FREE
+Instance number: 1
+Database name: FREE 
+Database unique name: FREE 
+Database id: 1521642561
+Database role: PRIMARY
+Redo thread mounted by this instance: 1
+Oracle binary inode: 	7342014
+Oracle process number: 84
+Unix process pid:       7795
+             created:   2026-12-23T21:28:21.-01-01+00:00
+             image:     oracle@dbhost01 (TNS V1-V3)
+
+
+*** 2026-12-23T21:28:23.926267+00:00 (FREEPDB1(3))
+*** SESSION ID:(42.38046) 2026-12-23T21:28:23.926273+00:00
+*** CLIENT ID:() 2026-12-23T21:28:23.926275+00:00
+*** SERVICE NAME:(freepdb1) 2026-12-23T21:28:23.926277+00:00
+*** MODULE NAME:(sqlplus@dbhost01 (TNS V1-V3)) 2026-12-23T21:28:23.926279+00:00
+*** ACTION NAME:() 2026-12-23T21:28:23.926281+00:00
+*** CLIENT DRIVER:(SQL*PLUS) 2026-12-23T21:28:23.926282+00:00
+*** CONTAINER ID:(3) 2026-12-23T21:28:23.926284+00:00
+*** CLIENT IP:(N/A) 2026-12-23T21:28:23.926289+00:00
+*** CONNECTION ID:(Y1TFTOZ6Hm3gYwYAEaza0w==) 2026-12-23T21:28:23.926652+00:00
+ 
+WAIT #281473844112288: nam='SQL*Net message to client' ela=3 driver id=1650815232 #bytes=188 p3=0 obj#=4294967295 tim=1798061303925895
+WAIT #281473844112288: nam='SQL*Net message from client' ela=61 driver id=1650815232 #bytes=1 p3=0 obj#=4294967295 tim=1798061303927598
+=====================
+PARSING IN CURSOR #281473842485056 len=52 dep=0 uid=0 oct=47 lid=0 tim=1798061303927631 hv=1029988163 ad='2028c2a60' sqlid='9babjv8yq8ru3'
+BEGIN DBMS_OUTPUT.GET_LINES(:LINES, :NUMLINES); END;
+END OF STMT
+PARSE #281473842485056:c=11,e=11,p=0,cr=0,cu=0,mis=0,r=0,dep=0,og=1,plh=0,tim=1798061303927627
+BINDS #281473842485056:
+
+ Bind#0
+  oacdty=123 mxl=720(720) mxlc=00 mal=00 scl=00 pre=00
+  oacflg=00 fl2=1400000 frm=00 csi=00 siz=744 off=0
+toid ptr value=205263660 length=16
+5DBD3FA458B7B009E06318BF6B6457
+  kxsbbbfp=ffffbc6207d8  bln=720  avl=00  flg=15
+ Bind#1
+  oacdty=02 mxl=22(22) mxlc=00 mal=00 scl=00 pre=00
+  oacflg=03 fl2=1000000 frm=00 csi=00 siz=0 off=720
+  kxsbbbfp=ffffbc620aa8  bln=22  avl=02  flg=01
+  value=15
+EXEC #281473842485056:c=71,e=71,p=0,cr=0,cu=0,mis=0,r=1,dep=0,og=1,plh=0,tim=1798061303927719
+WAIT #281473842485056: nam='SQL*Net message to client' ela=1 driver id=1650815232 #bytes=308 p3=0 obj#=4294967295 tim=1798061303927733
+WAIT #281473842485056: nam='SQL*Net message from client' ela=111 driver id=1650815232 #bytes=1 p3=0 obj#=4294967295 tim=1798061303927846
+CLOSE #281473844112288:c=2,e=2,dep=0,type=1,tim=1798061303927862
+CLOSE #281473842485056:c=8,e=8,dep=0,type=3,tim=1798061303927873
+=====================
+PARSING IN CURSOR #281473844420376 len=332 dep=1 uid=0 oct=3 lid=0 tim=1798061303928009 hv=2698389488 ad='20f99ef28' sqlid='acmvv4fhdc9zh'
+select obj#,type#,ctime,mtime,stime, status, dataobj#, flags, oid$, spare1, spare2, spare3, signature, spare7, spare8, spare9, nvl(dflcollid, 16382), creappid, creverid, modappid, modverid, crepatchid, modpatchid from obj$ where owner#=:1 and name=:2 and namespace=:3 and remoteowner is null and linkname is null and subname is null
+END OF STMT
+BINDS #281473844420376:
+
+ Bind#0
+  oacdty=02 mxl=22(22) mxlc=00 mal=00 scl=00 pre=00
+  oacflg=00 fl2=1000001 frm=00 csi=00 siz=176 off=0
+  kxsbbbfp=ffffbc620a10  bln=22  avl=01  flg=05
+  value=0
+ Bind#1
+  oacdty=01 mxl=128(11) mxlc=00 mal=00 scl=00 pre=00
+  oacflg=10 fl2=0001 frm=01 csi=873 siz=0 off=24
+  kxsbbbfp=ffffbc620a28  bln=128  avl=11  flg=01
+  value="ALL_OBJECTS"
+ Bind#2
+  oacdty=02 mxl=22(22) mxlc=00 mal=00 scl=00 pre=00
+  oacflg=00 fl2=1000001 frm=00 csi=00 siz=0 off=152
+  kxsbbbfp=ffffbc620aa8  bln=22  avl=02  flg=01
+  value=1
+EXEC #281473844420376:c=34,e=34,p=0,cr=0,cu=0,mis=0,r=0,dep=1,og=4,plh=813480514,tim=1798061303928037
+FETCH #281473844420376:c=25,e=26,p=0,cr=4,cu=0,mis=0,r=1,dep=1,og=4,plh=813480514,tim=1798061303928066
+
+CLOSE #281473844420376:c=1,e=1,dep=1,type=3,tim=1798061303928070
+=====================
+PARSING IN CURSOR #281473842485056 len=81 dep=0 uid=107 oct=3 lid=107 tim=1798061303928100 hv=1998327393 ad='20f99aa10' sqlid='7h35uxf5uhmm1'
+select status, count(*)
+  from orders
+ where status <> 'it''s'
+ group by status
+END OF STMT
+PARSE #281473842485056:c=600,e=660,p=0,cr=0,cu=0,mis=1,r=0,dep=0,og=1,plh=1388734953,tim=1798061303928760
+EXEC #281473842485056:c=20,e=25,p=0,cr=0,cu=0,mis=0,r=0,dep=0,og=1,plh=1388734953,tim=1798061303928790
+WAIT #281473842485056: nam='db file sequential read' ela= 2100 file#=12 block#=130 blocks=1 obj#=74210 tim=1798061303930900
+WAIT #281473842485056: nam='db file sequential read' ela= 1300 file#=12 block#=131 blocks=1 obj#=74210 tim=1798061303932250
+FETCH #281473842485056:c=900,e=4300,p=2,cr=12,cu=0,mis=0,r=6,dep=0,og=1,plh=1388734953,tim=1798061303933100
+STAT #281473842485056 id=1 cnt=6 pid=0 pos=1 obj=0 op='HASH GROUP BY (cr=12 pr=2 pw=0 str=1 time=4290 us starts=1 cost=4 size=60 card=6)'
+STAT #281473842485056 id=2 cnt=512 pid=1 pos=1 obj=74210 op='TABLE ACCESS FULL ORDERS (cr=12 pr=2 pw=0 str=1 time=4100 us starts=1 cost=3 size=5120 card=512)'
+WAIT #281473842485056: nam='SQL*Net message from client' ela= 850 driver id=1650815232 #bytes=1 p3=0 obj#=74210 tim=1798061303933990
+CLOSE #281473842485056:c=3,e=3,dep=0,type=0,tim=1798061303934000
+=====================
+PARSING IN CURSOR #281473844500120 len=81 dep=0 uid=107 oct=3 lid=107 tim=1798061303934100 hv=1998327393 ad='20f99aa10' sqlid='7h35uxf5uhmm1'
+select status, count(*)
+  from orders
+ where status <> 'it''s'
+ group by status
+END OF STMT
+PARSE #281473844500120:c=30,e=35,p=0,cr=0,cu=0,mis=0,r=0,dep=0,og=1,plh=1388734953,tim=1798061303934140
+EXEC #281473844500120:c=30,e=40,p=0,cr=0,cu=0,mis=0,r=0,dep=0,og=1,plh=1388734953,tim=1798061303934190
+FETCH #281473844500120:c=800,e=4100,p=0,cr=12,cu=0,mis=0,r=6,dep=0,og=1,plh=1388734953,tim=1798061303938300
+STAT #281473844500120 id=1 cnt=6 pid=0 pos=1 obj=0 op='HASH GROUP BY (cr=12 pr=0 pw=0 str=1 time=4050 us starts=1 cost=4 size=60 card=6)'
+STAT #281473844500120 id=2 cnt=512 pid=1 pos=1 obj=74210 op='TABLE ACCESS FULL ORDERS (cr=12 pr=0 pw=0 str=1 time=3900 us starts=1 cost=3 size=5120 card=512)'
+=====================
+PARSE ERROR #281473844500120:len=21 dep=0 uid=107 oct=3 lid=107 tim=1798061303939000 err=904
+select nope from dual
+WAIT #281473844500120: nam='SQL*Net break/reset to client' ela= 12 driver id=1650815232 break?=1 p3=0 obj#=74210 tim=1798061303939100
+XCTEND rlbk=0, rd_only=1, tim=1798061303939200
+
+*** TRACE SUPPRESSED, REACHED DISK THRESHOLD 1024 MB ***
+

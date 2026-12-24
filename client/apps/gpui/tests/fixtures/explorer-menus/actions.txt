@@ -3636,6 +3636,7 @@ Edit Connection… :: EditConnection :: true
 New Database… :: CreateDatabase :: true
 Open in New Query :: OpenInNewTab :: true
 Open in Terminal :: OpenInTerminal :: false
+Oracle Enterprise Studio :: OracleEnterpriseStudio :: true
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: true
@@ -3656,6 +3657,7 @@ Edit Connection… :: EditConnection :: true
 New Database… :: CreateDatabase :: false
 Open in New Query :: OpenInNewTab :: true
 Open in Terminal :: OpenInTerminal :: false
+Oracle Enterprise Studio :: OracleEnterpriseStudio :: false
 Properties… :: Properties :: true
 Refresh :: Refresh :: true
 SQL Agent… :: Tool(SqlAgent) :: false
@@ -3690,6 +3692,7 @@ New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: true
 New Query :: NewQuery :: true
+Oracle Enterprise Studio :: OracleEnterpriseStudio :: true
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: true
 Properties… :: Properties :: true
@@ -3743,6 +3746,7 @@ New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: false
 New Query :: NewQuery :: false
+Oracle Enterprise Studio :: OracleEnterpriseStudio :: false
 Pin / Unpin :: ToggleFavorite :: true
 Prisma model :: GenerateModelsForAll { language: Prisma } :: false
 Properties… :: Properties :: true
@@ -3976,12 +3980,12 @@ Properties… :: Properties :: true
 Python dataclass :: GenerateModel { language: Python, destination: Clipboard } :: true
 Python dataclass :: GenerateModel { language: Python, destination: NewQuery } :: true
 Refresh :: Refresh :: true
-Rename… :: Rename :: true
 Rust struct :: GenerateModel { language: Rust, destination: Clipboard } :: true
 Rust struct :: GenerateModel { language: Rust, destination: NewQuery } :: true
 SQLAlchemy model :: GenerateModel { language: SqlAlchemy, destination: Clipboard } :: true
 SQLAlchemy model :: GenerateModel { language: SqlAlchemy, destination: NewQuery } :: true
 Script as ALTER :: ScriptAlter :: true
+Script as COMPILE :: OracleCompile(Object) :: true
 Script as DROP :: ScriptDrop :: true
 Select Top 1000 :: SelectTopRows { limit: 1000 } :: true
 TypeScript interface :: GenerateModel { language: TypeScript, destination: Clipboard } :: true
@@ -4023,12 +4027,12 @@ Properties… :: Properties :: true
 Python dataclass :: GenerateModel { language: Python, destination: Clipboard } :: false
 Python dataclass :: GenerateModel { language: Python, destination: NewQuery } :: false
 Refresh :: Refresh :: true
-Rename… :: Rename :: false
 Rust struct :: GenerateModel { language: Rust, destination: Clipboard } :: false
 Rust struct :: GenerateModel { language: Rust, destination: NewQuery } :: false
 SQLAlchemy model :: GenerateModel { language: SqlAlchemy, destination: Clipboard } :: false
 SQLAlchemy model :: GenerateModel { language: SqlAlchemy, destination: NewQuery } :: false
 Script as ALTER :: ScriptAlter :: false
+Script as COMPILE :: OracleCompile(Object) :: false
 Script as DROP :: ScriptDrop :: false
 Select Top 1000 :: SelectTopRows { limit: 1000 } :: true
 TypeScript interface :: GenerateModel { language: TypeScript, destination: Clipboard } :: false
@@ -4055,9 +4059,9 @@ Open Deploy Cart… :: OpenDeployCart :: true
 Pin / Unpin :: ToggleFavorite :: true
 Pin to AI Context :: PinToContext :: true
 Properties… :: Properties :: true
-Rename… :: Rename :: true
 Run… :: RunProcedure :: true
 Script as ALTER :: ScriptAlter :: true
+Script as COMPILE :: OracleCompile(Object) :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
 View Dependencies :: ViewDependencies :: true
@@ -4077,9 +4081,9 @@ Open Deploy Cart… :: OpenDeployCart :: true
 Pin / Unpin :: ToggleFavorite :: true
 Pin to AI Context :: PinToContext :: true
 Properties… :: Properties :: true
-Rename… :: Rename :: true
 Run… :: RunProcedure :: true
 Script as ALTER :: ScriptAlter :: true
+Script as COMPILE :: OracleCompile(Object) :: false
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
 View Dependencies :: ViewDependencies :: true
@@ -4101,8 +4105,8 @@ Open Deploy Cart… :: OpenDeployCart :: true
 Pin / Unpin :: ToggleFavorite :: true
 Pin to AI Context :: PinToContext :: true
 Properties… :: Properties :: true
-Rename… :: Rename :: true
 Script as ALTER :: ScriptAlter :: true
+Script as COMPILE :: OracleCompile(Object) :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
 View Dependencies :: ViewDependencies :: true
@@ -4123,8 +4127,8 @@ Open Deploy Cart… :: OpenDeployCart :: true
 Pin / Unpin :: ToggleFavorite :: true
 Pin to AI Context :: PinToContext :: true
 Properties… :: Properties :: true
-Rename… :: Rename :: true
 Script as ALTER :: ScriptAlter :: true
+Script as COMPILE :: OracleCompile(Object) :: false
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
 View Dependencies :: ViewDependencies :: true
@@ -4224,6 +4228,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Script as COMPILE :: OracleCompile(Object) :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4233,6 +4238,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Script as COMPILE :: OracleCompile(Object) :: false
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4260,7 +4266,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “dbo” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4270,7 +4275,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “dbo” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4280,7 +4284,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “dbo” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4290,7 +4293,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “dbo” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4299,7 +4301,6 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4308,29 +4309,24 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / event / online
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
-Edit Event… :: EditEvent :: true
 Hide Schema “app” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / event / offline
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
-Edit Event… :: EditEvent :: false
 Hide Schema “app” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4340,7 +4336,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “public” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Refresh… :: RefreshMaterializedView :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
@@ -4352,7 +4347,6 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “public” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
-Properties… :: Properties :: true
 Refresh… :: RefreshMaterializedView :: false
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
@@ -4360,63 +4354,49 @@ Ungrouped :: PinToGroup { group: None } :: true
 View Data :: ViewData :: false
 ### Oracle / tables folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / tables folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / views folder / online
 Copy Name :: CopyName :: true
 New View… :: NewView :: false
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / views folder / offline
 Copy Name :: CopyName :: true
 New View… :: NewView :: false
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / programmability folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / programmability folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / indexes folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / indexes folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / extensions folder / online
 Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / extensions folder / offline
 Copy Name :: CopyName :: true
 Install Extension… :: InstallExtension :: false
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / packages folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / packages folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / external tables folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / external tables folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / external table / online
 Copy Name :: CopyName :: true
@@ -4446,6 +4426,8 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “app” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
+Script as COMPILE :: OracleCompile(Object) :: true
+Script as COMPILE BODY :: OracleCompile(PackageBody) :: true
 Script as CREATE :: ScriptCreate :: true
 Script as DROP :: ScriptDrop :: true
 Ungrouped :: PinToGroup { group: None } :: true
@@ -4455,16 +4437,16 @@ Copy Qualified Name :: CopyQualifiedName :: true
 Hide Schema “app” :: HideSchema :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
+Script as COMPILE :: OracleCompile(Object) :: false
+Script as COMPILE BODY :: OracleCompile(PackageBody) :: false
 Script as CREATE :: ScriptCreate :: false
 Script as DROP :: ScriptDrop :: false
 Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / sequences folder / online
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / sequences folder / offline
 Copy Name :: CopyName :: true
-Properties… :: Properties :: true
 Refresh :: Refresh :: true
 ### Oracle / error / online
 Copy Name :: CopyName :: true

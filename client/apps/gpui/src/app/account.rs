@@ -109,14 +109,6 @@ impl AppView {
                         }),
                     )
             })
-            // A new message fades in rather than popping. Keyed by level +
-            // text so identical repeat messages don't replay.
-            .with_animation(
-                ElementId::Name(format!("status:{level:?}:{text}").into()),
-                Animation::new(Duration::from_millis(180))
-                    .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-                |this, delta| this.opacity(delta),
-            )
     }
 
     /// Free-tier note in the status bar: dim text, accent on hover, opens the
@@ -1402,7 +1394,7 @@ impl AppView {
                     })),
             );
         // While the update downloads or unpacks, Cancel is the only choice
-        // beside the (disabled) primary button; it stops the job and brings
+        // beside the progress button; it stops the job and brings
         // the usual buttons back.
         let busy = install.is_busy();
         if busy {
@@ -1459,24 +1451,25 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.check_for_update(true, cx))),
             );
         }
+        let label = Self::update_install_label(self_install_blocker.is_some(), &install, &latest);
+        let primary = match install.progress_fraction() {
+            Some(fraction) => install_progress_button(label, fraction).into_any_element(),
+            None => Button::new("update-dialog-download")
+                .primary()
+                .label(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if matches!(
+                        this.update_install,
+                        crate::self_update::InstallState::Failed(_)
+                    ) {
+                        this.update_install = crate::self_update::InstallState::Idle;
+                    }
+                    this.download_update(cx)
+                }))
+                .into_any_element(),
+        };
         dialog
-            .button({
-                let label =
-                    Self::update_install_label(self_install_blocker.is_some(), &install, &latest);
-                Button::new("update-dialog-download")
-                    .primary()
-                    .label(label)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if matches!(
-                            this.update_install,
-                            crate::self_update::InstallState::Failed(_)
-                        ) {
-                            this.update_install = crate::self_update::InstallState::Idle;
-                        }
-                        this.download_update(cx)
-                    }))
-            })
+            .button(primary)
             .build(self, window, cx)
             .into_any_element()
     }
@@ -2419,5 +2412,93 @@ mod licensed_platforms_tests {
         );
         assert_eq!(licensed_platforms_note(None), None);
         assert_eq!(licensed_platforms_note(Some(&[])), None);
+    }
+}
+
+/// The update dialog's primary button while an install runs: a bar that fills
+/// from the left with the button's own text over it. The width is fixed so the
+/// bar doesn't jump as the text changes ("9%" to "10%").
+///
+/// The label is drawn twice, once on the empty track and once clipped to the
+/// fill in the fill's own ink, so it stays readable where the edge crosses it.
+fn install_progress_button(label: String, fraction: f32) -> gpui::Div {
+    let width = px(Theme::scaled(220.0));
+    let radius = px(Theme::scaled(6.0));
+    let label = gpui::SharedString::from(label);
+    let text = |ink: gpui::Hsla| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(width)
+            .h_full()
+            .px(px(Theme::scaled(8.0)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(ink)
+            .child(div().min_w_0().truncate().child(label.clone()))
+    };
+    div()
+        .debug_selector(|| "update-progress-track".into())
+        .relative()
+        .flex_shrink_0()
+        .w(width)
+        .h_8()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(Theme::segmented_track())
+        .text_size(px(Theme::font_size()))
+        .child(text(Theme::text()))
+        .child(
+            div()
+                .debug_selector(|| "update-progress-fill".into())
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(width * fraction.clamp(0.0, 1.0))
+                .rounded(radius)
+                .overflow_hidden()
+                .bg(Theme::accent())
+                .child(text(Theme::ink_on(Theme::accent()))),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bar(f32);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .child(install_progress_button("Downloading… 25%".into(), self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn the_progress_button_fills_with_the_download_and_keeps_its_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (bar, cx) = cx.add_window_view(|_, _| Bar(0.0));
+        let mut widths = Vec::new();
+        for fraction in [0.0_f32, 0.25, 1.0] {
+            bar.update(cx, |bar, cx| {
+                bar.0 = fraction;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let track = cx.debug_bounds("update-progress-track").expect("track");
+            let fill = cx.debug_bounds("update-progress-fill").expect("fill");
+            assert_eq!(fill.left(), track.left());
+            let expected = f32::from(track.size.width) * fraction;
+            assert!((f32::from(fill.size.width) - expected).abs() < 1.0);
+            widths.push(track.size.width);
+        }
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]));
     }
 }

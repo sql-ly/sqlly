@@ -180,12 +180,11 @@ pub async fn health_check(kind: CliAgentKind, exe: &Path, mcp: &McpServerSpec) -
             ),
         };
     }
-    let version = match tokio::time::timeout(
-        Duration::from_secs(10),
-        Command::new(exe).arg("--version").output(),
-    )
-    .await
-    {
+    let mut version_cmd = Command::new(exe);
+    version_cmd.arg("--version");
+    #[cfg(windows)]
+    version_cmd.creation_flags(0x0800_0000);
+    let version = match tokio::time::timeout(Duration::from_secs(10), version_cmd.output()).await {
         Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout)
             .lines()
             .next()
@@ -283,6 +282,8 @@ async fn run_inner(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     if let Some(cwd) = &launch.cwd {
         command.current_dir(cwd);
     }

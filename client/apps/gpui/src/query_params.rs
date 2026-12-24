@@ -8,6 +8,7 @@
 //! boolean, NULL, or text the way a person would mean it. Pure — the
 //! parsing, validation, and substitution carry no GPUI types.
 
+use sqlly_intel::oracle::binds::oracle_placeholder_spans;
 use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
 /// The value families a parameter can declare.
@@ -365,6 +366,12 @@ fn literal(db: DatabaseType, ty: ParamType, raw: &str) -> String {
                 "true" | "1" | "yes"
             ))
             .to_string(),
+        // Oracle reads a bare date string through NLS_DATE_FORMAT, which is
+        // DD-MON-RR out of the box; its own literals mean one date anywhere.
+        ParamType::Date if db == DatabaseType::Oracle => {
+            format!("DATE {}", db.string_literal(raw))
+        }
+        ParamType::DateTime if db == DatabaseType::Oracle => oracle_timestamp(raw),
         ParamType::Text
         | ParamType::Date
         | ParamType::DateTime
@@ -379,6 +386,27 @@ fn literal(db: DatabaseType, ty: ParamType, raw: &str) -> String {
             None => db.string_literal(raw),
         },
     }
+}
+
+/// `TIMESTAMP '2026-01-31 09:30:00'` from a validated date and time. Oracle
+/// wants a blank instead of `T`, seconds, and `+00:00` for `Z`.
+fn oracle_timestamp(raw: &str) -> String {
+    let (date, time) = raw.split_at(raw.len().min(10));
+    let time = time.trim_start_matches(['T', 't', ' ']);
+    let (time, zone) = match time.strip_suffix(['Z', 'z']) {
+        Some(time) => (time, " +00:00"),
+        None => (time, ""),
+    };
+    let time = match time.matches(':').count() {
+        0 if time.is_empty() => "00:00:00".to_string(),
+        0 => format!("{time}:00:00"),
+        1 => format!("{time}:00"),
+        _ => time.to_string(),
+    };
+    format!(
+        "TIMESTAMP {}",
+        DatabaseType::Oracle.string_literal(&format!("{date} {time}{zone}"))
+    )
 }
 
 /// `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.fff` with in-range fields.
@@ -542,6 +570,8 @@ struct LexRules {
     hash_comments: HashCommentRule,
     dollar_quotes: bool,
     postgres_e_strings: bool,
+    /// Oracle `q'[…]'` strings, and block comments that do not nest.
+    oracle: bool,
 }
 
 impl LexRules {
@@ -565,6 +595,7 @@ impl LexRules {
                 ConnectionKind::PostgresWire | ConnectionKind::ClickHouseHttp
             ),
             postgres_e_strings: kind == ConnectionKind::PostgresWire,
+            oracle: kind == ConnectionKind::OracleNet,
         }
     }
 }
@@ -585,6 +616,29 @@ fn dollar_quote_tag(rest: &str) -> Option<usize> {
         return None;
     }
     (bytes.get(1 + tag_len) == Some(&b'$')).then_some(tag_len + 2)
+}
+
+/// The length of the Oracle `q'[…]'` string at the start of `rest`, to the end
+/// of the text when it is not closed. `None` when `rest` does not open one.
+fn oracle_q_string(rest: &str) -> Option<usize> {
+    let body = rest
+        .strip_prefix(['q', 'Q'])
+        .and_then(|r| r.strip_prefix('\''))?;
+    let open = body.chars().next().filter(|c| !c.is_whitespace())?;
+    let close = match open {
+        '[' => ']',
+        '{' => '}',
+        '(' => ')',
+        '<' => '>',
+        other => other,
+    };
+    let after_open = 2 + open.len_utf8();
+    let end = format!("{close}'");
+    Some(
+        rest[after_open..]
+            .find(&end)
+            .map_or(rest.len(), |at| after_open + at + end.len()),
+    )
 }
 
 fn is_ident_byte(byte: u8) -> bool {
@@ -642,7 +696,7 @@ where
                 LexState::Backtick if byte == b'`' => state = LexState::Code,
                 LexState::LineComment if byte == b'\n' => state = LexState::Code,
                 LexState::BlockComment(depth) => match (byte, next) {
-                    (b'/', Some(b'*')) => {
+                    (b'/', Some(b'*')) if !rules.oracle => {
                         state = LexState::BlockComment(depth + 1);
                         out.push_str("/*");
                         index += 2;
@@ -668,6 +722,21 @@ where
             continue;
         }
         let prev = index.checked_sub(1).map(|i| bytes[i]);
+        // `q'…'`, or the `q` of `nq'…'`.
+        let starts_q = rules.oracle
+            && matches!(byte, b'q' | b'Q')
+            && prev.is_none_or(|b| {
+                !is_ident_byte(b)
+                    || matches!(b, b'n' | b'N')
+                        && index
+                            .checked_sub(2)
+                            .is_none_or(|i| !is_ident_byte(bytes[i]))
+            });
+        if starts_q && let Some(len) = oracle_q_string(&sql[index..]) {
+            out.push_str(&sql[index..index + len]);
+            index += len;
+            continue;
+        }
         match (byte, next) {
             (b'-', Some(b'-')) => {
                 state = LexState::LineComment;
@@ -755,7 +824,9 @@ pub struct Placeholder {
 /// bodies are skipped. `:name` must not touch a name, `:` or closing bracket
 /// on its left, so `a::int` casts, `arr[lo:hi]` slices, `metadata:country`
 /// paths, MySQL `:=` and `lbl:LOOP` labels are left alone, and so are a SQL
-/// Server sqlcmd line (`:setvar`) and Oracle trigger `:new` / `:old`. `?` is
+/// Server sqlcmd line (`:setvar`). Oracle has rules of its own
+/// ([`oracle_placeholder_spans`]): its triggers, stored code and SQL*Plus
+/// lines have no placeholders. `?` is
 /// an operator on PostgreSQL (`jsonb ? 'key'`), which uses `$1` instead.
 /// `$N` is read on PostgreSQL, DuckDB and the MySQL family; on MySQL a `$`
 /// inside or right after a name (`a$1`, `$1abc`) stays part of the name.
@@ -780,6 +851,9 @@ pub fn find_placeholders_after(
     if kind == ConnectionKind::Resp || !sql.contains([':', '?', '$', '@']) {
         return Vec::new();
     }
+    if kind == ConnectionKind::OracleNet {
+        return oracle_placeholders(sql, positional_before);
+    }
     let at_bound = if kind == ConnectionKind::Tds && sql.contains('@') {
         tsql_bound_variables(db, buffer)
     } else {
@@ -795,7 +869,6 @@ pub fn find_placeholders_after(
         ConnectionKind::PostgresWire | ConnectionKind::DuckDbFile | ConnectionKind::MySqlWire
     );
     let sqlcmd_lines = db.family() == Dialect::SqlServer;
-    let oracle = kind == ConnectionKind::OracleNet;
     let bytes = sql.as_bytes();
     let mut found = Vec::new();
     let mut highest = positional_before;
@@ -833,10 +906,7 @@ pub fn find_placeholders_after(
                     return Some(1 + name_len);
                 }
                 let line_start = sql[..start].rfind('\n').map_or(0, |i| i + 1);
-                if (sqlcmd_lines && sql[line_start..start].trim().is_empty())
-                    || (oracle
-                        && (name.eq_ignore_ascii_case("new") || name.eq_ignore_ascii_case("old")))
-                {
+                if sqlcmd_lines && sql[line_start..start].trim().is_empty() {
                     return Some(1 + name_len);
                 }
                 found.push(Placeholder {
@@ -917,6 +987,33 @@ pub fn find_placeholders_after(
         }
     });
     found
+}
+
+fn oracle_placeholders(sql: &str, positional_before: u32) -> Vec<Placeholder> {
+    let mut highest = positional_before;
+    oracle_placeholder_spans(sql)
+        .into_iter()
+        .map(|span| {
+            let text = &sql[span.start..span.end];
+            let key = match text.strip_prefix('?') {
+                Some(digits) => {
+                    let number = if digits.is_empty() {
+                        highest.saturating_add(1)
+                    } else {
+                        digits.parse().unwrap_or(u32::MAX)
+                    };
+                    highest = highest.max(number);
+                    format!("?{number}")
+                }
+                None => text.to_string(),
+            };
+            Placeholder {
+                key,
+                start: span.start,
+                end: span.end,
+            }
+        })
+        .collect()
 }
 
 /// Where `:Label` is graph syntax rather than a placeholder: a whole Cypher
@@ -2069,6 +2166,65 @@ mod tests {
                 find_placeholders(db, sql)
             );
         }
+    }
+
+    #[test]
+    fn oracle_binds_are_filled_in_and_the_rest_of_the_script_is_untouched() {
+        let db = DatabaseType::Oracle;
+        let sql = "PROMPT don't stop\nSELECT q'[it's :x]', &col FROM emp WHERE id = :id AND n = :ID AND d > :d;\nCREATE OR REPLACE TRIGGER t BEFORE INSERT ON emp FOR EACH ROW BEGIN :NEW.id := :new.x; END;\n/\n";
+        let found = find_placeholders(db, sql);
+        let keys: Vec<&str> = found.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, [":id", ":ID", ":d"]);
+        assert_eq!(strip_specs(db, sql, true).len(), 2, ":id and :ID are one");
+        let declared = [parse_spec(":d date").unwrap()];
+        let values = [
+            (":id".to_string(), "7".to_string()),
+            (":d".to_string(), "2026-01-31".to_string()),
+        ];
+        let run = substitute_placeholders(db, sql, &found, &declared, &values).unwrap();
+        assert_eq!(
+            run,
+            sql.replacen(":id", "7", 1)
+                .replacen(":ID", "7", 1)
+                .replacen(":d;", "DATE '2026-01-31';", 1)
+        );
+        let error = substitute_placeholders(db, sql, &found, &[], &[]).unwrap_err();
+        assert_eq!(error.focus.as_deref(), Some(":id"));
+    }
+
+    #[test]
+    fn oracle_timestamps_are_literals_the_server_reads_the_same_everywhere() {
+        for (raw, expected) in [
+            ("2026-01-31", "TIMESTAMP '2026-01-31 00:00:00'"),
+            ("2026-01-31T09:30", "TIMESTAMP '2026-01-31 09:30:00'"),
+            (
+                "2026-01-31 09:30:05.25",
+                "TIMESTAMP '2026-01-31 09:30:05.25'",
+            ),
+            (
+                "2026-01-31T09:30:05Z",
+                "TIMESTAMP '2026-01-31 09:30:05 +00:00'",
+            ),
+        ] {
+            assert_eq!(
+                literal(DatabaseType::Oracle, ParamType::DateTime, raw),
+                expected
+            );
+        }
+    }
+
+    /// Variables and `@name` parameters skip Oracle's own strings too.
+    #[test]
+    fn oracle_q_strings_end_at_their_own_delimiter() {
+        let sql = "SELECT q'[it's @a]', Nq'!it's @a!', @a FROM dual";
+        let out = substitute_params(
+            DatabaseType::Oracle,
+            sql,
+            &[parse_spec("@a int").unwrap()],
+            &[("@a".to_string(), "5".to_string())],
+        )
+        .unwrap();
+        assert_eq!(out, "SELECT q'[it's @a]', Nq'!it's @a!', 5 FROM dual");
     }
 
     // Graph demo reel: a Cypher relationship type `[:FOLLOWS]` (and a

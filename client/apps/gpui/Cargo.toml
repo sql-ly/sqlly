@@ -30,7 +30,7 @@ sqlly-services = { workspace = true }
 sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.49.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.50.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
@@ -47,7 +47,7 @@ sqlly-diagram-scene = { path = "../../crates/sqlly-diagram-scene", version = "1.
 sqlly-diagram-transport-local = { path = "../../crates/sqlly-diagram-transport-local", version = "1.56.0" }
 sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", version = "1.56.0" }
 sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", version = "1.56.0" }
-sqlly-datatable = "13.4.0"
+sqlly-datatable = "13.5.1"
 gpui-component = "0.11.0"
 # ScrollBounce, which gpui-component does not re-export: a scroller nested in
 # a Scrollable must be one too, or the outer one takes every wheel event.

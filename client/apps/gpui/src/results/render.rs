@@ -40,7 +40,11 @@ impl ResultsView {
                     {
                         this.copy_selection_default(slot_idx, m.shift, cx);
                         cx.stop_propagation();
-                    } else if ks.key == "v" && m.platform && !m.alt && !m.control {
+                    } else if ks.key == "v"
+                        && crate::keybindings::primary_modifier(m)
+                        && !m.alt
+                        && !(m.platform && m.control)
+                    {
                         this.request_paste(slot_idx, cx);
                         cx.stop_propagation();
                     }
@@ -915,20 +919,7 @@ impl Render for ResultsView {
                                     self.active_tab,
                                     grid_view.clone(),
                                     cx,
-                                ))
-                                // Keyed by result-set slot: the fade plays when
-                                // a grid first lands and again on each set
-                                // switch, never on the steady-state repaints
-                                // in between.
-                                .with_animation(
-                                    ElementId::NamedInteger(
-                                        "results-grid".into(),
-                                        self.active_tab as u64,
-                                    ),
-                                    Animation::new(Duration::from_millis(120))
-                                        .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-                                    |this, delta| this.opacity(delta),
-                                );
+                                ));
                             let grid = self.wrap_with_graph_panel(grid.into_any_element(), cx);
                             self.wrap_with_cell_detail(grid, cx)
                         } else {

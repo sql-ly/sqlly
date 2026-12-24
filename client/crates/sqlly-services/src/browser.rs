@@ -38,9 +38,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use sqlly_core::{
-    CellValue, ConnectionProfile, DatabaseSummary, ObjectKind, ResultColumn, StudioError,
-    StudioResult,
+    CellValue, ConnectionProfile, DatabaseSummary, DatabaseType, ObjectKind, ResultColumn,
+    StudioError, StudioResult,
 };
+use sqlly_intel::metadata::insert_columns::{InsertColumn, insert_columns_sql};
 use sqlly_intel::metadata::{MetadataDialect, MetadataQuery, sql_for_dialect};
 use tokio::sync::mpsc;
 
@@ -935,6 +936,27 @@ impl MetadataService for BrowserMetadataService {
         Ok(Vec::new())
     }
 
+    async fn list_insert_columns(
+        &self,
+        _profile: &ConnectionProfile,
+        _database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<InsertColumn>> {
+        with_backend(|backend| match backend {
+            BrowserBackend::Sqlite(conn) => {
+                let sql =
+                    insert_columns_sql(DatabaseType::Sqlite, schema, table).unwrap_or_default();
+                Ok(Self::sqlite_rows(conn, &sql)?
+                    .into_iter()
+                    .filter_map(crate::metadata::insert_column)
+                    .collect())
+            }
+            // The demo tables have no identity or computed columns.
+            BrowserBackend::Demo(_) => Ok(Vec::new()),
+        })
+    }
+
     async fn list_primary_keys(
         &self,
         _profile: &ConnectionProfile,
@@ -1113,6 +1135,16 @@ impl MetadataService for BrowserMetadataRouter {
         database: &str,
     ) -> StudioResult<Vec<ForeignKeyRow>> {
         route_metadata!(self, profile, list_foreign_keys(database))
+    }
+
+    async fn list_insert_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> StudioResult<Vec<InsertColumn>> {
+        route_metadata!(self, profile, list_insert_columns(database, schema, table))
     }
 
     async fn list_primary_keys(
@@ -1376,7 +1408,6 @@ impl RowEditingService for BrowserRowEditingService {
 mod tests {
     use super::*;
     use crate::{ConnectionManager as _, QueryExecutor as _};
-    use sqlly_core::DatabaseType;
 
     #[tokio::test]
     async fn local_lance_never_runs_against_the_browser_sample_backend() {

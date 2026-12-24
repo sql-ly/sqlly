@@ -11789,6 +11789,10 @@
         "clickhouse_storage_studio": {
           "value": "ClickHouse Storage Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
+        },
+        "oracle_enterprise_studio": {
+          "value": "Oracle Enterprise Studio…",
+          "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
         }
       },
       "transaction": {
@@ -13653,6 +13657,100 @@
         "location": "Connection editor → Connection details → Database field: placeholder shown only for Oracle, asking for the service name, or a SID written with the “SID:” prefix (e.g. SID:ORCL); keep “SID:ORCL” unchanged.",
         "value": "service name (or SID:ORCL)"
       },
+      "oracle": {
+        "section_label": {
+          "value": "Oracle options",
+          "location": "Connection form → Oracle options: heading above the Oracle settings."
+        },
+        "alias_pick": {
+          "value": "Pick a tnsnames.ora alias",
+          "location": "Connection form → Oracle options: button that opens the list of aliases found in tnsnames.ora files."
+        },
+        "alias_none": {
+          "value": "No tnsnames.ora aliases found",
+          "location": "Connection form → Oracle options: text of the disabled alias button when no tnsnames.ora file or no alias was found."
+        },
+        "alias_searching": {
+          "value": "Looking for tnsnames.ora…",
+          "location": "Connection form → Oracle options: text of the disabled alias button while tnsnames.ora files are read."
+        },
+        "alias_search_again": {
+          "value": "Search again",
+          "location": "Connection form → Oracle options: button that reads the tnsnames.ora files again."
+        },
+        "browse_button": {
+          "value": "Browse…",
+          "location": "Connection form → Oracle options: button beside a folder field that opens the folder picker."
+        },
+        "browse_folder_prompt": {
+          "value": "Choose a folder",
+          "location": "Connection form → Oracle options: title of the folder picker for the TNS_ADMIN and wallet folders."
+        },
+        "tns_admin_label": {
+          "value": "TNS_ADMIN folder",
+          "location": "Connection form → Oracle options: label of the folder that holds tnsnames.ora. TNS_ADMIN is Oracle's name for it."
+        },
+        "tns_admin_note": {
+          "value": "SQLly looks up the alias in the Server field in this folder's tnsnames.ora and uses a cwallet.sso stored beside it. Leave it empty to let Oracle Client find the alias. Other sqlnet.ora settings come from Oracle Client's own folder.",
+          "location": "Connection form → Oracle options: note under the TNS_ADMIN folder field."
+        },
+        "external_auth_label": {
+          "value": "Sign in without a user name and password",
+          "location": "Connection form → Oracle options: checkbox for external authentication; hides the user name and password fields."
+        },
+        "external_auth_note": {
+          "value": "Oracle Client signs you in with your operating system account, Kerberos or a wallet. Set that up in the sqlnet.ora that Oracle Client itself reads.",
+          "location": "Connection form → Oracle options: note shown while external authentication is on."
+        },
+        "role_label": {
+          "value": "Connect as",
+          "location": "Connection form → Oracle options: label of the dropdown with the administrative role (Normal, SYSDBA, SYSOPER…) to connect with."
+        },
+        "role_normal": {
+          "value": "Normal",
+          "location": "Connection form → Oracle options: role dropdown choice for an ordinary session without an administrative role."
+        },
+        "proxy_user_label": {
+          "value": "Proxy user",
+          "location": "Connection form → Oracle options: label of the field for the user a proxy sign-in becomes."
+        },
+        "tcps_label": {
+          "value": "Connect with TLS (TCPS)",
+          "location": "Connection form → Oracle options: checkbox that connects with TLS. TCPS is Oracle's name for the protocol."
+        },
+        "dn_match_label": {
+          "value": "Check the server's name against its certificate",
+          "location": "Connection form → Oracle options: checkbox that makes the client compare the server's host name with its certificate."
+        },
+        "tcps_note": {
+          "value": "The TLS box applies to a host and port. An alias or connect descriptor sets its own protocol.",
+          "location": "Connection form → Oracle options: note under the two TLS checkboxes."
+        },
+        "wallet_dir_label": {
+          "value": "Wallet folder",
+          "location": "Connection form → Oracle options: label of the Oracle Wallet folder field."
+        },
+        "wallet_note": {
+          "value": "The folder must hold an auto-login wallet (cwallet.sso). SQLly does not ask for a wallet password.",
+          "location": "Connection form → Oracle options: note under the wallet folder field."
+        },
+        "edition_label": {
+          "value": "Edition",
+          "location": "Connection form → Oracle options: label of the field for the Edition-Based Redefinition edition the session uses."
+        },
+        "client_identifier_label": {
+          "value": "Client identifier",
+          "location": "Connection form → Oracle options: label of the field for the session's CLIENT_IDENTIFIER, which DBAs see in V$SESSION."
+        },
+        "module_label": {
+          "value": "Module",
+          "location": "Connection form → Oracle options: label of the field for the session's MODULE, which DBAs see in V$SESSION."
+        },
+        "action_label": {
+          "value": "Action",
+          "location": "Connection form → Oracle options: label of the field for the session's ACTION, which DBAs see in V$SESSION."
+        }
+      },
       "password_label": {
         "location": "Connection editor → Authentication section: label above the password input for SQL Login, shown below the Username field; the password is stored in the system keychain.",
         "value": "Password"
@@ -15132,6 +15230,10 @@
       "authentication_section": {
         "location": "Connections & Settings dialog → Connections pane → Connection form: heading of the settings group that holds the sign-in mode and credential fields.",
         "value": "Authentication"
+      },
+      "oracle_section": {
+        "value": "Oracle options",
+        "location": "Connection manager → connection form: title of the card that holds the Oracle settings."
       },
       "aws_iam_hint": {
         "location": "Connections & Settings dialog → Connections pane → Connection form → Authentication group: help text shown when AWS RDS IAM sign-in is chosen, explaining the required AWS CLI login and the 15-minute token; keep the commands in backticks untranslated.",
@@ -18730,6 +18832,178 @@
         "value": "Too many values ({actual_count}); the limit is {limit_count}."
       }
     },
+    "oracle_lint": {
+      "bulk_collect_without_limit": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "This FETCH reads every remaining row into session memory at once."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: advice paragraph under the message.",
+          "value": "Add LIMIT, for example LIMIT 500, and fetch in a loop until the collection is empty."
+        }
+      },
+      "commit_in_loop": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "COMMIT on every pass of a loop is slow and can cause ORA-01555 (snapshot too old)."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: advice paragraph under the message.",
+          "value": "Commit once after the loop, or only after every few thousand rows."
+        }
+      },
+      "count_for_existence": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "COUNT(*) reads every matching row, but the result is only compared with zero."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: advice paragraph under the message.",
+          "value": "Add AND ROWNUM = 1 to the query so it stops at the first row."
+        }
+      },
+      "delete_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "This DELETE has no WHERE clause and removes every row in the table."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: advice paragraph under the message.",
+          "value": "Add a WHERE clause. To empty the table on purpose, TRUNCATE TABLE is faster but cannot be rolled back."
+        }
+      },
+      "deprecated_long": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "LONG and LONG RAW are deprecated, and many SQL functions and features do not accept them."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: advice paragraph under the message.",
+          "value": "Use CLOB instead of LONG, and BLOB instead of LONG RAW."
+        }
+      },
+      "deprecated_wm_concat": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "WM_CONCAT is an undocumented function that Oracle 12c removed."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: advice paragraph under the message.",
+          "value": "Use LISTAGG(column, ',') WITHIN GROUP (ORDER BY column)."
+        }
+      },
+      "dynamic_sql_concatenation": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "A value is joined into this dynamic SQL, which allows SQL injection and forces a new parse for every value."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: advice paragraph under the message.",
+          "value": "Put a placeholder such as :1 in the text and pass the value with USING."
+        }
+      },
+      "function_on_filtered_column": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE; {function_name} is UPPER, LOWER, TRUNC or NVL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "{function_name}() around the column keeps Oracle from using a normal index on it."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE: advice paragraph under the message.",
+          "value": "Compare the bare column with a range, or create a function-based index on the same expression."
+        }
+      },
+      "legacy_varchar": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "Oracle recommends VARCHAR2 instead of VARCHAR."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: advice paragraph under the message.",
+          "value": "Write VARCHAR2(...). Oracle reserves the right to change how VARCHAR behaves."
+        }
+      },
+      "not_in_subquery": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "NOT IN returns no rows at all if the subquery returns a single NULL."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: advice paragraph under the message.",
+          "value": "Use NOT EXISTS, or add IS NOT NULL to the subquery. If the column can't be NULL, this is fine as it is."
+        }
+      },
+      "rownum_before_order_by": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "ROWNUM is applied before ORDER BY, so this keeps arbitrary rows and then sorts them."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: advice paragraph under the message.",
+          "value": "Put the ORDER BY in a subquery and filter ROWNUM outside it, or use FETCH FIRST n ROWS ONLY (Oracle 12c and later)."
+        }
+      },
+      "select_star_into": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT * INTO breaks as soon as the table gains a column."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: advice paragraph under the message.",
+          "value": "List the columns, or select into a record declared with %ROWTYPE."
+        }
+      },
+      "swallowed_exception": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "This WHEN OTHERS handler hides the error: nothing raises or logs it."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: advice paragraph under the message.",
+          "value": "End the handler with RAISE; or RAISE_APPLICATION_ERROR(...), or log SQLERRM, so unexpected errors are not lost."
+        }
+      },
+      "to_date_without_format": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "TO_DATE without a format depends on each session's NLS_DATE_FORMAT."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: advice paragraph under the message.",
+          "value": "Add the format, for example TO_DATE(value, 'YYYY-MM-DD')."
+        }
+      },
+      "transaction_control_in_trigger": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger; {keyword} is that SQL keyword: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "{keyword} inside a trigger fails with ORA-04092 when the trigger fires."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger: advice paragraph under the message.",
+          "value": "Leave the transaction to the calling code, or declare PRAGMA AUTONOMOUS_TRANSACTION if the trigger must save on its own."
+        }
+      },
+      "unhandled_no_data_found": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT ... INTO raises NO_DATA_FOUND when no row matches, and nothing here handles it."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: advice paragraph under the message.",
+          "value": "Add EXCEPTION WHEN NO_DATA_FOUND THEN if a missing row is normal. If it should be an error, this is fine as it is."
+        }
+      },
+      "update_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "This UPDATE has no WHERE clause and changes every row in the table."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: advice paragraph under the message.",
+          "value": "Add a WHERE clause unless every row should change."
+        }
+      }
+    },
     "render": {
       "convert_copy_button": {
         "location": "SQL editor → Convert delimited list dialog → Footer: secondary button on the left that copies the converted list shown in the preview to the clipboard without changing the editor text.",
@@ -20330,6 +20604,14 @@
       "reason_clickhouse_storage_studio_unsupported": {
         "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection.",
         "value": "ClickHouse Storage Studio is available only on ClickHouse connections"
+      },
+      "tool_oracle_enterprise_studio": {
+        "value": "Oracle Enterprise Studio",
+        "location": "Tools menu → Oracle Enterprise Studio: menu item and Server Dashboard button label for the Oracle DBA workspace."
+      },
+      "reason_oracle_enterprise_studio_unsupported": {
+        "value": "Oracle Enterprise Studio is only available on Oracle Database connections.",
+        "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
       }
     },
     "connection_health": {
@@ -23091,6 +23373,10 @@
         "location": "Explorer → Function context menu → Script As: command scripting ALTER FUNCTION.",
         "value": "Script as ALTER"
       },
+      "function_script_compile": {
+        "location": "Explorer → Oracle function context menu → Script As: command that opens an ALTER FUNCTION … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "Script as COMPILE"
+      },
       "function_script_drop": {
         "location": "Explorer → Function context menu → Script As: command scripting DROP FUNCTION.",
         "value": "Script as DROP"
@@ -23123,28 +23409,40 @@
         "location": "Explorer → Explorer leaf-object context menu: command scripting DROP for the selected object.",
         "value": "Script as DROP"
       },
+      "trigger_script_compile": {
+        "location": "Explorer → Oracle trigger context menu: command that opens an ALTER TRIGGER … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "Script as COMPILE"
+      },
       "package_script_create": {
-        "location": "Explorer → MariaDB package context menu: command that opens the package's specification and body as a CREATE script in a new query tab.",
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens the package's specification and body as a CREATE script in a new query tab.",
         "value": "Script as CREATE"
       },
+      "package_script_compile": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "Script as COMPILE"
+      },
+      "package_script_compile_body": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE BODY script, which recompiles only the package body, for review in a new query tab. COMPILE BODY is an SQL keyword.",
+        "value": "Script as COMPILE BODY"
+      },
       "package_script_drop": {
-        "location": "Explorer → MariaDB package context menu: command that opens a DROP PACKAGE script for review in a new query tab.",
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens a DROP PACKAGE script for review in a new query tab.",
         "value": "Script as DROP"
       },
       "external_table_select_top": {
-        "location": "Explorer → SQL Server external table context menu: command that opens a query selecting the external table's first 1000 rows.",
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query selecting the external table's first 1000 rows.",
         "value": "Select Top 1000 Rows"
       },
       "external_table_count_rows": {
-        "location": "Explorer → SQL Server external table context menu: command that opens a query counting the external table's rows.",
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query counting the external table's rows.",
         "value": "Count Rows"
       },
       "external_table_script_create": {
-        "location": "Explorer → SQL Server external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab.",
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab.",
         "value": "Script as CREATE"
       },
       "external_table_script_drop": {
-        "location": "Explorer → SQL Server external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab.",
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab.",
         "value": "Script as DROP"
       },
       "maintenance_group": {
@@ -23222,6 +23520,10 @@
       "procedure_script_alter": {
         "location": "Explorer → Procedure context menu → Script As: command scripting ALTER PROCEDURE.",
         "value": "Script as ALTER"
+      },
+      "procedure_script_compile": {
+        "location": "Explorer → Oracle procedure context menu → Script As: command that opens an ALTER PROCEDURE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "Script as COMPILE"
       },
       "procedure_script_drop": {
         "location": "Explorer → Procedure context menu → Script As: command scripting DROP PROCEDURE.",
@@ -23746,6 +24048,10 @@
       "view_script_alter": {
         "location": "Explorer → View context menu → Script As: command scripting ALTER VIEW.",
         "value": "Script as ALTER"
+      },
+      "view_script_compile": {
+        "location": "Explorer → Oracle view context menu → Script As: command that opens an ALTER VIEW … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "Script as COMPILE"
       },
       "view_script_drop": {
         "location": "Explorer → View context menu → Script As: command scripting DROP VIEW.",
@@ -27669,12 +27975,16 @@
         "location": "Explorer → Database or schema: folder containing database events.",
         "value": "Events"
       },
+      "scheduler_jobs_folder": {
+        "location": "Explorer → Oracle database or schema: folder containing the DBMS_SCHEDULER jobs.",
+        "value": "Scheduler Jobs"
+      },
       "packages_folder": {
-        "location": "Explorer → MariaDB database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE).",
+        "location": "Explorer → MariaDB or Oracle database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE).",
         "value": "Packages"
       },
       "external_tables_folder": {
-        "location": "Explorer → SQL Server or Azure SQL database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables.",
+        "location": "Explorer → SQL Server, Azure SQL or Oracle database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables.",
         "value": "External Tables"
       },
       "extensions_folder": {
@@ -42730,6 +43040,26 @@
       "client_missing_detail": {
         "location": "Oracle Connection → Missing Client: installation guidance with the Oracle loader's raw diagnostic detail.",
         "value": "Oracle Instant Client not found — SQLLY loads Oracle's client library ({library_name}) when it connects. Install Oracle Instant Client (Basic or Basic Light) from https://www.oracle.com/database/technologies/instant-client/downloads.html, put {library_name} where it can be found ({search_paths}) or set {environment_variable} to its folder, and restart SQLLY. ({detail})"
+      },
+      "alias_not_found": {
+        "value": "No tnsnames.ora with the alias \"{alias}\" was found. Set the TNS_ADMIN folder of this connection.",
+        "location": "Oracle Connection → Alias: error when no tnsnames.ora on this machine has the alias in the Server field."
+      },
+      "alias_not_found_in_folder": {
+        "value": "The alias \"{alias}\" is not in the tnsnames.ora in {folder}.",
+        "location": "Oracle Connection → Alias: error when the tnsnames.ora in the connection's TNS_ADMIN folder is missing or lacks the alias."
+      },
+      "ezconnect_options": {
+        "value": "The TLS and wallet settings cannot be added to \"{server}\". Enter the host, port and service in their own fields, or put the settings in the connect string.",
+        "location": "Oracle Connection → Easy Connect: error when TLS or wallet options are set for an Easy Connect string that cannot take them."
+      },
+      "name_check_through_tunnel": {
+        "value": "The server name check cannot pass through a tunnel or proxy, because the connection goes to a local address. Turn the check off or connect directly.",
+        "location": "Oracle Connection → TLS: error when the server name check is on for a connection that goes through an SSH tunnel, proxy or port-forward."
+      },
+      "wallet_folder_invalid": {
+        "value": "The wallet folder \"{folder}\" has a character Oracle does not accept.",
+        "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
       }
     },
     "pg": {
@@ -97447,6 +97777,864 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "Result mismatch (A: {rows_a} rows vs B: {rows_b} rows)"
+    }
+  },
+  "oracle_studio": {
+    "window_title": {
+      "value": "Oracle Enterprise Studio — {connection}",
+      "location": "Oracle Enterprise Studio → Dialog/Window header: title showing the connected Oracle profile."
+    },
+    "refresh": {
+      "value": "Refresh",
+      "location": "Oracle Enterprise Studio → Toolbar: button to re-run the active telemetry query."
+    },
+    "loading": {
+      "value": "Querying Oracle Database…",
+      "location": "Oracle Enterprise Studio → Grid area: status text while querying Oracle dictionary views."
+    },
+    "empty": {
+      "value": "No rows returned for this view.",
+      "location": "Oracle Enterprise Studio → Grid area: placeholder when the active telemetry view returns zero rows."
+    },
+    "row_count": {
+      "value": "{count} rows",
+      "location": "Oracle Enterprise Studio → Footer: row count returned by the active telemetry query."
+    },
+    "tabs": {
+      "health_check": {
+        "value": "Health Check",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Health Check."
+      },
+      "sessions": {
+        "value": "Sessions & Locks",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Sessions & Locks."
+      },
+      "storage": {
+        "value": "Storage & Tablespaces",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Storage & Tablespaces."
+      },
+      "performance_awr": {
+        "value": "AWR, ASH & Tuning",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for AWR, ASH & Tuning."
+      },
+      "invalid_objects": {
+        "value": "Invalid Objects",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Invalid Objects."
+      },
+      "plsql_source": {
+        "value": "PL/SQL Source",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for browsing stored PL/SQL source."
+      },
+      "scheduler_jobs": {
+        "value": "Scheduler Jobs",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Scheduler Jobs."
+      },
+      "data_pump_loader": {
+        "value": "Data Pump & SQL*Loader",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Data Pump & SQL*Loader."
+      },
+      "parameters_memory": {
+        "value": "Parameters & Memory",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Parameters & Memory."
+      },
+      "database_objects": {
+        "value": "PDBs, Links & Recycle Bin",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for PDBs, Links & Recycle Bin."
+      },
+      "backup_recovery": {
+        "value": "Backup & RMAN",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for RMAN backups, archive logs, and restore points."
+      },
+      "dataguard_rac": {
+        "value": "Data Guard & RAC",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Data Guard standby lag and RAC cluster telemetry."
+      },
+      "security_audit": {
+        "value": "Security & Audit",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Unified Auditing, password profiles, VPD, and TDE."
+      },
+      "partitioning_mviews": {
+        "value": "Partitions & MVs",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for table/index partitions, materialized views, and refresh groups."
+      },
+      "plsql_profiler": {
+        "value": "PL/SQL Profiler",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for PL/SQL Hierarchical Profiler, utPLSQL, and compile settings."
+      },
+      "aq_resource_flashback": {
+        "value": "AQ, RM & Flashback",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Advanced Queuing, Resource Manager, Flashback, and redo history."
+      }
+    },
+    "views": {
+      "health_summary": {
+        "value": "Health Summary",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Health Summary."
+      },
+      "active_sessions": {
+        "value": "Active Sessions",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Sessions."
+      },
+      "blocking_locks": {
+        "value": "Blocking Locks",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Blocking Locks."
+      },
+      "long_operations": {
+        "value": "Long Operations",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Long Operations."
+      },
+      "open_cursors": {
+        "value": "Open Cursors",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Open Cursors."
+      },
+      "tablespace_usage": {
+        "value": "Tablespaces",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Tablespaces."
+      },
+      "datafiles": {
+        "value": "Datafiles & Tempfiles",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Datafiles & Tempfiles."
+      },
+      "fast_recovery_area": {
+        "value": "Fast Recovery Area",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Fast Recovery Area."
+      },
+      "undo_extents": {
+        "value": "Undo Extents",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Undo Extents."
+      },
+      "top_segments": {
+        "value": "Top Segments",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top Segments."
+      },
+      "active_session_history": {
+        "value": "Active Session History (ASH)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Session History (ASH)."
+      },
+      "awr_snapshots": {
+        "value": "AWR Snapshots",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to AWR Snapshots."
+      },
+      "addm_findings": {
+        "value": "ADDM Findings",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to ADDM Findings."
+      },
+      "sql_plan_baselines": {
+        "value": "SQL Plan Baselines",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SQL Plan Baselines."
+      },
+      "top_sql_area": {
+        "value": "Top SQL (V$SQLAREA)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top SQL (V$SQLAREA)."
+      },
+      "invalid_object_list": {
+        "value": "Invalid Objects",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Invalid Objects."
+      },
+      "compilation_errors": {
+        "value": "Compilation Errors",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Compilation Errors."
+      },
+      "scheduler_job_list": {
+        "value": "Jobs",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Jobs."
+      },
+      "scheduler_run_history": {
+        "value": "Run History",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Run History."
+      },
+      "data_pump_jobs": {
+        "value": "Data Pump Jobs",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Data Pump Jobs."
+      },
+      "oracle_directories": {
+        "value": "Directories",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Directories."
+      },
+      "non_default_parameters": {
+        "value": "Modified Parameters",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Modified Parameters."
+      },
+      "all_parameters": {
+        "value": "All Parameters",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to All Parameters."
+      },
+      "sga_info": {
+        "value": "SGA Memory",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SGA Memory."
+      },
+      "pga_stat": {
+        "value": "PGA Memory",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to PGA Memory."
+      },
+      "redo_logs": {
+        "value": "Redo Logs",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Redo Logs."
+      },
+      "pluggable_databases": {
+        "value": "Pluggable DBs (PDBs)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Pluggable DBs (PDBs)."
+      },
+      "database_links": {
+        "value": "Database Links",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Database Links."
+      },
+      "synonyms": {
+        "value": "Synonyms",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Synonyms."
+      },
+      "recycle_bin": {
+        "value": "Recycle Bin",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Recycle Bin."
+      },
+      "alert_log": {
+        "value": "Alert Log (ORA-)",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for recent ORA- errors from V$DIAG_ALERT_EXT."
+      },
+      "unindexed_foreign_keys": {
+        "value": "Unindexed FKs",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for unindexed foreign key constraints."
+      },
+      "sequence_exhaustion": {
+        "value": "Sequence Exhaustion",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for non-cycling sequences approaching max value."
+      },
+      "tablespace_hwm_map": {
+        "value": "Tablespace HWM Map",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces: sub-view pill for datafile high-water mark and reclaimable space."
+      },
+      "trace_files": {
+        "value": "Trace Files",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for recent diagnostic trace files."
+      },
+      "shared_pool_pinned": {
+        "value": "Shared Pool Objects",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for Shared Pool cached and pinned PL/SQL objects."
+      },
+      "rman_backups": {
+        "value": "RMAN Backup Jobs",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for RMAN backup job history."
+      },
+      "fra_breakdown": {
+        "value": "FRA Usage",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for Fast Recovery Area usage by file type."
+      },
+      "archive_log_rate": {
+        "value": "Archive Log Rate",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for how much archive log is generated over time."
+      },
+      "restore_points": {
+        "value": "Restore Points",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for normal and guaranteed restore points."
+      },
+      "dataguard_stats": {
+        "value": "Data Guard Lag",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for Data Guard transport and apply lag."
+      },
+      "managed_standby": {
+        "value": "Standby Processes",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for managed standby processes."
+      },
+      "rac_instances": {
+        "value": "RAC Instances",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC cluster instances."
+      },
+      "rac_global_cache_waits": {
+        "value": "RAC Cache Waits",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC global cache wait events."
+      },
+      "unified_audit_trail": {
+        "value": "Unified Audit Trail",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Unified Audit Trail records."
+      },
+      "user_profiles_security": {
+        "value": "Password Profiles",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for user password and resource profiles."
+      },
+      "vpd_policies": {
+        "value": "VPD Policies",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Virtual Private Database policies."
+      },
+      "tde_encryption": {
+        "value": "TDE Encryption",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for TDE tablespace encryption status."
+      },
+      "table_partitions": {
+        "value": "Table Partitions",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for partitioned table inventory."
+      },
+      "index_partitions": {
+        "value": "Index Partitions",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for index partitions and usability status."
+      },
+      "materialized_views": {
+        "value": "Materialized Views",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized views and staleness."
+      },
+      "materialized_view_logs": {
+        "value": "MV Logs",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized view logs."
+      },
+      "hprof_runs": {
+        "value": "HPROF Runs",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for DBMS_HPROF profiler runs."
+      },
+      "hprof_hot_functions": {
+        "value": "HPROF Hotspots",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for top PL/SQL subtree hotspots."
+      },
+      "plsql_compile_settings": {
+        "value": "PL/SQL Compile Settings",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for PL/SQL unit optimization and debug settings."
+      },
+      "utplsql_suites": {
+        "value": "utPLSQL Suites",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for discovered utPLSQL unit test packages."
+      },
+      "aq_queues": {
+        "value": "AQ Queues",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Oracle Advanced Queuing queues."
+      },
+      "resource_plans": {
+        "value": "Resource Manager",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Resource Manager consumer group plans."
+      },
+      "flashback_undo_stats": {
+        "value": "Flashback & Undo",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for flashback undo retention and longest query stats."
+      },
+      "redo_log_history": {
+        "value": "Redo Log History",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for redo log switch history."
+      },
+      "plsql_outline": {
+        "value": "Packages & Routines",
+        "location": "Oracle Enterprise Studio → PL/SQL Source: sub-view pill for the list of packages, procedures and functions with the outline of the selected one."
+      },
+      "trace_analyzer": {
+        "value": "Trace Analyzer",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning: sub-view pill for the analyzer that opens an Oracle 10046 trace file from this computer."
+      }
+    },
+    "actions": {
+      "compile_schema": {
+        "value": "Script Compile Schema",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Schema into a new editor tab."
+      },
+      "compile_object": {
+        "value": "Script Compile Object",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Object into a new editor tab."
+      },
+      "gather_stats": {
+        "value": "Script Gather Stats",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Gather Stats into a new editor tab."
+      },
+      "kill_session": {
+        "value": "Script Kill Session",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Kill Session into a new editor tab."
+      },
+      "enable_trace": {
+        "value": "Enable SQL Trace",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Enable SQL Trace into a new editor tab."
+      },
+      "disable_trace": {
+        "value": "Disable SQL Trace",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Disable SQL Trace into a new editor tab."
+      },
+      "add_datafile": {
+        "value": "Script Add Datafile",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Add Datafile into a new editor tab."
+      },
+      "awr_report": {
+        "value": "Script AWR Snapshot & Report",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script AWR Snapshot & Report into a new editor tab."
+      },
+      "sql_tuning_advisor": {
+        "value": "Script SQL Tuning Advisor",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script SQL Tuning Advisor into a new editor tab."
+      },
+      "create_job": {
+        "value": "Script Create Job",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Create Job into a new editor tab."
+      },
+      "run_job": {
+        "value": "Script Run Job",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Run Job into a new editor tab."
+      },
+      "stop_job": {
+        "value": "Script Stop Job",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Stop Job into a new editor tab."
+      },
+      "datapump_export": {
+        "value": "Generate Data Pump Export",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Export into a new editor tab."
+      },
+      "datapump_import": {
+        "value": "Generate Data Pump Import",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Import into a new editor tab."
+      },
+      "sqlldr_control": {
+        "value": "Generate SQL*Loader .ctl",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate SQL*Loader .ctl into a new editor tab."
+      },
+      "alter_parameter": {
+        "value": "Script Alter Parameter",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Alter Parameter into a new editor tab."
+      },
+      "switch_logfile": {
+        "value": "Script Switch Logfile",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Switch Logfile into a new editor tab."
+      },
+      "open_pdb": {
+        "value": "Script Open PDB",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Open PDB into a new editor tab."
+      },
+      "flashback_table": {
+        "value": "Script Flashback Table",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Flashback Table into a new editor tab."
+      },
+      "purge_recyclebin": {
+        "value": "Script Purge Recycle Bin",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Purge Recycle Bin into a new editor tab."
+      },
+      "open_query_sql": {
+        "value": "Open Query in Editor",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Open Query in Editor into a new editor tab."
+      },
+      "segment_advisor": {
+        "value": "Segment Advisor",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces toolbar: button that scripts a DBMS_ADVISOR Segment Advisor shrink analysis."
+      },
+      "awr_diff_spm": {
+        "value": "AWR Diff & SPM",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts an AWR Diff report and SPM baseline evolution."
+      },
+      "pin_shared_pool": {
+        "value": "Pin in Shared Pool",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts DBMS_SHARED_POOL.KEEP for the selected object."
+      },
+      "export_schema_ddl": {
+        "value": "Export Schema DDL",
+        "location": "Oracle Enterprise Studio → PDBs, Links & Recycle Bin toolbar: button that scripts a full DBMS_METADATA schema DDL export."
+      },
+      "rman_backup": {
+        "value": "RMAN Backup Script",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a compressed RMAN backup run block."
+      },
+      "restore_point": {
+        "value": "Create Restore Point",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a guaranteed restore point."
+      },
+      "logminer": {
+        "value": "LogMiner Session",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a DBMS_LOGMNR redo log mining session."
+      },
+      "dg_broker": {
+        "value": "DGMGRL Switchover",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC toolbar: button that scripts DGMGRL validation and switchover commands."
+      },
+      "unified_audit": {
+        "value": "Unified Audit Policy",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a Unified Audit Policy."
+      },
+      "vpd_policy": {
+        "value": "VPD Policy Script",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a DBMS_RLS Virtual Private Database policy."
+      },
+      "partition_maint": {
+        "value": "Partition Maintenance",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts partition split, move, and drop commands."
+      },
+      "mview_refresh": {
+        "value": "Refresh MView",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts a DBMS_MVIEW.REFRESH call."
+      },
+      "hprof_session": {
+        "value": "DBMS_HPROF Script",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a DBMS_HPROF profiling session."
+      },
+      "utplsql_run": {
+        "value": "Run utPLSQL",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a utPLSQL test suite run."
+      },
+      "flashback_query": {
+        "value": "Flashback Query",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback toolbar: button that scripts a Flashback AS OF TIMESTAMP query."
+      }
+    },
+    "outline": {
+      "pick_object": {
+        "value": "Select a package, procedure or function to see its outline.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint before an object is selected in the list on the left."
+      },
+      "loading": {
+        "value": "Reading source…",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: status while the selected object's source is read."
+      },
+      "no_source": {
+        "value": "This login cannot see the source of this object.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when ALL_SOURCE returns nothing for the selected object."
+      },
+      "no_members": {
+        "value": "No members found in this source.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when the source was read but declares nothing to list."
+      },
+      "wrapped": {
+        "value": "This source is wrapped (obfuscated by Oracle's wrap utility), so its members cannot be read.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the object was obfuscated with Oracle's wrap utility."
+      },
+      "truncated": {
+        "value": "Only the first {count} lines of source were read, so the outline may be incomplete and the package was not compared.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the source has more lines than the view reads."
+      },
+      "list_limit": {
+        "value": "Showing the first {count} objects",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Footer: row count when the object list reached its size limit."
+      },
+      "test_script": {
+        "value": "Test script",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: button that opens a generated block calling the selected procedure or function in a new editor tab."
+      },
+      "test_script_hint": {
+        "value": "Select a public procedure or function to write a test script for it.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint next to the disabled Test script button."
+      },
+      "columns": {
+        "kind": {
+          "value": "Kind",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the kind of member, such as PROCEDURE or TYPE."
+        },
+        "name": {
+          "value": "Name",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the member name."
+        },
+        "parameters": {
+          "value": "Parameters",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the parameter list of a procedure, function or cursor."
+        },
+        "data_type": {
+          "value": "Type / returns",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the return type of a function, or type of a constant or variable."
+        },
+        "visibility": {
+          "value": "Visibility",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the whether the member is public or private to the package body."
+        },
+        "line": {
+          "value": "Line",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the declaration in the specification or standalone source."
+        },
+        "body_line": {
+          "value": "Body line",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the implementation in the package body."
+        }
+      },
+      "visibility": {
+        "public": {
+          "value": "Public",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member declared in the package specification."
+        },
+        "private": {
+          "value": "Private",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member found only in the package body."
+        }
+      },
+      "parity": {
+        "matches": {
+          "value": "Specification and body match.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when every public member is implemented with the same signature."
+        },
+        "no_body": {
+          "value": "No package body is visible: the package has none, or this login may not read it.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when no package body was returned."
+        },
+        "no_spec": {
+          "value": "No package specification is visible, so there is nothing to compare the body with.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when a package body was returned without its specification."
+        },
+        "body_wrapped": {
+          "value": "The package body is wrapped (obfuscated), so it cannot be compared with the specification.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when the body is obfuscated with Oracle's wrap utility while the specification is readable."
+        },
+        "missing": {
+          "value": "{kind} {name} (line {line}) is declared in the specification but not implemented in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member without an implementation. kind is a PL/SQL keyword such as FUNCTION."
+        },
+        "mismatch": {
+          "value": "{kind} {name} (specification line {line}, body line {body_line}): {difference}",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member whose signature differs. difference is one of the difference texts of this section."
+        },
+        "param_count": {
+          "value": "{spec} parameters in the specification, {body} in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, number of parameters."
+        },
+        "param_name": {
+          "value": "parameter {position} is named {spec} in the specification and {body} in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, name of the parameter at a position."
+        },
+        "param_mode": {
+          "value": "parameter {param} is {spec} in the specification and {body} in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, IN / OUT / IN OUT mode of a parameter."
+        },
+        "param_type": {
+          "value": "parameter {param} has type {spec} in the specification and {body} in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, data type of a parameter."
+        },
+        "return_type": {
+          "value": "it returns {spec} in the specification and {body} in the body.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, return type of a function."
+        },
+        "kind": {
+          "value": "it is a procedure on one side and a function on the other.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, procedure on one side and function on the other."
+        }
+      }
+    },
+    "trace": {
+      "open_file": {
+        "value": "Open trace file…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: button that opens the file picker."
+      },
+      "open_prompt": {
+        "value": "Open trace",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → File picker: confirm button or prompt of the system dialog."
+      },
+      "intro": {
+        "value": "Open an Oracle SQL trace (event 10046, .trc) from this computer to see which statements and waits took the time. Nothing is sent to the server.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: text before a file is opened."
+      },
+      "reading": {
+        "value": "Reading {path}…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: status while a file is read."
+      },
+      "empty_section": {
+        "value": "This trace has nothing for this section.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: message when the opened trace holds nothing for the selected section."
+      },
+      "unknown_statement": {
+        "value": "(parsed before the trace began)",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Statement column: stands in for the SQL text of a statement parsed before tracing began."
+      },
+      "truncated": {
+        "value": "Oracle stopped writing this trace early (file size limit or full disk), so the totals are incomplete.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: warning when Oracle stopped writing the trace early."
+      },
+      "row_limit": {
+        "value": "Showing {shown} of {total} rows, the most expensive statements first.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: note above a grid that shows only its first rows."
+      },
+      "sections": {
+        "summary": {
+          "value": "Summary",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals of the whole trace."
+        },
+        "statements": {
+          "value": "Statements",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals per SQL statement."
+        },
+        "waits": {
+          "value": "Waits",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events of the whole trace."
+        },
+        "statement_waits": {
+          "value": "Waits by statement",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events per SQL statement."
+        },
+        "plan_steps": {
+          "value": "Plan steps",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the execution plan lines with actual rows and time."
+        }
+      },
+      "columns": {
+        "measure": {
+          "value": "Measure",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of a total in the summary."
+        },
+        "measure_value": {
+          "value": "Value",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the value of a total in the summary."
+        },
+        "sql_id": {
+          "value": "SQL ID",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the Oracle SQL ID of the statement."
+        },
+        "statement": {
+          "value": "Statement",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the SQL text of the statement."
+        },
+        "elapsed_ms": {
+          "value": "Elapsed (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total elapsed time of the statement."
+        },
+        "cpu_ms": {
+          "value": "CPU (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total CPU time of the statement."
+        },
+        "parses": {
+          "value": "Parses",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of parse calls."
+        },
+        "parse_ms": {
+          "value": "Parse (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of parse calls."
+        },
+        "executions": {
+          "value": "Executions",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of execute calls."
+        },
+        "execute_ms": {
+          "value": "Execute (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of execute calls."
+        },
+        "fetches": {
+          "value": "Fetches",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of fetch calls."
+        },
+        "fetch_ms": {
+          "value": "Fetch (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of fetch calls."
+        },
+        "rows": {
+          "value": "Rows",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows processed by the statement."
+        },
+        "disk_reads": {
+          "value": "Disk reads",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from disk."
+        },
+        "logical_reads": {
+          "value": "Logical reads",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from memory."
+        },
+        "top_wait": {
+          "value": "Top wait",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the wait event that cost the statement the most time."
+        },
+        "depth": {
+          "value": "Depth",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the recursion depth: 0 for statements the client sent, higher for ones run by PL/SQL or Oracle."
+        },
+        "wait_event": {
+          "value": "Wait event",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of the Oracle wait event."
+        },
+        "wait_count": {
+          "value": "Waits",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of waits on the event."
+        },
+        "wait_total_ms": {
+          "value": "Total (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total time waited."
+        },
+        "wait_average_ms": {
+          "value": "Average (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the average time of one wait."
+        },
+        "wait_max_ms": {
+          "value": "Longest (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the longest single wait."
+        },
+        "step_id": {
+          "value": "Step",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the plan step."
+        },
+        "step_parent": {
+          "value": "Parent step",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the parent plan step."
+        },
+        "step_operation": {
+          "value": "Operation",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the plan operation, such as TABLE ACCESS FULL."
+        },
+        "step_rows": {
+          "value": "Rows",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows the plan step returned."
+        },
+        "step_ms": {
+          "value": "Elapsed (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of the plan step including the steps below it."
+        },
+        "step_disk": {
+          "value": "Disk reads",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the plan step read from disk."
+        },
+        "step_gets": {
+          "value": "Consistent gets",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the consistent gets of the plan step."
+        }
+      },
+      "summary": {
+        "duration_ms": {
+          "value": "Trace duration (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time between the first and last event."
+        },
+        "elapsed_ms": {
+          "value": "Elapsed in client statements (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of statements the client sent."
+        },
+        "cpu_ms": {
+          "value": "CPU in client statements (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of statements the client sent."
+        },
+        "recursive_elapsed_ms": {
+          "value": "Of which recursive SQL, elapsed (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of recursive statements, which is part of the client statements' time."
+        },
+        "recursive_cpu_ms": {
+          "value": "Of which recursive SQL, CPU (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of recursive statements, which is part of the client statements' time."
+        },
+        "waited_ms": {
+          "value": "Waited (ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time spent in all wait events."
+        },
+        "statements": {
+          "value": "Different statements",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of different statements."
+        },
+        "executions": {
+          "value": "Executions",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of executions."
+        },
+        "errors": {
+          "value": "Errors",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of statements that failed."
+        },
+        "disk_reads": {
+          "value": "Disk reads",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from disk."
+        },
+        "logical_reads": {
+          "value": "Logical reads",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from memory."
+        }
+      },
+      "errors": {
+        "empty": {
+          "value": "{path} is empty.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that has no content."
+        },
+        "not_a_trace": {
+          "value": "{path} is not an Oracle SQL trace. Open the raw .trc file, not a tkprof report.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is not an Oracle trace."
+        },
+        "no_sql_events": {
+          "value": "{path} is an Oracle trace file, but SQL tracing (event 10046) was not on, so there is nothing to analyze.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is an Oracle trace file without SQL trace records."
+        },
+        "too_large": {
+          "value": "{path} is {size} GB. The analyzer reads traces up to {limit} GB.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file over the size limit. size and limit are gigabytes."
+        },
+        "cancelled": {
+          "value": "Reading was stopped.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file: reading was stopped."
+        },
+        "read_failed": {
+          "value": "Could not read {path}: {error}",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file the system could not read. error is the system's own message."
+        }
+      }
     }
   },
   "warehouse": {

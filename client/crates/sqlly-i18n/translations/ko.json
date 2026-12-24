@@ -11789,6 +11789,10 @@
         "clickhouse_storage_studio": {
           "value": "ClickHouse 스토리지 스튜디오…",
           "location": "Command Palette → Commands list → Tools category: command name for ClickHouse connections that opens ClickHouse Storage Studio to inspect partitions, active parts, merges, mutations, column compression codecs and A/B query benchmarks."
+        },
+        "oracle_enterprise_studio": {
+          "value": "Oracle Enterprise Studio…",
+          "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
         }
       },
       "transaction": {
@@ -13653,6 +13657,100 @@
         "value": "서비스 이름 (또는 SID:ORCL)",
         "location": "Connection editor → Connection details → Database field: placeholder shown only for Oracle, asking for the service name, or a SID written with the “SID:” prefix (e.g. SID:ORCL); keep “SID:ORCL” unchanged."
       },
+      "oracle": {
+        "section_label": {
+          "value": "Oracle 옵션",
+          "location": "Connection form → Oracle options: heading above the Oracle settings."
+        },
+        "alias_pick": {
+          "value": "tnsnames.ora 별칭 선택",
+          "location": "Connection form → Oracle options: button that opens the list of aliases found in tnsnames.ora files."
+        },
+        "alias_none": {
+          "value": "tnsnames.ora 별칭을 찾을 수 없음",
+          "location": "Connection form → Oracle options: text of the disabled alias button when no tnsnames.ora file or no alias was found."
+        },
+        "alias_searching": {
+          "value": "tnsnames.ora 찾는 중…",
+          "location": "Connection form → Oracle options: text of the disabled alias button while tnsnames.ora files are read."
+        },
+        "alias_search_again": {
+          "value": "다시 검색",
+          "location": "Connection form → Oracle options: button that reads the tnsnames.ora files again."
+        },
+        "browse_button": {
+          "value": "찾아보기…",
+          "location": "Connection form → Oracle options: button beside a folder field that opens the folder picker."
+        },
+        "browse_folder_prompt": {
+          "value": "폴더 선택",
+          "location": "Connection form → Oracle options: title of the folder picker for the TNS_ADMIN and wallet folders."
+        },
+        "tns_admin_label": {
+          "value": "TNS_ADMIN 폴더",
+          "location": "Connection form → Oracle options: label of the folder that holds tnsnames.ora. TNS_ADMIN is Oracle's name for it."
+        },
+        "tns_admin_note": {
+          "value": "SQLly는 서버 필드의 별칭을 이 폴더의 tnsnames.ora에서 찾고 같은 위치의 cwallet.sso를 사용합니다. 비워 두면 Oracle Client가 별칭을 찾습니다. 다른 sqlnet.ora 설정은 Oracle Client 자체 폴더에서 가져옵니다.",
+          "location": "Connection form → Oracle options: note under the TNS_ADMIN folder field."
+        },
+        "external_auth_label": {
+          "value": "사용자 이름과 암호 없이 로그인",
+          "location": "Connection form → Oracle options: checkbox for external authentication; hides the user name and password fields."
+        },
+        "external_auth_note": {
+          "value": "Oracle Client가 운영 체제 계정, Kerberos 또는 월렛으로 로그인합니다. Oracle Client가 직접 읽는 sqlnet.ora에서 설정하세요.",
+          "location": "Connection form → Oracle options: note shown while external authentication is on."
+        },
+        "role_label": {
+          "value": "연결 역할",
+          "location": "Connection form → Oracle options: label of the dropdown with the administrative role (Normal, SYSDBA, SYSOPER…) to connect with."
+        },
+        "role_normal": {
+          "value": "일반",
+          "location": "Connection form → Oracle options: role dropdown choice for an ordinary session without an administrative role."
+        },
+        "proxy_user_label": {
+          "value": "프록시 사용자",
+          "location": "Connection form → Oracle options: label of the field for the user a proxy sign-in becomes."
+        },
+        "tcps_label": {
+          "value": "TLS로 연결 (TCPS)",
+          "location": "Connection form → Oracle options: checkbox that connects with TLS. TCPS is Oracle's name for the protocol."
+        },
+        "dn_match_label": {
+          "value": "서버 이름을 인증서와 대조",
+          "location": "Connection form → Oracle options: checkbox that makes the client compare the server's host name with its certificate."
+        },
+        "tcps_note": {
+          "value": "TLS 확인란은 호스트와 포트에 적용됩니다. 별칭이나 연결 설명자는 자체 프로토콜을 지정합니다.",
+          "location": "Connection form → Oracle options: note under the two TLS checkboxes."
+        },
+        "wallet_dir_label": {
+          "value": "월렛 폴더",
+          "location": "Connection form → Oracle options: label of the Oracle Wallet folder field."
+        },
+        "wallet_note": {
+          "value": "폴더에 자동 로그인 월렛(cwallet.sso)이 있어야 합니다. SQLly는 월렛 암호를 묻지 않습니다.",
+          "location": "Connection form → Oracle options: note under the wallet folder field."
+        },
+        "edition_label": {
+          "value": "에디션",
+          "location": "Connection form → Oracle options: label of the field for the Edition-Based Redefinition edition the session uses."
+        },
+        "client_identifier_label": {
+          "value": "클라이언트 식별자",
+          "location": "Connection form → Oracle options: label of the field for the session's CLIENT_IDENTIFIER, which DBAs see in V$SESSION."
+        },
+        "module_label": {
+          "value": "모듈",
+          "location": "Connection form → Oracle options: label of the field for the session's MODULE, which DBAs see in V$SESSION."
+        },
+        "action_label": {
+          "value": "작업",
+          "location": "Connection form → Oracle options: label of the field for the session's ACTION, which DBAs see in V$SESSION."
+        }
+      },
       "password_label": {
         "value": "비밀번호",
         "location": "Connection editor → Authentication section: label above the password input for SQL Login, shown below the Username field; the password is stored in the system keychain."
@@ -15132,6 +15230,10 @@
       "authentication_section": {
         "value": "인증",
         "location": "Connections & Settings dialog → Connections pane → Connection form: heading of the settings group that holds the sign-in mode and credential fields."
+      },
+      "oracle_section": {
+        "value": "Oracle 옵션",
+        "location": "Connection manager → connection form: title of the card that holds the Oracle settings."
       },
       "aws_iam_hint": {
         "value": "`aws sso login` 또는 `aws configure`가 필요합니다. 토큰은 연결할 때 발급되며 15분 동안 유효합니다.",
@@ -18730,6 +18832,178 @@
         "location": "SQL editor → Convert delimited list dialog → Preview: warning shown in place of the preview when the selection splits into more values than allowed; {actual_count} is the count, {limit_count} the maximum."
       }
     },
+    "oracle_lint": {
+      "bulk_collect_without_limit": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "이 FETCH는 남은 모든 행을 한꺼번에 세션 메모리로 읽어 들입니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on BULK COLLECT INTO in a FETCH without LIMIT: advice paragraph under the message.",
+          "value": "LIMIT 500처럼 LIMIT를 추가하고 컬렉션이 빌 때까지 루프에서 가져오세요."
+        }
+      },
+      "commit_in_loop": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "루프를 돌 때마다 COMMIT하면 느리고 ORA-01555(스냅샷이 너무 오래됨)가 발생할 수 있습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT inside a PL/SQL loop: advice paragraph under the message.",
+          "value": "루프가 끝난 뒤 한 번만, 또는 수천 행마다 COMMIT하세요."
+        }
+      },
+      "count_for_existence": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "COUNT(*)는 일치하는 모든 행을 읽지만 결과는 0과 비교될 뿐입니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COUNT(*) whose result is only compared with zero: advice paragraph under the message.",
+          "value": "쿼리에 AND ROWNUM = 1을 추가하면 첫 번째 행에서 멈춥니다."
+        }
+      },
+      "delete_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "이 DELETE에는 WHERE 절이 없어 테이블의 모든 행을 삭제합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on DELETE without WHERE: advice paragraph under the message.",
+          "value": "WHERE 절을 추가하세요. 일부러 테이블을 비우려면 TRUNCATE TABLE이 더 빠르지만 롤백할 수 없습니다."
+        }
+      },
+      "deprecated_long": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "LONG과 LONG RAW는 사용이 권장되지 않으며 많은 SQL 함수와 기능에서 지원되지 않습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a LONG or LONG RAW type: advice paragraph under the message.",
+          "value": "LONG 대신 CLOB을, LONG RAW 대신 BLOB을 사용하세요."
+        }
+      },
+      "deprecated_wm_concat": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "WM_CONCAT은 문서화되지 않은 함수로 Oracle 12c에서 제거되었습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WM_CONCAT: advice paragraph under the message.",
+          "value": "LISTAGG(column, ',') WITHIN GROUP (ORDER BY column)을 사용하세요."
+        }
+      },
+      "dynamic_sql_concatenation": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "이 동적 SQL에는 값이 연결되어 있어 SQL 삽입이 가능하고 값마다 새로 구문 분석해야 합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on EXECUTE IMMEDIATE whose text has a value joined on with ||: advice paragraph under the message.",
+          "value": "텍스트에 :1 같은 자리 표시자를 넣고 USING으로 값을 전달하세요."
+        }
+      },
+      "function_on_filtered_column": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE; {function_name} is UPPER, LOWER, TRUNC or NVL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "열을 {function_name}()로 감싸면 Oracle이 그 열의 일반 인덱스를 사용할 수 없습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a function around a column in WHERE: advice paragraph under the message.",
+          "value": "함수 없이 열을 범위와 비교하거나 같은 식에 함수 기반 인덱스를 만드세요."
+        }
+      },
+      "legacy_varchar": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "Oracle은 VARCHAR 대신 VARCHAR2를 권장합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on a VARCHAR(n) type: advice paragraph under the message.",
+          "value": "VARCHAR2(...)로 작성하세요. VARCHAR의 동작은 나중에 바뀔 수 있습니다."
+        }
+      },
+      "not_in_subquery": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "하위 쿼리가 NULL을 하나라도 반환하면 NOT IN은 행을 전혀 반환하지 않습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on NOT IN followed by a subquery: advice paragraph under the message.",
+          "value": "NOT EXISTS를 사용하거나 하위 쿼리에 IS NOT NULL을 추가하세요. 열이 NULL일 수 없다면 그대로 두어도 됩니다."
+        }
+      },
+      "rownum_before_order_by": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "ROWNUM은 ORDER BY보다 먼저 적용되므로 임의의 행이 남은 뒤에 정렬됩니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on ROWNUM in the WHERE of a query that also has ORDER BY: advice paragraph under the message.",
+          "value": "ORDER BY를 하위 쿼리에 넣고 바깥에서 ROWNUM으로 거르거나 FETCH FIRST n ROWS ONLY(Oracle 12c 이상)를 사용하세요."
+        }
+      },
+      "select_star_into": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT * INTO는 테이블에 열이 추가되는 즉시 실패합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT * INTO in PL/SQL: advice paragraph under the message.",
+          "value": "열을 나열하거나 %ROWTYPE으로 선언한 레코드로 조회하세요."
+        }
+      },
+      "swallowed_exception": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "이 WHEN OTHERS 처리기는 오류를 숨깁니다. 다시 발생시키지도 기록하지도 않습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on WHEN OTHERS THEN whose handler neither re-raises nor logs the error: advice paragraph under the message.",
+          "value": "예기치 않은 오류를 놓치지 않도록 처리기를 RAISE; 또는 RAISE_APPLICATION_ERROR(...)로 끝내거나 SQLERRM을 기록하세요."
+        }
+      },
+      "to_date_without_format": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "형식이 없는 TO_DATE는 각 세션의 NLS_DATE_FORMAT에 따라 달라집니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on TO_DATE(x) with no format: advice paragraph under the message.",
+          "value": "TO_DATE(value, 'YYYY-MM-DD')처럼 형식을 추가하세요."
+        }
+      },
+      "transaction_control_in_trigger": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger; {keyword} is that SQL keyword: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "트리거 안의 {keyword}은(는) 트리거가 실행될 때 ORA-04092 오류로 실패합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on COMMIT or ROLLBACK in a trigger: advice paragraph under the message.",
+          "value": "트랜잭션은 호출하는 코드에 맡기거나, 트리거가 직접 저장해야 한다면 PRAGMA AUTONOMOUS_TRANSACTION을 선언하세요."
+        }
+      },
+      "unhandled_no_data_found": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "SELECT ... INTO는 일치하는 행이 없으면 NO_DATA_FOUND를 발생시키는데 여기서는 처리되지 않습니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on SELECT … INTO with no NO_DATA_FOUND handler: advice paragraph under the message.",
+          "value": "행이 없는 것이 정상이라면 EXCEPTION WHEN NO_DATA_FOUND THEN을 추가하세요. 오류여야 한다면 그대로 두어도 됩니다."
+        }
+      },
+      "update_without_where": {
+        "message": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: what is wrong. Also listed in the Messages tab by Validate SQL.",
+          "value": "이 UPDATE에는 WHERE 절이 없어 테이블의 모든 행을 변경합니다."
+        },
+        "suggestion": {
+          "location": "SQL editor (Oracle) → Problem tooltip on UPDATE without WHERE: advice paragraph under the message.",
+          "value": "모든 행을 변경하려는 것이 아니라면 WHERE 절을 추가하세요."
+        }
+      }
+    },
     "render": {
       "convert_copy_button": {
         "value": "복사",
@@ -20330,6 +20604,14 @@
       "reason_clickhouse_storage_studio_unsupported": {
         "value": "ClickHouse 스토리지 스튜디오는 ClickHouse 연결에서만 사용할 수 있습니다",
         "location": "Explorer → Tools capability gate: refusal message when opening ClickHouse Storage Studio on a non-ClickHouse connection."
+      },
+      "tool_oracle_enterprise_studio": {
+        "value": "Oracle Enterprise Studio",
+        "location": "Tools menu → Oracle Enterprise Studio: menu item and Server Dashboard button label for the Oracle DBA workspace."
+      },
+      "reason_oracle_enterprise_studio_unsupported": {
+        "value": "Oracle Enterprise Studio는 Oracle Database 연결에서만 사용할 수 있습니다.",
+        "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
       }
     },
     "connection_health": {
@@ -23091,6 +23373,10 @@
         "value": "ALTER로 스크립트 작성",
         "location": "Explorer → Function context menu → Script As: command scripting ALTER FUNCTION."
       },
+      "function_script_compile": {
+        "location": "Explorer → Oracle function context menu → Script As: command that opens an ALTER FUNCTION … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE로 스크립트 작성"
+      },
       "function_script_drop": {
         "value": "DROP으로 스크립트 작성",
         "location": "Explorer → Function context menu → Script As: command scripting DROP FUNCTION."
@@ -23123,29 +23409,41 @@
         "value": "DROP으로 스크립트 작성",
         "location": "Explorer → Explorer leaf-object context menu: command scripting DROP for the selected object."
       },
+      "trigger_script_compile": {
+        "location": "Explorer → Oracle trigger context menu: command that opens an ALTER TRIGGER … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE로 스크립트 작성"
+      },
       "package_script_create": {
         "value": "CREATE로 스크립트 작성",
-        "location": "Explorer → MariaDB package context menu: command that opens the package's specification and body as a CREATE script in a new query tab."
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens the package's specification and body as a CREATE script in a new query tab."
+      },
+      "package_script_compile": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE로 스크립트 작성"
+      },
+      "package_script_compile_body": {
+        "location": "Explorer → Oracle package context menu: command that opens an ALTER PACKAGE … COMPILE BODY script, which recompiles only the package body, for review in a new query tab. COMPILE BODY is an SQL keyword.",
+        "value": "COMPILE BODY로 스크립트 작성"
       },
       "package_script_drop": {
         "value": "DROP으로 스크립트 작성",
-        "location": "Explorer → MariaDB package context menu: command that opens a DROP PACKAGE script for review in a new query tab."
+        "location": "Explorer → MariaDB or Oracle package context menu: command that opens a DROP PACKAGE script for review in a new query tab."
       },
       "external_table_select_top": {
         "value": "상위 1000개 선택",
-        "location": "Explorer → SQL Server external table context menu: command that opens a query selecting the external table's first 1000 rows."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query selecting the external table's first 1000 rows."
       },
       "external_table_count_rows": {
         "value": "행 수 계산",
-        "location": "Explorer → SQL Server external table context menu: command that opens a query counting the external table's rows."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a query counting the external table's rows."
       },
       "external_table_script_create": {
         "value": "CREATE로 스크립트 작성",
-        "location": "Explorer → SQL Server external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a CREATE EXTERNAL TABLE script, including its location, data source and file format, in a new query tab."
       },
       "external_table_script_drop": {
         "value": "DROP으로 스크립트 작성",
-        "location": "Explorer → SQL Server external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab."
+        "location": "Explorer → SQL Server or Oracle external table context menu: command that opens a DROP EXTERNAL TABLE script for review in a new query tab."
       },
       "maintenance_group": {
         "value": "유지 관리",
@@ -23222,6 +23520,10 @@
       "procedure_script_alter": {
         "value": "ALTER로 스크립트 작성",
         "location": "Explorer → Procedure context menu → Script As: command scripting ALTER PROCEDURE."
+      },
+      "procedure_script_compile": {
+        "location": "Explorer → Oracle procedure context menu → Script As: command that opens an ALTER PROCEDURE … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE로 스크립트 작성"
       },
       "procedure_script_drop": {
         "value": "DROP으로 스크립트 작성",
@@ -23746,6 +24048,10 @@
       "view_script_alter": {
         "value": "ALTER로 스크립트 작성",
         "location": "Explorer → View context menu → Script As: command scripting ALTER VIEW."
+      },
+      "view_script_compile": {
+        "location": "Explorer → Oracle view context menu → Script As: command that opens an ALTER VIEW … COMPILE script for review in a new query tab. COMPILE is an SQL keyword.",
+        "value": "COMPILE로 스크립트 작성"
       },
       "view_script_drop": {
         "value": "DROP으로 스크립트 작성",
@@ -27669,13 +27975,17 @@
         "value": "이벤트",
         "location": "Explorer → Database or schema: folder containing database events."
       },
+      "scheduler_jobs_folder": {
+        "location": "Explorer → Oracle database or schema: folder containing the DBMS_SCHEDULER jobs.",
+        "value": "스케줄러 작업"
+      },
       "packages_folder": {
         "value": "패키지",
-        "location": "Explorer → MariaDB database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE)."
+        "location": "Explorer → MariaDB or Oracle database or schema: folder containing the database's packages (groups of procedures and functions created with CREATE PACKAGE)."
       },
       "external_tables_folder": {
         "value": "외부 테이블",
-        "location": "Explorer → SQL Server or Azure SQL database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables."
+        "location": "Explorer → SQL Server, Azure SQL or Oracle database or schema: folder containing external tables (tables whose rows live in files, a data lake, or another database), listed apart from ordinary tables."
       },
       "extensions_folder": {
         "value": "확장 기능",
@@ -42730,6 +43040,26 @@
       "client_missing_detail": {
         "value": "Oracle Instant Client를 찾을 수 없음 — SQLLY는 연결 시 Oracle 클라이언트 라이브러리({library_name})를 로드합니다. https://www.oracle.com/database/technologies/instant-client/downloads.html 에서 Oracle Instant Client(Basic 또는 Basic Light)를 설치하고, {library_name}을(를) 찾을 수 있는 위치({search_paths})에 두거나 {environment_variable}을(를) 해당 폴더로 설정한 후 SQLLY를 재시작하십시오. ({detail})",
         "location": "Oracle Connection → Missing Client: installation guidance with the Oracle loader's raw diagnostic detail."
+      },
+      "alias_not_found": {
+        "value": "별칭 \"{alias}\"이(가) 있는 tnsnames.ora를 찾지 못했습니다. 이 연결의 TNS_ADMIN 폴더를 설정하세요.",
+        "location": "Oracle Connection → Alias: error when no tnsnames.ora on this machine has the alias in the Server field."
+      },
+      "alias_not_found_in_folder": {
+        "value": "별칭 \"{alias}\"이(가) {folder}의 tnsnames.ora에 없습니다.",
+        "location": "Oracle Connection → Alias: error when the tnsnames.ora in the connection's TNS_ADMIN folder is missing or lacks the alias."
+      },
+      "ezconnect_options": {
+        "value": "TLS 및 월렛 설정을 \"{server}\"에 추가할 수 없습니다. 호스트, 포트, 서비스를 각 필드에 입력하거나 설정을 연결 문자열에 넣으세요.",
+        "location": "Oracle Connection → Easy Connect: error when TLS or wallet options are set for an Easy Connect string that cannot take them."
+      },
+      "name_check_through_tunnel": {
+        "value": "터널이나 프록시를 거치면 로컬 주소로 연결되므로 서버 이름 확인을 통과할 수 없습니다. 확인을 끄거나 직접 연결하세요.",
+        "location": "Oracle Connection → TLS: error when the server name check is on for a connection that goes through an SSH tunnel, proxy or port-forward."
+      },
+      "wallet_folder_invalid": {
+        "value": "월렛 폴더 \"{folder}\"에 Oracle에서 허용하지 않는 문자가 있습니다.",
+        "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
       }
     },
     "pg": {
@@ -97447,6 +97777,864 @@
     "benchmark_equivalent_no": {
       "location": "ClickHouse Storage Studio dialog → Benchmark Lab: warning badge when Query A and Query B returned different rows or checksums.",
       "value": "결과 불일치 (A: {rows_a}개 행 vs B: {rows_b}개 행)"
+    }
+  },
+  "oracle_studio": {
+    "window_title": {
+      "value": "Oracle Enterprise Studio — {connection}",
+      "location": "Oracle Enterprise Studio → Dialog/Window header: title showing the connected Oracle profile."
+    },
+    "refresh": {
+      "value": "새로고침",
+      "location": "Oracle Enterprise Studio → Toolbar: button to re-run the active telemetry query."
+    },
+    "loading": {
+      "value": "Oracle Database 조회 중…",
+      "location": "Oracle Enterprise Studio → Grid area: status text while querying Oracle dictionary views."
+    },
+    "empty": {
+      "value": "이 보기에 반환된 행이 없습니다.",
+      "location": "Oracle Enterprise Studio → Grid area: placeholder when the active telemetry view returns zero rows."
+    },
+    "row_count": {
+      "value": "{count}행",
+      "location": "Oracle Enterprise Studio → Footer: row count returned by the active telemetry query."
+    },
+    "tabs": {
+      "health_check": {
+        "value": "상태 점검",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Health Check."
+      },
+      "sessions": {
+        "value": "세션 및 잠금",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Sessions & Locks."
+      },
+      "storage": {
+        "value": "스토리지 및 테이블스페이스",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Storage & Tablespaces."
+      },
+      "performance_awr": {
+        "value": "AWR, ASH 및 튜닝",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for AWR, ASH & Tuning."
+      },
+      "invalid_objects": {
+        "value": "무효 객체",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Invalid Objects."
+      },
+      "plsql_source": {
+        "value": "PL/SQL 소스",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for browsing stored PL/SQL source."
+      },
+      "scheduler_jobs": {
+        "value": "스케줄러 작업",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Scheduler Jobs."
+      },
+      "data_pump_loader": {
+        "value": "Data Pump 및 SQL*Loader",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Data Pump & SQL*Loader."
+      },
+      "parameters_memory": {
+        "value": "파라미터 및 메모리",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for Parameters & Memory."
+      },
+      "database_objects": {
+        "value": "PDB, 링크 및 휴지통",
+        "location": "Oracle Enterprise Studio → Primary tab bar: workspace tab for PDBs, Links & Recycle Bin."
+      },
+      "backup_recovery": {
+        "value": "백업 및 RMAN",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for RMAN backups, archive logs, and restore points."
+      },
+      "dataguard_rac": {
+        "value": "Data Guard 및 RAC",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Data Guard standby lag and RAC cluster telemetry."
+      },
+      "security_audit": {
+        "value": "보안 및 감사",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Unified Auditing, password profiles, VPD, and TDE."
+      },
+      "partitioning_mviews": {
+        "value": "파티션 및 MV",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for table/index partitions, materialized views, and refresh groups."
+      },
+      "plsql_profiler": {
+        "value": "PL/SQL 프로파일러",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for PL/SQL Hierarchical Profiler, utPLSQL, and compile settings."
+      },
+      "aq_resource_flashback": {
+        "value": "AQ, RM 및 Flashback",
+        "location": "Oracle Enterprise Studio → Workspace tab bar: tab for Advanced Queuing, Resource Manager, Flashback, and redo history."
+      }
+    },
+    "views": {
+      "health_summary": {
+        "value": "상태 요약",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Health Summary."
+      },
+      "active_sessions": {
+        "value": "활성 세션",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Sessions."
+      },
+      "blocking_locks": {
+        "value": "차단 잠금",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Blocking Locks."
+      },
+      "long_operations": {
+        "value": "장기 작업",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Long Operations."
+      },
+      "open_cursors": {
+        "value": "열린 커서",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Open Cursors."
+      },
+      "tablespace_usage": {
+        "value": "테이블스페이스",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Tablespaces."
+      },
+      "datafiles": {
+        "value": "데이터/임시 파일",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Datafiles & Tempfiles."
+      },
+      "fast_recovery_area": {
+        "value": "빠른 복구 영역 (FRA)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Fast Recovery Area."
+      },
+      "undo_extents": {
+        "value": "Undo 익스텐트",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Undo Extents."
+      },
+      "top_segments": {
+        "value": "상위 세그먼트",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top Segments."
+      },
+      "active_session_history": {
+        "value": "활성 세션 기록 (ASH)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Active Session History (ASH)."
+      },
+      "awr_snapshots": {
+        "value": "AWR 스냅샷",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to AWR Snapshots."
+      },
+      "addm_findings": {
+        "value": "ADDM 분석 결과",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to ADDM Findings."
+      },
+      "sql_plan_baselines": {
+        "value": "SQL 플랜 베이스라인",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SQL Plan Baselines."
+      },
+      "top_sql_area": {
+        "value": "상위 SQL (V$SQLAREA)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Top SQL (V$SQLAREA)."
+      },
+      "invalid_object_list": {
+        "value": "무효 객체",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Invalid Objects."
+      },
+      "compilation_errors": {
+        "value": "컴파일 오류",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Compilation Errors."
+      },
+      "scheduler_job_list": {
+        "value": "작업 목록",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Jobs."
+      },
+      "scheduler_run_history": {
+        "value": "실행 기록",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Run History."
+      },
+      "data_pump_jobs": {
+        "value": "Data Pump 작업",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Data Pump Jobs."
+      },
+      "oracle_directories": {
+        "value": "디렉터리",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Directories."
+      },
+      "non_default_parameters": {
+        "value": "변경된 파라미터",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Modified Parameters."
+      },
+      "all_parameters": {
+        "value": "전체 파라미터",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to All Parameters."
+      },
+      "sga_info": {
+        "value": "SGA 메모리",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to SGA Memory."
+      },
+      "pga_stat": {
+        "value": "PGA 메모리",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to PGA Memory."
+      },
+      "redo_logs": {
+        "value": "Redo 로그",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Redo Logs."
+      },
+      "pluggable_databases": {
+        "value": "플러그형 DB (PDB)",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Pluggable DBs (PDBs)."
+      },
+      "database_links": {
+        "value": "데이터베이스 링크",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Database Links."
+      },
+      "synonyms": {
+        "value": "동의어",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Synonyms."
+      },
+      "recycle_bin": {
+        "value": "휴지통",
+        "location": "Oracle Enterprise Studio → Sub-view pill: switches the telemetry grid to Recycle Bin."
+      },
+      "alert_log": {
+        "value": "경고 로그 (ORA-)",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for recent ORA- errors from V$DIAG_ALERT_EXT."
+      },
+      "unindexed_foreign_keys": {
+        "value": "인덱스 없는 외래 키",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for unindexed foreign key constraints."
+      },
+      "sequence_exhaustion": {
+        "value": "시퀀스 소진",
+        "location": "Oracle Enterprise Studio → Health Check: sub-view pill for non-cycling sequences approaching max value."
+      },
+      "tablespace_hwm_map": {
+        "value": "테이블스페이스 HWM 맵",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces: sub-view pill for datafile high-water mark and reclaimable space."
+      },
+      "trace_files": {
+        "value": "추적 파일",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for recent diagnostic trace files."
+      },
+      "shared_pool_pinned": {
+        "value": "공유 풀 객체",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR: sub-view pill for Shared Pool cached and pinned PL/SQL objects."
+      },
+      "rman_backups": {
+        "value": "RMAN 백업 작업",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for RMAN backup job history."
+      },
+      "fra_breakdown": {
+        "value": "FRA 사용량",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for Fast Recovery Area usage by file type."
+      },
+      "archive_log_rate": {
+        "value": "아카이브 로그 생성량",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for how much archive log is generated over time."
+      },
+      "restore_points": {
+        "value": "복원 지점",
+        "location": "Oracle Enterprise Studio → Backup & RMAN: sub-view pill for normal and guaranteed restore points."
+      },
+      "dataguard_stats": {
+        "value": "Data Guard 지연",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for Data Guard transport and apply lag."
+      },
+      "managed_standby": {
+        "value": "스탠바이 프로세스",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for managed standby processes."
+      },
+      "rac_instances": {
+        "value": "RAC 인스턴스",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC cluster instances."
+      },
+      "rac_global_cache_waits": {
+        "value": "RAC 캐시 대기",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC: sub-view pill for RAC global cache wait events."
+      },
+      "unified_audit_trail": {
+        "value": "통합 감사 추적",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Unified Audit Trail records."
+      },
+      "user_profiles_security": {
+        "value": "암호 프로필",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for user password and resource profiles."
+      },
+      "vpd_policies": {
+        "value": "VPD 정책",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for Virtual Private Database policies."
+      },
+      "tde_encryption": {
+        "value": "TDE 암호화",
+        "location": "Oracle Enterprise Studio → Security & Audit: sub-view pill for TDE tablespace encryption status."
+      },
+      "table_partitions": {
+        "value": "테이블 파티션",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for partitioned table inventory."
+      },
+      "index_partitions": {
+        "value": "인덱스 파티션",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for index partitions and usability status."
+      },
+      "materialized_views": {
+        "value": "구체화된 뷰",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized views and staleness."
+      },
+      "materialized_view_logs": {
+        "value": "MV 로그",
+        "location": "Oracle Enterprise Studio → Partitions & MVs: sub-view pill for materialized view logs."
+      },
+      "hprof_runs": {
+        "value": "HPROF 실행",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for DBMS_HPROF profiler runs."
+      },
+      "hprof_hot_functions": {
+        "value": "HPROF 핫스팟",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for top PL/SQL subtree hotspots."
+      },
+      "plsql_compile_settings": {
+        "value": "PL/SQL 컴파일 설정",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for PL/SQL unit optimization and debug settings."
+      },
+      "utplsql_suites": {
+        "value": "utPLSQL 스위트",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler: sub-view pill for discovered utPLSQL unit test packages."
+      },
+      "aq_queues": {
+        "value": "AQ 큐",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Oracle Advanced Queuing queues."
+      },
+      "resource_plans": {
+        "value": "리소스 관리자",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for Resource Manager consumer group plans."
+      },
+      "flashback_undo_stats": {
+        "value": "Flashback 및 Undo",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for flashback undo retention and longest query stats."
+      },
+      "redo_log_history": {
+        "value": "리두 로그 기록",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback: sub-view pill for redo log switch history."
+      },
+      "plsql_outline": {
+        "value": "패키지 및 루틴",
+        "location": "Oracle Enterprise Studio → PL/SQL Source: sub-view pill for the list of packages, procedures and functions with the outline of the selected one."
+      },
+      "trace_analyzer": {
+        "value": "추적 분석기",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning: sub-view pill for the analyzer that opens an Oracle 10046 trace file from this computer."
+      }
+    },
+    "actions": {
+      "compile_schema": {
+        "value": "스키마 컴파일 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Schema into a new editor tab."
+      },
+      "compile_object": {
+        "value": "객체 컴파일 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Compile Object into a new editor tab."
+      },
+      "gather_stats": {
+        "value": "통계 수집 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Gather Stats into a new editor tab."
+      },
+      "kill_session": {
+        "value": "세션 종료 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Kill Session into a new editor tab."
+      },
+      "enable_trace": {
+        "value": "SQL 추적 활성화",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Enable SQL Trace into a new editor tab."
+      },
+      "disable_trace": {
+        "value": "SQL 추적 비활성화",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Disable SQL Trace into a new editor tab."
+      },
+      "add_datafile": {
+        "value": "데이터파일 추가 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Add Datafile into a new editor tab."
+      },
+      "awr_report": {
+        "value": "AWR 스냅샷 및 보고서",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script AWR Snapshot & Report into a new editor tab."
+      },
+      "sql_tuning_advisor": {
+        "value": "SQL 튜닝 어드바이저",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script SQL Tuning Advisor into a new editor tab."
+      },
+      "create_job": {
+        "value": "작업 생성 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Create Job into a new editor tab."
+      },
+      "run_job": {
+        "value": "작업 실행 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Run Job into a new editor tab."
+      },
+      "stop_job": {
+        "value": "작업 중지 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Stop Job into a new editor tab."
+      },
+      "datapump_export": {
+        "value": "Data Pump 내보내기 생성",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Export into a new editor tab."
+      },
+      "datapump_import": {
+        "value": "Data Pump 가져오기 생성",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate Data Pump Import into a new editor tab."
+      },
+      "sqlldr_control": {
+        "value": "SQL*Loader .ctl 생성",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Generate SQL*Loader .ctl into a new editor tab."
+      },
+      "alter_parameter": {
+        "value": "파라미터 변경 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Alter Parameter into a new editor tab."
+      },
+      "switch_logfile": {
+        "value": "로그파일 전환 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Switch Logfile into a new editor tab."
+      },
+      "open_pdb": {
+        "value": "PDB 열기 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Open PDB into a new editor tab."
+      },
+      "flashback_table": {
+        "value": "플래시백 테이블 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Flashback Table into a new editor tab."
+      },
+      "purge_recyclebin": {
+        "value": "휴지통 비우기 스크립트",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Script Purge Recycle Bin into a new editor tab."
+      },
+      "open_query_sql": {
+        "value": "편집기에서 쿼리 열기",
+        "location": "Oracle Enterprise Studio → Action bar: button to script Open Query in Editor into a new editor tab."
+      },
+      "segment_advisor": {
+        "value": "세그먼트 어드바이저",
+        "location": "Oracle Enterprise Studio → Storage & Tablespaces toolbar: button that scripts a DBMS_ADVISOR Segment Advisor shrink analysis."
+      },
+      "awr_diff_spm": {
+        "value": "AWR 비교 및 SPM",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts an AWR Diff report and SPM baseline evolution."
+      },
+      "pin_shared_pool": {
+        "value": "공유 풀 고정",
+        "location": "Oracle Enterprise Studio → Performance, ASH & AWR toolbar: button that scripts DBMS_SHARED_POOL.KEEP for the selected object."
+      },
+      "export_schema_ddl": {
+        "value": "스키마 DDL 내보내기",
+        "location": "Oracle Enterprise Studio → PDBs, Links & Recycle Bin toolbar: button that scripts a full DBMS_METADATA schema DDL export."
+      },
+      "rman_backup": {
+        "value": "RMAN 백업 스크립트",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a compressed RMAN backup run block."
+      },
+      "restore_point": {
+        "value": "복원 지점 생성",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a guaranteed restore point."
+      },
+      "logminer": {
+        "value": "LogMiner 세션",
+        "location": "Oracle Enterprise Studio → Backup & RMAN toolbar: button that scripts a DBMS_LOGMNR redo log mining session."
+      },
+      "dg_broker": {
+        "value": "DGMGRL 스위치오버",
+        "location": "Oracle Enterprise Studio → Data Guard & RAC toolbar: button that scripts DGMGRL validation and switchover commands."
+      },
+      "unified_audit": {
+        "value": "통합 감사 정책",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a Unified Audit Policy."
+      },
+      "vpd_policy": {
+        "value": "VPD 정책 스크립트",
+        "location": "Oracle Enterprise Studio → Security & Audit toolbar: button that scripts a DBMS_RLS Virtual Private Database policy."
+      },
+      "partition_maint": {
+        "value": "파티션 유지 관리",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts partition split, move, and drop commands."
+      },
+      "mview_refresh": {
+        "value": "MV 새로 고침",
+        "location": "Oracle Enterprise Studio → Partitions & MVs toolbar: button that scripts a DBMS_MVIEW.REFRESH call."
+      },
+      "hprof_session": {
+        "value": "DBMS_HPROF 스크립트",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a DBMS_HPROF profiling session."
+      },
+      "utplsql_run": {
+        "value": "utPLSQL 실행",
+        "location": "Oracle Enterprise Studio → PL/SQL Profiler toolbar: button that scripts a utPLSQL test suite run."
+      },
+      "flashback_query": {
+        "value": "Flashback 쿼리",
+        "location": "Oracle Enterprise Studio → AQ, RM & Flashback toolbar: button that scripts a Flashback AS OF TIMESTAMP query."
+      }
+    },
+    "outline": {
+      "pick_object": {
+        "value": "패키지, 프로시저 또는 함수를 선택하면 개요가 표시됩니다.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint before an object is selected in the list on the left."
+      },
+      "loading": {
+        "value": "소스를 읽는 중…",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: status while the selected object's source is read."
+      },
+      "no_source": {
+        "value": "이 로그인으로는 이 객체의 소스를 볼 수 없습니다.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when ALL_SOURCE returns nothing for the selected object."
+      },
+      "no_members": {
+        "value": "이 소스에서 멤버를 찾을 수 없습니다.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: message when the source was read but declares nothing to list."
+      },
+      "wrapped": {
+        "value": "이 소스는 Oracle wrap 유틸리티로 난독화되어 있어 멤버를 읽을 수 없습니다.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the object was obfuscated with Oracle's wrap utility."
+      },
+      "truncated": {
+        "value": "소스의 처음 {count}줄만 읽었으므로 개요가 불완전할 수 있으며 패키지는 비교하지 않았습니다.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: warning when the source has more lines than the view reads."
+      },
+      "list_limit": {
+        "value": "처음 {count}개 객체 표시 중",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Footer: row count when the object list reached its size limit."
+      },
+      "test_script": {
+        "value": "테스트 스크립트",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: button that opens a generated block calling the selected procedure or function in a new editor tab."
+      },
+      "test_script_hint": {
+        "value": "테스트 스크립트를 만들려면 공개 프로시저 또는 함수를 선택하세요.",
+        "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area: hint next to the disabled Test script button."
+      },
+      "columns": {
+        "kind": {
+          "value": "종류",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the kind of member, such as PROCEDURE or TYPE."
+        },
+        "name": {
+          "value": "이름",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the member name."
+        },
+        "parameters": {
+          "value": "매개변수",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the parameter list of a procedure, function or cursor."
+        },
+        "data_type": {
+          "value": "형식 / 반환",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the return type of a function, or type of a constant or variable."
+        },
+        "visibility": {
+          "value": "공개 범위",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the whether the member is public or private to the package body."
+        },
+        "line": {
+          "value": "줄",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the declaration in the specification or standalone source."
+        },
+        "body_line": {
+          "value": "본문 줄",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid: column header for the line of the implementation in the package body."
+        }
+      },
+      "visibility": {
+        "public": {
+          "value": "공개",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member declared in the package specification."
+        },
+        "private": {
+          "value": "비공개",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline grid → Visibility column: value for a member found only in the package body."
+        }
+      },
+      "parity": {
+        "matches": {
+          "value": "명세와 본문이 일치합니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when every public member is implemented with the same signature."
+        },
+        "no_body": {
+          "value": "패키지 본문이 보이지 않습니다. 본문이 없거나 이 로그인에 읽기 권한이 없습니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when no package body was returned."
+        },
+        "no_spec": {
+          "value": "패키지 명세가 보이지 않아 본문과 비교할 수 없습니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when a package body was returned without its specification."
+        },
+        "body_wrapped": {
+          "value": "패키지 본문이 난독화(wrap)되어 있어 명세와 비교할 수 없습니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: message when the body is obfuscated with Oracle's wrap utility while the specification is readable."
+        },
+        "missing": {
+          "value": "{kind} {name}({line}번째 줄)이(가) 명세에 선언되었지만 본문에 구현되지 않았습니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member without an implementation. kind is a PL/SQL keyword such as FUNCTION."
+        },
+        "mismatch": {
+          "value": "{kind} {name}(명세 {line}번째 줄, 본문 {body_line}번째 줄): {difference}",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: problem line for a member whose signature differs. difference is one of the difference texts of this section."
+        },
+        "param_count": {
+          "value": "매개변수가 명세에는 {spec}개, 본문에는 {body}개입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, number of parameters."
+        },
+        "param_name": {
+          "value": "{position}번째 매개변수 이름이 명세에서는 {spec}, 본문에서는 {body}입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, name of the parameter at a position."
+        },
+        "param_mode": {
+          "value": "매개변수 {param}의 모드가 명세에서는 {spec}, 본문에서는 {body}입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, IN / OUT / IN OUT mode of a parameter."
+        },
+        "param_type": {
+          "value": "매개변수 {param}의 형식이 명세에서는 {spec}, 본문에서는 {body}입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, data type of a parameter."
+        },
+        "return_type": {
+          "value": "반환 형식이 명세에서는 {spec}, 본문에서는 {body}입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, return type of a function."
+        },
+        "kind": {
+          "value": "한쪽은 프로시저이고 다른 쪽은 함수입니다.",
+          "location": "Oracle Enterprise Studio → PL/SQL Source → Outline area → Specification and body comparison: difference shown at the end of a mismatch line, procedure on one side and function on the other."
+        }
+      }
+    },
+    "trace": {
+      "open_file": {
+        "value": "추적 파일 열기…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: button that opens the file picker."
+      },
+      "open_prompt": {
+        "value": "추적 열기",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → File picker: confirm button or prompt of the system dialog."
+      },
+      "intro": {
+        "value": "이 컴퓨터에 있는 Oracle SQL 추적(이벤트 10046, .trc)을 열어 어떤 문과 대기가 시간을 썼는지 확인하세요. 서버로는 아무것도 전송되지 않습니다.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: text before a file is opened."
+      },
+      "reading": {
+        "value": "{path} 읽는 중…",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: status while a file is read."
+      },
+      "empty_section": {
+        "value": "이 추적에는 이 섹션에 해당하는 내용이 없습니다.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: message when the opened trace holds nothing for the selected section."
+      },
+      "unknown_statement": {
+        "value": "(추적 시작 전에 구문 분석됨)",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Statement column: stands in for the SQL text of a statement parsed before tracing began."
+      },
+      "truncated": {
+        "value": "Oracle이 이 추적 기록을 도중에 중단하여(파일 크기 제한 또는 디스크 부족) 합계가 불완전합니다.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: warning when Oracle stopped writing the trace early."
+      },
+      "row_limit": {
+        "value": "{total}개 행 중 {shown}개를 비용이 큰 문부터 표시합니다.",
+        "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: note above a grid that shows only its first rows."
+      },
+      "sections": {
+        "summary": {
+          "value": "요약",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals of the whole trace."
+        },
+        "statements": {
+          "value": "문",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the totals per SQL statement."
+        },
+        "waits": {
+          "value": "대기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events of the whole trace."
+        },
+        "statement_waits": {
+          "value": "문별 대기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the wait events per SQL statement."
+        },
+        "plan_steps": {
+          "value": "계획 단계",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: section button for the execution plan lines with actual rows and time."
+        }
+      },
+      "columns": {
+        "measure": {
+          "value": "항목",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of a total in the summary."
+        },
+        "measure_value": {
+          "value": "값",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the value of a total in the summary."
+        },
+        "sql_id": {
+          "value": "SQL ID",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the Oracle SQL ID of the statement."
+        },
+        "statement": {
+          "value": "문",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the SQL text of the statement."
+        },
+        "elapsed_ms": {
+          "value": "경과 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total elapsed time of the statement."
+        },
+        "cpu_ms": {
+          "value": "CPU(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total CPU time of the statement."
+        },
+        "parses": {
+          "value": "구문 분석 횟수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of parse calls."
+        },
+        "parse_ms": {
+          "value": "구문 분석(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of parse calls."
+        },
+        "executions": {
+          "value": "실행 횟수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of execute calls."
+        },
+        "execute_ms": {
+          "value": "실행(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of execute calls."
+        },
+        "fetches": {
+          "value": "페치 횟수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of fetch calls."
+        },
+        "fetch_ms": {
+          "value": "페치(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of fetch calls."
+        },
+        "rows": {
+          "value": "행 수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows processed by the statement."
+        },
+        "disk_reads": {
+          "value": "디스크 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from disk."
+        },
+        "logical_reads": {
+          "value": "논리 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the statement read from memory."
+        },
+        "top_wait": {
+          "value": "주요 대기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the wait event that cost the statement the most time."
+        },
+        "depth": {
+          "value": "깊이",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the recursion depth: 0 for statements the client sent, higher for ones run by PL/SQL or Oracle."
+        },
+        "wait_event": {
+          "value": "대기 이벤트",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the name of the Oracle wait event."
+        },
+        "wait_count": {
+          "value": "대기 횟수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of waits on the event."
+        },
+        "wait_total_ms": {
+          "value": "합계(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the total time waited."
+        },
+        "wait_average_ms": {
+          "value": "평균(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the average time of one wait."
+        },
+        "wait_max_ms": {
+          "value": "최대(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the longest single wait."
+        },
+        "step_id": {
+          "value": "단계",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the plan step."
+        },
+        "step_parent": {
+          "value": "상위 단계",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the number of the parent plan step."
+        },
+        "step_operation": {
+          "value": "작업",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the plan operation, such as TABLE ACCESS FULL."
+        },
+        "step_rows": {
+          "value": "행 수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the rows the plan step returned."
+        },
+        "step_ms": {
+          "value": "경과 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the elapsed time of the plan step including the steps below it."
+        },
+        "step_disk": {
+          "value": "디스크 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the blocks the plan step read from disk."
+        },
+        "step_gets": {
+          "value": "일관성 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Result grids: column header for the consistent gets of the plan step."
+        }
+      },
+      "summary": {
+        "duration_ms": {
+          "value": "추적 기간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time between the first and last event."
+        },
+        "elapsed_ms": {
+          "value": "클라이언트 문 경과 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of statements the client sent."
+        },
+        "cpu_ms": {
+          "value": "클라이언트 문 CPU 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of statements the client sent."
+        },
+        "recursive_elapsed_ms": {
+          "value": "그중 재귀 SQL 경과 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the elapsed time of recursive statements, which is part of the client statements' time."
+        },
+        "recursive_cpu_ms": {
+          "value": "그중 재귀 SQL CPU 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the CPU time of recursive statements, which is part of the client statements' time."
+        },
+        "waited_ms": {
+          "value": "대기 시간(ms)",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the time spent in all wait events."
+        },
+        "statements": {
+          "value": "서로 다른 문",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of different statements."
+        },
+        "executions": {
+          "value": "실행 횟수",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of executions."
+        },
+        "errors": {
+          "value": "오류",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the number of statements that failed."
+        },
+        "disk_reads": {
+          "value": "디스크 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from disk."
+        },
+        "logical_reads": {
+          "value": "논리 읽기",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer → Summary grid: row name for the blocks read from memory."
+        }
+      },
+      "errors": {
+        "empty": {
+          "value": "{path}이(가) 비어 있습니다.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that has no content."
+        },
+        "not_a_trace": {
+          "value": "{path}은(는) Oracle SQL 추적이 아닙니다. tkprof 보고서가 아닌 원본 .trc 파일을 여세요.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is not an Oracle trace."
+        },
+        "no_sql_events": {
+          "value": "{path}은(는) Oracle 추적 파일이지만 SQL 추적(이벤트 10046)이 켜져 있지 않아 분석할 내용이 없습니다.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file that is an Oracle trace file without SQL trace records."
+        },
+        "too_large": {
+          "value": "{path}은(는) {size}GB입니다. 분석기는 최대 {limit}GB까지 읽습니다.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file over the size limit. size and limit are gigabytes."
+        },
+        "cancelled": {
+          "value": "읽기가 중지되었습니다.",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file: reading was stopped."
+        },
+        "read_failed": {
+          "value": "{path}을(를) 읽을 수 없습니다: {error}",
+          "location": "Oracle Enterprise Studio → AWR, ASH & Tuning → Trace Analyzer: error after opening a file the system could not read. error is the system's own message."
+        }
+      }
     }
   },
   "warehouse": {

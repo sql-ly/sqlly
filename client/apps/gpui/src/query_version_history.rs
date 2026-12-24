@@ -573,15 +573,20 @@ pub fn git_local_history(file_path: &Path, max: usize) -> Vec<GitCommitInfo> {
     if !crate::distribution::can_launch_user_programs() {
         return Vec::new();
     }
-    let output = std::process::Command::new("git")
-        .arg("-C")
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .arg("log")
         .arg(format!("-n{max}"))
         .arg("--format=%H%x1f%ct%x1f%s")
         .arg("--")
-        .arg(file_name)
-        .output();
+        .arg(file_name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output();
     let Ok(output) = output else {
         return Vec::new();
     };

@@ -13,7 +13,6 @@ use gpui::{
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, anchored, deferred, div,
     point, prelude::*, px, size,
 };
-use gpui_component::animation::cubic_bezier;
 use gpui_component::button::{Button, ButtonVariants as _};
 use sqlly_core::{CellValue, MaskingOverrides, ResultColumn};
 use sqlly_datatable::{
@@ -2034,9 +2033,60 @@ pub(crate) struct RawRow<'a> {
     pub(crate) cells: std::borrow::Cow<'a, [CellValue]>,
 }
 
+fn grid_layout_fingerprint(s: &GridState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.data.columns.len().hash(&mut h);
+    s.frozen_columns().hash(&mut h);
+    for col in &s.data.columns {
+        col.width.to_bits().hash(&mut h);
+    }
+    s.column_order().hash(&mut h);
+    h.finish()
+}
+
+fn selection_fingerprint(sel: &Selection) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(sel).hash(&mut h);
+    match sel {
+        Selection::None => {}
+        Selection::Cell(r, c) => {
+            r.hash(&mut h);
+            c.hash(&mut h);
+        }
+        Selection::Row(r) => r.hash(&mut h),
+        Selection::Column(c) => c.hash(&mut h),
+        Selection::RowRange(a, b) => {
+            a.hash(&mut h);
+            b.hash(&mut h);
+        }
+        Selection::CellRange(r1, c1, r2, c2) => {
+            r1.hash(&mut h);
+            c1.hash(&mut h);
+            r2.hash(&mut h);
+            c2.hash(&mut h);
+        }
+        Selection::Rows(v) | Selection::Columns(v) => v.hash(&mut h),
+        Selection::Cells(v) => v.hash(&mut h),
+    }
+    h.finish()
+}
+
 impl ResultsView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        let perf_prefs = crate::preferences::PerformancePreferences::load();
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::new_with_prefs(
+            crate::preferences::PerformancePreferences::load(),
+            crate::gesture_prefs::load_default_preferences(),
+            cx,
+        )
+    }
+
+    pub fn new_with_prefs(
+        perf_prefs: crate::preferences::PerformancePreferences,
+        gesture_prefs: crate::gesture_prefs::GesturePreferences,
+        _cx: &mut Context<Self>,
+    ) -> Self {
         let run_history_limit = perf_prefs.result_run_history_runs();
         let run_history_budget_bytes = perf_prefs.result_memory_budget_bytes();
         let run_history_enabled = perf_prefs.result_run_history_enabled();
@@ -2086,7 +2136,7 @@ impl ResultsView {
             copy_format_override: None,
             show_detailed_timing: false,
             perf_prefs,
-            gesture_prefs: crate::gesture_prefs::load_default_preferences(),
+            gesture_prefs,
             format_hints: Vec::new(),
             grid_directives: Vec::new(),
             conditional_directives: Vec::new(),
@@ -2467,17 +2517,14 @@ impl ResultsView {
             }
             return;
         };
-        let (selection, display_indices) = {
+        let focus = {
             let s = state.read(cx);
             // The panel reads result rows and truncation entries, so its
             // focus is a result column, never the staged-edit marker.
             let marker = self.grid_marker_width_of(slot, s);
-            (
-                selection_in_result_columns(&s.selection, marker),
-                s.display_indices.clone(),
-            )
+            let selection = selection_in_result_columns(&s.selection, marker);
+            crate::cell_detail_model::focused_cell(&selection, &s.display_indices)
         };
-        let focus = crate::cell_detail_model::focused_cell(&selection, &display_indices);
         let next = focus.map(|f| (slot, f));
         if !crate::cell_detail_model::focus_changed(self.last_focus, next) {
             return;
@@ -4930,11 +4977,45 @@ impl ResultsView {
         manifest: crate::spill_pager::SpillManifest,
         cx: &mut Context<Self>,
     ) {
-        // Cancel in-flight page reads against the OLD manifest's files, then
-        // drop old backings (open file handles) BEFORE deleting those files —
-        // Windows cannot unlink an open file.
-        self.invalidate_spill_paging();
-        self.spill_backings.clear();
+        // Cancel in-flight page reads and drop backings for any OLD manifest's
+        // files BEFORE deleting those files — Windows cannot unlink an open
+        // file. Provisional backings installed mid-query by `handle_spill_window`
+        // for the exact same `spill_file` path are kept alive and finalized in
+        // place below so the manifest never tears down and re-reads 3,000 rows
+        // from disk a second time.
+        let old_paths: HashSet<String> = self
+            .spill_manifest
+            .0
+            .as_ref()
+            .map(|old| {
+                old.result_sets
+                    .iter()
+                    .map(|rs| rs.spill_file.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let new_paths: HashMap<usize, &str> = manifest
+            .result_sets
+            .iter()
+            .map(|rs| (rs.result_set_index, rs.spill_file.as_str()))
+            .collect();
+        for (slot, backing_slot) in self.spill_backings.iter_mut().enumerate() {
+            let preserve = backing_slot.as_ref().is_some_and(|b| {
+                b._owned_file.is_none()
+                    && !old_paths.contains(&b.path)
+                    && self
+                        .result_sets
+                        .get(slot)
+                        .and_then(|r| new_paths.get(&r.index))
+                        .is_some_and(|&expected| expected == b.path)
+            });
+            if !preserve {
+                *backing_slot = None;
+                if let Some(st) = self.spill_paging.get_mut(slot) {
+                    st.invalidate();
+                }
+            }
+        }
         self.service_owned_spill_files.clear();
         if let Some(old) = self.spill_manifest.0.take() {
             old.cleanup();
@@ -4992,7 +5073,17 @@ impl ResultsView {
         let mut owned = manifest.clone();
         owned.result_sets.clear();
         for rs in &manifest.result_sets {
-            if self.install_spill_backing(rs.result_set_index, &rs.spill_file, rs.row_count, cx) {
+            if self.finalize_provisional_spill_backing(
+                rs.result_set_index,
+                &rs.spill_file,
+                rs.row_count,
+                cx,
+            ) || self.install_spill_backing(
+                rs.result_set_index,
+                &rs.spill_file,
+                rs.row_count,
+                cx,
+            ) {
                 owned.result_sets.push(rs.clone());
                 continue;
             }
@@ -5686,7 +5777,7 @@ impl ResultsView {
     fn auto_size_columns(&mut self, slot: usize, cx: &mut Context<Self>) {
         /// Rows measured per result: enough to size real data, bounded so a
         /// million-row result never stalls the UI thread.
-        const MAX_MEASURED_ROWS: usize = 20_000;
+        const MAX_MEASURED_ROWS: usize = 1_000;
         let Some(Some(view)) = self.grid_views.get(slot).cloned() else {
             return;
         };
@@ -12238,6 +12329,13 @@ impl ResultsView {
             }
             SingleCellCopy::NotSingleCell | SingleCellCopy::NeedsSpillPrefix => {}
         }
+        // Zero-clone streaming fast path for resident TSV/CSV copies: avoids
+        // deep-cloning the entire visible row set into intermediate buffers.
+        if let Some(text) = self.try_stream_copy_tsv_csv(slot, state_entity.read(cx), with_headers)
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            return;
+        }
         // A windowed result's rows are read from disk in the background first.
         let limit = result_export::EXPORT_MAX_ROWS;
         let weak = cx.weak_entity();
@@ -12315,6 +12413,246 @@ impl ResultsView {
             .unwrap_or_default(),
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    }
+
+    /// Zero-clone TSV/CSV copy fast path for resident (non-spill, unmasked)
+    /// result sets. Writes directly from `&rs.rows` through `display_indices`
+    /// and the active selection without materializing an intermediate
+    /// `Vec<Vec<CellValue>>`. Returns `None` when the caller should fall
+    /// through to the general path (spill-backed, masked exports, non-TSV/CSV
+    /// format, empty `display_indices`, staged rows, or sparse `Cells`).
+    fn try_stream_copy_tsv_csv(
+        &self,
+        slot: usize,
+        state: &GridState,
+        with_headers: bool,
+    ) -> Option<String> {
+        if matches!(self.spill_backings.get(slot), Some(Some(_))) {
+            return None;
+        }
+        let rs = self.result_set_at(slot)?;
+        if rs.rows.is_empty() || state.display_indices.is_empty() {
+            return None;
+        }
+        let export_prefs = self.effective_export_prefs();
+        let fmt = export_prefs.default_copy_format;
+        let is_csv = match fmt {
+            CopyFormat::Tsv => false,
+            CopyFormat::Csv => true,
+            _ => return None,
+        };
+        let fmt_prefs = self.effective_formatting_for_slot(slot);
+        if fmt_prefs.exports_masked
+            && rs.columns.iter().any(|c| {
+                fmt_prefs
+                    .column_overrides
+                    .get(&c.name)
+                    .is_some_and(|f| f.kind == ResultKind::Mask)
+            })
+        {
+            return None;
+        }
+        let marker = self.grid_marker_width_of(slot, state);
+        let selection = selection_in_result_columns(&state.selection, marker);
+        if matches!(selection, Selection::Cell(_, _) | Selection::Cells(_)) {
+            return None;
+        }
+        let n_rows = state.display_indices.len();
+        let n_cols = rs.columns.len();
+        if !state
+            .display_indices
+            .iter()
+            .all(|&idx| self.source_index(slot, idx) < rs.rows.len())
+        {
+            return None;
+        }
+
+        enum RowSelection<'a> {
+            Range(std::ops::Range<usize>),
+            List(&'a [usize]),
+        }
+        enum ColSelection<'a> {
+            All,
+            Range(std::ops::Range<usize>),
+            List(&'a [usize]),
+        }
+        let single_row_buf;
+        let single_col_buf;
+        let (row_sel, col_sel) = match &selection {
+            Selection::None => (RowSelection::Range(0..n_rows), ColSelection::All),
+            Selection::Row(r) => {
+                single_row_buf = [*r];
+                (RowSelection::List(&single_row_buf), ColSelection::All)
+            }
+            Selection::RowRange(r1, r2) => {
+                let lo = (*r1).min(*r2);
+                let hi = (*r1).max(*r2);
+                let range = if lo < n_rows {
+                    lo..(hi.saturating_add(1).min(n_rows))
+                } else {
+                    0..0
+                };
+                (RowSelection::Range(range), ColSelection::All)
+            }
+            Selection::Rows(keep) => (RowSelection::List(keep.as_slice()), ColSelection::All),
+            Selection::Column(c) => {
+                single_col_buf = [*c];
+                (
+                    RowSelection::Range(0..n_rows),
+                    ColSelection::List(&single_col_buf),
+                )
+            }
+            Selection::Columns(keep) => (
+                RowSelection::Range(0..n_rows),
+                ColSelection::List(keep.as_slice()),
+            ),
+            Selection::CellRange(r1, c1, r2, c2) => {
+                let rlo = (*r1).min(*r2);
+                let rhi = (*r1).max(*r2);
+                let clo = (*c1).min(*c2);
+                let chi = (*c1).max(*c2);
+                if clo >= n_cols || chi >= n_cols {
+                    return None;
+                }
+                let r_range = if rlo < n_rows {
+                    rlo..(rhi.saturating_add(1).min(n_rows))
+                } else {
+                    0..0
+                };
+                let c_sel = if clo == 0 && chi + 1 == n_cols {
+                    ColSelection::All
+                } else {
+                    ColSelection::Range(clo..(chi + 1))
+                };
+                (RowSelection::Range(r_range), c_sel)
+            }
+            Selection::Cell(_, _) | Selection::Cells(_) => return None,
+        };
+        if let ColSelection::List(list) = &col_sel
+            && list.iter().any(|&c| c >= n_cols)
+        {
+            return None;
+        }
+
+        let opts = crate::export_options::ExportOptions {
+            header_row: with_headers,
+            ..adhoc_export_options(fmt.export_format(), &export_prefs)
+        };
+        let est_rows = match &row_sel {
+            RowSelection::Range(r) => r.len(),
+            RowSelection::List(l) => l.len(),
+        };
+        let est_cols = match &col_sel {
+            ColSelection::All => n_cols,
+            ColSelection::Range(r) => r.len(),
+            ColSelection::List(l) => l.len(),
+        };
+        let est = est_rows
+            .saturating_mul(est_cols.max(1))
+            .saturating_mul(16)
+            .saturating_add(64);
+        let mut out = String::with_capacity(est);
+        let mut itoa_buf = itoa::Buffer::new();
+        let mut ryu_buf = ryu::Buffer::new();
+        let sep = if is_csv { ',' } else { '\t' };
+        let mut has_line = false;
+
+        if opts.header_row {
+            let mut write_hdr = |i: usize, name: &str| {
+                if i > 0 {
+                    out.push(sep);
+                }
+                if is_csv {
+                    result_export::write_csv_str(&mut out, name, true, &opts);
+                } else {
+                    result_export::write_tsv_str(&mut out, name, true, &opts);
+                }
+            };
+            match &col_sel {
+                ColSelection::All => {
+                    for (i, c) in rs.columns.iter().enumerate() {
+                        write_hdr(i, &c.name);
+                    }
+                }
+                ColSelection::Range(r) => {
+                    for (i, c) in rs.columns[r.clone()].iter().enumerate() {
+                        write_hdr(i, &c.name);
+                    }
+                }
+                ColSelection::List(list) => {
+                    for (i, &col_idx) in list.iter().enumerate() {
+                        write_hdr(i, &rs.columns[col_idx].name);
+                    }
+                }
+            }
+            has_line = true;
+        }
+
+        let mut write_row = |display_row: usize| {
+            let Some(&data_row) = state.display_indices.get(display_row) else {
+                return;
+            };
+            let row = &rs.rows[self.source_index(slot, data_row)];
+            if has_line {
+                out.push('\n');
+            }
+            has_line = true;
+            let mut write_cell = |i: usize, cell: &CellValue| {
+                if i > 0 {
+                    out.push(sep);
+                }
+                if is_csv {
+                    result_export::write_csv_field(
+                        &mut out,
+                        cell,
+                        &opts,
+                        &mut itoa_buf,
+                        &mut ryu_buf,
+                    );
+                } else {
+                    result_export::write_tsv_field(
+                        &mut out,
+                        cell,
+                        &opts,
+                        &mut itoa_buf,
+                        &mut ryu_buf,
+                    );
+                }
+            };
+            match &col_sel {
+                ColSelection::All => {
+                    for (i, cell) in row.iter().enumerate() {
+                        write_cell(i, cell);
+                    }
+                }
+                ColSelection::Range(r) => {
+                    for (i, col_idx) in r.clone().enumerate() {
+                        let cell = row.get(col_idx).unwrap_or(&CellValue::Null);
+                        write_cell(i, cell);
+                    }
+                }
+                ColSelection::List(list) => {
+                    for (i, &col_idx) in list.iter().enumerate() {
+                        let cell = row.get(col_idx).unwrap_or(&CellValue::Null);
+                        write_cell(i, cell);
+                    }
+                }
+            }
+        };
+
+        match row_sel {
+            RowSelection::Range(r) => {
+                for display_row in r {
+                    write_row(display_row);
+                }
+            }
+            RowSelection::List(list) => {
+                for &display_row in list {
+                    write_row(display_row);
+                }
+            }
+        }
+        Some(out)
     }
 
     pub fn start_query(&mut self, cx: &mut Context<Self>) {
@@ -12626,6 +12964,27 @@ impl ResultsView {
         self.is_running
     }
 
+    /// True when the latest query run completed cleanly without errors or
+    /// cancellation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn completed_successfully(&self) -> bool {
+        !self.is_running && self.completed_wall.is_some() && self.error.is_none()
+    }
+
+    /// True while an in-element animation (the loading-pulse spinner) needs
+    /// uncached frames. At rest and during steady-state grid display the
+    /// results view can be drawn from GPUI's frame cache — descendant grid
+    /// notifies still invalidate the cache automatically.
+    pub fn needs_live_frames(&self) -> bool {
+        self.is_running
+            || (self.result_sets.get(self.active_tab).is_some()
+                && self
+                    .grid_views
+                    .get(self.active_tab)
+                    .and_then(|g| g.as_ref())
+                    .is_none())
+    }
+
     /// True while the pane has never produced anything: no result sets, no
     /// messages, nothing in flight, and no run on record. The shell uses this
     /// to decide whether the welcome canvas may take over the central area — a
@@ -12809,7 +13168,9 @@ impl ResultsView {
             }
             QueryEvent::Rows { index, rows } => {
                 self.record_first_response();
+                let mut first_rows = false;
                 if let Some(slot) = self.result_sets.iter().position(|r| r.index == index) {
+                    first_rows = self.result_sets[slot].rows.is_empty() && !rows.is_empty();
                     let rows = match self.computed_plans.get(slot).and_then(|p| p.as_ref()) {
                         Some(plan) => plan.extend_rows(
                             &self.result_sets[slot].rows,
@@ -12824,6 +13185,11 @@ impl ResultsView {
                     rs.rows.extend(rows);
                 }
                 self.refresh_grid_data(index, cx);
+                if first_rows {
+                    self.streaming_notify_pending = false;
+                    cx.notify();
+                    return;
+                }
             }
             QueryEvent::TruncatedCells { index, cells } => {
                 self.record_first_response();
@@ -14428,14 +14794,7 @@ impl ResultsView {
         // repaint storm the streaming coalescer exists to prevent.
         // `maybe_page_spill` is a no-op unless the slot is spill-backed and
         // the viewport is outside the resident window's margin.
-        cx.observe(&state, move |this, _, cx| {
-            this.maybe_page_spill(slot, cx);
-            this.sync_sort_primary(slot, cx);
-            this.note_possible_layout_change(slot, cx);
-            this.sync_cell_detail(slot, cx);
-            this.sync_formula_highlights(slot, cx);
-        })
-        .detach();
+        self.observe_grid_state(slot, &state, cx);
         while self.grid_views.len() <= slot {
             self.grid_views.push(None);
         }
@@ -14674,16 +15033,153 @@ impl ResultsView {
         .detach();
         // Same GridState observer as `ensure_grid_for_slot` — see the note
         // there. Scroll notifies land on the state entity, not the wrapper.
-        cx.observe(&new_state, move |this, _, cx| {
-            this.maybe_page_spill(slot_idx, cx);
-            this.sync_sort_primary(slot_idx, cx);
-            this.note_possible_layout_change(slot_idx, cx);
-            this.sync_cell_detail(slot_idx, cx);
-        })
-        .detach();
+        self.observe_grid_state(slot_idx, &new_state, cx);
         self.grid_views[slot_idx] = Some(new_entity);
 
         self.synced_rows[slot_idx] = self.result_sets[slot_idx].row_count_hint;
+    }
+
+    /// Observe `state` for scroll-driven spill paging plus change-gated sort,
+    /// layout, cell-detail, and formula-highlight syncs. Pure scroll notifies
+    /// within the resident window skip all column walks and selection/detail
+    /// work, running only `maybe_page_spill`.
+    fn observe_grid_state(
+        &mut self,
+        slot: usize,
+        state: &Entity<GridState>,
+        cx: &mut Context<Self>,
+    ) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct GridObserverSnapshot {
+            sort: Option<(usize, sqlly_datatable::SortDirection)>,
+            layout_fp: u64,
+            selection_fp: u64,
+            display_len: usize,
+            window_offset: Option<usize>,
+            scroll: (gpui::Pixels, gpui::Pixels),
+        }
+        let mut prev: Option<GridObserverSnapshot> = None;
+        cx.observe(state, move |this, state, cx| {
+            this.maybe_page_spill(slot, cx);
+            let curr = {
+                let s = state.read(cx);
+                GridObserverSnapshot {
+                    sort: s.sort,
+                    layout_fp: grid_layout_fingerprint(s),
+                    selection_fp: selection_fingerprint(&s.selection),
+                    display_len: s.display_indices.len(),
+                    window_offset: s.window.map(|w| w.offset),
+                    scroll: {
+                        let o = s.scroll_handle.offset();
+                        (o.x, o.y)
+                    },
+                }
+            };
+            let prev_snap = prev.replace(curr);
+            let sort_changed = prev_snap.is_none_or(|p| p.sort != curr.sort);
+            let layout_changed = prev_snap.is_none_or(|p| p.layout_fp != curr.layout_fp);
+            let selection_changed = prev_snap.is_none_or(|p| {
+                p.selection_fp != curr.selection_fp || p.display_len != curr.display_len
+            });
+            let window_changed = prev_snap.is_none_or(|p| p.window_offset != curr.window_offset);
+            // The shell draws this view from gpui's frame cache, and a notify
+            // on the grid's state entity (it is not a view) does not dirty
+            // that cache: without this the wheel moved the offset but the
+            // grid never repainted. Only real scroll moves pay for a render.
+            if prev_snap.is_some_and(|p| p.scroll != curr.scroll) {
+                cx.notify();
+            }
+
+            if sort_changed {
+                this.sync_sort_primary(slot, cx);
+            }
+            if layout_changed || sort_changed {
+                this.note_possible_layout_change(slot, cx);
+            }
+            if (selection_changed || sort_changed) && this.cell_detail.is_some() {
+                this.sync_cell_detail(slot, cx);
+            }
+            if (selection_changed || sort_changed || window_changed)
+                && (this.formula_bar.is_some() || !this.computed_specs.is_empty())
+            {
+                this.sync_formula_highlights(slot, cx);
+            }
+        })
+        .detach();
+    }
+
+    /// Finalize a provisional spill backing installed mid-query by
+    /// `handle_spill_window` when the authoritative `SpillManifest` names the
+    /// exact same `spill_file` path. Updates the persistent pager snapshot,
+    /// `total`, and virtual grid row count in place instead of tearing down
+    /// the backing and synchronously re-reading 3,000 rows from disk a second
+    /// time. Returns `false` if no compatible provisional backing exists (the
+    /// caller then falls back to `install_spill_backing`).
+    fn finalize_provisional_spill_backing(
+        &mut self,
+        result_index: usize,
+        spill_file: &str,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(slot) = self
+            .result_sets
+            .iter()
+            .position(|r| r.index == result_index)
+        else {
+            return false;
+        };
+        let compatible_backing = self
+            .spill_backings
+            .get(slot)
+            .and_then(|b| b.as_ref())
+            .is_some_and(|b| b.path == spill_file && b._owned_file.is_none());
+        if !compatible_backing {
+            return false;
+        }
+        let Some(Some(view)) = self.grid_views.get(slot) else {
+            return false;
+        };
+        let state = view.read(cx).state.clone();
+        let window_compatible = {
+            let s = state.read(cx);
+            s.window.is_some_and(|w| {
+                w.offset.saturating_add(s.data.rows.len()) <= total
+                    && (total == 0 || !s.data.rows.is_empty())
+            })
+        };
+        if !window_compatible {
+            return false;
+        }
+        let Some(pager) = crate::spill_pager::SpillRowPager::open(spill_file) else {
+            // File unreadable — drop the stale provisional backing so the
+            // caller's `install_spill_backing` reports the open failure.
+            if let Some(slot_backing) = self.spill_backings.get_mut(slot) {
+                *slot_backing = None;
+            }
+            return false;
+        };
+        if let Some(Some(backing)) = self.spill_backings.get_mut(slot) {
+            *backing.pager.borrow_mut() = pager;
+            backing.total = total;
+        }
+        if let Some(rs) = self.result_sets.get_mut(slot) {
+            rs.rows = Vec::new();
+        }
+        if let Some(synced) = self.synced_rows.get_mut(slot) {
+            *synced = 0;
+        }
+        state.update(cx, |s, cx| {
+            if let Some(w) = &mut s.window {
+                w.total_rows = total;
+                cx.notify();
+            }
+        });
+        self.register_computed_spill(slot, spill_file);
+        self.sync_row_source_for_slot(slot, cx);
+        self.maybe_page_spill(slot, cx);
+        cx.notify();
+        true
     }
 
     /// Switch a result set to spill-file backing: the grid enters
@@ -14914,8 +15410,22 @@ impl ResultsView {
         if !near_low && !near_high {
             return;
         }
+        // When the viewport jumped completely outside the currently resident
+        // window (e.g. Ctrl+End to row 100,000 or a far scrollbar drag), the
+        // visible area is blank until the new page lands: dispatch the
+        // background read immediately instead of waiting on the 12 ms
+        // scroll-coalescing timer (15.6–31.25 ms on Windows).
+        let completely_outside = resident == 0 || first >= offset + resident || last <= offset;
         tracing::debug!(
-            slot, first, last, offset, resident, total, near_low, near_high,
+            slot,
+            first,
+            last,
+            offset,
+            resident,
+            total,
+            near_low,
+            near_high,
+            completely_outside,
         );
 
         // Quantize the window start to page-chunk boundaries so a steady
@@ -14925,7 +15435,7 @@ impl ResultsView {
         let mut start = first.saturating_sub(prefs.window_rows());
         start -= start % chunk;
         let end = (last + prefs.window_rows()).min(total).max(start);
-        self.schedule_spill_page(slot, start, end, cx);
+        self.schedule_spill_page_inner(slot, start, end, completely_outside, cx);
     }
 
     /// Records `(start, end)` as the slot's desired window and arms the
@@ -14940,6 +15450,17 @@ impl ResultsView {
         end: usize,
         cx: &mut Context<Self>,
     ) {
+        self.schedule_spill_page_inner(slot, start, end, false, cx);
+    }
+
+    fn schedule_spill_page_inner(
+        &mut self,
+        slot: usize,
+        start: usize,
+        end: usize,
+        immediate: bool,
+        cx: &mut Context<Self>,
+    ) {
         while self.spill_paging.len() <= slot {
             self.spill_paging.push(SpillPageState::default());
         }
@@ -14949,8 +15470,18 @@ impl ResultsView {
             st.pending = None;
             return;
         }
-        tracing::debug!(slot, start, end, debounce_armed = st.debounce.is_some(),);
+        tracing::debug!(
+            slot,
+            start,
+            end,
+            immediate,
+            debounce_armed = st.debounce.is_some(),
+        );
         st.pending = Some((start, end));
+        if immediate && st.read.is_none() && st.debounce.is_none() {
+            self.spawn_spill_page_read(slot, cx);
+            return;
+        }
         if st.debounce.is_some() {
             return;
         }

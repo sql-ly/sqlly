@@ -550,6 +550,24 @@ impl ConnectionManagement {
                 cx.notify();
             },
         ));
+        let oracle_form = cx.new(|cx| crate::connection_editor_oracle::OracleForm::new(window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &oracle_form,
+            window,
+            |this: &mut Self,
+             _,
+             event: &crate::connection_editor_oracle::OracleFormEvent,
+             window,
+             cx| {
+                if let crate::connection_editor_oracle::OracleFormEvent::AliasChosen(alias) = event
+                {
+                    this.apply_oracle_alias(alias.clone(), window, cx);
+                }
+                this.mark_dirty();
+                this.clear_test_outcome();
+                cx.notify();
+            },
+        ));
         Self {
             router,
             log,
@@ -684,6 +702,7 @@ impl ConnectionManagement {
             project_select,
             lance_cloud,
             warehouse_form,
+            oracle_form,
             _subscriptions: subscriptions,
         }
     }

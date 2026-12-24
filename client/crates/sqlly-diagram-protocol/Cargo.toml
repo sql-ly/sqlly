@@ -34,4 +34,4 @@ protox = "0.10"
 
 [dev-dependencies]
 prost-types = "0.14"
-sqlly-testkit = { path = "../sqlly-testkit" }
+sqlly-testkit = { path = "../sqlly-testkit", version = "1.6.0" }

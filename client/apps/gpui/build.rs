@@ -38,6 +38,10 @@ fn main() {
         // help. Match the macOS main-thread stack instead.
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+            // Delay-load the 62 MB duckdb.dll so process launch never maps or
+            // initializes DuckDB until a DuckDB connection or query actually runs.
+            println!("cargo:rustc-link-arg=/DELAYLOAD:duckdb.dll");
+            println!("cargo:rustc-link-lib=delayimp");
         } else {
             println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
         }

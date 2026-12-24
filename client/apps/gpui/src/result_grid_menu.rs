@@ -218,8 +218,15 @@ pub(crate) fn selection_export_data(
         Selection::Row(r) => (columns.to_vec(), pick_rows(rows, &[*r])),
         Selection::RowRange(r1, r2) => {
             let (lo, hi) = (*r1.min(r2), *r1.max(r2));
-            let keep: Vec<usize> = (lo..=hi).collect();
-            (columns.to_vec(), pick_rows(rows, &keep))
+            if lo == 0 && hi.saturating_add(1) >= rows.len() {
+                return (columns.to_vec(), rows);
+            }
+            let selected = rows
+                .into_iter()
+                .skip(lo)
+                .take(hi.saturating_sub(lo).saturating_add(1))
+                .collect();
+            (columns.to_vec(), selected)
         }
         Selection::Rows(keep) => (columns.to_vec(), pick_rows(rows, keep)),
         Selection::Column(c) => pick_cols(rows, &[*c]),
@@ -227,9 +234,42 @@ pub(crate) fn selection_export_data(
         Selection::CellRange(r1, c1, r2, c2) => {
             let (rlo, rhi) = (*r1.min(r2), *r1.max(r2));
             let (clo, chi) = (*c1.min(c2), *c1.max(c2));
-            let row_keep: Vec<usize> = (rlo..=rhi).collect();
-            let col_keep: Vec<usize> = (clo..=chi).collect();
-            pick_cols(pick_rows(rows, &row_keep), &col_keep)
+            if rlo == 0
+                && rhi.saturating_add(1) >= rows.len()
+                && clo == 0
+                && chi.saturating_add(1) >= columns.len()
+                && (columns.is_empty() || chi < columns.len())
+            {
+                return (columns.to_vec(), rows);
+            }
+            let cols: Vec<ResultColumn> = (clo..=chi)
+                .filter_map(|c| columns.get(c).cloned())
+                .collect();
+            let out_rows = rows
+                .into_iter()
+                .skip(rlo)
+                .take(rhi.saturating_sub(rlo).saturating_add(1))
+                .map(|mut row| {
+                    if clo == 0 && chi.saturating_add(1) == row.len() {
+                        row
+                    } else if chi < row.len() {
+                        row.truncate(chi + 1);
+                        if clo > 0 {
+                            row.drain(..clo);
+                        }
+                        row
+                    } else {
+                        (clo..=chi)
+                            .map(|c| {
+                                row.get_mut(c)
+                                    .map(|cell| std::mem::replace(cell, CellValue::Null))
+                                    .unwrap_or(CellValue::Null)
+                            })
+                            .collect()
+                    }
+                })
+                .collect();
+            (cols, out_rows)
         }
         Selection::Cells(cells) => {
             let cell_set: std::collections::HashSet<(usize, usize)> =

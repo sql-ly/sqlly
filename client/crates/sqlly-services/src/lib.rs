@@ -78,6 +78,8 @@ pub mod notebook_agent;
 pub mod notebook_security;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod open_requests;
+pub mod oracle_enterprise;
+pub mod oracle_trace;
 pub mod pg_privileges;
 pub mod plan_capture;
 pub use sqlly_intel::plans;

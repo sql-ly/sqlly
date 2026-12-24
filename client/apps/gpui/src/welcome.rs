@@ -15,16 +15,13 @@
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    Animation, AnimationExt as _, ClickEvent, Context, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Icon;
-use gpui_component::animation::cubic_bezier;
 use gpui_component::kbd::Kbd;
 use sqlly_core::{ConnectionEnvironment, ConnectionProfile};
 use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
-use std::time::Duration;
 
 use crate::app::AppView;
 use crate::connect_picker::{ConnectionOption, connection_options};
@@ -263,7 +260,6 @@ fn keycap_stroke(part: &str) -> Option<gpui::Keystroke> {
 /// `connect_profile`).
 fn render_connection_row(
     option: &ConnectionOption,
-    index: usize,
     now: DateTime<Utc>,
     cx: &mut Context<AppView>,
 ) -> impl gpui::IntoElement {
@@ -284,8 +280,8 @@ fn render_connection_row(
             ))
     });
 
-    let card = div()
-        .id(row_id.clone())
+    div()
+        .id(row_id)
         .w_full()
         .px(px(s(10.0)))
         .py(px(s(6.0)))
@@ -371,37 +367,7 @@ fn render_connection_row(
         })
         .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
             this.connect_profile_id(&id, cx);
-        }));
-
-    // gpui animations have no delay knob, so the stagger is a remapped delta:
-    // each row starts `index` steps into a shared, longer timeline.
-    let anim_id: gpui::SharedString = format!("{row_id}-in").into();
-    card.with_animation(
-        anim_id,
-        Animation::new(Duration::from_millis(
-            (220 + index as u64 * ROW_STAGGER_MS).max(220),
-        ))
-        .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-        move |this, delta| {
-            let progress = row_stagger_progress(delta, index);
-            this.opacity(progress)
-                .mt(px(Theme::scaled(4.0) * (1.0 - progress)))
-        },
-    )
-}
-
-/// Milliseconds of extra runway each successive row waits before it moves.
-const ROW_STAGGER_MS: u64 = 60;
-
-/// Remaps a 0..1 animation delta so row `index` stays still for its share of
-/// the timeline and then plays out over the remainder.
-fn row_stagger_progress(delta: f32, index: usize) -> f32 {
-    let total = 220.0 + index as f32 * ROW_STAGGER_MS as f32;
-    let start = index as f32 * ROW_STAGGER_MS as f32 / total;
-    if delta <= start {
-        return 0.0;
-    }
-    ((delta - start) / (1.0 - start)).clamp(0.0, 1.0)
+        }))
 }
 
 /// One row in the welcome shortcut table (label left, shortcut right).
@@ -600,8 +566,7 @@ pub fn render_welcome(
     let rows: Vec<_> = model
         .connections
         .iter()
-        .enumerate()
-        .map(|(index, option)| render_connection_row(option, index, now, cx).into_any_element())
+        .map(|option| render_connection_row(option, now, cx).into_any_element())
         .collect();
     let body = if rows.is_empty() {
         div()
@@ -681,14 +646,6 @@ pub fn render_welcome(
                 .child(body)
                 .children(actions)
                 .child(shortcuts),
-        )
-        // The canvas mounts and unmounts with the connection state, so this
-        // plays exactly once per appearance — a soft landing, not a loop.
-        .with_animation(
-            "welcome-canvas",
-            Animation::new(Duration::from_millis(150))
-                .with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
-            |this, delta| this.opacity(delta),
         )
 }
 
@@ -882,14 +839,6 @@ mod tests {
             assert!(!label.is_empty(), "{db:?}");
             assert!(label.len() <= 10, "{db:?} badge too long: {label}");
         }
-    }
-
-    #[test]
-    fn row_stagger_delays_later_rows() {
-        assert_eq!(row_stagger_progress(0.0, 0), 0.0);
-        assert_eq!(row_stagger_progress(1.0, 0), 1.0);
-        assert_eq!(row_stagger_progress(0.05, 2), 0.0);
-        assert_eq!(row_stagger_progress(1.0, 2), 1.0);
     }
 
     #[test]

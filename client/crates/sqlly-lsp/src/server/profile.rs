@@ -164,6 +164,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         display_time_zone: None,
         lance_remote: None,
         warehouse: None,
+        oracle_options: None,
         masking: sqlly_core::MaskingOverrides::default(),
         tls_trust_os_roots: false,
         tls_direct: false,

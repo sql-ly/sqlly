@@ -7121,6 +7121,44 @@ fn group_by_lint_underlines_and_fixes(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// The debounced pass itself, on a buffer with no INSERT and no graph text:
+/// Oracle findings appear, and leave when the connection is another engine.
+#[gpui::test]
+fn oracle_lint_underlines_while_typing(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let lint = |view: &gpui::Entity<SqlEditor>, cx: &mut gpui::VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        view.read_with(cx, |editor, _| {
+            editor
+                .diagnostics
+                .iter()
+                .filter(|d| d.source == DiagnosticSource::Lint)
+                .map(|d| editor.content[d.start_byte..d.end_byte].to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Oracle, cx);
+        editor.set_text("SELECT 1 FROM dual;\nDELETE FROM emp", cx);
+    });
+    assert!(lint(&view, cx).is_empty(), "still being typed");
+    view.update(cx, |editor, cx| {
+        editor.set_text("SELECT 1 FROM dual;\nDELETE FROM emp;", cx);
+    });
+    assert_eq!(lint(&view, cx), ["DELETE"]);
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Postgres, cx);
+    });
+    assert!(lint(&view, cx).is_empty(), "another engine");
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(DatabaseType::Oracle, cx);
+    });
+    assert_eq!(lint(&view, cx), ["DELETE"], "connecting an open script");
+}
+
 fn directive_diag(sql: &str) -> ValidationDiagnostic {
     let d = crate::sqlly_directive::directive_diagnostics(sql)
         .into_iter()

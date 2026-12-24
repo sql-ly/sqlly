@@ -32,6 +32,7 @@
 pub mod connect;
 pub mod graph;
 pub mod script;
+pub mod sqlplus;
 pub mod values;
 
 use crate::driver::QueryStreamer;
@@ -46,8 +47,9 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use crate::driver::{ConnectionService, SqlTransport};
 pub use connect::{
-    CLIENT_DIR_ENV, SID_PREFIX, SessionRole, client_library_missing_message, connect_string,
-    connect_string_at, is_client_library_missing, strip_sid_prefix, uses_plain_endpoint,
+    CLIENT_DIR_ENV, ConnectParams, SID_PREFIX, SessionRole, client_library_missing_message,
+    connect_params_at, connect_string, connect_string_at, is_client_library_missing,
+    strip_sid_prefix, uses_plain_endpoint,
 };
 pub use script::{ScriptStatement, split_script};
 pub use values::{FetchKind, fetch_kind, number_cell};
@@ -456,7 +458,7 @@ fn connection_thread(
     ready: oneshot::Sender<Result<Arc<Connection>, StudioError>>,
 ) {
     init_client_library();
-    let mut connector = Connector::new(params.username, password, params.connect_string);
+    let mut connector = Connector::new(params.login_name(), password, params.connect_string);
     match params.role {
         SessionRole::Normal => {}
         SessionRole::Sysdba => {
@@ -465,6 +467,24 @@ fn connection_thread(
         SessionRole::Sysoper => {
             connector.privilege(Privilege::Sysoper);
         }
+        SessionRole::Sysbackup => {
+            connector.privilege(Privilege::Sysbackup);
+        }
+        SessionRole::Sysdg => {
+            connector.privilege(Privilege::Sysdg);
+        }
+        SessionRole::Syskm => {
+            connector.privilege(Privilege::Syskm);
+        }
+        SessionRole::Sysrac => {
+            connector.privilege(Privilege::Sysrac);
+        }
+    }
+    if params.external_auth {
+        connector.external_auth(true);
+    }
+    if let Some(ref edition) = params.edition {
+        connector.edition(edition);
     }
     let mut conn = match connector.connect() {
         Ok(conn) => conn,
@@ -474,12 +494,31 @@ fn connection_thread(
         }
     };
     conn.set_autocommit(autocommit);
+    if let Some(ms) = params.call_timeout_ms {
+        let _ = conn.set_call_timeout(Some(std::time::Duration::from_millis(ms as u64)));
+    }
+    // Sent with the next round trip. The values are already within the
+    // server's limits, so a failure here must not cost the session.
+    for (tag, set) in [
+        (
+            "client identifier",
+            params
+                .client_identifier
+                .map(|text| conn.set_client_identifier(&text)),
+        ),
+        ("module", params.module.map(|text| conn.set_module(&text))),
+        ("action", params.action.map(|text| conn.set_action(&text))),
+    ] {
+        if let Some(Err(error)) = set {
+            tracing::warn!(%error, tag, "Oracle session tag could not be set");
+        }
+    }
     // Unlimited server-side buffer; a session that cannot see DBMS_OUTPUT
     // simply produces no messages.
     if let Err(error) = conn.execute("BEGIN DBMS_OUTPUT.ENABLE(NULL); END;", &[]) {
         tracing::debug!(%error, "DBMS_OUTPUT.ENABLE failed");
     }
-    let conn = Arc::new(conn);
+    let mut conn = Arc::new(conn);
     if ready.send(Ok(Arc::clone(&conn))).is_err() {
         let _ = conn.close();
         return;
@@ -487,7 +526,7 @@ fn connection_thread(
 
     while let Some(request) = requests.blocking_recv() {
         match request {
-            Request::Execute { sql, items } => run_batch(&conn, &sql, &items),
+            Request::Execute { sql, items } => run_batch(&mut conn, &sql, &items),
             Request::QueryRows {
                 sql,
                 params,
@@ -517,15 +556,98 @@ fn connection_thread(
 }
 
 /// Run a script, streaming items. A send failure means the async side hung
-/// up (cancellation) — stop quietly; an engine error is sent and ends the
-/// batch.
-fn run_batch(conn: &Connection, sql: &str, items: &mpsc::Sender<Item>) {
-    for statement in split_script(sql) {
-        if run_statement(conn, &statement, items).is_err() {
-            return;
-        }
-        if drain_output(conn, items).is_err() {
-            return;
+/// up (cancellation) — stop quietly; an engine error stops the batch unless
+/// `WHENEVER SQLERROR CONTINUE` is active.
+fn run_batch(conn: &mut Arc<Connection>, sql: &str, items: &mpsc::Sender<Item>) {
+    let mut serveroutput = true;
+    let mut timing = false;
+    let mut whenever_error = sqlplus::WheneverError::Exit;
+
+    for action in sqlplus::preprocess_script(sql) {
+        match action {
+            sqlplus::ScriptAction::Prompt(text) => {
+                if items.blocking_send(Item::Message(text)).is_err() {
+                    return;
+                }
+            }
+            sqlplus::ScriptAction::SetServerOutput(on) => {
+                serveroutput = on;
+                let plsql = if on {
+                    "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;"
+                } else {
+                    "BEGIN DBMS_OUTPUT.DISABLE; END;"
+                };
+                let _ = conn.execute(plsql, &[]);
+            }
+            sqlplus::ScriptAction::SetAutocommit(on) => {
+                if let Some(c) = Arc::get_mut(conn) {
+                    c.set_autocommit(on);
+                }
+            }
+            sqlplus::ScriptAction::SetTiming(on) => {
+                timing = on;
+            }
+            sqlplus::ScriptAction::SetWheneverError(mode) => {
+                whenever_error = mode;
+            }
+            sqlplus::ScriptAction::Describe { owner, object } => {
+                let desc_sql = sqlplus::describe_query_sql(owner.as_deref(), &object);
+                let stmt = ScriptStatement {
+                    text: desc_sql,
+                    plsql: false,
+                };
+                if run_statement(conn, &stmt, items, whenever_error).is_err() {
+                    return;
+                }
+            }
+            sqlplus::ScriptAction::ShowErrors {
+                object_type,
+                owner,
+                name,
+            } => {
+                if emit_compilation_errors(
+                    conn,
+                    object_type.as_deref(),
+                    owner.as_deref(),
+                    name.as_deref(),
+                    true,
+                    items,
+                )
+                .is_err()
+                {
+                    return;
+                }
+            }
+            sqlplus::ScriptAction::Sql(statement) => {
+                let started = timing.then(std::time::Instant::now);
+                let compiled = sqlplus::detect_compiled_unit(&statement.text);
+                if run_statement(conn, &statement, items, whenever_error).is_err() {
+                    return;
+                }
+                if serveroutput && drain_output(conn, items).is_err() {
+                    return;
+                }
+                if let Some(unit) = compiled
+                    && emit_compilation_errors(
+                        conn,
+                        Some(&unit.object_type),
+                        unit.owner.as_deref(),
+                        Some(&unit.name),
+                        false,
+                        items,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                if let Some(t0) = started {
+                    let elapsed = t0.elapsed();
+                    let msg = format!("Elapsed: {:.3}s", elapsed.as_secs_f64());
+                    if items.blocking_send(Item::Message(msg)).is_err() {
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -536,14 +658,42 @@ fn run_statement(
     conn: &Connection,
     statement: &ScriptStatement,
     items: &mpsc::Sender<Item>,
+    whenever_error: sqlplus::WheneverError,
 ) -> Result<(), ()> {
-    let mut stmt = conn
+    let mut stmt = match conn
         .statement(&statement.text)
         .fetch_array_size(FETCH_ARRAY_SIZE)
         .build()
-        .map_err(|e| report(items, e))?;
+    {
+        Ok(s) => s,
+        Err(e) => return handle_stmt_error(items, e, whenever_error),
+    };
     if !stmt.is_query() {
-        stmt.execute(&[]).map_err(|e| report(items, e))?;
+        if let Err(e) = stmt.execute(&[]) {
+            return handle_stmt_error(items, e, whenever_error);
+        }
+        // Drain any implicit result sets returned via DBMS_SQL.RETURN_RESULT (12c+).
+        while let Ok(Some(mut imp)) = stmt.implicit_result() {
+            if let Ok(rows) = imp.query() {
+                let (columns, kinds) = describe_columns(rows.column_info());
+                items
+                    .blocking_send(Item::ResultSet(columns))
+                    .map_err(|_| ())?;
+                for row in rows {
+                    let row = match row {
+                        Ok(r) => r,
+                        Err(e) => return handle_stmt_error(items, e, whenever_error),
+                    };
+                    let cells = row
+                        .sql_values()
+                        .iter()
+                        .zip(&kinds)
+                        .map(|(value, kind)| values::cell_value(value, *kind))
+                        .collect();
+                    items.blocking_send(Item::Row(cells)).map_err(|_| ())?;
+                }
+            }
+        }
         // Only DML carries a real row count: OCI reports 1 for any PL/SQL
         // block that ran (DML inside or not) and noise for DDL.
         let affected = if stmt.is_dml() {
@@ -555,13 +705,19 @@ fn run_statement(
             .blocking_send(Item::Affected(affected))
             .map_err(|_| ());
     }
-    let rows = stmt.query(&[]).map_err(|e| report(items, e))?;
+    let rows = match stmt.query(&[]) {
+        Ok(r) => r,
+        Err(e) => return handle_stmt_error(items, e, whenever_error),
+    };
     let (columns, kinds) = describe_columns(rows.column_info());
     items
         .blocking_send(Item::ResultSet(columns))
         .map_err(|_| ())?;
     for row in rows {
-        let row = row.map_err(|e| report(items, e))?;
+        let row = match row {
+            Ok(r) => r,
+            Err(e) => return handle_stmt_error(items, e, whenever_error),
+        };
         let cells = row
             .sql_values()
             .iter()
@@ -573,14 +729,64 @@ fn run_statement(
     Ok(())
 }
 
+fn handle_stmt_error(
+    items: &mpsc::Sender<Item>,
+    error: oracle::Error,
+    whenever_error: sqlplus::WheneverError,
+) -> Result<(), ()> {
+    let text = format_error(&error);
+    match whenever_error {
+        sqlplus::WheneverError::Exit => {
+            let _ = items.blocking_send(Item::Error(text));
+            Err(())
+        }
+        sqlplus::WheneverError::Continue => items
+            .blocking_send(Item::Message(format!("ERROR (continuing): {text}")))
+            .map_err(|_| ()),
+    }
+}
+
+/// Fetch compilation errors/warnings from `USER_ERRORS` / `ALL_ERRORS` and
+/// emit each one as a `Message` line (`Line X, Col Y [ERROR]: PLS-...`).
+fn emit_compilation_errors(
+    conn: &Connection,
+    object_type: Option<&str>,
+    owner: Option<&str>,
+    name: Option<&str>,
+    report_none: bool,
+    items: &mpsc::Sender<Item>,
+) -> Result<(), ()> {
+    let sql = sqlplus::compilation_errors_sql(object_type, owner, name);
+    let Ok(rows) = conn.query(&sql, &[]) else {
+        return Ok(());
+    };
+    let mut found = 0usize;
+    for row in rows.flatten() {
+        let obj_type: String = row.get(0).unwrap_or_default();
+        let obj_name: String = row.get(1).unwrap_or_default();
+        let line: i64 = row.get(2).unwrap_or(0);
+        let pos: i64 = row.get(3).unwrap_or(0);
+        let attr: String = row.get(4).unwrap_or_else(|_| "ERROR".into());
+        let text: String = row.get(5).unwrap_or_default();
+        let msg = format!(
+            "{obj_type} {obj_name} — Line {line}, Col {pos} [{attr}]: {}",
+            text.trim()
+        );
+        items.blocking_send(Item::Message(msg)).map_err(|_| ())?;
+        found += 1;
+    }
+    if found == 0 && report_none {
+        items
+            .blocking_send(Item::Message("No errors.".to_string()))
+            .map_err(|_| ())?;
+    }
+    Ok(())
+}
+
 fn describe_columns(infos: &[oracle::ColumnInfo]) -> (Vec<ResultColumn>, Vec<FetchKind>) {
     let columns = infos.iter().map(values::result_column).collect();
     let kinds = infos.iter().map(|i| fetch_kind(i.oracle_type())).collect();
     (columns, kinds)
-}
-
-fn report(items: &mpsc::Sender<Item>, error: oracle::Error) {
-    let _ = items.blocking_send(Item::Error(format_error(&error)));
 }
 
 /// Oracle's own error text, with a hint for the one fetch the client

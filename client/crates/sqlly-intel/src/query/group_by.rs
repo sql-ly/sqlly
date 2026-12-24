@@ -394,6 +394,17 @@ fn analyze_block(sql: &str, toks: &[Tok<'_>], block: &Block) -> Option<GroupByFi
         };
         let qualified = parts.join(".");
         let bare = parts.last().cloned().unwrap_or_default();
+        // Constants written like a column.
+        if [
+            "sysdate",
+            "systimestamp",
+            "current_date",
+            "current_timestamp",
+        ]
+        .contains(&qualified.as_str())
+        {
+            continue;
+        }
         let covered = grouped.iter().any(|g| *g == qualified || *g == bare)
             || item
                 .alias
@@ -437,8 +448,26 @@ fn analyze_block(sql: &str, toks: &[Tok<'_>], block: &Block) -> Option<GroupByFi
 fn read_item(toks: &[Tok<'_>], start: usize, end: usize, depth: i32) -> Item {
     let mut aggregated = false;
     let mut windowed = false;
+    // Depth of the scalar subquery being passed over: its aggregates are its
+    // own (`NVL((SELECT COUNT(*) …), 0)`).
+    let mut subquery: Option<i32> = None;
     for j in start..end {
-        if toks[j].depth == depth && toks[j].is_word("over") {
+        if let Some(outer) = subquery {
+            if toks[j].depth > outer {
+                continue;
+            }
+            subquery = None;
+        }
+        if toks[j].is_symbol("(")
+            && toks
+                .get(j + 1)
+                .is_some_and(|t| t.is_word("select") || t.is_word("with"))
+        {
+            subquery = Some(toks[j].depth);
+            continue;
+        }
+        // Also inside a call: `ROUND(SUM(x) OVER (…), 2)`.
+        if toks[j].is_word("over") {
             windowed = true;
         }
         // SQL Server's `STRING_AGG(...) WITHIN GROUP (GRAPH PATH)` folds one
@@ -665,6 +694,22 @@ mod tests {
     }
 
     const REPORTED: &str = "SELECT\n    Category,\n    COUNT(1)\nfrom\n    Shared.Settings\n";
+
+    #[test]
+    fn aggregates_of_a_subquery_or_a_window_do_not_group_the_query() {
+        for sql in [
+            "SELECT j.name, NVL((SELECT COUNT(*) FROM s WHERE s.id = j.id), 0) FROM j",
+            "SELECT a, ROUND(SUM(x) OVER (PARTITION BY b), 2) FROM t",
+            "SELECT SYSDATE, COUNT(*) FROM t",
+        ] {
+            assert!(missing(sql).is_empty(), "{sql}");
+        }
+        // The query's own aggregate still counts beside a subquery.
+        assert_eq!(
+            missing("SELECT a, NVL((SELECT 1 FROM s), COUNT(*)) FROM t"),
+            ["a"]
+        );
+    }
 
     #[test]
     fn the_reported_query_is_missing_category() {

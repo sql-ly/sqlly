@@ -1,5 +1,25 @@
 use super::*;
 
+/// Per-`AppView` debounced autosave timer task. Inserting a new task drops and
+/// cancels the prior timer so rapid typing never accumulates detached tasks.
+#[derive(Default)]
+struct SessionAutosaveTasks(
+    std::cell::RefCell<std::collections::HashMap<gpui::EntityId, gpui::Task<()>>>,
+);
+
+impl gpui::Global for SessionAutosaveTasks {}
+
+/// Debounce window for edit-driven workspace session autosave.
+const SESSION_AUTOSAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(5000);
+
+/// Serializes background session writes so concurrent saves never race on
+/// `write_atomic` and a stale snapshot never overwrites a newer one.
+#[cfg(not(target_arch = "wasm32"))]
+static SESSION_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(not(target_arch = "wasm32"))]
+static SESSION_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(super) fn restored_tab_connection_target(
     state: &crate::workspace_session::TabState,
     connection_exists: impl Fn(uuid::Uuid) -> bool,
@@ -171,22 +191,33 @@ impl AppView {
         .sanitized()
     }
 
+    /// Cancel any pending debounced session-autosave timer for this window.
+    pub(super) fn cancel_session_autosave(&mut self, cx: &mut Context<Self>) {
+        self.session_autosave_token = self.session_autosave_token.wrapping_add(1);
+        if let Some(tasks) = cx.try_global::<SessionAutosaveTasks>() {
+            tasks.0.borrow_mut().remove(&cx.entity_id());
+        }
+    }
+
     /// Debounced autosave of the workspace session after an edit. Structural
-    /// events (open/close/split/…) already checkpoint synchronously; this closes
+    /// events (open/close/split/…) already checkpoint directly; this closes
     /// the gap for *typing*, which previously only marked the tab dirty — so on
     /// an unclean exit (crash, kill, power loss) keystrokes since the last
-    /// structural checkpoint were lost. Each edit bumps a token and arms a
-    /// short timer; the save fires only if no further edit arrived meanwhile,
-    /// mirroring the query-history idle-seal debounce.
+    /// structural checkpoint were lost. Each edit bumps a token and replaces
+    /// the stored timer task (cancelling the previous timer immediately); the
+    /// save fires only if no further edit arrived within
+    /// [`SESSION_AUTOSAVE_DEBOUNCE`], mirroring the query-history idle-seal
+    /// debounce.
     pub(crate) fn schedule_session_autosave(&mut self, cx: &mut Context<Self>) {
         self.session_autosave_token = self.session_autosave_token.wrapping_add(1);
         let token = self.session_autosave_token;
+        let entity_id = cx.entity_id();
         let weak_self = cx.weak_entity();
         let mut async_cx = cx.to_async();
-        cx.spawn(async move |_this, _cx| {
+        let task = cx.spawn(async move |_this, _cx| {
             async_cx
                 .background_executor()
-                .timer(std::time::Duration::from_millis(1500))
+                .timer(SESSION_AUTOSAVE_DEBOUNCE)
                 .await;
             weak_self
                 .update(&mut async_cx, |this, cx| {
@@ -196,42 +227,107 @@ impl AppView {
                     this.save_workspace_session(cx);
                 })
                 .ok();
-        })
-        .detach();
+        });
+        if !cx.has_global::<SessionAutosaveTasks>() {
+            cx.set_global(SessionAutosaveTasks::default());
+        }
+        cx.global::<SessionAutosaveTasks>()
+            .0
+            .borrow_mut()
+            .insert(entity_id, task);
+    }
+
+    fn prepare_active_named_workspace_update(
+        &mut self,
+    ) -> Option<(
+        crate::workspace_session::NamedWorkspaceIndex,
+        String,
+        String,
+        i64,
+    )> {
+        let active_id = self.named_workspace_index.active_workspace_id.clone()?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let Some(item) = self
+            .named_workspace_index
+            .workspaces
+            .iter_mut()
+            .find(|item| item.id == active_id)
+        else {
+            self.named_workspace_index.active_workspace_id = None;
+            return None;
+        };
+        item.updated_at_unix_ms = now_ms;
+        let name = item.name.clone();
+        Some((self.named_workspace_index.clone(), active_id, name, now_ms))
     }
 
     pub(super) fn save_workspace_session(&mut self, cx: &Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.save_workspace_session_sync(cx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = self.current_workspace_session(cx);
+            // One session file serves every window: fold in the other windows'
+            // tabs so this save cannot drop them (tab_move.rs).
+            let session = Self::session_with_other_windows(session, cx.entity_id(), cx);
+            // Resolve the session path on the UI thread so thread-local test
+            // redirects (`set_test_session_file`) are honored off-thread.
+            let path = crate::workspace_session::session_file();
+            let named_update = self.prepare_active_named_workspace_update();
+            let named_store = self.named_workspace_store.clone();
+            let seq = SESSION_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            cx.background_executor()
+                .spawn(async move {
+                    let _guard = SESSION_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    if SESSION_WRITE_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                        return;
+                    }
+                    if let Err(e) = crate::workspace_session::save_session(&session, &path) {
+                        tracing::warn!(error = %e, "could not save workspace session");
+                    }
+                    if let Some((mut index, active_id, name, now_ms)) = named_update
+                        && let Err(error) =
+                            named_store.save(&mut index, Some(&active_id), &name, &session, now_ms)
+                    {
+                        tracing::warn!(%error, "could not update active named workspace");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    /// Synchronous session write for shutdown / quit paths (and wasm
+    /// localStorage) where the process may exit before a background write
+    /// flushes.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(super) fn save_workspace_session_sync(&mut self, cx: &Context<Self>) {
         let session = self.current_workspace_session(cx);
         // One session file serves every window: fold in the other windows'
         // tabs so this save cannot drop them (tab_move.rs).
         #[cfg(not(target_arch = "wasm32"))]
         let session = Self::session_with_other_windows(session, cx.entity_id(), cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _seq = SESSION_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _guard = SESSION_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = crate::workspace_session::save_session(
             &session,
             &crate::workspace_session::session_file(),
         ) {
             tracing::warn!(error = %e, "could not save workspace session");
         }
-        let Some(active_id) = self.named_workspace_index.active_workspace_id.clone() else {
-            return;
-        };
-        let Some(name) = self
-            .named_workspace_index
-            .workspaces
-            .iter()
-            .find(|item| item.id == active_id)
-            .map(|item| item.name.clone())
-        else {
-            self.named_workspace_index.active_workspace_id = None;
-            return;
-        };
-        if let Err(error) = self.named_workspace_store.save(
-            &mut self.named_workspace_index,
-            Some(&active_id),
-            &name,
-            &session,
-            chrono::Utc::now().timestamp_millis(),
-        ) {
+        if let Some((mut index, active_id, name, now_ms)) =
+            self.prepare_active_named_workspace_update()
+            && let Err(error) = self.named_workspace_store.save(
+                &mut index,
+                Some(&active_id),
+                &name,
+                &session,
+                now_ms,
+            )
+        {
             tracing::warn!(%error, "could not update active named workspace");
         }
     }

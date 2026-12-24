@@ -667,17 +667,13 @@ pub fn should_auto_name(auto_named: bool, user_named: bool, file_backed: bool) -
     auto_named && !user_named && !file_backed
 }
 
+/// Maximum prefix of a SQL buffer inspected when auto-naming a tab.
+const AUTO_NAME_SCAN_MAX_BYTES: usize = 8192;
+
 /// Auto-name an unsaved tab from the first SQL statement or referenced object.
 /// Falls back to `Query {n}`.
 pub fn auto_name_from_sql(sql: &str, fallback_n: usize) -> String {
-    let stripped = strip_sql_lead(sql);
-    if stripped.is_empty() {
-        return crate::localization::format(
-            "tabs.automatic.query_title",
-            &[("number", &fallback_n.to_string())],
-        );
-    }
-    if let Some(name) = first_sql_object(&stripped) {
+    if let Some(name) = first_sql_object_in_prefix(sql) {
         return name;
     }
     crate::localization::format(
@@ -686,18 +682,65 @@ pub fn auto_name_from_sql(sql: &str, fallback_n: usize) -> String {
     )
 }
 
-fn strip_sql_lead(sql: &str) -> String {
-    let mut out = String::new();
-    let bytes = sql.as_bytes();
-    let mut i = 0;
+/// Skip leading ASCII whitespace and `--` / `/* */` comments starting at `i` in `bytes`.
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
-        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn is_object_keyword(word: &[u8]) -> bool {
+    const KEYWORDS: &[&[u8]] = &[b"FROM", b"INTO", b"UPDATE", b"TABLE", b"EXEC", b"EXECUTE"];
+    KEYWORDS
+        .iter()
+        .any(|kw| word.len() == kw.len() && word.eq_ignore_ascii_case(kw))
+}
+
+fn is_object_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'[' | b']' | b'"')
+}
+
+/// Single-pass, zero-allocation scan over a bounded prefix of `sql` for the
+/// first object name following `FROM`, `INTO`, `UPDATE`, `TABLE`, `EXEC`, or
+/// `EXECUTE` outside `--` / `/* */` comments.
+fn first_sql_object_in_prefix(sql: &str) -> Option<String> {
+    let prefix = if sql.len() > AUTO_NAME_SCAN_MAX_BYTES {
+        let mut end = AUTO_NAME_SCAN_MAX_BYTES;
+        while end > 0 && !sql.is_char_boundary(end) {
+            end -= 1;
+        }
+        &sql[..end]
+    } else {
+        sql
+    };
+    let bytes = prefix.as_bytes();
+    let mut i = 0usize;
+    let mut prev_is_space = true;
+    while i < bytes.len() {
+        if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
@@ -705,52 +748,43 @@ fn strip_sql_lead(sql: &str) -> String {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        out.push(bytes[i] as char);
+        if bytes[i].is_ascii_whitespace() {
+            prev_is_space = true;
+            i += 1;
+            continue;
+        }
+        if prev_is_space && bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !(bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-'))
+                && !(bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*'))
+            {
+                i += 1;
+            }
+            let word = &bytes[start..i];
+            if is_object_keyword(word) {
+                let ident_start = skip_ws_and_comments(bytes, i);
+                let mut ident_end = ident_start;
+                while ident_end < bytes.len() && is_object_ident_byte(bytes[ident_end]) {
+                    ident_end += 1;
+                }
+                let ident = prefix[ident_start..ident_end]
+                    .trim_matches(|c| c == '[' || c == ']' || c == '"')
+                    .trim();
+                return if ident.is_empty() {
+                    None
+                } else {
+                    Some(ident.to_string())
+                };
+            }
+            prev_is_space = false;
+            continue;
+        }
+        prev_is_space = false;
         i += 1;
     }
-    out.trim().to_string()
-}
-
-fn first_sql_object(sql: &str) -> Option<String> {
-    let padded = format!(" {} ", sql);
-    let upper = padded.to_ascii_uppercase();
-    let keywords = [
-        " FROM ",
-        " INTO ",
-        " UPDATE ",
-        " TABLE ",
-        " EXEC ",
-        " EXECUTE ",
-    ];
-    let mut best: Option<(usize, &str)> = None;
-    for kw in keywords {
-        if let Some(pos) = upper.find(kw)
-            && best.is_none_or(|(p, _)| pos < p)
-        {
-            best = Some((pos, kw));
-        }
-    }
-    let (pos, kw) = best?;
-    let rest = padded[pos + kw.len()..].trim_start();
-    let ident: String = rest
-        .chars()
-        .take_while(|c| {
-            c.is_ascii_alphanumeric()
-                || *c == '_'
-                || *c == '.'
-                || *c == '['
-                || *c == ']'
-                || *c == '"'
-        })
-        .collect();
-    let ident = ident
-        .trim_matches(|c| c == '[' || c == ']' || c == '"')
-        .trim();
-    if ident.is_empty() {
-        None
-    } else {
-        Some(ident.to_string())
-    }
+    None
 }
 
 /// Hairline under the tab strip stays visible; query tabs no longer punch it.
@@ -1862,6 +1896,23 @@ mod tests {
             auto_name_from_sql("/* x */ UPDATE dbo.Customers SET a = 1", 5),
             "dbo.Customers"
         );
+        // Multiline, quoted identifiers, and keyword-prefix non-matches.
+        assert_eq!(
+            auto_name_from_sql("SELECT from_date\nFROM [dbo].[Invoices]", 6),
+            "dbo].[Invoices"
+        );
+        assert_eq!(
+            auto_name_from_sql("SELECT * FROM \"Accounts\"", 7),
+            "Accounts"
+        );
+        // Large 1 MB buffer: scans only the bounded prefix without full-buffer copies.
+        let mut big_hit = String::from("-- header\nSELECT * FROM dbo.BigOrders;\n");
+        big_hit.push_str(&"SELECT 1;\n".repeat(100_000));
+        assert_eq!(auto_name_from_sql(&big_hit, 8), "dbo.BigOrders");
+
+        let mut big_late = "SELECT 1;\n".repeat(100_000);
+        big_late.push_str("SELECT * FROM dbo.TooFar;\n");
+        assert_eq!(auto_name_from_sql(&big_late, 9), "Query 9");
     }
 
     #[test]

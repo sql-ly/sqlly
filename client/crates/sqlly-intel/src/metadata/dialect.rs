@@ -1574,17 +1574,17 @@ fn oracle_sql(query: &MetadataQuery) -> String {
             "SELECT u.username AS name, (SELECT COUNT(*) FROM all_objects o WHERE o.owner = u.username AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'PACKAGE') AND o.object_name {ORACLE_NOT_RECYCLED}) AS object_count FROM ({ORACLE_USER_SCHEMAS}) u ORDER BY u.username"
         ),
         MetadataQuery::Tables { schema } => format!(
-            "SELECT t.owner AS schema_name, t.table_name AS name, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_tables t JOIN all_objects o ON o.owner = t.owner AND o.object_name = t.table_name AND o.object_type = 'TABLE' WHERE {} AND t.table_name {ORACLE_NOT_RECYCLED} AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner = t.owner AND m.mview_name = t.table_name) ORDER BY t.owner, t.table_name",
+            "SELECT t.owner AS schema_name, t.table_name AS name, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_tables t JOIN all_objects o ON o.owner = t.owner AND o.object_name = t.table_name AND o.object_type = 'TABLE' WHERE {} AND t.table_name {ORACLE_NOT_RECYCLED} AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner = t.owner AND m.mview_name = t.table_name) AND NOT EXISTS (SELECT 1 FROM all_external_tables x WHERE x.owner = t.owner AND x.table_name = t.table_name) ORDER BY t.owner, t.table_name",
             oracle_scope("t", schema.as_deref())
         ),
         MetadataQuery::Views { schema } => format!(
             "SELECT v.owner AS schema_name, v.view_name AS name, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_views v JOIN all_objects o ON o.owner = v.owner AND o.object_name = v.view_name AND o.object_type = 'VIEW' WHERE {} ORDER BY v.owner, v.view_name",
             oracle_scope("v", schema.as_deref())
         ),
-        // Packages ride along as procedures ('P'): they hold the routines
-        // Oracle users actually call.
+        // Packages carry their own code ('PK'): completion treats them like
+        // the routines they hold, the explorer lists them in Packages.
         MetadataQuery::ProgrammableObjects { schema } => format!(
-            "SELECT o.owner AS schema_name, o.object_name AS name, CASE o.object_type WHEN 'FUNCTION' THEN 'FN' WHEN 'TRIGGER' THEN 'TR' ELSE 'P' END AS type, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_objects o WHERE {} AND o.object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER') ORDER BY o.owner, o.object_name",
+            "SELECT o.owner AS schema_name, o.object_name AS name, CASE o.object_type WHEN 'FUNCTION' THEN 'FN' WHEN 'TRIGGER' THEN 'TR' WHEN 'PACKAGE' THEN 'PK' ELSE 'P' END AS type, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_objects o WHERE {} AND o.object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER') ORDER BY o.owner, o.object_name",
             oracle_scope("o", schema.as_deref())
         ),
         MetadataQuery::ObjectComments {
@@ -1687,26 +1687,33 @@ fn oracle_sql(query: &MetadataQuery) -> String {
         MetadataQuery::AvailableExtensions => oracle_empty(
             "CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS VARCHAR2(128)) AS version, CAST(NULL AS VARCHAR2(4000)) AS description, 0 AS installed",
         ),
-        MetadataQuery::Events { .. } => oracle_empty(
-            "CAST(NULL AS VARCHAR2(128)) AS schema_name, CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS VARCHAR2(60)) AS status, CAST(NULL AS VARCHAR2(60)) AS event_type, CAST(NULL AS VARCHAR2(4000)) AS interval_or_at, CAST(NULL AS VARCHAR2(4000)) AS definition",
+        MetadataQuery::Events { schema } => format!(
+            "SELECT j.owner AS schema_name, j.job_name AS name, j.state AS status, j.job_type AS event_type, NVL(j.repeat_interval, TO_CHAR(j.start_date, 'YYYY-MM-DD HH24:MI:SS')) AS interval_or_at, j.job_action AS definition FROM all_scheduler_jobs j WHERE {} ORDER BY j.owner, j.job_name",
+            oracle_scope("j", schema.as_deref())
         ),
         MetadataQuery::MaterializedViews { schema } => format!(
             "SELECT m.owner AS schema_name, m.mview_name AS name, CASE WHEN m.last_refresh_date IS NULL THEN 0 ELSE 1 END AS is_populated FROM all_mviews m WHERE {} ORDER BY m.owner, m.mview_name",
             oracle_scope("m", schema.as_deref())
         ),
-        // Oracle packages ride along with the procedures (ProgrammableObjects)
-        // and script through ObjectDefinition's GET_DDL('PACKAGE').
-        MetadataQuery::Packages { .. } => oracle_empty(
-            "CAST(NULL AS VARCHAR2(128)) AS schema_name, CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS DATE) AS create_date, CAST(NULL AS DATE) AS modify_date",
+        MetadataQuery::Packages { schema } => format!(
+            "SELECT o.owner AS schema_name, o.object_name AS name, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_objects o WHERE o.object_type = 'PACKAGE' AND {} ORDER BY o.owner, o.object_name",
+            oracle_scope("o", schema.as_deref())
         ),
-        MetadataQuery::PackageDefinition { .. } => {
-            oracle_empty("CAST(NULL AS CLOB) AS definition")
-        }
-        MetadataQuery::ExternalTables { .. } => oracle_empty(
-            "CAST(NULL AS VARCHAR2(128)) AS schema_name, CAST(NULL AS VARCHAR2(128)) AS name, CAST(NULL AS DATE) AS create_date, CAST(NULL AS DATE) AS modify_date",
+        // The body is a subquery, NULL without one: a CASE mixing GET_DDL's
+        // CLOB with '' is ORA-00932.
+        MetadataQuery::PackageDefinition { schema, name } => format!(
+            "SELECT DBMS_METADATA.GET_DDL('PACKAGE_SPEC', o.object_name, o.owner) || (SELECT CHR(10) || '/' || CHR(10) || DBMS_METADATA.GET_DDL('PACKAGE_BODY', b.object_name, b.owner) FROM all_objects b WHERE b.owner = o.owner AND b.object_name = o.object_name AND b.object_type = 'PACKAGE BODY') AS definition FROM all_objects o WHERE o.object_type = 'PACKAGE' AND o.owner = '{}' AND o.object_name = '{}'",
+            lit(schema),
+            lit(name)
         ),
-        MetadataQuery::ExternalTableDefinition { .. } => oracle_empty(
-            "CAST(NULL AS VARCHAR2(4000)) AS location, CAST(NULL AS VARCHAR2(4000)) AS data_source, CAST(NULL AS VARCHAR2(4000)) AS file_format, CAST(NULL AS VARCHAR2(4000)) AS reject_type, CAST(NULL AS VARCHAR2(4000)) AS reject_value, CAST(NULL AS VARCHAR2(4000)) AS reject_sample_value, CAST(NULL AS VARCHAR2(4000)) AS rejected_row_location, CAST(NULL AS VARCHAR2(4000)) AS distribution, CAST(NULL AS VARCHAR2(4000)) AS sharding_column, CAST(NULL AS VARCHAR2(4000)) AS remote_schema_name, CAST(NULL AS VARCHAR2(4000)) AS remote_object_name",
+        MetadataQuery::ExternalTables { schema } => format!(
+            "SELECT t.owner AS schema_name, t.table_name AS name, o.created AS create_date, o.last_ddl_time AS modify_date FROM all_external_tables t LEFT JOIN all_objects o ON o.owner = t.owner AND o.object_name = t.table_name AND o.object_type = 'TABLE' WHERE {} ORDER BY t.owner, t.table_name",
+            oracle_scope("t", schema.as_deref())
+        ),
+        MetadataQuery::ExternalTableDefinition { schema, table } => format!(
+            "SELECT NVL(l.location, '') AS location, NVL(t.default_directory_name, '') AS data_source, NVL(t.type_name, '') AS file_format, NVL(t.reject_limit, '') AS reject_type, '' AS reject_value, '' AS reject_sample_value, '' AS rejected_row_location, '' AS distribution, '' AS sharding_column, '' AS remote_schema_name, '' AS remote_object_name FROM all_external_tables t LEFT JOIN all_external_locations l ON l.owner = t.owner AND l.table_name = t.table_name WHERE t.owner = '{}' AND t.table_name = '{}' FETCH FIRST 1 ROWS ONLY",
+            lit(schema),
+            lit(table)
         ),
         MetadataQuery::TriggerDefinition { schema, name } => format!(
             "SELECT DBMS_METADATA.GET_DDL('TRIGGER', t.trigger_name, t.owner) AS definition FROM all_triggers t WHERE t.owner = '{}' AND t.trigger_name = '{}'",
@@ -1787,9 +1794,11 @@ fn oracle_sql(query: &MetadataQuery) -> String {
             lit(statistic)
         ),
         // GET_DDL('PACKAGE') already includes the body, so body rows are
-        // skipped; a table wins over a same-named index or LOB segment.
+        // skipped; a table wins over a same-named index or LOB segment, and
+        // a materialized view over the table that stores its rows. Scheduler
+        // jobs are 'JOB' objects that GET_DDL knows as PROCOBJ.
         MetadataQuery::ObjectDefinition { schema, object } => format!(
-            "SELECT DBMS_METADATA.GET_DDL(REPLACE(o.object_type, ' ', '_'), o.object_name, o.owner) AS definition FROM all_objects o WHERE o.owner = '{}' AND o.object_name = '{}' AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'SEQUENCE', 'SYNONYM', 'TYPE', 'INDEX') ORDER BY CASE o.object_type WHEN 'TABLE' THEN 1 WHEN 'VIEW' THEN 2 WHEN 'MATERIALIZED VIEW' THEN 3 WHEN 'INDEX' THEN 9 ELSE 4 END FETCH FIRST 1 ROWS ONLY",
+            "SELECT DBMS_METADATA.GET_DDL(CASE o.object_type WHEN 'JOB' THEN 'PROCOBJ' ELSE REPLACE(o.object_type, ' ', '_') END, o.object_name, o.owner) AS definition FROM all_objects o WHERE o.owner = '{}' AND o.object_name = '{}' AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'SEQUENCE', 'SYNONYM', 'TYPE', 'INDEX', 'JOB') ORDER BY CASE o.object_type WHEN 'MATERIALIZED VIEW' THEN 0 WHEN 'TABLE' THEN 1 WHEN 'VIEW' THEN 2 WHEN 'INDEX' THEN 9 ELSE 4 END FETCH FIRST 1 ROWS ONLY",
             lit(schema),
             lit(object)
         ),
@@ -2718,7 +2727,6 @@ mod tests {
             MetadataDialect::Sqlite,
             MetadataDialect::DuckDb,
             MetadataDialect::ClickHouse,
-            MetadataDialect::Oracle,
         ] {
             for query in [
                 MetadataQuery::Packages { schema: None },
@@ -2734,6 +2742,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Packages and external tables have folders of their own, so the
+    /// routine listing codes packages apart and the table listing leaves
+    /// external tables out. A job's definition is a PROCOBJ, and a
+    /// materialized view wins over the table that stores its rows.
+    #[test]
+    fn oracle_packages_jobs_and_external_tables_are_listed_apart() {
+        let oracle = |q: MetadataQuery| sql_for_dialect(&q, MetadataDialect::Oracle).unwrap();
+        let routines = oracle(MetadataQuery::ProgrammableObjects { schema: None });
+        assert!(routines.contains("WHEN 'PACKAGE' THEN 'PK'"), "{routines}");
+        let tables = oracle(MetadataQuery::Tables { schema: None });
+        assert!(
+            tables.contains("NOT EXISTS (SELECT 1 FROM all_external_tables x"),
+            "{tables}"
+        );
+        let definition = oracle(MetadataQuery::ObjectDefinition {
+            schema: "HR".into(),
+            object: "NIGHTLY".into(),
+        });
+        assert!(
+            definition.contains("WHEN 'JOB' THEN 'PROCOBJ'")
+                && definition.contains("WHEN 'MATERIALIZED VIEW' THEN 0"),
+            "{definition}"
+        );
+    }
+
+    #[test]
+    fn oracle_packages_list_and_script_from_the_dictionary() {
+        let list = sql_for_dialect(
+            &MetadataQuery::Packages {
+                schema: Some("HR".into()),
+            },
+            MetadataDialect::Oracle,
+        )
+        .unwrap();
+        assert!(list.contains("o.object_type = 'PACKAGE'"), "{list}");
+        assert!(list.contains("'HR'"), "{list}");
+
+        let script = sql_for_dialect(
+            &MetadataQuery::PackageDefinition {
+                schema: "HR".into(),
+                name: "PAY".into(),
+            },
+            MetadataDialect::Oracle,
+        )
+        .unwrap();
+        let spec = script.find("'PACKAGE_SPEC'").expect("spec");
+        let body = script.find("'PACKAGE_BODY'").expect("body");
+        assert!(spec < body, "{script}");
+        assert!(script.contains("'PAY'"), "{script}");
     }
 
     /// Several MySQL/MariaDB triggers on the same table, timing and event fire

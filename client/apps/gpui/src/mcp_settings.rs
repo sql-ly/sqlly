@@ -1560,6 +1560,8 @@ async fn run_stdio_handshake(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     for pair in parse_env(&config.env).into_iter().flatten() {
         command.env(pair.0, pair.1);
     }

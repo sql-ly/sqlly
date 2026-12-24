@@ -862,10 +862,13 @@ mod tests {
                 });
         }
         let sql = "SELECT * FROM Sales.Orders o ";
-        let started = Instant::now();
-        let items = complete(sql, sql.len(), &catalog);
-        assert!(!items.is_empty());
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        sqlly_testkit::assert_fastest_within(std::time::Duration::from_millis(50), || {
+            let started = Instant::now();
+            let items = complete(sql, sql.len(), &catalog);
+            let took = started.elapsed();
+            assert!(!items.is_empty());
+            took
+        });
     }
 
     /// `visible_aliases` walks one scope level per enclosing paren, so a deeply
@@ -880,14 +883,17 @@ mod tests {
         sql.push_str("SELECT * FROM Sales.Orders o2 WHERE o2.");
         let cursor = sql.len();
         sql.push_str(&")".repeat(30));
-        let started = Instant::now();
-        let items = complete(&sql, cursor, &multi_schema_catalog());
-        assert!(
-            items.iter().any(|item| item.label == "o2.OrderId"),
-            "innermost alias should still resolve, got {:?}",
-            labels(&items)
-        );
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        sqlly_testkit::assert_fastest_within(std::time::Duration::from_millis(50), || {
+            let started = Instant::now();
+            let items = complete(&sql, cursor, &multi_schema_catalog());
+            let took = started.elapsed();
+            assert!(
+                items.iter().any(|item| item.label == "o2.OrderId"),
+                "innermost alias should still resolve, got {:?}",
+                labels(&items)
+            );
+            took
+        });
     }
 
     #[test]

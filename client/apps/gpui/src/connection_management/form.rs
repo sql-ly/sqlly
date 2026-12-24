@@ -15,6 +15,14 @@ impl ConnectionManagement {
             .update(cx, |form, cx| form.load(&profile, window, cx));
         self.warehouse_form
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        self.oracle_form.update(cx, |form, cx| {
+            form.fill(
+                profile.database_type,
+                profile.oracle_options.as_ref(),
+                window,
+                cx,
+            )
+        });
         self.environment = profile.environment;
         self.database_type = profile.database_type;
         self.apply_engine_field_placeholders(profile.database_type, window, cx);
@@ -301,6 +309,9 @@ impl ConnectionManagement {
             form.reset(window, cx);
         });
         self.warehouse_form.update(cx, |form, cx| {
+            form.set_engine(DatabaseType::SqlServer, window, cx);
+        });
+        self.oracle_form.update(cx, |form, cx| {
             form.set_engine(DatabaseType::SqlServer, window, cx);
         });
         self.port = "1433".to_string();
@@ -833,6 +844,8 @@ impl ConnectionManagement {
             }
         }
 
+        self.oracle_form.read(cx).apply(&mut profile);
+
         // Preserve the Entra account binding for Entra auth modes so editing
         // a bound profile here does not silently drop the binding.
         if matches!(self.auth_mode, AuthMode::EntraBrowser) {
@@ -971,6 +984,8 @@ impl ConnectionManagement {
         self.apply_engine_field_placeholders(engine, window, cx);
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.warehouse_form
+            .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        self.oracle_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
         if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
             self.server = server.to_string();
@@ -1129,6 +1144,24 @@ impl ConnectionManagement {
         cx.notify();
     }
 
+    /// Point the form at a `tnsnames.ora` alias: it stands in the Server
+    /// field on its own, because it already names the service.
+    pub(super) fn apply_oracle_alias(
+        &mut self,
+        alias: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.server = alias.clone();
+        self.server_input
+            .update(cx, |state, cx| state.set_value(alias, window, cx));
+        self.database.clear();
+        self.database_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.host_validation =
+            crate::connection_editor::validate_server_text(self.database_type, &self.server);
+    }
+
     pub(super) fn apply_pasted_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.url_paste_input.read(cx).value().to_string();
         match sqlly_core::parse_connection_url(&raw) {
@@ -1226,9 +1259,15 @@ impl ConnectionManagement {
                     self.set_auth_mode(AuthMode::Warehouse, window, cx);
                 } else if crate::engine_form::uses_auth_token(parsed.engine) {
                     self.set_auth_mode(AuthMode::AuthToken, window, cx);
-                } else if parsed.username.is_some() || parsed.password.is_some() {
+                } else if parsed.username.is_some()
+                    || parsed.password.is_some()
+                    || parsed.oracle_options.is_some()
+                {
                     self.set_auth_mode(AuthMode::SqlLogin, window, cx);
                 }
+                self.oracle_form.update(cx, |form, cx| {
+                    form.fill(parsed.engine, parsed.oracle_options.as_ref(), window, cx)
+                });
                 if self.name.trim().is_empty() {
                     self.name = crate::engine_form::derived_connection_name(&parsed);
                     self.name_input

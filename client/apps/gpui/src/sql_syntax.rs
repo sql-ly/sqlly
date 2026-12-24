@@ -420,25 +420,84 @@ fn classify_line_sql_with_lexicon(
     (resolve_overlaps(text.len(), tokens), exit)
 }
 
+/// Whether `bytes` contains `/*` anywhere (SIMD-accelerated scan for `/`).
+fn has_block_comment_open(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(rel) = memchr::memchr(b'/', &bytes[pos..]) {
+        let i = pos + rel;
+        if bytes.get(i + 1) == Some(&b'*') {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
+/// Whether `bytes` contains ASCII case-insensitive `cypher` anywhere.
+fn contains_cypher_ci(bytes: &[u8]) -> bool {
+    if bytes.len() < 6 {
+        return false;
+    }
+    let mut pos = 0;
+    let limit = bytes.len() - 5;
+    while pos < limit {
+        let Some(rel) = memchr::memchr2(b'c', b'C', &bytes[pos..limit]) else {
+            return false;
+        };
+        let i = pos + rel;
+        if bytes[i + 1..i + 6].eq_ignore_ascii_case(b"ypher") {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
 /// The state each line of `text` starts in, one entry per line (the first is
 /// always the default). Feeds [`classify_line`] when the caller renders lines
 /// independently.
 pub fn comment_states(dialect: Dialect, text: &str) -> Vec<CommentState> {
+    let bytes = text.as_bytes();
+    let line_count = memchr::memchr_iter(b'\n', bytes).count() + 1;
+    let check_age = dialect == Dialect::Postgres && contains_cypher_ci(bytes);
+    // Fast path: without `/*` (or Postgres AGE `cypher`) anywhere in the
+    // buffer, no line can ever leave the default CommentState.
+    if !check_age && !has_block_comment_open(bytes) {
+        return vec![CommentState::default(); line_count];
+    }
     let syntax = comment_syntax(dialect);
-    let mut states = Vec::with_capacity(text.bytes().filter(|b| *b == b'\n').count() + 1);
+    let mut states = Vec::with_capacity(line_count);
     let mut state = CommentState::default();
     let mut scratch = Vec::new();
+    let mut ident_scratch = Vec::new();
     for line in text.split('\n') {
         states.push(state);
+        let line_bytes = line.as_bytes();
+        // When entering a line in default state, only `/*` (or AGE `cypher`
+        // on Postgres) can produce a non-default exit state.
+        if state.depth == 0
+            && state.cypher_tag.is_none()
+            && !has_block_comment_open(line_bytes)
+            && !(check_age && contains_cypher_ci(line_bytes))
+        {
+            continue;
+        }
         scratch.clear();
-        state = match crate::graph::age_highlight::classify_line(
-            dialect,
-            line,
-            state,
-            classify_line_sql,
-        ) {
-            Some((_, exit)) => exit,
-            None => scan_quotes_and_comments(line, syntax, state, &mut scratch, &mut Vec::new()),
+        ident_scratch.clear();
+        state = if check_age {
+            match crate::graph::age_highlight::classify_line(
+                dialect,
+                line,
+                state,
+                classify_line_sql,
+            ) {
+                Some((_, exit)) => exit,
+                None => {
+                    scan_quotes_and_comments(line, syntax, state, &mut scratch, &mut ident_scratch)
+                }
+            }
+        } else {
+            scan_quotes_and_comments(line, syntax, state, &mut scratch, &mut ident_scratch)
         };
     }
     states
@@ -1621,5 +1680,32 @@ mod tests {
         let tokens = classify_line(Dialect::SqlServer, line, CommentState::default()).0;
         assert!(semantic_spans(line, &tokens, &names()).is_empty());
         assert!(semantic_spans("Orders", &[], &SemanticNames::default()).is_empty());
+    }
+
+    #[test]
+    fn comment_states_fast_paths_preserve_block_and_string_semantics() {
+        // No `/*` anywhere -> fast whole-buffer default path.
+        let plain = "SELECT 1;\nSELECT 'hello';\n-- comment\nSELECT 2;";
+        assert_eq!(
+            comment_states(Dialect::SqlServer, plain),
+            vec![CommentState::default(); 4]
+        );
+        assert_eq!(
+            comment_states(Dialect::Postgres, plain),
+            vec![CommentState::default(); 4]
+        );
+
+        // `/*` inside string or line comment does NOT leak depth to next line.
+        let masked = "SELECT '/* not a comment';\n-- /* also not a block\nSELECT 1;";
+        assert_eq!(
+            comment_states(Dialect::SqlServer, masked),
+            vec![CommentState::default(); 3]
+        );
+
+        // Nested multi-line block comment in T-SQL / Postgres.
+        let nested = "SELECT 1;\n/* outer\n/* inner\nstill inner */\nstill outer\n*/\nSELECT 2;";
+        let states = comment_states(Dialect::SqlServer, nested);
+        let depths: Vec<u16> = states.iter().map(|s| s.depth).collect();
+        assert_eq!(depths, vec![0, 0, 1, 2, 1, 1, 0]);
     }
 }

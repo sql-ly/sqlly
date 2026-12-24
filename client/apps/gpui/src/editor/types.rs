@@ -115,15 +115,29 @@ pub(super) type MaxDisplayColsKey = (u64, usize, u64, usize);
 pub(super) struct LineIndex {
     pub(super) starts: Vec<usize>,
     /// UTF-16 code-unit offset of each line start, parallel to `starts`.
+    /// `None` when the buffer is pure ASCII (UTF-8 byte offsets and UTF-16
+    /// code-unit offsets are identical, avoiding a second allocation and scan).
     /// Lets byte↔UTF-16 conversion (the IME hot path) walk one line instead
     /// of the whole document.
-    pub(super) utf16_starts: Vec<usize>,
+    pub(super) utf16_starts: Option<Vec<usize>>,
 }
 
 impl LineIndex {
     pub(super) fn new(content: &str) -> Self {
-        let mut starts = Vec::with_capacity(64);
-        let mut utf16_starts = Vec::with_capacity(64);
+        let cap = (content.len() / 32).max(64);
+        if content.is_ascii() {
+            let mut starts = Vec::with_capacity(cap);
+            starts.push(0);
+            for pos in memchr::memchr_iter(b'\n', content.as_bytes()) {
+                starts.push(pos + 1);
+            }
+            return Self {
+                starts,
+                utf16_starts: None,
+            };
+        }
+        let mut starts = Vec::with_capacity(cap);
+        let mut utf16_starts = Vec::with_capacity(cap);
         starts.push(0);
         utf16_starts.push(0);
         let mut utf16 = 0usize;
@@ -136,16 +150,19 @@ impl LineIndex {
         }
         Self {
             starts,
-            utf16_starts,
+            utf16_starts: Some(utf16_starts),
         }
     }
 
     /// UTF-16 code-unit offset for a byte `offset` — line-prefix lookup plus
     /// a walk of that line only.
     pub(super) fn offset_to_utf16(&self, content: &str, offset: usize) -> usize {
+        let Some(utf16_starts) = self.utf16_starts.as_ref() else {
+            return offset.min(content.len());
+        };
         let (line, _) = self.line_col_for_offset(offset);
         let start = self.line_start(line);
-        let mut utf16 = self.utf16_starts.get(line).copied().unwrap_or(0);
+        let mut utf16 = utf16_starts.get(line).copied().unwrap_or(0);
         for (i, ch) in content[start..].char_indices() {
             if start + i >= offset {
                 break;
@@ -158,12 +175,14 @@ impl LineIndex {
     /// Byte offset for a UTF-16 code-unit offset; always a char boundary
     /// (a mid-surrogate input rounds down to the char start).
     pub(super) fn offset_from_utf16(&self, content: &str, utf16_offset: usize) -> usize {
-        let line = self
-            .utf16_starts
+        let Some(utf16_starts) = self.utf16_starts.as_ref() else {
+            return utf16_offset.min(content.len());
+        };
+        let line = utf16_starts
             .partition_point(|&s| s <= utf16_offset)
             .saturating_sub(1);
         let start = self.line_start(line);
-        let mut utf16 = self.utf16_starts.get(line).copied().unwrap_or(0);
+        let mut utf16 = utf16_starts.get(line).copied().unwrap_or(0);
         for (i, ch) in content[start..].char_indices() {
             if utf16 >= utf16_offset {
                 return start + i;
@@ -327,3 +346,54 @@ pub(super) struct UndoGroupState {
 
 pub(super) const MAX_UNDO_STACK: usize = 200;
 pub(super) const UNDO_BYTE_BUDGET: usize = 64 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_index_ascii_fast_path_matches_offsets() {
+        let sql = "SELECT 1;\nSELECT 22;\nSELECT 333";
+        let idx = LineIndex::new(sql);
+        assert!(idx.utf16_starts.is_none());
+        assert_eq!(idx.line_count(), 3);
+        assert_eq!(idx.line_start(0), 0);
+        assert_eq!(idx.line_end(sql, 0), 9);
+        assert_eq!(idx.line_start(1), 10);
+        assert_eq!(idx.line_end(sql, 1), 20);
+        assert_eq!(idx.line_start(2), 21);
+        assert_eq!(idx.line_end(sql, 2), sql.len());
+        assert_eq!(idx.line_col_for_offset(10), (1, 0));
+        assert_eq!(idx.line_col_for_offset(15), (1, 5));
+        for off in 0..=sql.len() {
+            assert_eq!(idx.offset_to_utf16(sql, off), off);
+            assert_eq!(idx.offset_from_utf16(sql, off), off);
+        }
+        assert_eq!(idx.offset_to_utf16(sql, sql.len() + 10), sql.len());
+        assert_eq!(idx.offset_from_utf16(sql, sql.len() + 10), sql.len());
+    }
+
+    #[test]
+    fn line_index_non_ascii_tracks_utf16_and_surrogates() {
+        // 'é' = 2 UTF-8 bytes, 1 UTF-16 code unit; '🚀' = 4 UTF-8 bytes, 2 UTF-16 code units.
+        let sql = "café\n🚀a\nend";
+        let idx = LineIndex::new(sql);
+        assert!(idx.utf16_starts.is_some());
+        assert_eq!(idx.line_count(), 3);
+        assert_eq!(idx.line_start(0), 0);
+        assert_eq!(idx.line_end(sql, 0), 5); // "café" is 5 bytes
+        assert_eq!(idx.line_start(1), 6); // after '\n'
+        assert_eq!(idx.line_end(sql, 1), 11); // 6 + 4 ('🚀') + 1 ('a')
+        assert_eq!(idx.line_start(2), 12);
+
+        // Line 1 starts at UTF-16 offset 5 ("café\n" = 4 + 1).
+        assert_eq!(idx.offset_to_utf16(sql, 6), 5);
+        assert_eq!(idx.offset_from_utf16(sql, 5), 6);
+        // After '🚀' (byte 10): UTF-16 offset is 5 + 2 = 7.
+        assert_eq!(idx.offset_to_utf16(sql, 10), 7);
+        assert_eq!(idx.offset_from_utf16(sql, 7), 10);
+        // Line 2 starts at byte 12, UTF-16 offset 9 (5 + 2 + 1 + 1).
+        assert_eq!(idx.offset_to_utf16(sql, 12), 9);
+        assert_eq!(idx.offset_from_utf16(sql, 9), 12);
+    }
+}

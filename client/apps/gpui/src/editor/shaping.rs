@@ -105,9 +105,23 @@ pub(super) struct ShapeCache {
     /// was last pushed into `SqlEditor::last_layout`, so steady-state repaints
     /// skip rebuilding `Vec<ShapedLine>` and `Vec<TabMap>`.
     pub(super) last_layout_sig: std::collections::HashMap<gpui::EntityId, (usize, Vec<usize>)>,
+    /// Cached advance width of `"M"` keyed by `(font, font_size)` so
+    /// `EditorElement::request_layout` does not re-shape `"M"` every frame.
+    pub(super) em_width: Option<(Font, Pixels, Pixels)>,
 }
 
 impl ShapeCache {
+    pub(super) fn get_em_width(&self, font: &Font, font_size: Pixels) -> Option<Pixels> {
+        self.em_width
+            .as_ref()
+            .filter(|(f, s, _)| f == font && *s == font_size)
+            .map(|(_, _, w)| *w)
+    }
+
+    pub(super) fn set_em_width(&mut self, font: Font, font_size: Pixels, width: Pixels) {
+        self.em_width = Some((font, font_size, width));
+    }
+
     /// Clear the cache when any shaping input other than line text changed.
     pub(super) fn sync_probe(&mut self, probe: &ShapeProbe) {
         if self.probe.as_ref() != Some(probe) {

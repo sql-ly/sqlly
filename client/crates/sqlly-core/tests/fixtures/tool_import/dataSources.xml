@@ -21,7 +21,7 @@
       <driver-ref>sqlite.xerial</driver-ref>
       <jdbc-url>jdbc:sqlite:/Users/me/data/app.sqlite</jdbc-url>
     </data-source>
-    <data-source source="LOCAL" name="oracle-skip" uuid="55555555-5555-5555-5555-555555555555">
+    <data-source source="LOCAL" name="oracle-xe" uuid="55555555-5555-5555-5555-555555555555">
       <driver-ref>oracle</driver-ref>
       <jdbc-url>jdbc:oracle:thin:@//ora:1521/XE</jdbc-url>
     </data-source>

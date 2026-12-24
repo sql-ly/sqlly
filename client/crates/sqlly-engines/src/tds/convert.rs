@@ -16,26 +16,60 @@ use tiberius::{ColumnData, FromSql};
 /// appears exactly once and every fractional digit is preserved.
 fn numeric_to_string(value: i128, scale: u8) -> String {
     let scale = scale as usize;
-    if scale == 0 {
-        return value.to_string();
-    }
     let negative = value < 0;
     // `unsigned_abs` avoids overflow on i128::MIN that plain `abs` would hit.
-    let digits = value.unsigned_abs().to_string();
-    let (int_part, frac_part) = if digits.len() > scale {
+    let mut mag = value.unsigned_abs();
+
+    // Format base-10 magnitude into a stack buffer (u128::MAX has 39 digits)
+    // so the final `String` is built in a single exact-capacity allocation.
+    let mut buf = [0u8; 40];
+    let mut pos = buf.len();
+    if mag == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while mag > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+        }
+    }
+    let digits = std::str::from_utf8(&buf[pos..]).expect("ascii digits");
+
+    if scale == 0 {
+        let mut out = String::with_capacity(usize::from(negative) + digits.len());
+        if negative {
+            out.push('-');
+        }
+        out.push_str(digits);
+        return out;
+    }
+
+    if digits.len() > scale {
         let split = digits.len() - scale;
-        (digits[..split].to_string(), digits[split..].to_string())
+        let mut out = String::with_capacity(usize::from(negative) + digits.len() + 1);
+        if negative {
+            out.push('-');
+        }
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+        out
     } else {
         // Value is purely fractional (|value| < 1): pad leading zeros so the
         // fractional part always has exactly `scale` digits.
-        ("0".to_string(), format!("{digits:0>scale$}"))
-    };
-    format!(
-        "{}{}.{}",
-        if negative { "-" } else { "" },
-        int_part,
-        frac_part
-    )
+        let zeros = scale - digits.len();
+        let mut out = String::with_capacity(usize::from(negative) + 2 + scale);
+        if negative {
+            out.push('-');
+        }
+        out.push_str("0.");
+        for _ in 0..zeros {
+            out.push('0');
+        }
+        out.push_str(digits);
+        out
+    }
 }
 
 /// Maps a tiberius [`tiberius::ColumnType`] to a canonical SQL type name (e.g.
@@ -104,23 +138,20 @@ pub(crate) fn column_data_to_cell(cell: ColumnData<'static>) -> CellValue {
             .unwrap_or(CellValue::Null),
         ColumnData::F64(v) => v.map(CellValue::F64).unwrap_or(CellValue::Null),
         ColumnData::Bit(v) => v.map(CellValue::Bool).unwrap_or(CellValue::Null),
-        ColumnData::String(ref v) => v
-            .as_ref()
-            .map(|s| CellValue::String(s.to_string()))
+        ColumnData::String(v) => v
+            .map(|s| CellValue::String(s.into_owned()))
             .unwrap_or(CellValue::Null),
         ColumnData::Guid(v) => v
             .map(|g| CellValue::String(g.to_string()))
             .unwrap_or(CellValue::Null),
-        ColumnData::Binary(ref v) => v
-            .as_ref()
-            .map(|b| CellValue::Bytes(b.to_vec()))
+        ColumnData::Binary(v) => v
+            .map(|b| CellValue::Bytes(b.into_owned()))
             .unwrap_or(CellValue::Null),
         ColumnData::Numeric(v) => v
             .map(|n| CellValue::String(numeric_to_string(n.value(), n.scale())))
             .unwrap_or(CellValue::Null),
-        ColumnData::Xml(ref v) => v
-            .as_ref()
-            .map(|x| CellValue::String(x.to_string()))
+        ColumnData::Xml(v) => v
+            .map(|x| CellValue::String(x.into_owned().into_string()))
             .unwrap_or(CellValue::Null),
         ColumnData::DateTime(_)
         | ColumnData::SmallDateTime(_)
@@ -266,9 +297,26 @@ mod tests {
         assert_eq!(numeric_to_string(620_000_000, 9), "0.620000000");
         assert_eq!(numeric_to_string(-620_000_000, 9), "-0.620000000");
         assert_eq!(numeric_to_string(6_200_000, 9), "0.006200000");
+        assert_eq!(numeric_to_string(5, 3), "0.005");
+        assert_eq!(numeric_to_string(-5, 3), "-0.005");
+        // scale == digits.len()
+        assert_eq!(numeric_to_string(123, 3), "0.123");
+        assert_eq!(numeric_to_string(-123, 3), "-0.123");
+        // zero with positive and zero scale
+        assert_eq!(numeric_to_string(0, 0), "0");
+        assert_eq!(numeric_to_string(0, 2), "0.00");
         // scale 0 is a plain integer, no decimal point.
         assert_eq!(numeric_to_string(42, 0), "42");
         assert_eq!(numeric_to_string(-42, 0), "-42");
+        // i128::MIN must not overflow.
+        assert_eq!(
+            numeric_to_string(i128::MIN, 0),
+            "-170141183460469231731687303715884105728"
+        );
+        assert_eq!(
+            numeric_to_string(i128::MIN, 2),
+            "-1701411834604692317316873037158841057.28"
+        );
     }
 
     #[test]

@@ -55,6 +55,24 @@ fn ensure_online() -> Result<(), StoreError> {
     }
 }
 
+/// Shared lazily constructed HTTP client for all store, update, feedback, and
+/// relay requests (30s default timeout; longer uploads override per request via
+/// `RequestBuilder::timeout`). Reusing one client avoids rebuilding TLS root
+/// stores and connection pools on every request.
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_http_client() -> Result<&'static reqwest::Client, StoreError> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let built = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| StoreError::Network)?;
+    Ok(CLIENT.get_or_init(|| built))
+}
+
 /// Errors the store client can surface. [`StoreError::display_message`] is the
 /// user-presentable, translatable description.
 #[derive(Debug)]
@@ -412,11 +430,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn create_pairing(identity: &MachineIdentity) -> Result<PairingRegistration, StoreError> {
     ensure_online()?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
 
     let resp = client
         .post(format!("{}/api/devices/pairings", base_url()))
@@ -460,11 +474,7 @@ pub async fn poll_pairing_token(pairing: &PairingRegistration) -> Result<Pairing
         secret: &'a str,
     }
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
 
     let resp = client
         .post(format!("{}/api/devices/pairings/token", base_url()))
@@ -540,14 +550,11 @@ pub async fn submit_intellisense_feedback(
         return Err(StoreError::FeedbackUnsigned);
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
 
     let mut request = client
         .post(format!("{}/api/intellisense-feedback", base_url()))
+        .timeout(std::time::Duration::from_secs(120))
         .header("Content-Type", "application/json")
         .header("X-Sqlly-App-Version", intellisense_feedback::APP_VERSION)
         .header("X-Sqlly-App-Timestamp", timestamp.to_string())
@@ -612,15 +619,12 @@ pub async fn submit_general_feedback(
         return Err(StoreError::FeedbackUnsigned);
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        // Screenshots make this body several MB; allow slow uplinks.
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
 
     let mut request = client
         .post(format!("{}/api/feedback/general", base_url()))
+        // Screenshots make this body several MB; allow slow uplinks.
+        .timeout(std::time::Duration::from_secs(300))
         .header("Content-Type", "application/json")
         .header("X-Sqlly-App-Version", intellisense_feedback::APP_VERSION)
         .header("X-Sqlly-App-Timestamp", timestamp.to_string())
@@ -690,11 +694,7 @@ pub struct Subscription {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_subscription(access_token: &str) -> Result<Option<Subscription>, StoreError> {
     ensure_online()?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
 
     let resp = client
         .get(subscription_url(&base_url(), platform_name()))
@@ -741,11 +741,7 @@ pub async fn record_app_store_transaction(
     signed_transaction: &str,
 ) -> Result<Subscription, StoreError> {
     ensure_online()?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)?;
+    let client = shared_http_client()?;
     let resp = client
         .post(format!("{}/api/billing/apple/transactions", base_url()))
         .bearer_auth(access_token)
@@ -953,15 +949,11 @@ pub struct CreateRelayPairRequest {
     pub connector_device_id: String,
 }
 
-/// One reqwest client for the relay calls, matching the 30s budget the pairing
-/// calls use.
+/// One shared reqwest client for the relay calls, matching the 30s budget the
+/// pairing calls use.
 #[cfg(not(target_arch = "wasm32"))]
-fn relay_http_client() -> Result<reqwest::Client, StoreError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)
+fn relay_http_client() -> Result<&'static reqwest::Client, StoreError> {
+    shared_http_client()
 }
 
 /// Fetches the public relay endpoint directory. No account needed — the endpoint

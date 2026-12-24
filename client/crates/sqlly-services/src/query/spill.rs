@@ -79,9 +79,11 @@ pub fn take_spilled_rows(set: &SpillResultSetData) -> Option<Vec<Vec<CellValue>>
 /// Default row count at which the executor stops streaming
 /// [`QueryEvent::Rows`](super::QueryEvent::Rows) and emits a
 /// [`QueryEvent::SpillManifest`](super::QueryEvent::SpillManifest) instead.
-/// This keeps resident memory bounded for large result sets. Configurable at
-/// runtime via [`set_spill_row_threshold`].
-pub const SPILL_ROW_THRESHOLD: usize = 50_000;
+/// This keeps resident memory bounded for large result sets while letting
+/// medium narrow result sets (up to 250k rows within the 64 MB byte budget)
+/// stay completely in memory with zero disk writes. Configurable at runtime
+/// via [`set_spill_row_threshold`].
+pub const SPILL_ROW_THRESHOLD: usize = 250_000;
 
 /// Runtime override for the spill threshold. `0` means "use the default".
 static SPILL_ROW_THRESHOLD_OVERRIDE: std::sync::atomic::AtomicUsize =
@@ -243,25 +245,25 @@ impl SpillWriter {
         Ok((self.path, count))
     }
 
-    /// Finish the writer and delete its files — used for result sets that
-    /// ended below the spill threshold and never need the on-disk copy.
+    /// Drop the writer's file handles and delete its files without calling
+    /// `finish()`/`flush()` — used when abandoning an unadvertised spill file.
     fn discard(self) {
-        if let Ok((path, _)) = self.finish() {
-            let _ = std::fs::remove_file(format!("{path}.idx"));
-            let _ = std::fs::remove_file(path);
-        }
+        let Self { inner, path } = self;
+        drop(inner);
+        let _ = std::fs::remove_file(format!("{path}.idx"));
+        let _ = std::fs::remove_file(path);
     }
 }
 
 /// Tracks spill state per result set during query draining.
 ///
-/// EVERY result set is written to a spill file from row 0 as rows pass
-/// through — so a spilled set's file always contains the COMPLETE result and
-/// can back a windowed grid on its own. Rows are additionally forwarded as
-/// `QueryEvent::Rows` until the set crosses the spill threshold; beyond that
-/// the consumer switches to paging from the file. At the end, files for sets
-/// that stayed under the threshold are deleted, and a `SpillManifestData`
-/// (with FULL per-set row counts) is yielded if any set crossed it.
+/// Spill files are created **lazily**: rows are buffered in memory while a
+/// result set stays within both `threshold` and `byte_budget`, so queries that
+/// fit in memory perform zero disk writes. Only when a result set actually
+/// crosses the row threshold or byte budget are its `.bin`/`.idx` files
+/// created on disk and populated from row 0 (flushing the buffered prefix
+/// first) so the on-disk file still holds the COMPLETE result and can back a
+/// windowed grid on its own.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct SpillTracker {
     threshold: usize,
@@ -276,6 +278,11 @@ pub(super) struct SpillTracker {
     row_counts: HashMap<usize, usize>,
     /// Estimated bytes forwarded as `Rows` payloads, per result set.
     forwarded_bytes: HashMap<usize, usize>,
+    /// In-memory row prefix buffered while a result set has not yet crossed
+    /// `threshold` or `byte_budget`. Flushed into a lazily created
+    /// [`SpillWriter`] if the set later spills, or dropped with zero disk I/O
+    /// if the set finishes within budget.
+    buffered_rows: HashMap<usize, Vec<Vec<CellValue>>>,
     /// Sets that have had at least one row withheld from forwarding (by row
     /// threshold or byte budget). A suppressed set MUST reach the manifest —
     /// even if its final total lands under the row threshold — because the
@@ -287,8 +294,10 @@ pub(super) struct SpillTracker {
     /// Minimum spacing between `RowsProgress` events per result set. Field
     /// (not const) so tests can shrink it.
     progress_interval: std::time::Duration,
-    /// Complete-file writer per result set. `None` when creating the file
-    /// failed — that set falls back to forwarding every row.
+    /// Complete-file writer per result set, created lazily only once a set
+    /// crosses `threshold` or `byte_budget`. `Some(None)` when creating or
+    /// writing the file failed before advertisement — that set falls back to
+    /// forwarding every row.
     writers: HashMap<usize, Option<SpillWriter>>,
     /// Last `rows_available` advertised on a
     /// [`QueryEvent::SpillWindow`](super::QueryEvent::SpillWindow) per
@@ -318,6 +327,7 @@ impl SpillTracker {
             columns_by_index: HashMap::new(),
             row_counts: HashMap::new(),
             forwarded_bytes: HashMap::new(),
+            buffered_rows: HashMap::new(),
             suppressed: std::collections::HashSet::new(),
             last_progress_at: HashMap::new(),
             progress_interval: std::time::Duration::from_millis(50),
@@ -361,56 +371,74 @@ impl SpillTracker {
         let already = *self.row_counts.get(&index).unwrap_or(&0);
         let truncated = truncate_rows(&mut rows, already, &self.limits);
 
-        // Mirror every row to the set's complete spill file (a streaming
-        // tracker has none, so it forwards everything below).
-        let spill_files = self.spill_files;
-        let writer = self
-            .writers
-            .entry(index)
-            .or_insert_with(|| spill_files.then(|| SpillWriter::new().ok()).flatten());
-        let mut file_ok = false;
-        if let Some(writer) = writer {
-            file_ok = true;
-            for row in &rows {
-                if writer.write_row(row).is_err() {
-                    file_ok = false;
-                    break;
-                }
-            }
-            if !file_ok {
-                self.handle_writer_failure(index);
-            }
-        }
-
-        let count = self.row_counts.entry(index).or_insert(0);
-        *count += rows.len();
-        let total = *count;
-
         // A frozen set's advertised file is sealed at its flushed prefix;
         // rows past the gap are dropped (counted only) — forwarding them
         // would splice discontinuous data onto the preview, and a windowed
         // consumer could not render them anyway.
         if self.frozen.contains_key(&index) {
+            *self.row_counts.entry(index).or_insert(0) += rows.len();
             return Self::emit_truncated_cells(index, truncated, event_tx).await;
         }
 
-        // No spill file: forward EVERYTHING so no data is lost.
-        if !file_ok {
-            if event_tx
-                .send(QueryEvent::Rows { index, rows })
-                .await
-                .is_err()
+        // Streaming full-values mode: never buffer or spill, forward all rows.
+        if !self.spill_files {
+            *self.row_counts.entry(index).or_insert(0) += rows.len();
+            if !rows.is_empty()
+                && event_tx
+                    .send(QueryEvent::Rows { index, rows })
+                    .await
+                    .is_err()
             {
                 return Err(());
             }
             return Self::emit_truncated_cells(index, truncated, event_tx).await;
         }
 
-        // Forward only the prefix that fits both the remaining row allowance
-        // and the remaining byte budget; the spill file holds the rest.
-        // Suppression is terminal: resuming after a withheld row would splice
-        // later rows onto the forwarded prefix and present an interior gap as
-        // contiguous data.
+        // Already transitioned to an on-disk spill writer (or previously failed
+        // writer creation/write and fell back to forwarding).
+        if self.writers.contains_key(&index) {
+            let mut file_ok = false;
+            if let Some(Some(writer)) = self.writers.get_mut(&index) {
+                file_ok = true;
+                for row in &rows {
+                    if writer.write_row(row).is_err() {
+                        file_ok = false;
+                        break;
+                    }
+                }
+                if !file_ok {
+                    self.handle_writer_failure(index);
+                }
+            }
+
+            let count = self.row_counts.entry(index).or_insert(0);
+            *count += rows.len();
+            let total = *count;
+
+            if self.frozen.contains_key(&index) {
+                return Self::emit_truncated_cells(index, truncated, event_tx).await;
+            }
+
+            if !file_ok {
+                if !rows.is_empty()
+                    && event_tx
+                        .send(QueryEvent::Rows { index, rows })
+                        .await
+                        .is_err()
+                {
+                    return Err(());
+                }
+                return Self::emit_truncated_cells(index, truncated, event_tx).await;
+            }
+
+            if self.suppressed.contains(&index) {
+                self.maybe_send_progress(index, total, event_tx).await?;
+            }
+            return Self::emit_truncated_cells(index, truncated, event_tx).await;
+        }
+
+        // Still within budget (no disk files created yet). Check how much of
+        // this batch fits both the remaining row allowance and the byte budget.
         let row_allowance = if self.suppressed.contains(&index) {
             0
         } else {
@@ -428,6 +456,81 @@ impl SpillTracker {
         }
         let withheld = fit < rows.len();
 
+        if !withheld {
+            // Entire batch fits in memory: buffer a copy in case a later batch
+            // crosses the threshold, forward the rows, and touch zero files.
+            if !rows.is_empty() {
+                self.buffered_rows
+                    .entry(index)
+                    .or_default()
+                    .extend(rows.iter().cloned());
+                *self.row_counts.entry(index).or_insert(0) += rows.len();
+                if event_tx
+                    .send(QueryEvent::Rows { index, rows })
+                    .await
+                    .is_err()
+                {
+                    return Err(());
+                }
+            }
+            return Self::emit_truncated_cells(index, truncated, event_tx).await;
+        }
+
+        // Crossing the threshold or byte budget: lazily create the spill file
+        // now and flush the buffered prefix (from row 0) plus this batch so
+        // the on-disk file contains the complete result set.
+        let buffered = self.buffered_rows.remove(&index).unwrap_or_default();
+        let mut file_ok = false;
+        match SpillWriter::new() {
+            Ok(mut writer) => {
+                let mut ok = true;
+                for row in &buffered {
+                    if writer.write_row(row).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                drop(buffered);
+                if ok {
+                    for row in &rows {
+                        if writer.write_row(row).is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    self.writers.insert(index, Some(writer));
+                    file_ok = true;
+                } else {
+                    self.writers.insert(index, Some(writer));
+                    self.handle_writer_failure(index);
+                }
+            }
+            Err(_) => {
+                drop(buffered);
+                self.writers.insert(index, None);
+            }
+        }
+
+        let count = self.row_counts.entry(index).or_insert(0);
+        *count += rows.len();
+        let total = *count;
+
+        // Spill file could not be created or populated: forward EVERYTHING so
+        // no data is lost.
+        if !file_ok {
+            if !rows.is_empty()
+                && event_tx
+                    .send(QueryEvent::Rows { index, rows })
+                    .await
+                    .is_err()
+            {
+                return Err(());
+            }
+            return Self::emit_truncated_cells(index, truncated, event_tx).await;
+        }
+
         if fit > 0 {
             let mut payload = rows;
             payload.truncate(fit);
@@ -443,12 +546,8 @@ impl SpillTracker {
             }
         }
 
-        if withheld {
-            self.suppressed.insert(index);
-        }
-        if self.suppressed.contains(&index) {
-            self.maybe_send_progress(index, total, event_tx).await?;
-        }
+        self.suppressed.insert(index);
+        self.maybe_send_progress(index, total, event_tx).await?;
         Self::emit_truncated_cells(index, truncated, event_tx).await
     }
 
@@ -474,6 +573,7 @@ impl SpillTracker {
     /// so the consumer's backing finalizes and deletion ownership transfers
     /// as the `SpillWindow` contract promises.
     fn handle_writer_failure(&mut self, index: usize) {
+        self.buffered_rows.remove(&index);
         if let Some(broken) = self.writers.insert(index, None).flatten() {
             match self.advertised.get(&index).copied() {
                 Some(flushed) => {
@@ -916,8 +1016,8 @@ mod tests {
         std::fs::remove_file(format!("{}.idx", rs.spill_file)).ok();
     }
 
-    /// A result set that stays under the threshold must leave no spill files
-    /// behind — the mirror file is deleted when the tracker finishes.
+    /// A result set that stays under the threshold creates NO spill files on
+    /// disk at all (zero disk writes) and yields no manifest.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spill_tracker_deletes_files_for_small_sets() {
         let (event_tx, mut event_rx) = mpsc::channel::<QueryEvent>(32);
@@ -934,25 +1034,33 @@ mod tests {
             .handle_rows(0, vec![vec![CellValue::I64(1)]], &event_tx)
             .await
             .unwrap();
-        let path = tracker
-            .writers
-            .get(&0)
-            .and_then(|w| w.as_ref())
-            .map(|w| w.path.clone())
-            .expect("mirror file exists during the stream");
-        assert!(std::path::Path::new(&path).exists());
+        assert!(
+            !tracker.writers.contains_key(&0),
+            "under-threshold result set must not create any spill file on disk"
+        );
+        assert_eq!(tracker.buffered_rows.get(&0).map(Vec::len), Some(1));
         drop(event_tx);
         while event_rx.recv().await.is_some() {}
 
         assert!(tracker.into_manifest().is_none());
-        assert!(
-            !std::path::Path::new(&path).exists(),
-            "under-threshold spill file must be deleted"
-        );
-        assert!(
-            !std::path::Path::new(&format!("{path}.idx")).exists(),
-            "sidecar must be deleted too"
-        );
+    }
+
+    #[test]
+    fn default_spill_threshold_is_250k_rows_with_64mb_budget() {
+        assert_eq!(SPILL_ROW_THRESHOLD, 250_000);
+        assert_eq!(RESULT_MEMORY_BUDGET_BYTES, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn spill_writer_discard_closes_and_unlinks_without_finish() {
+        let mut writer = SpillWriter::new().expect("create spill writer");
+        let path = writer.path.clone();
+        writer.write_row(&[CellValue::I64(42)]).unwrap();
+        assert!(std::path::Path::new(&path).exists());
+        assert!(std::path::Path::new(&format!("{path}.idx")).exists());
+        writer.discard();
+        assert!(!std::path::Path::new(&path).exists());
+        assert!(!std::path::Path::new(&format!("{path}.idx")).exists());
     }
 
     fn int_column() -> Vec<ResultColumn> {
@@ -1330,12 +1438,10 @@ mod tests {
             }
         }
         let advertised = advertised.expect("suppressed set advertised a window");
-        let small_path = tracker
-            .writers
-            .get(&1)
-            .and_then(|w| w.as_ref())
-            .map(|w| w.path.clone())
-            .expect("small set has a mirror file");
+        assert!(
+            !tracker.writers.contains_key(&1),
+            "under-threshold set never creates a spill file on disk"
+        );
         drop(event_tx);
 
         // Simulated cancel: the drain still calls into_manifest() before the
@@ -1346,10 +1452,6 @@ mod tests {
         assert!(
             std::path::Path::new(&advertised).exists(),
             "windowed file survives cancel until the manifest owner deletes it"
-        );
-        assert!(
-            !std::path::Path::new(&small_path).exists(),
-            "under-threshold file is discarded on cancel"
         );
         discard_manifest_files(&manifest);
         assert!(!std::path::Path::new(&advertised).exists());
@@ -1428,12 +1530,11 @@ mod tests {
         tracker.record_columns(0, int_column());
         let rows: Vec<Vec<CellValue>> = (0..5i64).map(|i| vec![CellValue::I64(i)]).collect();
         tracker.handle_rows(0, rows, &event_tx).await.unwrap();
-        let path = tracker
-            .writers
-            .get(&0)
-            .and_then(|w| w.as_ref())
-            .map(|w| w.path.clone())
-            .expect("writer exists");
+        // Simulate an unadvertised spill writer (e.g. failure during initial
+        // lazy spill creation before any `SpillWindow` has been sent).
+        let writer = SpillWriter::new().expect("create spill writer");
+        let path = writer.path.clone();
+        tracker.writers.insert(0, Some(writer));
 
         tracker.handle_writer_failure(0);
         assert!(

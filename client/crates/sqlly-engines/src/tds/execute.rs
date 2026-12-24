@@ -385,6 +385,7 @@ async fn execute_on_client_with(
     // Terminal event: a run where any batch errored ends in `Error` (so the UI
     // shows a failed status and the per-batch `Msg …` lines already in the
     // stream stay as the detail), otherwise a clean `QueryCompleted`.
+    client.touch();
     let first_error_for_outcome = first_error.clone();
     match first_error {
         Some(error) => {
@@ -541,44 +542,19 @@ async fn run_one_batch(
     // count is then the SELECT's row count, not a DML "rows affected".
     let mut statement_has_result_set = false;
 
-    // The row stream is polled inside a `select!` against a flush timer, so it
-    // must be pinned.
+    // The row stream is polled inside a `select!` against a reusable flush
+    // timer, so both are pinned once outside the loop.
     tokio::pin!(stream);
+    let flush_timer = tokio::time::sleep(ROW_FLUSH_INTERVAL);
+    tokio::pin!(flush_timer);
 
     'items: loop {
-        // Arm the flush timer only when there is a partial batch waiting;
-        // otherwise there is nothing to time out and we simply block on the
-        // stream. Racing the timer against the next stream item is what lets a
-        // slowly-trickling result set surface rows on a steady cadence instead
-        // of stalling in `pending_rows` until end-of-stream.
-        let flush_timer = async {
-            if pending_rows.is_empty() {
-                // Never resolves: leaves the stream as the only ready branch.
-                std::future::pending::<()>().await
-            } else {
-                tokio::time::sleep(ROW_FLUSH_INTERVAL).await
-            }
-        };
-
+        // Poll the row stream FIRST (`biased;`) so ready rows never touch the
+        // timer; only arm the reusable timer when a partial batch is waiting
+        // (reset on the empty -> non-empty transition below).
+        let has_pending = !pending_rows.is_empty();
         let item = tokio::select! {
             biased;
-            // Flush a partial batch that has aged past the interval.
-            _ = flush_timer => {
-                if let (Some(tx), Some(rsi)) = (rows_tx, pending_rsi)
-                    && !pending_rows.is_empty()
-                {
-                    let rows = std::mem::take(&mut pending_rows);
-                    if tx
-                        .send(RowBatch::new(session_id.clone(), rsi, rows))
-                        .await
-                        .is_err()
-                    {
-                        consumer_gone = true;
-                        break 'items;
-                    }
-                }
-                continue 'items;
-            }
             next = stream.try_next() => match next {
                 Ok(item) => item,
                 // Server SQL error: report it and KEEP draining — with error
@@ -595,6 +571,23 @@ async fn run_one_batch(
                 }
                 Err(err) => return Err(to_query_error(err)),
             },
+            // Flush a partial batch that has aged past the interval.
+            _ = &mut flush_timer, if has_pending => {
+                if let (Some(tx), Some(rsi)) = (rows_tx, pending_rsi)
+                    && !pending_rows.is_empty()
+                {
+                    let rows = std::mem::take(&mut pending_rows);
+                    if tx
+                        .send(RowBatch::new(session_id.clone(), rsi, rows))
+                        .await
+                        .is_err()
+                    {
+                        consumer_gone = true;
+                        break 'items;
+                    }
+                }
+                continue 'items;
+            }
         };
 
         let Some(item) = item else {
@@ -651,6 +644,7 @@ async fn run_one_batch(
                     // giving the server read loop real backpressure so rows are
                     // never dropped. If the consumer is gone, stop pulling.
                     Some(tx) => {
+                        let was_empty = pending_rows.is_empty();
                         pending_rsi = Some(rsi);
                         pending_rows.push(cells);
                         if size_flush_ready(pending_rows.len(), ROW_BATCH_TARGET) {
@@ -663,6 +657,10 @@ async fn run_one_batch(
                                 consumer_gone = true;
                                 break 'items;
                             }
+                        } else if was_empty {
+                            flush_timer
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + ROW_FLUSH_INTERVAL);
                         }
                     }
                     // Fallback for callers that did not provide a row channel:
@@ -798,6 +796,7 @@ pub async fn execute_batch_on_client(client: &mut TdsClient, sql: &str) -> Studi
         .into_results()
         .await
         .map_err(to_query_error)?;
+    client.touch();
     Ok(())
 }
 
@@ -816,40 +815,44 @@ pub async fn query_rows_on_client(
     let wrapped: Vec<TdsParam<'_>> = params.iter().map(TdsParam).collect();
     let refs: Vec<&dyn tiberius::ToSql> =
         wrapped.iter().map(|p| p as &dyn tiberius::ToSql).collect();
-    let mut stream = client.query(sql, &refs).await.map_err(to_query_error)?;
     let mut sets: Vec<sqlly_core::MaterializedResultSet> = Vec::new();
-    while let Some(item) = stream.try_next().await.map_err(to_query_error)? {
-        match item {
-            QueryItem::Metadata(metadata) => {
-                sets.push(sqlly_core::MaterializedResultSet {
-                    columns: metadata
-                        .columns()
-                        .iter()
-                        .map(|column| ResultColumn {
-                            name: column.name().to_string(),
-                            data_type: column_type_to_sql_name(column.column_type()).to_string(),
-                            nullable: true,
-                        })
-                        .collect(),
-                    rows: Vec::new(),
-                });
-            }
-            QueryItem::Row(row) => {
-                let cells = row.into_iter().map(column_data_to_cell).collect::<Vec<_>>();
-                match sets.last_mut() {
-                    Some(set) => set.rows.push(cells),
-                    // Defensive: a row before any metadata frame should not
-                    // happen; give it a set so it is not silently dropped.
-                    None => sets.push(sqlly_core::MaterializedResultSet {
-                        columns: Vec::new(),
-                        rows: vec![cells],
-                    }),
+    {
+        let mut stream = client.query(sql, &refs).await.map_err(to_query_error)?;
+        while let Some(item) = stream.try_next().await.map_err(to_query_error)? {
+            match item {
+                QueryItem::Metadata(metadata) => {
+                    sets.push(sqlly_core::MaterializedResultSet {
+                        columns: metadata
+                            .columns()
+                            .iter()
+                            .map(|column| ResultColumn {
+                                name: column.name().to_string(),
+                                data_type: column_type_to_sql_name(column.column_type())
+                                    .to_string(),
+                                nullable: true,
+                            })
+                            .collect(),
+                        rows: Vec::new(),
+                    });
                 }
+                QueryItem::Row(row) => {
+                    let cells = row.into_iter().map(column_data_to_cell).collect::<Vec<_>>();
+                    match sets.last_mut() {
+                        Some(set) => set.rows.push(cells),
+                        // Defensive: a row before any metadata frame should not
+                        // happen; give it a set so it is not silently dropped.
+                        None => sets.push(sqlly_core::MaterializedResultSet {
+                            columns: Vec::new(),
+                            rows: vec![cells],
+                        }),
+                    }
+                }
+                // Only yielded by opt-in streams; `query()` streams never carry them.
+                QueryItem::Info(_) | QueryItem::Done(_) => {}
             }
-            // Only yielded by opt-in streams; `query()` streams never carry them.
-            QueryItem::Info(_) | QueryItem::Done(_) => {}
         }
     }
+    client.touch();
     Ok(sets)
 }
 
@@ -868,7 +871,9 @@ pub async fn execute_params_on_client(
     let refs: Vec<&dyn tiberius::ToSql> =
         wrapped.iter().map(|p| p as &dyn tiberius::ToSql).collect();
     let result = client.execute(sql, &refs).await.map_err(to_query_error)?;
-    Ok(result.total())
+    let total = result.total();
+    client.touch();
+    Ok(total)
 }
 
 #[cfg(test)]

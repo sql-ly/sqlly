@@ -125,6 +125,9 @@ impl AppView {
             // Native macOS application menu. gpui's native menu items carry no
             // per-item enabled state or tooltip, so engine gating there stays
             // at invocation time (`require_admin_tool` reports the reason).
+            // Windows and Linux draw `WindowMenuBar` below and never render
+            // GPUI's native menu store, so skip the duplicate build there.
+            #[cfg(target_os = "macos")]
             app.set_menus(crate::menu_bar::build_menus(connected));
             // Windows/Linux in-window menu bar (idle on macOS) — this one is
             // ours, so unavailable engine-gated actions gray out with the
@@ -145,10 +148,14 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 22] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 23] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
+            (
+                OracleEnterpriseStudio::name_for_type(),
+                "tools.oracleEnterpriseStudio",
+            ),
             (ObjectBrowserTool::name_for_type(), "tools.objectBrowser"),
             (IndexAnalyzerTool::name_for_type(), "tools.indexAnalyzer"),
             (
@@ -1044,6 +1051,10 @@ impl AppView {
             "tools.redisClusterTopology" => self.open_redis_cluster_topology(cx),
             "tools.clickhouseHealthDoctor" => self.open_clickhouse_health_doctor(None, cx),
             "tools.clickhouseStorageStudio" => self.open_clickhouse_storage_studio(None, None, cx),
+            "tools.oracleEnterpriseStudio" => self.open_oracle_enterprise_studio(
+                sqlly_services::oracle_enterprise::OracleStudioTab::HealthCheck,
+                cx,
+            ),
             "tools.objectBrowser" => self.handle_object_browser(&ObjectBrowserTool, window, cx),
             "tools.indexAnalyzer" => self.handle_index_analyzer(&IndexAnalyzerTool, window, cx),
             "tools.testDataGenerator" => {
@@ -1515,6 +1526,7 @@ impl AppView {
         "tools.redisClusterTopology",
         "tools.clickhouseHealthDoctor",
         "tools.clickhouseStorageStudio",
+        "tools.oracleEnterpriseStudio",
         "tools.objectBrowser",
         "tools.indexAnalyzer",
         "tools.testDataGenerator",
@@ -1729,7 +1741,7 @@ impl AppView {
         );
         // Disarm any pending session-autosave timer: firing after the wipe
         // below would re-create session.json out of "delete everything".
-        self.session_autosave_token = self.session_autosave_token.wrapping_add(1);
+        self.cancel_session_autosave(cx);
         let token_cache = self.entra_token_cache.clone();
         let token_refs = self
             .entra_accounts_registry
@@ -2326,6 +2338,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::ensure_all_bundled_fonts_registered(cx);
         if self.overlays.preferences_window.is_some() {
             return;
         }
@@ -3060,7 +3073,18 @@ mod menu_gating_tests {
 
     #[test]
     fn sql_server_keeps_all_tools_enabled() {
-        assert!(AppView::engine_gated_menu_actions(Some(DatabaseType::SqlServer)).is_empty());
+        // Only the Oracle DBA console belongs to another engine.
+        let disabled = AppView::engine_gated_menu_actions(Some(DatabaseType::SqlServer));
+        assert_eq!(
+            disabled.keys().copied().collect::<Vec<_>>(),
+            [super::OracleEnterpriseStudio::name_for_type()]
+        );
+    }
+
+    #[test]
+    fn oracle_keeps_its_enterprise_studio_enabled() {
+        let disabled = AppView::engine_gated_menu_actions(Some(DatabaseType::Oracle));
+        assert!(!disabled.contains_key(super::OracleEnterpriseStudio::name_for_type()));
     }
 
     #[test]

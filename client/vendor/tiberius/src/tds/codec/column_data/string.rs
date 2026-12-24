@@ -23,10 +23,22 @@ where
                 .ok_or_else(|| Error::Protocol("string column missing collation".into()))?;
             let encoder = collation.encoding()?;
 
+            // SQLLY patch: pure-ASCII payloads in ASCII-compatible codepages move
+            // the owned Vec<u8> directly into a String with zero copy, skipping
+            // encoding_rs + String cloning. Non-ASCII-compatible encodings such as
+            // UTF-16LE never take this path.
+            if encoder.is_ascii_compatible() && buf.is_ascii() {
+                let s = String::from_utf8(buf)
+                    .map_err(|_| Error::Encoding("invalid sequence".into()))?;
+                return Ok(Some(s.into()));
+            }
+
+            // SQLLY patch: use `into_owned()` to avoid an extra allocation when
+            // encoding_rs already returned `Cow::Owned`.
             let s = encoder
                 .decode_without_bom_handling_and_without_replacement(buf.as_ref())
                 .ok_or_else(|| Error::Encoding("invalid sequence".into()))?
-                .to_string();
+                .into_owned();
 
             Ok(Some(s.into()))
         }
@@ -130,5 +142,54 @@ mod tests {
             }
             other => panic!("expected a protocol error, got {other:?}"),
         }
+    }
+
+    // SQLLY patch: verify ASCII fast path, non-ASCII slow path, and UTF-16LE exclusion.
+    #[tokio::test]
+    async fn decode_bigvarchar_ascii_fast_path_and_non_ascii_and_utf16() {
+        // Pure ASCII under Windows-1252 (LCID 0x0409) takes the zero-copy fast path.
+        let win1252 = Collation::new(0x0409, 0);
+        let mut buf = BytesMut::new();
+        buf.put_u16_le(5);
+        buf.put_slice(b"Hello");
+        let value = decode(
+            &mut buf.into_sql_read_bytes(),
+            VarLenType::BigVarChar,
+            10,
+            Some(win1252),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value.as_deref(), Some("Hello"));
+
+        // Non-ASCII byte (0xE9 = 'é' in Windows-1252) falls back to encoding_rs.
+        let mut buf = BytesMut::new();
+        buf.put_u16_le(4);
+        buf.put_slice(&[b'c', b'a', b'f', 0xE9]);
+        let value = decode(
+            &mut buf.into_sql_read_bytes(),
+            VarLenType::BigVarChar,
+            10,
+            Some(win1252),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value.as_deref(), Some("café"));
+
+        // UTF-16LE collation (LCID 0x0439) with all bytes < 0x80 (`[0x41, 0x00]`)
+        // must NOT take the ASCII fast path — it must decode as "A", not "A\0".
+        let utf16le = Collation::new(0x0439, 0);
+        let mut buf = BytesMut::new();
+        buf.put_u16_le(2);
+        buf.put_slice(&[0x41, 0x00]);
+        let value = decode(
+            &mut buf.into_sql_read_bytes(),
+            VarLenType::BigVarChar,
+            10,
+            Some(utf16le),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value.as_deref(), Some("A"));
     }
 }

@@ -6,16 +6,19 @@
 //! real network calls — and so the production wiring here is just one line:
 //! `EntraTokenClient::new(ReqwestHttpTransport::new(), ...)`.
 
+use std::sync::{Arc, OnceLock};
+
 use reqwest::Client;
 use sqlly_services::security::token_flow::{HttpResponse, HttpTransport, TokenFlowError};
 
-/// Production transport. Wraps a `reqwest::Client` (already shared across
-/// the app for SQL Server / Azure ARM calls) and proxies the OAuth form-POST
-/// seam. Holds no per-request state — safe to construct once and share across
-/// many sign-in / refresh calls.
+/// Production transport. Wraps a lazily constructed `reqwest::Client` (shared
+/// across clones via `Arc<OnceLock<Client>>`) and proxies the OAuth form-POST
+/// seam. Holds no per-request state — safe to construct cheaply at startup and
+/// share across many sign-in / refresh calls without paying TLS / root-store
+/// initialization cost until an Azure HTTP call actually runs.
 #[derive(Clone, Debug)]
 pub struct ReqwestHttpTransport {
-    client: Client,
+    client: Arc<OnceLock<Client>>,
 }
 
 impl ReqwestHttpTransport {
@@ -24,19 +27,32 @@ impl ReqwestHttpTransport {
     /// session resumption, so the OAuth latency is in the single-digit-ms
     /// after the first sign-in.
     pub fn new(client: Client) -> Self {
-        Self { client }
+        let cell = OnceLock::new();
+        let _ = cell.set(client);
+        Self {
+            client: Arc::new(cell),
+        }
     }
 
-    /// Convenience: build a `reqwest::Client` with the configuration we want
-    /// for OAuth — rustls + JSON + a generous timeout (token endpoints are on
-    /// the Microsoft login hot path, expected latency < 1s).
+    /// Convenience: return a transport whose `reqwest::Client` is built lazily
+    /// on first HTTP request — rustls + JSON + a generous 30s timeout (token
+    /// endpoints are on the Microsoft login hot path, expected latency < 1s).
     pub fn build_default() -> Result<Self, TokenFlowError> {
+        Ok(Self {
+            client: Arc::new(OnceLock::new()),
+        })
+    }
+
+    fn client(&self) -> Result<&Client, TokenFlowError> {
+        if let Some(client) = self.client.get() {
+            return Ok(client);
+        }
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client::builder()
+        let built = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
-        Ok(Self { client })
+        Ok(self.client.get_or_init(|| built))
     }
 
     /// Look up the device's public IPv4 via `api.ipify.org`. The endpoint
@@ -47,8 +63,13 @@ impl ReqwestHttpTransport {
     pub async fn lookup_public_ip(&self) -> Result<String, String> {
         const ENDPOINT: &str = "https://api.ipify.org";
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-        let response = self
-            .client
+        let client = self.client().map_err(|e| {
+            crate::localization::format(
+                "connections.azure.public_ip_request_failed",
+                &[("error", &e.to_string())],
+            )
+        })?;
+        let response = client
             .get(ENDPOINT)
             .timeout(TIMEOUT)
             .send()
@@ -84,8 +105,8 @@ impl HttpTransport for ReqwestHttpTransport {
         url: &str,
         form: &[(&str, &str)],
     ) -> Result<HttpResponse, TokenFlowError> {
-        let response = self
-            .client
+        let client = self.client()?;
+        let response = client
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(form)
@@ -105,8 +126,8 @@ impl HttpTransport for ReqwestHttpTransport {
         url: &str,
         access_token: &str,
     ) -> Result<HttpResponse, TokenFlowError> {
-        let response = self
-            .client
+        let client = self.client()?;
+        let response = client
             .get(url)
             .bearer_auth(access_token)
             .send()
@@ -126,8 +147,8 @@ impl HttpTransport for ReqwestHttpTransport {
         access_token: &str,
         body_json: &str,
     ) -> Result<HttpResponse, TokenFlowError> {
-        let response = self
-            .client
+        let client = self.client()?;
+        let response = client
             .put(url)
             .bearer_auth(access_token)
             .header("Content-Type", "application/json")

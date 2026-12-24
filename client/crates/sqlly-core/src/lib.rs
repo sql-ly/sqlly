@@ -20,6 +20,7 @@ pub mod kusto_endpoint;
 pub mod lance_remote;
 pub mod object_model;
 pub mod operational;
+pub mod oracle_tns;
 pub mod redact;
 // Writes the crash log with std::fs; a browser tab has no filesystem and
 // panics already reach the console via console_error_panic_hook.
@@ -81,6 +82,12 @@ pub use event::{
 pub use kusto_endpoint::{KustoEndpoint, KustoEndpointError, is_kusto_host, kusto_token_scope};
 pub use object_model::*;
 pub use operational::*;
+pub use oracle_tns::{
+    OracleConnectionOptions, OracleSessionRole, TnsAddress, TnsEntry, discover_tnsnames_paths,
+    parse_tnsnames,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use oracle_tns::{discover_tns_entries, resolve_tns_alias};
 #[cfg(not(target_arch = "wasm32"))]
 pub use panic_hook::{crash_log_path, install_panic_hook};
 pub use profile_store::{

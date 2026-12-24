@@ -200,35 +200,59 @@ fn strip_tenant_scope_keys(json: &mut Value) {
     }
 }
 
+/// Single-file version stamp recording the last [`CONFIG_VERSION`] this data
+/// directory was migrated to, so subsequent launches skip probing every
+/// settings JSON file.
+const VERSION_STAMP_FILE: &str = "config-version.stamp";
+
 /// Migrate every settings file once per process. Runs before any settings
 /// are loaded; a file that is missing or not valid JSON is left untouched
 /// (its loader already falls back to defaults).
 pub fn migrate_settings_files() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        use crate::host_storage::{StorageArea, load_text, store_text};
-        for name in SETTINGS_FILES {
-            let Some(text) = load_text(StorageArea::Data, name) else {
-                continue;
-            };
-            let Ok(mut json) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            if !migrate_settings(&mut json) {
-                continue;
+    ONCE.call_once(migrate_settings_files_in_storage);
+}
+
+fn migrate_settings_files_in_storage() {
+    use crate::host_storage::{StorageArea, load_text, store_text};
+    if let Some(stamp) = load_text(StorageArea::Data, VERSION_STAMP_FILE)
+        && stamp.trim().parse::<u32>().ok() == Some(CONFIG_VERSION)
+    {
+        return;
+    }
+    let mut all_ok = true;
+    for name in SETTINGS_FILES {
+        let Some(text) = load_text(StorageArea::Data, name) else {
+            continue;
+        };
+        let Ok(mut json) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if !migrate_settings(&mut json) {
+            continue;
+        }
+        match serde_json::to_string_pretty(&json) {
+            Ok(text) => {
+                if let Err(error) = store_text(StorageArea::Data, name, &text) {
+                    all_ok = false;
+                    tracing::warn!(file = name, %error, "could not rewrite migrated settings");
+                }
             }
-            match serde_json::to_string_pretty(&json) {
-                Ok(text) => {
-                    if let Err(error) = store_text(StorageArea::Data, name, &text) {
-                        tracing::warn!(file = name, %error, "could not rewrite migrated settings");
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(file = name, %error, "could not serialize migrated settings");
-                }
+            Err(error) => {
+                all_ok = false;
+                tracing::warn!(file = name, %error, "could not serialize migrated settings");
             }
         }
-    });
+    }
+    if all_ok
+        && let Err(error) = store_text(
+            StorageArea::Data,
+            VERSION_STAMP_FILE,
+            &CONFIG_VERSION.to_string(),
+        )
+    {
+        tracing::warn!(%error, "could not write config version stamp");
+    }
 }
 
 #[cfg(test)]
@@ -396,5 +420,61 @@ mod tests {
         assert_eq!(settings_version(&json), CONFIG_VERSION);
         let back: Prefs = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(back, Prefs { size: 7 });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn version_stamp_short_circuits_repeat_launches_and_reruns_when_older() {
+        use crate::host_storage::{StorageArea, load_text, store_text, test_support};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = test_support::redirect_storage(dir.path().to_path_buf());
+
+        store_text(
+            StorageArea::Data,
+            "appearance-preferences.json",
+            r#"{"configVersion": 2, "editorFont": "Menlo"}"#,
+        )
+        .unwrap();
+
+        migrate_settings_files_in_storage();
+
+        assert_eq!(
+            load_text(StorageArea::Data, VERSION_STAMP_FILE).as_deref(),
+            Some(CONFIG_VERSION.to_string().as_str())
+        );
+        let migrated: Value = serde_json::from_str(
+            &load_text(StorageArea::Data, "appearance-preferences.json").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings_version(&migrated), CONFIG_VERSION);
+        assert_eq!(migrated["editorFont"], crate::DEFAULT_EDITOR_FONT);
+
+        // Once the stamp matches CONFIG_VERSION, subsequent launches return in
+        // a single read without probing settings files again.
+        store_text(
+            StorageArea::Data,
+            "sql-formatting.json",
+            r#"{"configVersion": 3, "formatOnPaste": false}"#,
+        )
+        .unwrap();
+        migrate_settings_files_in_storage();
+        let untouched: Value =
+            serde_json::from_str(&load_text(StorageArea::Data, "sql-formatting.json").unwrap())
+                .unwrap();
+        assert_eq!(settings_version(&untouched), 3);
+
+        // An older stamp triggers migration again and updates the stamp.
+        store_text(StorageArea::Data, VERSION_STAMP_FILE, "3").unwrap();
+        migrate_settings_files_in_storage();
+        let updated: Value =
+            serde_json::from_str(&load_text(StorageArea::Data, "sql-formatting.json").unwrap())
+                .unwrap();
+        assert_eq!(settings_version(&updated), CONFIG_VERSION);
+        assert_eq!(updated["formatOnPaste"], true);
+        assert_eq!(
+            load_text(StorageArea::Data, VERSION_STAMP_FILE).as_deref(),
+            Some(CONFIG_VERSION.to_string().as_str())
+        );
     }
 }

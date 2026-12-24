@@ -346,6 +346,9 @@ pub struct CredentialConnection {
     /// Snowflake, BigQuery, Databricks and Redshift settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    /// Oracle Database role, proxy user, wallet and session settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entra_account: Option<CredentialEntraAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1141,7 +1144,15 @@ fn plan_connection(
 
     // ---- authentication ----
     let mut sql_account = None;
+    let external_auth = engine == DatabaseType::Oracle
+        && connection
+            .oracle_options
+            .as_ref()
+            .is_some_and(|options| options.external_auth);
     let auth = match &connection.authentication {
+        // The operating system, Kerberos or a wallet signs in, so there is no
+        // user name or password to give.
+        None | Some(CredentialAuth::None) if external_auth => None,
         None | Some(CredentialAuth::None) => {
             if !file_engine {
                 problems.push(format!(
@@ -1168,6 +1179,7 @@ fn plan_connection(
             if account.is_none()
                 && username.is_none()
                 && engine.connection_kind() != ConnectionKind::Resp
+                && !external_auth
             {
                 problems.push(format!("{at}: sql-login needs a username (or an account)"));
             }
@@ -1365,6 +1377,15 @@ fn plan_connection(
         .warehouse
         .clone()
         .or_else(|| crate::warehouse::WarehouseSettings::default_for(engine));
+    profile.oracle_options = connection
+        .oracle_options
+        .clone()
+        .and_then(crate::oracle_tns::OracleConnectionOptions::normalized);
+    if profile.oracle_options.is_some() && engine != DatabaseType::Oracle {
+        problems.push(format!(
+            "{at}: oracle_options only applies to Oracle Database"
+        ));
+    }
     problems.extend(
         profile
             .validate_warehouse()
@@ -1598,8 +1619,12 @@ pub fn export_connection(
     lookup: &mut SecretLookup<'_>,
 ) -> CredentialConnection {
     let file_engine = is_file_engine(profile.database_type);
+    let external_auth = profile
+        .oracle_options
+        .as_ref()
+        .is_some_and(|options| options.external_auth);
     let authentication = match &profile.authentication {
-        AuthenticationType::SqlLogin { .. } if file_engine => CredentialAuth::None,
+        AuthenticationType::SqlLogin { .. } if file_engine || external_auth => CredentialAuth::None,
         AuthenticationType::SqlLogin {
             username,
             secret_ref,
@@ -1729,6 +1754,7 @@ pub fn export_connection(
         redis_entra_user: profile.redis_entra_user.clone(),
         clickhouse_native_port: profile.clickhouse_native_port,
         warehouse: profile.warehouse.clone(),
+        oracle_options: profile.oracle_options.clone(),
         entra_account: profile
             .entra_account
             .as_ref()
@@ -2145,6 +2171,36 @@ mod tests {
             assert_ne!(bad, json);
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn oracle_options_import_and_export() {
+        let json = r#"{ "format": "sqlly-credentials", "version": 1, "connections": [
+            { "name": "ora", "engine": "oracle", "server": "prod_high",
+              "oracle_options": { "session_role": "sysdg", "external_auth": true,
+                "tns_admin": "/tns", "module": "  " } }
+        ] }"#;
+        let profile = parse(json).unwrap().connections.remove(0).profile;
+        let options = profile.oracle_options.clone().unwrap();
+        assert!(options.external_auth);
+        assert_eq!(options.tns_admin.as_deref(), Some("/tns"));
+        assert_eq!(options.module, None);
+
+        let mut lookup = |r: &SecretRef| Some(r.key.clone());
+        let exported = export_connection(&profile, None, None, &mut lookup);
+        let file = format!(
+            r#"{{ "format": "sqlly-credentials", "version": 1, "connections": [{}] }}"#,
+            serde_json::to_string(&exported).unwrap()
+        );
+        let mut again = parse(&file).unwrap().connections.remove(0).profile;
+        again.id = profile.id;
+        assert_eq!(again, profile);
+
+        assert!(parse(&json.replace("\"oracle\"", "\"postgresql\"")).is_err());
+        assert!(
+            parse(&json.replace("\"external_auth\": true,", "")).is_err(),
+            "a user name is needed without external sign-in"
+        );
     }
 
     #[test]

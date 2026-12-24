@@ -714,14 +714,19 @@ pub async fn execute_on_client(
     use futures::StreamExt;
 
     let policed = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
-    // The simple-query protocol reports column names only and renders every
-    // value as text, which would leave `int`/`numeric` columns labelled
-    // `text` in the grid and exported as strings. Parsing the batch first
-    // (never executing it) yields the declared column types for a
-    // single-statement batch; anything the server will not prepare —
-    // multi-statement batches, COPY, a statement the simple query is about
-    // to reject anyway — falls back to the text-only shape.
-    let mut declared = declared_columns(client, sql).await;
+    // The simple-query protocol in `tokio-postgres` exposes column names only
+    // (`SimpleColumn` drops type OIDs) and renders every value as text, which
+    // would leave `int`/`numeric` columns labelled `text` in the grid and
+    // exported as strings. Preparing a single row-returning statement first
+    // (never executing it) yields the declared column types; multi-statement
+    // batches (which PostgreSQL's `Parse` always rejects) and statements that
+    // cannot return rows (DDL, transaction control, DML without `RETURNING`)
+    // skip the extra round-trip altogether.
+    let mut declared = if should_prepare_declared_columns(sql) {
+        declared_columns(client, sql).await
+    } else {
+        None
+    };
     // Notices left over from work outside a run (catalog reads, startup SQL)
     // do not belong to this batch.
     client.notices.drain();
@@ -745,19 +750,35 @@ pub async fn execute_on_client(
     // row count is then the SELECT row count the streamer already tracks,
     // not a separate DML "rows affected".
     let mut command_has_result_set = false;
+    let flush_timer = tokio::time::sleep(crate::driver::ROW_FLUSH_INTERVAL);
+    tokio::pin!(flush_timer);
+    let mut armed_deadline: Option<std::time::Instant> = None;
     loop {
         // Race the next server message against the pending batch's flush
         // deadline so a slow producer still surfaces buffered rows on time.
-        let message = match streamer.pending_flush_deadline() {
-            Some(deadline) => tokio::select! {
+        // Reuse a single pinned `Sleep` reset only when the batch's deadline
+        // changes (once per batch instead of once per row).
+        let deadline = streamer.pending_flush_deadline();
+        if deadline != armed_deadline {
+            if let Some(d) = deadline {
+                flush_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::from_std(d));
+            }
+            armed_deadline = deadline;
+        }
+        let message = if armed_deadline.is_some() {
+            tokio::select! {
                 biased;
                 message = stream.next() => message,
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                _ = &mut flush_timer => {
                     streamer.flush_now().await;
+                    armed_deadline = None;
                     continue;
                 }
-            },
-            None => stream.next().await,
+            }
+        } else {
+            stream.next().await
         };
         // The connection task queues a notice before it forwards any later
         // response, so every notice raised ahead of this message (or ahead of
@@ -867,6 +888,133 @@ fn text_kind_for(ty: &Type) -> TextKind {
     }
 }
 
+/// Whether `sql` is a single statement that may produce a result set whose
+/// column types are worth learning via `prepare`. Multi-statement batches
+/// always fail PostgreSQL's `Parse`, and statements that cannot return rows
+/// (DDL, transaction control, `SET`, `COPY`, DML without `RETURNING`) would
+/// pay an extra network round-trip for an empty column list.
+fn should_prepare_declared_columns(sql: &str) -> bool {
+    let stmts = sqlly_lang::sqllex::split_statements(sql, sqlly_lang::sqlmodel::Dialect::Postgres);
+    if stmts.len() != 1 {
+        return false;
+    }
+    let stmt = stmts[0].text;
+    let Some(first) = leading_keyword(stmt) else {
+        // Parenthesized queries like `(SELECT 1)` have no leading keyword word
+        // and can return typed columns.
+        return true;
+    };
+    if first.eq_ignore_ascii_case("insert")
+        || first.eq_ignore_ascii_case("update")
+        || first.eq_ignore_ascii_case("delete")
+        || first.eq_ignore_ascii_case("merge")
+    {
+        return contains_ascii_word_ci(stmt, b"returning");
+    }
+    !matches!(
+        first.to_ascii_lowercase().as_str(),
+        "begin"
+            | "start"
+            | "commit"
+            | "end"
+            | "rollback"
+            | "abort"
+            | "savepoint"
+            | "release"
+            | "set"
+            | "reset"
+            | "create"
+            | "alter"
+            | "drop"
+            | "truncate"
+            | "grant"
+            | "revoke"
+            | "vacuum"
+            | "analyze"
+            | "analyse"
+            | "comment"
+            | "lock"
+            | "listen"
+            | "unlisten"
+            | "notify"
+            | "discard"
+            | "deallocate"
+            | "close"
+            | "copy"
+            | "do"
+            | "call"
+            | "checkpoint"
+            | "cluster"
+            | "reindex"
+            | "refresh"
+            | "security"
+            | "load"
+    )
+}
+
+/// First ASCII identifier word of `sql` after skipping whitespace and SQL
+/// comments (`-- …` and PostgreSQL nestable `/* … */`), or `None` when the
+/// statement starts with punctuation such as `(`.
+fn leading_keyword(sql: &str) -> Option<&str> {
+    let b = sql.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() {
+            i += 1;
+        } else if b[i] == b'-' && b.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i + 1 < b.len() && depth > 0 {
+                if b[i] == b'/' && b[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && b[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return None;
+            }
+        } else if b[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            return Some(&sql[start..i]);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn contains_ascii_word_ci(text: &str, needle: &[u8]) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+        }
+        if b[start..i].eq_ignore_ascii_case(needle) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Prepare `sql` to learn its result columns' declared types; `None` when
 /// the server will not prepare it (multi-statement batch, COPY, errors).
 async fn declared_columns(client: &PgClient, sql: &str) -> Option<Vec<DeclaredColumn>> {
@@ -965,6 +1113,52 @@ mod text_cell_tests {
             text_cell(object, TextKind::Text),
             text_cell(scalar, TextKind::Text)
         );
+    }
+
+    #[test]
+    fn declared_column_prepare_skips_multi_statement_and_non_row_queries() {
+        // Single row-returning statements keep the prepare for typed OIDs.
+        for sql in [
+            "SELECT 1",
+            "  -- comment\n/* /* nested */ */ SELECT id FROM t",
+            "WITH cte AS (SELECT 1) SELECT * FROM cte",
+            "(SELECT 1) UNION (SELECT 2)",
+            "VALUES (1, 'a')",
+            "TABLE users",
+            "SHOW search_path",
+            "EXPLAIN SELECT 1",
+            "INSERT INTO t VALUES (1) RETURNING id",
+            "UPDATE t SET x = 1 RETURNING *",
+            "DELETE FROM t WHERE id = 1 RETURNING id",
+        ] {
+            assert!(
+                should_prepare_declared_columns(sql),
+                "should prepare: {sql}"
+            );
+        }
+        // Multi-statement batches and non-row-returning statements skip it.
+        for sql in [
+            "",
+            "SELECT 1; SELECT 2;",
+            "SET search_path TO public; SELECT 1",
+            "BEGIN",
+            "COMMIT",
+            "ROLLBACK",
+            "SET work_mem = '64MB'",
+            "CREATE TABLE t (id int)",
+            "DROP TABLE IF EXISTS t",
+            "TRUNCATE t",
+            "VACUUM ANALYZE t",
+            "INSERT INTO t VALUES (1)",
+            "UPDATE t SET x = 1",
+            "DELETE FROM t WHERE id = 1",
+            "COPY t FROM STDIN",
+        ] {
+            assert!(
+                !should_prepare_declared_columns(sql),
+                "should skip prepare: {sql}"
+            );
+        }
     }
 }
 

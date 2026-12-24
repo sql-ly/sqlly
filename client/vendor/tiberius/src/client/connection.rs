@@ -17,7 +17,8 @@ use crate::{
     EncryptionLevel, SqlReadBytes,
 };
 use asynchronous_codec::Framed;
-use bytes::BytesMut;
+// SQLLY patch: import `Buf` for in-place `advance` instead of `split_to`.
+use bytes::{Buf, BytesMut};
 #[cfg(any(windows, feature = "integrated-auth-gssapi", feature = "sspi-rs"))]
 use codec::TokenSspi;
 use futures_util::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -1233,7 +1234,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> futures_util::io::AsyncRead for C
                 match item {
                     Ok(packet) => {
                         let (_, payload) = packet.into_parts();
-                        this.buf.extend(payload);
+                        // SQLLY patch: move payload directly when buffer is empty, avoiding a copy.
+                        if this.buf.is_empty() {
+                            this.buf = payload;
+                        } else {
+                            this.buf.extend_from_slice(&payload);
+                        }
 
                         if this.buf.len() >= size {
                             break;
@@ -1257,7 +1263,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> futures_util::io::AsyncRead for C
             }
         }
 
-        buf.copy_from_slice(this.buf.split_to(size).as_ref());
+        // SQLLY patch: advance in place instead of split_to to eliminate atomic refcount churn.
+        buf.copy_from_slice(&this.buf[..size]);
+        this.buf.advance(size);
         Poll::Ready(Ok(size))
     }
 }

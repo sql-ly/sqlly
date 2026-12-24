@@ -195,6 +195,9 @@ pub fn site_at(text: &str, cursor: usize, host: Host) -> Option<GraphSite> {
                 .find(|s| s.span.touches(cursor))
         }
         Host::Sql(dialect) => {
+            if !may_contain_graph(text, host) {
+                return None;
+            }
             let stmt = statement_at(text, cursor, dialect)?;
             if !may_contain_graph(stmt.slice(text), host) {
                 return None;

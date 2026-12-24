@@ -181,6 +181,11 @@ pub enum ExplorerMenuAction {
     WarehouseRedshiftCopyFromS3,
     /// Amazon Redshift: script reviewed `UNLOAD (...) TO 's3://...'` template.
     WarehouseRedshiftUnloadToS3,
+    /// Open Oracle Enterprise Studio for this Oracle server or database.
+    OracleEnterpriseStudio,
+    /// Oracle: open an `ALTER … COMPILE` script for a package, procedure,
+    /// function, trigger or view.
+    OracleCompile(crate::oracle_scripts::CompileTarget),
     /// Delete every key matching this folder's prefix (or a database's
     /// pattern) after a dry-run count, in confirmed UNLINK batches.
     RedisBulkDelete,
@@ -489,6 +494,21 @@ pub const SQL_SERVER_TOOLS: &[ExplorerTool] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::Dacpac,
 ];
+
+fn is_oracle(availability: &MenuAvailability) -> bool {
+    availability.db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::OracleNet
+}
+
+/// The Script as COMPILE entry, on Oracle only.
+fn oracle_compile(key: &'static str, availability: &MenuAvailability) -> Option<MenuEntry> {
+    is_oracle(availability).then(|| {
+        localized_action(
+            key,
+            ExplorerMenuAction::OracleCompile(crate::oracle_scripts::CompileTarget::Object),
+            availability.can_mutate,
+        )
+    })
+}
 
 fn is_sql_server(availability: &MenuAvailability) -> bool {
     availability.db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::Tds
@@ -1382,7 +1402,35 @@ pub(crate) fn menu_entries_for_context(
     insert_extent_xray(&mut entries, ctx, availability);
     insert_warehouse_table_actions(&mut entries, ctx, availability);
     insert_clickhouse_studios(&mut entries, ctx, availability);
+    insert_oracle_studio(&mut entries, ctx, availability);
     entries
+}
+
+/// Oracle server and database nodes expose Oracle Enterprise Studio inside
+/// their Tools submenu.
+fn insert_oracle_studio(
+    entries: &mut [MenuEntry],
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) {
+    if availability.db.connection_kind() != sqlly_lang::sqlmodel::ConnectionKind::OracleNet
+        || !matches!(ctx.kind, NodeKind::Server { .. } | NodeKind::Database(_))
+    {
+        return;
+    }
+    let Some(MenuEntry::SubmenuOwned { entries: tools, .. }) =
+        entries.iter_mut().find(|e| is_tools_submenu(e))
+    else {
+        return;
+    };
+    if !matches!(tools.last(), Some(MenuEntry::Separator) | None) {
+        tools.push(MenuEntry::Separator);
+    }
+    tools.push(localized_action(
+        "explorer.capabilities.tool_oracle_enterprise_studio",
+        ExplorerMenuAction::OracleEnterpriseStudio,
+        availability.has_connection,
+    ));
 }
 
 /// ClickHouse server, database, and table nodes expose Health Doctor and
@@ -2219,8 +2267,25 @@ pub(crate) fn view_menu_entries(
         generate_model_submenu(availability),
     ];
     tools.extend(object_extras(kind, availability));
+    let mut scripts = vec![
+        create_to_submenu(),
+        localized_action(
+            "explorer.menus.view_script_alter",
+            A::ScriptAlter,
+            availability.has_connection,
+        ),
+        localized_action(
+            "explorer.menus.view_script_drop",
+            A::ScriptDrop,
+            availability.can_mutate,
+        ),
+    ];
+    scripts.extend(oracle_compile(
+        "explorer.menus.view_script_compile",
+        availability,
+    ));
 
-    vec![
+    let mut entries = vec![
         localized_action(
             "explorer.menus.view_select_top",
             A::SelectTopRows { limit: 1000 },
@@ -2243,28 +2308,18 @@ pub(crate) fn view_menu_entries(
             A::EditDefinition,
             availability.has_connection,
         ),
-        localized_action(
+    ];
+    // Oracle has no statement that renames a view in another schema.
+    if !is_oracle(availability) {
+        entries.push(localized_action(
             "explorer.menus.view_rename",
             A::Rename,
             availability.can_mutate,
-        ),
+        ));
+    }
+    entries.extend([
         M::Separator,
-        localized_group(
-            "explorer.menus.view_script_group",
-            vec![
-                create_to_submenu(),
-                localized_action(
-                    "explorer.menus.view_script_alter",
-                    A::ScriptAlter,
-                    availability.has_connection,
-                ),
-                localized_action(
-                    "explorer.menus.view_script_drop",
-                    A::ScriptDrop,
-                    availability.can_mutate,
-                ),
-            ],
-        ),
+        localized_group("explorer.menus.view_script_group", scripts),
         dependencies_submenu(availability.has_connection),
         ai_submenu("view", false),
         localized_group("explorer.menus.view_tools_group", tools),
@@ -2273,7 +2328,8 @@ pub(crate) fn view_menu_entries(
         pin(availability),
         refresh(availability),
         properties(),
-    ]
+    ]);
+    entries
 }
 
 pub(crate) fn procedure_menu_entries(
@@ -2284,6 +2340,18 @@ pub(crate) fn procedure_menu_entries(
     use MenuEntry as M;
 
     let tools = object_extras(kind, availability);
+    let mut scripts = vec![
+        localized_action(
+            "explorer.menus.procedure_script_alter",
+            A::ScriptAlter,
+            true,
+        ),
+        localized_action("explorer.menus.procedure_script_drop", A::ScriptDrop, true),
+    ];
+    scripts.extend(oracle_compile(
+        "explorer.menus.procedure_script_compile",
+        availability,
+    ));
     let mut entries = vec![
         localized_action("explorer.menus.procedure_run", A::RunProcedure, true),
         M::Separator,
@@ -2292,22 +2360,21 @@ pub(crate) fn procedure_menu_entries(
             A::EditDefinition,
             true,
         ),
-        localized_action("explorer.menus.procedure_rename", A::Rename, true),
+    ];
+    // Oracle cannot rename a stored procedure.
+    if !is_oracle(availability) {
+        entries.push(localized_action(
+            "explorer.menus.procedure_rename",
+            A::Rename,
+            true,
+        ));
+    }
+    entries.extend([
         M::Separator,
-        localized_group(
-            "explorer.menus.procedure_script_group",
-            vec![
-                localized_action(
-                    "explorer.menus.procedure_script_alter",
-                    A::ScriptAlter,
-                    true,
-                ),
-                localized_action("explorer.menus.procedure_script_drop", A::ScriptDrop, true),
-            ],
-        ),
+        localized_group("explorer.menus.procedure_script_group", scripts),
         dependencies_submenu(true),
         ai_submenu("procedure", false),
-    ];
+    ]);
     if !tools.is_empty() {
         entries.push(localized_group(
             "explorer.menus.procedure_tools_group",
@@ -2335,6 +2402,14 @@ pub(crate) fn function_menu_entries(
     use MenuEntry as M;
 
     let tools = object_extras(kind, availability);
+    let mut scripts = vec![
+        localized_action("explorer.menus.function_script_alter", A::ScriptAlter, true),
+        localized_action("explorer.menus.function_script_drop", A::ScriptDrop, true),
+    ];
+    scripts.extend(oracle_compile(
+        "explorer.menus.function_script_compile",
+        availability,
+    ));
     let mut entries = vec![
         localized_action("explorer.menus.function_execute", A::RunProcedure, true),
         M::Separator,
@@ -2343,18 +2418,21 @@ pub(crate) fn function_menu_entries(
             A::EditDefinition,
             true,
         ),
-        localized_action("explorer.menus.function_rename", A::Rename, true),
+    ];
+    // Oracle cannot rename a stored function.
+    if !is_oracle(availability) {
+        entries.push(localized_action(
+            "explorer.menus.function_rename",
+            A::Rename,
+            true,
+        ));
+    }
+    entries.extend([
         M::Separator,
-        localized_group(
-            "explorer.menus.function_script_group",
-            vec![
-                localized_action("explorer.menus.function_script_alter", A::ScriptAlter, true),
-                localized_action("explorer.menus.function_script_drop", A::ScriptDrop, true),
-            ],
-        ),
+        localized_group("explorer.menus.function_script_group", scripts),
         dependencies_submenu(true),
         ai_submenu("function", false),
-    ];
+    ]);
     if !tools.is_empty() {
         entries.push(localized_group(
             "explorer.menus.function_tools_group",
@@ -2550,6 +2628,12 @@ pub(crate) fn scriptable_leaf_menu_entries(
         ),
     ];
     match kind {
+        // ALTER EVENT is MySQL's; an Oracle job is edited from its script.
+        NodeKind::Event { .. } if is_oracle(availability) => {}
+        NodeKind::Trigger { .. } => entries.extend(oracle_compile(
+            "explorer.menus.trigger_script_compile",
+            availability,
+        )),
         NodeKind::Event { .. } => entries.push(localized_action(
             "explorer.menus.event_edit",
             A::EditEvent,
@@ -2569,6 +2653,12 @@ pub(crate) fn scriptable_leaf_menu_entries(
         }
         _ => {}
     }
+    // Of these kinds only triggers and constraints have a Properties page.
+    if is_oracle(availability)
+        && !matches!(kind, NodeKind::Trigger { .. } | NodeKind::Constraint { .. })
+    {
+        return entries;
+    }
     entries.push(M::Separator);
     entries.push(localized_action(
         "explorer.menus.properties",
@@ -2578,11 +2668,11 @@ pub(crate) fn scriptable_leaf_menu_entries(
     entries
 }
 
-/// A MariaDB package: its spec + body source and a DROP PACKAGE script. No
+/// A MariaDB or Oracle package: its spec + body source and a DROP PACKAGE script. No
 /// Properties page — none of the editor pages describe a package.
 pub(crate) fn package_menu_entries(availability: &MenuAvailability) -> Vec<MenuEntry> {
     use ExplorerMenuAction as A;
-    vec![
+    let mut entries = vec![
         localized_action(
             "explorer.menus.package_script_create",
             A::ScriptCreate,
@@ -2593,11 +2683,23 @@ pub(crate) fn package_menu_entries(availability: &MenuAvailability) -> Vec<MenuE
             A::ScriptDrop,
             availability.can_mutate,
         ),
-    ]
+    ];
+    if let Some(compile) = oracle_compile("explorer.menus.package_script_compile", availability) {
+        entries.extend([
+            MenuEntry::Separator,
+            compile,
+            localized_action(
+                "explorer.menus.package_script_compile_body",
+                A::OracleCompile(crate::oracle_scripts::CompileTarget::PackageBody),
+                availability.can_mutate,
+            ),
+        ]);
+    }
+    entries
 }
 
-/// A SQL Server / Azure SQL external table: reads and its CREATE EXTERNAL
-/// TABLE / DROP EXTERNAL TABLE scripts. The table actions that cannot apply
+/// A SQL Server / Azure SQL / Oracle external table: reads and its CREATE
+/// and DROP scripts. The table actions that cannot apply
 /// to a table whose rows live elsewhere — editing rows, DELETE/TRUNCATE,
 /// structure and index design, maintenance, rename, data import — are left
 /// out rather than offered as SQL the server would refuse.
@@ -2632,14 +2734,20 @@ pub(crate) fn external_table_menu_entries(availability: &MenuAvailability) -> Ve
 pub(crate) fn folder_menu_entries(availability: &MenuAvailability) -> Vec<MenuEntry> {
     use ExplorerMenuAction as A;
 
-    vec![
-        localized_action(
-            "explorer.menus.refresh",
-            A::Refresh,
-            !availability.is_loading,
-        ),
-        localized_action("explorer.menus.properties", A::Properties, true),
-    ]
+    let mut entries = vec![localized_action(
+        "explorer.menus.refresh",
+        A::Refresh,
+        !availability.is_loading,
+    )];
+    // Folders have no Properties page to open.
+    if !is_oracle(availability) {
+        entries.push(localized_action(
+            "explorer.menus.properties",
+            A::Properties,
+            true,
+        ));
+    }
+    entries
 }
 
 /// Whether Script As ▸ CREATE To on this node needs the catalog-backed
@@ -2828,9 +2936,26 @@ pub(crate) fn action_to_event_for(
             }
             _ => {
                 let kind = script_object_kind(&ctx.kind).unwrap_or(ScriptObjectKind::Table);
-                open_sql(drop_object_sql_for(db, kind, &qt))
+                let oracle = (db == sqlly_lang::sqlmodel::DatabaseType::Oracle)
+                    .then(|| crate::oracle_scripts::drop_sql(kind, &qt))
+                    .flatten();
+                open_sql(oracle.unwrap_or_else(|| drop_object_sql_for(db, kind, &qt)))
             }
         },
+        ExplorerMenuAction::OracleCompile(target) => match script_object_kind(&ctx.kind) {
+            Some(kind) if crate::oracle_scripts::can_compile(kind) => {
+                open_sql(crate::oracle_scripts::compile_sql(kind, &qt, *target))
+            }
+            _ => SchemaTreeEvent::ExplorerActionRequested {
+                context: ctx.clone(),
+                action: action.clone(),
+            },
+        },
+        ExplorerMenuAction::RefreshMaterializedView
+            if db == sqlly_lang::sqlmodel::DatabaseType::Oracle =>
+        {
+            open_sql(crate::oracle_scripts::refresh_materialized_view_sql(&qt))
+        }
         ExplorerMenuAction::RefreshMaterializedView => {
             let target = qt.schema_qualified_table_for(db);
             open_sql(format!(
@@ -2934,7 +3059,8 @@ pub(crate) fn action_to_event_for(
         ExplorerMenuAction::RedisMemoryAnalyzer
         | ExplorerMenuAction::RedisClusterTopology
         | ExplorerMenuAction::ClickHouseHealthDoctor
-        | ExplorerMenuAction::ClickHouseStorageStudio => SchemaTreeEvent::ExplorerActionRequested {
+        | ExplorerMenuAction::ClickHouseStorageStudio
+        | ExplorerMenuAction::OracleEnterpriseStudio => SchemaTreeEvent::ExplorerActionRequested {
             context: ctx.clone(),
             action: action.clone(),
         },
@@ -3032,7 +3158,9 @@ pub(crate) fn find_object_path(
             NodeKind::Table { schema, name }
             | NodeKind::View { schema, name }
             | NodeKind::Procedure { schema, name }
-            | NodeKind::Function { schema, name } => (schema, name),
+            | NodeKind::Function { schema, name }
+            | NodeKind::Package { schema, name }
+            | NodeKind::ExternalTable { schema, name } => (schema, name),
             _ => return false,
         };
         name.eq_ignore_ascii_case(want_name)

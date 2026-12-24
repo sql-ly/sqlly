@@ -67,6 +67,8 @@ struct ColumnInfo {
     comment: Option<String>,
     default: Option<String>,
     identity: bool,
+    /// The identity column rejects explicit values (`GENERATED ALWAYS`).
+    identity_always: bool,
     generated: bool,
 }
 
@@ -158,6 +160,11 @@ fn parse_column(value: &Value) -> ColumnInfo {
         comment: owned(value, "comment"),
         default: owned(&metadata, "CURRENT_DEFAULT"),
         identity: metadata.get("delta.identity.start").is_some(),
+        identity_always: metadata.get("delta.identity.start").is_some()
+            && metadata
+                .get("delta.identity.allowExplicitInsert")
+                .and_then(Value::as_bool)
+                != Some(true),
         generated: metadata.get("delta.generationExpression").is_some(),
     }
 }
@@ -981,6 +988,7 @@ fn column_row(column: &ColumnInfo) -> Vec<CellValue> {
         flag(column.nullable),
         flag(column.identity),
         flag(column.generated),
+        flag(column.identity_always),
     ]
 }
 
@@ -1424,6 +1432,12 @@ mod tests {
         assert_eq!(table.created.as_deref(), Some("2023-11-14 22:13:20"));
         assert_eq!(table.columns[0].name, "id");
         assert!(table.columns[0].identity && !table.columns[0].nullable);
+        assert!(table.columns[0].identity_always);
+        let by_default = parse_column(&json!({
+            "name": "id", "type_text": "bigint",
+            "type_json": "{\"metadata\":{\"delta.identity.start\":1,\"delta.identity.allowExplicitInsert\":true}}"
+        }));
+        assert!(by_default.identity && !by_default.identity_always);
         assert_eq!(table.columns[1].default.as_deref(), Some("0"));
         assert_eq!(
             primary_key_rows(&table),

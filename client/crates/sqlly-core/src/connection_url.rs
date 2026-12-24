@@ -54,6 +54,9 @@ pub struct ParsedConnectionUrl {
     /// on a warehouse engine means an ordinary sign-in, with `password`
     /// holding the access token (or, on Redshift, the password).
     pub warehouse_auth: Option<crate::warehouse::WarehouseAuth>,
+    /// Oracle URLs only: the role, proxy user, wallet and other options the
+    /// query string carried.
+    pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
     /// Remaining query/option pairs the form does not model, for the status line.
     pub extra_options: Vec<(String, String)>,
 }
@@ -83,6 +86,7 @@ impl std::fmt::Debug for ParsedConnectionUrl {
             .field("sentinel_password", &mask(&self.sentinel_password))
             .field("warehouse", &self.warehouse)
             .field("warehouse_auth", &self.warehouse_auth)
+            .field("oracle_options", &self.oracle_options)
             .field("extra_options", &self.extra_options)
             .finish()
     }
@@ -157,17 +161,17 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
         return parse_ado_net(working);
     }
 
-    if working.starts_with("oracle")
-        || working.starts_with("Oracle")
-        || working.starts_with("db2")
-        || working.starts_with("DB2")
-    {
+    if working.starts_with("db2") || working.starts_with("DB2") {
         let scheme = working
             .split(':')
             .next()
             .unwrap_or("unknown")
             .to_ascii_lowercase();
         return Err(ParseUrlError::UnsupportedEngine(scheme));
+    }
+
+    if is_jdbc && working.len() >= 7 && working[..7].eq_ignore_ascii_case("oracle:") {
+        return parse_jdbc_oracle(&working[7..]);
     }
 
     if is_jdbc && working.len() >= 10 && working[..10].eq_ignore_ascii_case("sqlserver:") {
@@ -506,9 +510,150 @@ fn engine_from_scheme(scheme: &str) -> Result<DatabaseType, ParseUrlError> {
         "lancedb" => Ok(DatabaseType::LanceDb),
         "redis" | "rediss" | "redis+sentinel" | "rediss+sentinel" => Ok(DatabaseType::Redis),
         "valkey" | "valkeys" | "valkey+sentinel" | "valkeys+sentinel" => Ok(DatabaseType::Valkey),
-        "oracle" | "db2" => Err(ParseUrlError::UnsupportedEngine(scheme.to_string())),
+        "oracle" => Ok(DatabaseType::Oracle),
+        "db2" => Err(ParseUrlError::UnsupportedEngine(scheme.to_string())),
         other => Err(ParseUrlError::UnsupportedEngine(other.to_string())),
     }
+}
+
+fn parse_jdbc_oracle(rest: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
+    // Supported forms after `jdbc:oracle:`:
+    //   thin:[user[/pass]]@//host[:port]/service_name[?query]
+    //   thin:[user[/pass]]@host[:port]:sid
+    //   thin:[user[/pass]]@(DESCRIPTION=...)
+    //   thin:[user[/pass]]@tns_alias
+    //   oci:@... (same suffix rules)
+    let rest = rest.trim();
+    let after_driver = if let Some(colon) = rest.find(':') {
+        let driver = &rest[..colon];
+        if driver.eq_ignore_ascii_case("thin")
+            || driver.eq_ignore_ascii_case("oci")
+            || driver.eq_ignore_ascii_case("oci8")
+        {
+            &rest[colon + 1..]
+        } else {
+            rest
+        }
+    } else {
+        rest
+    };
+
+    let (creds, target) = match after_driver.find('@') {
+        Some(at) => (&after_driver[..at], after_driver[at + 1..].trim()),
+        None => ("", after_driver.trim()),
+    };
+
+    if target.is_empty() {
+        return Err(ParseUrlError::Url("missing Oracle target after @".into()));
+    }
+
+    let mut out = ParsedConnectionUrl {
+        engine: DatabaseType::Oracle,
+        ..Default::default()
+    };
+
+    let creds = creds.trim();
+    if !creds.is_empty() {
+        if let Some(slash) = creds.find('/') {
+            let user = creds[..slash].trim();
+            let pass = &creds[slash + 1..];
+            if !user.is_empty() {
+                out.username = Some(decode(user));
+            }
+            if !pass.is_empty() {
+                out.password = Some(decode(pass));
+            }
+        } else {
+            out.username = Some(decode(creds));
+        }
+    }
+
+    // Separate optional query string (`?key=val`) outside TNS descriptors.
+    let (target_core, query_part) = if target.starts_with('(') {
+        (target, None)
+    } else if let Some(q) = target.find('?') {
+        (&target[..q], Some(&target[q + 1..]))
+    } else {
+        (target, None)
+    };
+    // Easy Connect Plus names the protocol first: `tcps://host:2484/service`.
+    let (target_core, tcps) = match target_core.split_once("://") {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("tcps") => (&target_core[5..], true),
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("tcp") => (&target_core[4..], false),
+        _ => (target_core, false),
+    };
+
+    if target_core.starts_with('(') {
+        out.server = target_core.to_string();
+    } else if let Some(ez) = target_core.strip_prefix("//") {
+        // EZConnect: host[:port][/service_name]
+        let (host_port, service) = match ez.find('/') {
+            Some(s) => (&ez[..s], Some(ez[s + 1..].trim())),
+            None => (ez, None),
+        };
+        let (host, port) = parse_host_port_first(host_port)?;
+        if host.is_empty() {
+            return Err(ParseUrlError::Url("missing Oracle host".into()));
+        }
+        out.server = host;
+        out.port = port;
+        if let Some(svc) = service.filter(|s| !s.is_empty()) {
+            out.database = Some(decode(svc));
+        }
+    } else if target_core.contains(':') {
+        // Legacy SID form: host[:port]:sid
+        let parts: Vec<&str> = target_core.split(':').collect();
+        match parts.as_slice() {
+            [host, port_str, sid] if !host.is_empty() && !sid.is_empty() => {
+                out.server = (*host).trim().to_string();
+                out.port = Some(parse_port(port_str.trim())?);
+                out.database = Some(format!("SID:{}", sid.trim()));
+            }
+            [host, sid] if !host.is_empty() && !sid.is_empty() => {
+                out.server = (*host).trim().to_string();
+                out.database = Some(format!("SID:{}", sid.trim()));
+            }
+            _ => {
+                return Err(ParseUrlError::Url(format!(
+                    "invalid Oracle JDBC target: {target_core}"
+                )));
+            }
+        }
+    } else {
+        // Bare tnsnames.ora alias
+        out.server = target_core.to_string();
+    }
+
+    if let Some(q) = query_part {
+        for pair in q.split('&').filter(|p| !p.is_empty()) {
+            if let Some((k, v)) = pair.split_once('=') {
+                out.extra_options.push((decode(k), decode(v)));
+            }
+        }
+    }
+    take_oracle_options(&mut out, tcps);
+
+    Ok(out)
+}
+
+/// Move the query pairs that are Oracle connection options into
+/// [`ParsedConnectionUrl::oracle_options`]. `service_name` and `sid` fill the
+/// database when the address named none.
+fn take_oracle_options(parsed: &mut ParsedConnectionUrl, tcps: bool) {
+    let mut pairs = std::mem::take(&mut parsed.extra_options);
+    if parsed.database.is_none() {
+        for (key, prefix) in [("service_name", ""), ("sid", "SID:")] {
+            if let Some(at) = pairs
+                .iter()
+                .position(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
+            {
+                parsed.database = Some(format!("{prefix}{}", pairs.remove(at).1.trim()));
+                break;
+            }
+        }
+    }
+    (parsed.oracle_options, parsed.extra_options) =
+        crate::oracle_tns::OracleConnectionOptions::from_url_params(pairs, tcps);
 }
 
 fn split_userinfo_host_correct(rest: &str) -> (Option<&str>, &str) {
@@ -730,6 +875,9 @@ fn parse_schemed(
     }
 
     parsed.extra_options = apply_query_pairs(&mut parsed, query, engine == DatabaseType::SqlServer);
+    if parsed.engine == DatabaseType::Oracle {
+        take_oracle_options(&mut parsed, false);
+    }
     if parsed.engine == DatabaseType::LibSql
         && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
         && is_clickhouse_http_endpoint(&parsed.server, parsed.port)
@@ -1693,7 +1841,41 @@ mod tests {
             },
             Case {
                 input: "jdbc:oracle:thin:@//h:1521/XE",
-                expect: err(ParseUrlError::UnsupportedEngine("oracle".into())),
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::Oracle,
+                    server: "h".into(),
+                    port: Some(1521),
+                    database: Some("XE".into()),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "jdbc:oracle:thin:scott/tiger@db.corp:1521:ORCL",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::Oracle,
+                    server: "db.corp".into(),
+                    port: Some(1521),
+                    database: Some("SID:ORCL".into()),
+                    username: Some("scott".into()),
+                    password: Some("tiger".into()),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=rac1)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=PROD)))",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::Oracle,
+                    server: "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=rac1)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=PROD)))".into(),
+                    ..Default::default()
+                }),
+            },
+            Case {
+                input: "jdbc:oracle:thin:@PROD_ALIAS",
+                expect: ok(ParsedConnectionUrl {
+                    engine: DatabaseType::Oracle,
+                    server: "PROD_ALIAS".into(),
+                    ..Default::default()
+                }),
             },
             Case {
                 input: "postgres://h:notaport/db",
@@ -1801,17 +1983,61 @@ mod tests {
 
     // https://github.com/achristmascarl/rainfrog/issues/364
     #[test]
+    fn oracle_urls_carry_the_connection_options() {
+        use crate::oracle_tns::OracleSessionRole;
+        let parsed = parse_connection_url(
+            "oracle://app:pw@db.example.com:2484/PROD?role=sysoper&proxy_user=hr&edition=E2&wallet=%2Fetc%2Fw%201&protocol=tcps&module=sales&foo=1",
+        )
+        .unwrap();
+        let options = parsed.oracle_options.as_ref().unwrap();
+        assert_eq!(options.session_role, OracleSessionRole::Sysoper);
+        assert_eq!(options.proxy_user.as_deref(), Some("hr"));
+        assert_eq!(options.edition.as_deref(), Some("E2"));
+        assert_eq!(options.wallet_dir.as_deref(), Some("/etc/w 1"));
+        assert_eq!(options.module.as_deref(), Some("sales"));
+        assert!(options.use_tcps && options.ssl_server_dn_match);
+        assert_eq!(parsed.extra_options, vec![("foo".into(), "1".into())]);
+
+        let jdbc = parse_connection_url(
+            "jdbc:oracle:thin:@tcps://adb.example.com:1522/x_high?oracle.net.wallet_location=/w&ssl_server_dn_match=no",
+        )
+        .unwrap();
+        assert_eq!(jdbc.server, "adb.example.com");
+        assert_eq!(jdbc.port, Some(1522));
+        assert_eq!(jdbc.database.as_deref(), Some("x_high"));
+        let options = jdbc.oracle_options.unwrap();
+        assert!(options.use_tcps && !options.ssl_server_dn_match);
+        assert_eq!(options.wallet_dir.as_deref(), Some("/w"));
+
+        let alias = parse_connection_url("jdbc:oracle:thin:@db_high?TNS_ADMIN=/etc/tns").unwrap();
+        assert_eq!(alias.server, "db_high");
+        assert_eq!(alias.database, None);
+        assert_eq!(
+            alias.oracle_options.unwrap().tns_admin.as_deref(),
+            Some("/etc/tns")
+        );
+
+        let service = parse_connection_url("oracle://app@db/?service_name=S1").unwrap();
+        assert_eq!(service.database.as_deref(), Some("S1"));
+        assert_eq!(service.oracle_options, None);
+        let sid = parse_connection_url("oracle://app@db/?sid=ORCL").unwrap();
+        assert_eq!(sid.database.as_deref(), Some("SID:ORCL"));
+    }
+
+    #[test]
     fn complex_passwords_are_never_reinterpreted() {
         let parsed =
             parse_connection_url("postgres://app:PaSs+~0123@db.example.com:5432/appdb").unwrap();
         assert_eq!(parsed.password.as_deref(), Some("PaSs+~0123"));
         assert_eq!(parsed.server, "db.example.com");
         assert_eq!(parsed.port, Some(5432));
-        assert_eq!(
-            parse_connection_url("oracle://app:PaSs+~0123@db.example.com:1521/ORCL"),
-            Err(ParseUrlError::UnsupportedEngine("oracle".into())),
-            "Oracle connects from profile fields, never from a parsed URL password"
-        );
+        let oracle =
+            parse_connection_url("oracle://app:PaSs+~0123@db.example.com:1521/ORCL").unwrap();
+        assert_eq!(oracle.engine, DatabaseType::Oracle);
+        assert_eq!(oracle.password.as_deref(), Some("PaSs+~0123"));
+        assert_eq!(oracle.server, "db.example.com");
+        assert_eq!(oracle.port, Some(1521));
+        assert_eq!(oracle.database.as_deref(), Some("ORCL"));
     }
 
     #[test]

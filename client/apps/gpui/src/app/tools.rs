@@ -852,6 +852,60 @@ impl AppView {
         }
     }
 
+    pub(super) fn handle_oracle_enterprise_studio(
+        &mut self,
+        _action: &OracleEnterpriseStudio,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_oracle_enterprise_studio(
+            sqlly_services::oracle_enterprise::OracleStudioTab::HealthCheck,
+            cx,
+        );
+    }
+
+    pub(super) fn open_oracle_enterprise_studio(
+        &mut self,
+        initial_tab: sqlly_services::oracle_enterprise::OracleStudioTab,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::OracleEnterpriseStudio, cx)
+        else {
+            return;
+        };
+        if self.overlays.oracle_studio_pane.is_none() {
+            let context = crate::tool_dialog::ToolDialogContext::new(
+                profile.clone(),
+                self.services_for_profile(&profile),
+            );
+            let pane = cx.new(|cx| {
+                crate::oracle_enterprise_studio::OracleEnterpriseStudioPane::new(
+                    context,
+                    initial_tab,
+                    cx,
+                )
+            });
+            cx.subscribe(&pane, Self::handle_oracle_studio_event)
+                .detach();
+            self.overlays.oracle_studio_pane = Some(pane);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_oracle_studio_event(
+        &mut self,
+        _view: Entity<crate::oracle_enterprise_studio::OracleEnterpriseStudioPane>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.oracle_studio_pane = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
     /// Graph Statistics (feature 20). `preset` opens on one graph (schema
     /// tree context menu); `None` lists the connection's graphs first.
     pub(crate) fn open_graph_stats(
@@ -2239,6 +2293,12 @@ impl AppView {
                     }
                     AdminToolLink::ClickHouseStorageStudio => {
                         self.open_clickhouse_storage_studio(None, None, cx);
+                    }
+                    AdminToolLink::OracleEnterpriseStudio => {
+                        self.open_oracle_enterprise_studio(
+                            sqlly_services::oracle_enterprise::OracleStudioTab::HealthCheck,
+                            cx,
+                        );
                     }
                 }
                 false

@@ -18,8 +18,8 @@
 //! - everything else ends at the next top-level `;` or `/`;
 //! - SQL*Plus `EXEC`/`EXECUTE proc(...)` is sugar for `BEGIN proc(...); END;`.
 
-use crate::sqllex::{StrictLexer, Token, TokenKind};
-use crate::sqlmodel::Dialect;
+use crate::sqllex::{CommentShape, StrictLexer, Token, TokenKind};
+use crate::sqlmodel::{Dialect, Span};
 
 /// One statement ready for OCI: plain SQL has no terminator; PL/SQL keeps
 /// its closing `END;`.
@@ -43,21 +43,7 @@ pub fn split_script(src: &str) -> Vec<ScriptStatement> {
 pub fn split_script_spans(src: &str) -> Vec<(ScriptStatement, usize, usize)> {
     let tokens = StrictLexer::tokenize(src, Dialect::Oracle);
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        // Skip trivia, stray terminators and separators between statements.
-        let t = &tokens[i];
-        if t.is_trivia() || t.kind == TokenKind::Semicolon || is_slash_separator(&tokens, i) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let unit = classify(&tokens, start);
-        let (end, next) = match unit {
-            Unit::Sql => end_of_sql(&tokens, start),
-            Unit::PlSql { initial_depth } => end_of_plsql(&tokens, start, initial_depth),
-            Unit::SqlWithPlSql => end_at_slash(&tokens, start),
-        };
+    for_each_unit(&tokens, |start, end, unit| {
         let byte_start = tokens[start].span.start;
         let byte_end = if end < tokens.len() {
             tokens[end].span.start
@@ -69,14 +55,152 @@ pub fn split_script_spans(src: &str) -> Vec<(ScriptStatement, usize, usize)> {
         if !text.is_empty() {
             let lead = raw.len() - raw.trim_start().len();
             out.push((
-                render(text, &unit, &tokens[start]),
+                render(text, unit, &tokens[start]),
                 byte_start + lead,
                 byte_start + lead + text.len(),
             ));
         }
+    });
+    out
+}
+
+/// Visit each executable unit as `(first token, end token (exclusive), unit)`.
+fn for_each_unit(tokens: &[Token<'_>], mut visit: impl FnMut(usize, usize, &Unit)) {
+    let mut i = 0;
+    while i < tokens.len() {
+        // Skip trivia, stray terminators and separators between statements.
+        let t = &tokens[i];
+        if t.is_trivia() || t.kind == TokenKind::Semicolon || is_slash_separator(tokens, i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let unit = classify(tokens, start);
+        let (end, next) = match unit {
+            Unit::Sql => end_of_sql(tokens, start),
+            Unit::PlSql { initial_depth } => end_of_plsql(tokens, start, initial_depth),
+            Unit::SqlWithPlSql => end_at_slash(tokens, start),
+        };
+        visit(start, end, &unit);
         i = next;
     }
+}
+
+/// One statement or PL/SQL unit of a script, for analysis in the editor.
+#[derive(Debug, Clone)]
+pub struct ScriptUnit<'a> {
+    /// Its tokens, whitespace and comments left out, terminator left out for
+    /// plain SQL.
+    pub tokens: Vec<Token<'a>>,
+    pub plsql: bool,
+    /// Whether a `;` or `/` ends it. The statement being typed has none yet.
+    pub terminated: bool,
+}
+
+/// Split a script for analysis. Unlike [`split_script`], lines that belong to
+/// SQL*Plus (`PROMPT don't stop`, `REM …`, `SET DEFINE OFF`) are left out:
+/// they are not SQL, and an apostrophe in one would otherwise open a string.
+pub fn script_units(src: &str) -> Vec<ScriptUnit<'_>> {
+    let tokens = tokenize_without_directives(src);
+    let mut out = Vec::new();
+    for_each_unit(&tokens, |start, end, unit| {
+        let plsql = !matches!(unit, Unit::Sql);
+        out.push(ScriptUnit {
+            tokens: tokens[start..end]
+                .iter()
+                .filter(|t| !t.is_trivia())
+                .copied()
+                .collect(),
+            plsql,
+            terminated: end < tokens.len()
+                || (plsql && tokens[end - 1].kind == TokenKind::Semicolon),
+        });
+    });
     out
+}
+
+/// Tokenize, reading each SQL*Plus line as one comment.
+fn tokenize_without_directives(src: &str) -> Vec<Token<'_>> {
+    // Only a line that starts where a statement could is a directive.
+    let mut at_boundary = true;
+    let mut in_plsql = false;
+    let mut seen = 0;
+    StrictLexer::tokenize_with(src, Dialect::Oracle, |pos, out| {
+        for t in &out[seen.min(out.len())..] {
+            if t.is_trivia() {
+                continue;
+            }
+            let slash_line = t.text == "/" && starts_line(src, t.span.start) && {
+                let after = src[t.span.end..].trim_start_matches([' ', '\t', '\r']);
+                after.is_empty() || after.starts_with('\n')
+            };
+            if at_boundary && !slash_line {
+                in_plsql = starts_plsql(&src[t.span.start..]);
+            }
+            if slash_line {
+                in_plsql = false;
+            }
+            at_boundary = !in_plsql && (slash_line || t.kind == TokenKind::Semicolon);
+        }
+        seen = out.len();
+        if !at_boundary || !starts_line(src, pos) {
+            return None;
+        }
+        let line = src[pos..].lines().next().unwrap_or("").trim_end();
+        if !is_directive(line) {
+            return None;
+        }
+        let end = pos + line.len();
+        out.push(Token {
+            kind: TokenKind::Comment(CommentShape::Line),
+            span: Span::new(pos, end),
+            text: &src[pos..end],
+        });
+        Some(end)
+    })
+}
+
+/// Whether only blanks sit between `pos` and the start of its line.
+fn starts_line(src: &str, pos: usize) -> bool {
+    let before = src[..pos].trim_end_matches([' ', '\t']);
+    before.is_empty() || before.ends_with('\n')
+}
+
+/// Whether the statement at the start of `rest` is a PL/SQL unit. Only its
+/// first few words are read.
+fn starts_plsql(rest: &str) -> bool {
+    let mut words = 0;
+    let head = StrictLexer::tokenize_while(rest, Dialect::Oracle, |t| {
+        words += usize::from(!t.is_trivia());
+        words < 8
+    });
+    !head.is_empty() && !matches!(classify(&head, 0), Unit::Sql)
+}
+
+/// Whether a line is a SQL*Plus command rather than SQL.
+fn is_directive(line: &str) -> bool {
+    if line.starts_with('@') {
+        return true;
+    }
+    let mut words = line
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    let head = words.next().unwrap_or("").to_ascii_uppercase();
+    match head.as_str() {
+        "SET" => {
+            let option = words.next().unwrap_or("").to_ascii_uppercase();
+            !matches!(
+                option.as_str(),
+                "" | "TRANSACTION" | "CONSTRAINT" | "CONSTRAINTS" | "ROLE"
+            )
+        }
+        "PROMPT" | "PRO" | "REM" | "REMARK" | "DEFINE" | "DEF" | "UNDEFINE" | "UNDEF" | "DESC"
+        | "DESCRIBE" | "SHOW" | "SHO" | "WHENEVER" | "ACCEPT" | "ACC" | "SPOOL" | "SPO"
+        | "COLUMN" | "COL" | "TTITLE" | "BTITLE" | "PAUSE" | "CLEAR" | "FEEDBACK" | "PAGESIZE"
+        | "LINESIZE" | "VARIABLE" | "VAR" | "PRINT" | "HOST" | "CONNECT" | "CONN" | "BREAK"
+        | "COMPUTE" | "TIMING" | "START" | "EXIT" | "QUIT" => true,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,5 +594,38 @@ mod tests {
         assert!(split_script("  \n\t").is_empty());
         assert!(split_script("-- nothing\n/* here */").is_empty());
         assert!(split_script(";;\n/\n").is_empty());
+    }
+
+    fn units(src: &str) -> Vec<(String, bool, bool)> {
+        script_units(src)
+            .into_iter()
+            .map(|u| {
+                let words: Vec<&str> = u.tokens.iter().map(|t| t.text).collect();
+                (words.join(" "), u.plsql, u.terminated)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn script_units_skip_sqlplus_lines_and_comments() {
+        let src = "PROMPT don't stop\r\nREM---- it's fine\nSET DEFINE OFF\n-- a; b\nSELECT 1 FROM dual;\nprompt can't\nSET ROLE x;\nBEGIN\n  p;\n  print;\n  x := 1;\nEND;\n/\nPROMPT it's done\nDELETE FROM t";
+        assert_eq!(
+            units(src),
+            vec![
+                ("SELECT 1 FROM dual".to_string(), false, true),
+                ("SET ROLE x".to_string(), false, true),
+                ("BEGIN p ; print ; x := 1 ; END ;".to_string(), true, true),
+                ("DELETE FROM t".to_string(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn script_units_keep_q_quotes_and_package_bodies_whole() {
+        let src = "CREATE OR REPLACE EDITIONABLE PACKAGE BODY k AS\n  PROCEDURE a IS BEGIN x := q'[it's; :no]'; END;\nEND;\nSELECT 2 FROM dual";
+        let got = units(src);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].0.contains("q'[it's; :no]'") && got[0].1);
+        assert_eq!(got[1].0, "SELECT 2 FROM dual");
     }
 }

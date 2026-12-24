@@ -817,6 +817,265 @@ pub fn format_datetime_text(raw: &str, fmt: &DateFormat) -> Option<String> {
     format_datetime_text_in_zone(raw, fmt, None)
 }
 
+/// Precomputed datetime display format for a single column so cell conversion
+/// loops never re-parse the IANA time zone or rebuild the `strftime` pattern
+/// per cell.
+#[derive(Debug, Clone)]
+pub struct CompiledDateFormat {
+    zone: ResolvedZone,
+    /// Precomputed `strftime` pattern (without sub-second extension).
+    pattern: String,
+    /// `pattern` with `%S` expanded to `%S%.f`, when sub-second preservation
+    /// applies; `None` if `pattern` has no `%S` or already includes `%f`/`%.f`.
+    subsec_pattern: Option<String>,
+    /// True when `zone == ResolvedZone::Utc` and `pattern == "%Y-%m-%d %H:%M:%S"`
+    /// (the default preference), enabling the zero-chrono canonical UTC fast path.
+    canonical_utc: bool,
+}
+
+impl CompiledDateFormat {
+    pub fn new(fmt: &DateFormat) -> Self {
+        let zone = resolve_zone(fmt.time_zone_mode.clone(), &fmt.time_zone_identifier)
+            .unwrap_or(ResolvedZone::Utc);
+        let pattern = swift_date_format_to_strftime(&fmt.format);
+        let subsec_pattern =
+            if pattern.contains("%S") && !pattern.contains("%.f") && !pattern.contains("%f") {
+                Some(pattern.replace("%S", "%S%.f"))
+            } else {
+                None
+            };
+        let canonical_utc = zone == ResolvedZone::Utc && pattern == "%Y-%m-%d %H:%M:%S";
+        Self {
+            zone,
+            pattern,
+            subsec_pattern,
+            canonical_utc,
+        }
+    }
+
+    pub fn is_as_stored(&self) -> bool {
+        self.zone == ResolvedZone::AsStored
+    }
+
+    /// Format `raw` for the grid, returning `None` when `raw` should stay
+    /// untouched (including when it is already byte-for-byte canonical UTC,
+    /// avoiding any allocation).
+    pub fn format_for_grid(&self, raw: &str, source_tz: Option<chrono_tz::Tz>) -> Option<String> {
+        if self.zone == ResolvedZone::AsStored {
+            return None;
+        }
+        if self.canonical_utc {
+            match try_canonical_utc(raw, source_tz) {
+                CanonicalUtc::Unchanged(_) => return None,
+                CanonicalUtc::Formatted(s) => return Some(s),
+                CanonicalUtc::Fallback => {}
+            }
+        }
+        self.format_via_chrono(raw.trim(), source_tz)
+    }
+
+    /// Format `raw` into an owned `String` whenever it parses as a datetime
+    /// (preserving `format_datetime_text_in_zone` return semantics).
+    pub fn format_text(&self, raw: &str, source_tz: Option<chrono_tz::Tz>) -> Option<String> {
+        if self.zone == ResolvedZone::AsStored {
+            return None;
+        }
+        if self.canonical_utc {
+            match try_canonical_utc(raw, source_tz) {
+                CanonicalUtc::Unchanged(s) => return Some(s.to_string()),
+                CanonicalUtc::Formatted(s) => return Some(s),
+                CanonicalUtc::Fallback => {}
+            }
+        }
+        self.format_via_chrono(raw.trim(), source_tz)
+    }
+
+    fn format_via_chrono(&self, trimmed: &str, source_tz: Option<chrono_tz::Tz>) -> Option<String> {
+        let utc_dt = parse_datetime_instant(trimmed, source_tz)?;
+        // Preserve sub-second fidelity the engine sent: `%.f` prints the
+        // fraction with a leading dot and nothing at all when it is zero.
+        let pattern = if chrono::Timelike::nanosecond(&utc_dt) != 0 {
+            self.subsec_pattern.as_deref().unwrap_or(&self.pattern)
+        } else {
+            &self.pattern
+        };
+        Some(render_in_zone(utc_dt, &self.zone, pattern))
+    }
+}
+
+/// Precomputed `date=` directive format (pre-resolved display zone + pattern).
+#[derive(Debug, Clone)]
+pub struct CompiledDateDirective {
+    pattern: String,
+    zone: ResolvedZone,
+}
+
+impl CompiledDateDirective {
+    pub fn new(pattern: impl Into<String>, zone_fmt: &DateFormat) -> Self {
+        let zone = resolve_zone(
+            zone_fmt.time_zone_mode.clone(),
+            &zone_fmt.time_zone_identifier,
+        )
+        .unwrap_or(ResolvedZone::Utc);
+        Self {
+            pattern: pattern.into(),
+            zone,
+        }
+    }
+
+    pub fn format_text(&self, raw: &str, source_tz: Option<chrono_tz::Tz>) -> Option<String> {
+        format_date_text_with_resolved_zone(raw, &self.pattern, self.zone, source_tz)
+    }
+}
+
+enum CanonicalUtc<'a> {
+    Unchanged(&'a str),
+    Formatted(String),
+    Fallback,
+}
+
+#[inline]
+fn parse_2_digits(a: u8, b: u8) -> Option<u32> {
+    if a.is_ascii_digit() && b.is_ascii_digit() {
+        Some((a - b'0') as u32 * 10 + (b - b'0') as u32)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Zero-chrono fast path for `ResolvedZone::Utc` + `"%Y-%m-%d %H:%M:%S"`:
+/// validates ISO/SQL timestamps in UTC (`YYYY-MM-DD[ |T]HH:MM:SS[.frac][Z|+00...]`)
+/// and matches chrono's `%.f` sub-second formatting rule (3 / 6 / 9 digits,
+/// omitted when zero) identically.
+fn try_canonical_utc<'a>(raw: &'a str, source_tz: Option<chrono_tz::Tz>) -> CanonicalUtc<'a> {
+    let trimmed = raw.trim();
+    let b = trimmed.as_bytes();
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b' ' && b[10] != b'T')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return CanonicalUtc::Fallback;
+    }
+    let (Some(y_hi), Some(y_lo), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        parse_2_digits(b[0], b[1]),
+        parse_2_digits(b[2], b[3]),
+        parse_2_digits(b[5], b[6]),
+        parse_2_digits(b[8], b[9]),
+        parse_2_digits(b[11], b[12]),
+        parse_2_digits(b[14], b[15]),
+        parse_2_digits(b[17], b[18]),
+    ) else {
+        return CanonicalUtc::Fallback;
+    };
+    let year = y_hi * 100 + y_lo;
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return CanonicalUtc::Fallback;
+    }
+
+    let rest = &b[19..];
+    let (frac, tz_part) = if rest.first() == Some(&b'.') {
+        let mut end = 1;
+        while end < rest.len() && rest[end].is_ascii_digit() {
+            end += 1;
+        }
+        let frac_len = end - 1;
+        if frac_len == 0 || frac_len > 9 {
+            return CanonicalUtc::Fallback;
+        }
+        (&rest[1..end], &rest[end..])
+    } else {
+        (&b""[..], rest)
+    };
+
+    let has_t = b[10] == b'T';
+    let valid_utc_tz = if tz_part.is_empty() {
+        source_tz.is_none()
+    } else if tz_part == b"Z" || tz_part == b"+00:00" || tz_part == b"-00:00" {
+        true
+    } else {
+        !has_t
+            && (tz_part == b"+00"
+                || tz_part == b"+0000"
+                || tz_part == b"-00"
+                || tz_part == b"-0000")
+    };
+    if !valid_utc_tz {
+        return CanonicalUtc::Fallback;
+    }
+
+    let mut nz = frac.len();
+    while nz > 0 && frac[nz - 1] == b'0' {
+        nz -= 1;
+    }
+    let target_frac_len = if nz == 0 {
+        0
+    } else if nz <= 3 {
+        3
+    } else if nz <= 6 {
+        6
+    } else {
+        9
+    };
+
+    let frac_already_canonical = (target_frac_len == 0 && frac.is_empty())
+        || (target_frac_len > 0 && frac.len() == target_frac_len);
+    if raw.len() == trimmed.len() && !has_t && tz_part.is_empty() && frac_already_canonical {
+        return CanonicalUtc::Unchanged(raw);
+    }
+    if !has_t && frac_already_canonical {
+        let keep_len = if target_frac_len == 0 {
+            19
+        } else {
+            20 + target_frac_len
+        };
+        return CanonicalUtc::Formatted(trimmed[..keep_len].to_string());
+    }
+    let mut out = String::with_capacity(if target_frac_len == 0 {
+        19
+    } else {
+        20 + target_frac_len
+    });
+    out.push_str(&trimmed[..10]);
+    out.push(' ');
+    out.push_str(&trimmed[11..19]);
+    if target_frac_len > 0 {
+        out.push('.');
+        let copy_len = frac.len().min(target_frac_len);
+        if let Ok(digits) = std::str::from_utf8(&frac[..copy_len]) {
+            out.push_str(digits);
+        }
+        for _ in copy_len..target_frac_len {
+            out.push('0');
+        }
+    }
+    CanonicalUtc::Formatted(out)
+}
+
 /// Like [`format_datetime_text`], interpreting naive wall-clock strings in
 /// `source_tz` when the column type declares an explicit zone (e.g. ClickHouse
 /// `DateTime('Europe/Berlin')`).
@@ -825,24 +1084,7 @@ pub fn format_datetime_text_in_zone(
     fmt: &DateFormat,
     source_tz: Option<chrono_tz::Tz>,
 ) -> Option<String> {
-    let zone = resolve_zone(fmt.time_zone_mode.clone(), &fmt.time_zone_identifier)
-        .unwrap_or(ResolvedZone::Utc);
-    if zone == ResolvedZone::AsStored {
-        return None;
-    }
-    let trimmed = raw.trim();
-    let utc_dt = parse_datetime_instant(trimmed, source_tz)?;
-    let mut pattern = swift_date_format_to_strftime(&fmt.format);
-    // Preserve sub-second fidelity the engine sent: `%.f` prints the
-    // fraction with a leading dot and nothing at all when it is zero.
-    if chrono::Timelike::nanosecond(&utc_dt) != 0
-        && pattern.contains("%S")
-        && !pattern.contains("%.f")
-        && !pattern.contains("%f")
-    {
-        pattern = pattern.replace("%S", "%S%.f");
-    }
-    Some(render_in_zone(utc_dt, &zone, &pattern))
+    CompiledDateFormat::new(fmt).format_text(raw, source_tz)
 }
 
 /// Render a date or datetime cell's engine text with an explicit
@@ -856,18 +1098,28 @@ pub fn format_datetime_text_in_zone(
 /// Returns `None` — keep the engine text — for anything unparseable and for
 /// a pattern chrono cannot render, so a typo in a directive can never panic
 /// the grid.
+#[allow(dead_code)]
 pub fn format_date_text_with_pattern_in_zone(
     raw: &str,
     pattern: &str,
     zone_fmt: &DateFormat,
     source_tz: Option<chrono_tz::Tz>,
 ) -> Option<String> {
-    let trimmed = raw.trim();
     let zone = resolve_zone(
         zone_fmt.time_zone_mode.clone(),
         &zone_fmt.time_zone_identifier,
     )
     .unwrap_or(ResolvedZone::Utc);
+    format_date_text_with_resolved_zone(raw, pattern, zone, source_tz)
+}
+
+fn format_date_text_with_resolved_zone(
+    raw: &str,
+    pattern: &str,
+    zone: ResolvedZone,
+    source_tz: Option<chrono_tz::Tz>,
+) -> Option<String> {
+    let trimmed = raw.trim();
     if let Some(with_offset) = parse_datetime_with_offset(trimmed) {
         let utc = with_offset.with_timezone(&chrono::Utc);
         return match zone {

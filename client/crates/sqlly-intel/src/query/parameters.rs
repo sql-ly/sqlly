@@ -72,6 +72,7 @@ pub fn detect_query_parameters(sql: &str) -> QueryParameterSet {
 ///   dollar-quoted strings and `$1` positional references).
 /// - **Databricks**: `:named_param` (excluding `::cast` and `v:field` paths)
 ///   and `${named_var}`.
+/// - **Oracle**: `:named_bind` (see [`crate::oracle::binds::oracle_placeholder_spans`]).
 /// - **All other engines**: T-SQL `@named_param` detection with `DECLARE`
 ///   filtering and type inference.
 pub fn detect_query_parameters_for(sql: &str, db_type: DatabaseType) -> QueryParameterSet {
@@ -80,6 +81,9 @@ pub fn detect_query_parameters_for(sql: &str, db_type: DatabaseType) -> QueryPar
         DatabaseType::BigQuery | DatabaseType::Snowflake | DatabaseType::Databricks
     ) {
         return detect_warehouse_parameters(sql, db_type);
+    }
+    if db_type == DatabaseType::Oracle {
+        return detect_oracle_parameters(sql);
     }
     let tokens = significant_tokens(sql);
     let declared = declared_assigned_parameters(&tokens);
@@ -735,9 +739,37 @@ fn token_eq(token: Token<'_>, keyword: &str) -> bool {
     token.text.eq_ignore_ascii_case(keyword)
 }
 
+/// Named Oracle binds with their `-- name = default` comment hints.
+fn detect_oracle_parameters(sql: &str) -> QueryParameterSet {
+    let hints = comment_hints(sql);
+    let mut by_name = std::collections::BTreeMap::<String, QueryParameter>::new();
+    for span in crate::oracle::binds::oracle_placeholder_spans(sql) {
+        let Some(name) = sql[span.start..span.end].strip_prefix(':') else {
+            continue;
+        };
+        let key = name.to_ascii_lowercase();
+        by_name
+            .entry(key.clone())
+            .or_insert_with(|| QueryParameter {
+                inferred_type: QueryParameterType::Unknown,
+                default_hint: hints.defaults.get(&key).cloned(),
+                lookup_hint: hints.lookups.get(&key).cloned(),
+                name: key,
+                occurrences: Vec::new(),
+            })
+            .occurrences
+            .push(ParameterOccurrence { span });
+    }
+    QueryParameterSet {
+        parameters: by_name.into_values().collect(),
+        diagnostics: hints.diagnostics,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oracle::binds::oracle_placeholder_spans;
 
     #[test]
     fn detects_external_parameters_and_spans() {
@@ -928,5 +960,61 @@ mod tests {
             &sql[env.occurrences[0].span.start..env.occurrences[0].span.end],
             "${target_env}"
         );
+    }
+
+    fn oracle_names(sql: &str) -> Vec<&str> {
+        oracle_placeholder_spans(sql)
+            .iter()
+            .map(|s| &sql[s.start..s.end])
+            .collect()
+    }
+
+    #[test]
+    fn oracle_binds_become_named_parameters() {
+        let sql = "SELECT * FROM &owner..emp WHERE id = :Emp_Id AND x = :emp_id -- emp_id = 7\n";
+        let set = detect_query_parameters_for(sql, DatabaseType::Oracle);
+        assert_eq!(set.parameters.len(), 1);
+        assert_eq!(set.parameters[0].name, "emp_id");
+        assert_eq!(set.parameters[0].occurrences.len(), 2);
+        assert_eq!(
+            set.parameters[0].default_hint.as_ref().unwrap().expression,
+            "7"
+        );
+    }
+
+    #[test]
+    fn oracle_finds_binds_in_sql_and_anonymous_blocks() {
+        for (sql, expected) in [
+            ("SELECT :a, :b FROM dual WHERE c=:a", vec![":a", ":b", ":a"]),
+            ("BEGIN p(:x, y => :y#1); END;\n/", vec![":x", ":y#1"]),
+            ("DECLARE n NUMBER := :n; BEGIN NULL; END;", vec![":n"]),
+            ("INSERT INTO t (a, b) VALUES (:a, :b)", vec![":a", ":b"]),
+            ("INSERT INTO t VALUES (?, ?2)", vec!["?", "?2"]),
+            ("PROMPT don't\nSELECT :a FROM dual;", vec![":a"]),
+            ("SELECT JSON_OBJECT('k':v, 'n' : :n) FROM t", vec![":n"]),
+            (
+                "CREATE TRIGGER t BEFORE INSERT ON x BEGIN :new.a := 1; END;\n/\nSELECT :a FROM dual;",
+                vec![":a"],
+            ),
+        ] {
+            assert_eq!(oracle_names(sql), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_leaves_everything_else_alone() {
+        for sql in [
+            "CREATE OR REPLACE EDITIONABLE TRIGGER t BEFORE UPDATE ON x REFERENCING NEW AS n FOR EACH ROW BEGIN :n.a := :OLD.a; END;",
+            "-- header\nCREATE OR REPLACE PROCEDURE p IS BEGIN EXECUTE IMMEDIATE 'x' USING :v; END;\n/",
+            "CREATE PACKAGE BODY p AS PROCEDURE a IS BEGIN q(:v); END; END;",
+            "BEGIN x := 1; y:=2; <<lbl>> NULL; END;",
+            "BEGIN :out := f(1); q(:out); END;",
+            "BEGIN SELECT a, b INTO :a, :b FROM t; END;",
+            "SELECT '12:30:ss :x', q'[it's :y]', q'{:z}' FROM dual /* :c */ -- :d",
+            "PROMPT value of :x\nREM :y\nSELECT 1 FROM dual;",
+            "SELECT \"a :b\" FROM &tbl WHERE x = &&y",
+        ] {
+            assert_eq!(oracle_names(sql), Vec::<&str>::new(), "{sql}");
+        }
     }
 }

@@ -402,7 +402,7 @@ async fn every_metadata_query_runs_and_describes_the_fixture() {
         "{kinds:?}"
     );
     assert!(kinds.contains(&("SQLLY_TAX".into(), "FN".into())));
-    assert!(kinds.contains(&("SQLLY_PKG".into(), "P".into())));
+    assert!(kinds.contains(&("SQLLY_PKG".into(), "PK".into())));
     assert!(kinds.contains(&("SQLLY_ORDERS_BIU".into(), "TR".into())));
 
     let inventory = metadata(

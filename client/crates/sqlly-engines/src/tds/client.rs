@@ -9,10 +9,63 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::tds::execute::execute_batch_on_client;
 
-/// Concrete `tiberius` client type used throughout this crate. Public so
+/// Concrete `tiberius` client wrapper used throughout this crate. Public so
 /// long-running hosts (the persistent engine) can hold and reuse a warm client
 /// across queries via [`open_client`] / [`crate::tds::execute_on_client`].
-pub type TdsClient = Client<Compat<TcpStream>>;
+///
+/// Tracks the session's cached `@@SPID` (immutable for the lifetime of a TDS
+/// physical connection) and last live activity timestamp so warm-pool checkouts
+/// can build a [`TdsCancelHandle`] without paying an extra `SELECT @@SPID`
+/// round-trip on every query while the connection is already known-fresh.
+pub struct TdsClient {
+    inner: Client<Compat<TcpStream>>,
+    cached_spid: Option<i16>,
+    last_activity: std::time::Instant,
+}
+
+impl TdsClient {
+    fn new(inner: Client<Compat<TcpStream>>) -> Self {
+        Self {
+            inner,
+            cached_spid: None,
+            last_activity: std::time::Instant::now(),
+        }
+    }
+
+    /// Build a cancellation handle from the session's cached `@@SPID` without
+    /// hitting the server, if an earlier probe already recorded it.
+    pub fn cached_cancel_handle(&self, profile: &ConnectionProfile) -> Option<TdsCancelHandle> {
+        self.cached_spid.map(|spid| TdsCancelHandle {
+            profile: profile.clone(),
+            spid,
+        })
+    }
+
+    /// How long this client has sat idle since connect or its last live query
+    /// or probe.
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.last_activity.elapsed()
+    }
+
+    /// Record live server activity on this connection.
+    pub fn touch(&mut self) {
+        self.last_activity = std::time::Instant::now();
+    }
+}
+
+impl std::ops::Deref for TdsClient {
+    type Target = Client<Compat<TcpStream>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for TdsClient {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
 
 /// Establish a warm `tiberius` client for a profile without running a query.
 ///
@@ -99,6 +152,8 @@ pub async fn cancel_handle(
             "Query execution error: spid probe returned no value",
         ))
     })?;
+    client.cached_spid = Some(spid);
+    client.touch();
     Ok(TdsCancelHandle {
         profile: profile.clone(),
         spid,
@@ -175,7 +230,9 @@ async fn dial_and_login(
     if let Err(err) = crate::tcp_keepalive::apply(&tcp) {
         tracing::warn!(server = %profile.server.trim(), %err, "could not enable TCP keepalive");
     }
-    Ok(Client::connect(config, tcp.compat_write()).await)
+    Ok(Client::connect(config, tcp.compat_write())
+        .await
+        .map(TdsClient::new))
 }
 
 /// Host suffixes of Microsoft-run SQL gateways whose routing redirects are
@@ -332,6 +389,11 @@ fn config_from_profile(profile: &ConnectionProfile) -> StudioResult<Config> {
     // behaviour for both.
     config.handshake_timeout(None);
     config.command_timeout(None);
+    // Request the maximum TDS packet size (SQL Server negotiates down
+    // automatically if its server-side max packet size is smaller), cutting
+    // packet framing and TLS record overhead by ~8x compared to the 4096-byte
+    // default on large result sets.
+    config.packet_size(32767);
 
     let auth = match &profile.authentication {
         AuthenticationType::SqlLogin {
@@ -656,6 +718,7 @@ mod tests {
     fn sql_login_in_memory_secret_builds_sql_server_auth() {
         let config = config_for(&profile()).expect("config builds");
         assert_eq!(config.get_addr(), "localhost:1433");
+        assert_eq!(config.get_packet_size(), Some(32767));
     }
 
     /// Through an SSH tunnel or proxy the socket goes to the local end of the

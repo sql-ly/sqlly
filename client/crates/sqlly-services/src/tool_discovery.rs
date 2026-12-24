@@ -415,7 +415,8 @@ fn after_keyword(line: &str, keyword: &str) -> Option<String> {
     None
 }
 
-/// Filesystem + one `--version` spawn per found tool (5 s timeout each).
+/// Filesystem + one `--version` spawn per found tool (5 s timeout each),
+/// probed concurrently.
 pub async fn locate_all(overrides: &HashMap<NativeTool, PathBuf>) -> Vec<ToolLocation> {
     let well_known = well_known_dirs();
     let bundled = bundled_tools_dir();
@@ -424,20 +425,25 @@ pub async fn locate_all(overrides: &HashMap<NativeTool, PathBuf>) -> Vec<ToolLoc
     let resolved = resolve_paths(overrides, path_var.as_deref(), &well_known, &|p| {
         p.is_file()
     });
-    let mut locations = Vec::new();
-    for (tool, (path, source)) in resolved {
-        let source = match &bundled {
-            Some(dir) if source == ToolSource::Path && path.starts_with(dir) => ToolSource::Bundled,
-            _ => source,
-        };
-        let version = probe_version(&path).await;
-        locations.push(ToolLocation {
-            tool,
-            path,
-            version,
-            source,
-        });
-    }
+    let bundled_ref = bundled.as_deref();
+    let mut locations: Vec<ToolLocation> = futures::future::join_all(resolved.into_iter().map(
+        |(tool, (path, source))| async move {
+            let source = match bundled_ref {
+                Some(dir) if source == ToolSource::Path && path.starts_with(dir) => {
+                    ToolSource::Bundled
+                }
+                _ => source,
+            };
+            let version = probe_version(&path).await;
+            ToolLocation {
+                tool,
+                path,
+                version,
+                source,
+            }
+        },
+    ))
+    .await;
     locations.sort_by_key(|loc| loc.tool as u8);
     locations
 }
@@ -453,6 +459,10 @@ async fn probe_version_within(path: &Path, limit: Duration) -> Option<String> {
     // prompt) outlives the probe forever. stdin is null so nothing can wait
     // on it in the first place.
     let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x0800_0000);
+    }
     command
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -551,6 +561,10 @@ pub fn classify_sqlcmd_output(output: &str) -> Option<SqlcmdFlavor> {
 pub async fn probe_sqlcmd_flavor(path: &Path) -> Option<SqlcmdFlavor> {
     use tokio::process::Command;
     let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x0800_0000);
+    }
     command
         .arg("-?")
         .stdin(std::process::Stdio::null())

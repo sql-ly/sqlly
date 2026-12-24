@@ -51,6 +51,9 @@ impl AppView {
         let _ = cx;
         #[cfg(not(any(test, target_arch = "wasm32")))]
         {
+            if !crate::tip_of_the_day::startup_tip_enabled() {
+                return;
+            }
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {

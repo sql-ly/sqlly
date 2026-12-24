@@ -84,8 +84,16 @@ impl ConnectionManagement {
             cx.notify();
             return false;
         }
-        let profile = match self.build_profile(cx) {
+        let mut profile = match self.build_profile(cx) {
             Ok(profile) => profile,
+            Err(error) => {
+                self.status_message = error;
+                cx.notify();
+                return false;
+            }
+        };
+        let written_secret_id = match self.persist_auth_secret(&mut profile) {
+            Ok(id) => id,
             Err(error) => {
                 self.status_message = error;
                 cx.notify();
@@ -100,7 +108,7 @@ impl ConnectionManagement {
                 return false;
             }
         };
-        let secret_warning = self.commit_profile(&profile);
+        let secret_warning = self.commit_profile(&profile, written_secret_id);
         self.finish_lance_save(previous_cloud, &profile, cx);
         self.refresh_tree(cx);
         self.dirty = false;
@@ -119,15 +127,62 @@ impl ConnectionManagement {
         true
     }
 
-    /// Write the form's profile to the store: update in place when editing,
-    /// insert beside the source when the form holds a duplicate (copying the
-    /// source's keyring secrets into the copy's own entries first), append
-    /// otherwise. Leaves the form editing the saved profile. Returns a
-    /// warning when a duplicate's secret could not be copied.
-    fn commit_profile(&mut self, profile: &ConnectionProfile) -> Option<String> {
+    /// Move a newly-typed in-memory auth secret (SQL Login password, libSQL
+    /// auth token, or PostgreSQL OAuth client secret / bearer token) into the
+    /// OS keyring so `connections.json` never stores a plaintext secret.
+    /// Returns the keyring id that was written (if any), so a pending
+    /// duplicate does not overwrite it with the source profile's old secret.
+    fn persist_auth_secret(
+        &mut self,
+        profile: &mut ConnectionProfile,
+    ) -> Result<Option<Uuid>, String> {
+        let sql_login_username = match &profile.authentication {
+            AuthenticationType::SqlLogin { username, .. } => Some(username.clone()),
+            _ => None,
+        };
+        let Some(secret_ref) = profile.authentication.secret_ref_mut() else {
+            return Ok(None);
+        };
+        if secret_ref.provider != SecretProvider::InMemory || secret_ref.key.is_empty() {
+            return Ok(None);
+        }
+        let store = ConnectionStore::global();
+        let account_id = self
+            .connection_sql_account
+            .unwrap_or_else(|| store.preferred_auth_secret_id(profile.id.0));
+        crate::sql_credentials::store_password(account_id, &secret_ref.key)?;
+        secret_ref.provider = SecretProvider::MacOsKeychain;
+        secret_ref.key = account_id.to_string();
+        self.connection_sql_account = Some(account_id);
+        if let Some(username) = sql_login_username {
+            store.upsert_sql_auth_account(SqlAuthAccount {
+                id: account_id,
+                name: profile.name.clone(),
+                username,
+            });
+        }
+        Ok(Some(account_id))
+    }
+
+    /// Write the form's profile to the store: update in place when editing
+    /// (cleaning up any keyring secrets no longer referenced by it or any
+    /// other profile), insert beside the source when the form holds a
+    /// duplicate (copying only the source's keyring secrets that the copy
+    /// still references), append otherwise. Leaves the form editing the saved
+    /// profile. Returns a warning when a duplicate's secret could not be
+    /// copied.
+    fn commit_profile(
+        &mut self,
+        profile: &ConnectionProfile,
+        written_secret_id: Option<Uuid>,
+    ) -> Option<String> {
         let store = ConnectionStore::global();
         if let Some(id) = self.editing_id {
+            let previous = store.get(id);
             store.update(id, profile.clone());
+            if let Some(previous) = previous {
+                store.cleanup_orphaned_secrets(&previous, Some(profile));
+            }
             return None;
         }
         let warning = match self.duplicate_of.take() {
@@ -139,7 +194,19 @@ impl ConnectionManagement {
                 {
                     0
                 } else {
-                    copy_duplicate_secrets(&pending.copy.secrets)
+                    let kept = crate::connection::profile_keychain_secret_ids(profile);
+                    let to_copy: Vec<_> = pending
+                        .copy
+                        .secrets
+                        .iter()
+                        .filter(|copy| {
+                            Uuid::parse_str(&copy.to.key).ok().is_some_and(|to_id| {
+                                kept.contains(&to_id) && Some(to_id) != written_secret_id
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    copy_duplicate_secrets(&to_copy)
                 };
                 store.add_after(pending.source, profile.clone());
                 self.selected = Some(format!("profile:{}", profile.id.0));
@@ -254,12 +321,28 @@ impl ConnectionManagement {
             cx.notify();
             return;
         }
-        let profile = match self.build_profile(cx) {
+        let mut profile = match self.build_profile(cx) {
             Ok(profile) => profile,
             Err(error) => {
                 self.status_message = error;
                 cx.notify();
                 return;
+            }
+        };
+        let read_only = crate::connection::connections_are_proxied()
+            || self
+                .editing_id
+                .is_some_and(crate::connection::connection_is_provisioned);
+        let written_secret_id = if read_only {
+            None
+        } else {
+            match self.persist_auth_secret(&mut profile) {
+                Ok(id) => id,
+                Err(error) => {
+                    self.status_message = error;
+                    cx.notify();
+                    return;
+                }
             }
         };
         let previous_cloud = match self.store_lance_secrets(&profile, cx) {
@@ -270,7 +353,7 @@ impl ConnectionManagement {
                 return;
             }
         };
-        if let Some(warning) = self.commit_profile(&profile) {
+        if let Some(warning) = self.commit_profile(&profile, written_secret_id) {
             self.status_message = warning;
         }
         self.finish_lance_save(previous_cloud, &profile, cx);
@@ -779,47 +862,7 @@ impl ConnectionManagement {
             return;
         }
         let store = ConnectionStore::global();
-        let name = store.get(id).map(|p| p.name);
-        if let Some(profile) = store.get(id)
-            && let Some(tunnel) = &profile.ssh_tunnel
-        {
-            let _ = crate::sql_credentials::delete_ssh_secrets(tunnel);
-        }
-        if let Some(profile) = store.get(id)
-            && let Some(secret_ref) = profile
-                .redis_sentinel
-                .as_ref()
-                .and_then(|s| s.sentinel_password_ref.as_ref())
-            && secret_ref.provider == sqlly_core::SecretProvider::MacOsKeychain
-            && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
-        {
-            let _ = crate::sql_credentials::delete_password(secret_id);
-        }
-        // Cloud Lance keys, SAS tokens, service-account keys and API keys.
-        if let Some(config) = store.get(id).and_then(|p| p.lance_remote) {
-            for secret_ref in config.credentials.secret_refs() {
-                if secret_ref.provider == sqlly_core::SecretProvider::MacOsKeychain
-                    && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
-                {
-                    let _ = crate::sql_credentials::delete_password(secret_id);
-                }
-            }
-        }
-        // Warehouse tokens, passphrases and client secrets. A Redshift
-        // password stays: other connections may share that saved account.
-        if let Some(profile) = store.get(id).filter(|p| {
-            crate::engine_form::is_warehouse(p.database_type)
-                && !matches!(p.authentication, AuthenticationType::SqlLogin { .. })
-        }) && let Some(secret_ref) = profile.authentication.secret_ref()
-            && secret_ref.provider == sqlly_core::SecretProvider::MacOsKeychain
-            && let Ok(secret_id) = uuid::Uuid::parse_str(&secret_ref.key)
-        {
-            let _ = crate::sql_credentials::delete_password(secret_id);
-        }
-        // A PostgreSQL OAuth connection's cached sign-in goes with it.
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::pg_oauth_token::forget(id);
-        store.remove(id);
+        let name = store.remove_with_secrets(id).map(|p| p.name);
         self.refresh_tree(cx);
         self.add_server(window, cx);
         if let Some(n) = name {

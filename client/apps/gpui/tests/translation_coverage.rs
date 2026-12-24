@@ -12,6 +12,14 @@ use std::path::{Path, PathBuf};
 const INDIRECT_KEY_ALLOWLIST: &[(&str, &str)] = &[];
 const EXTERNAL_KEY_PREFIX_ALLOWLIST: &[(&str, &str)] = &[
     (
+        "oracle_studio.tabs.",
+        "sqlly-services owns the tab list and returns each key from OracleStudioTab::i18n_key; oracle_enterprise_studio's tests check every one against the catalog",
+    ),
+    (
+        "oracle_studio.views.",
+        "sqlly-services owns the view list and returns each key from OracleStudioSubView::i18n_key; oracle_enterprise_studio's tests check every one against the catalog",
+    ),
+    (
         "datatable.",
         "sqlly-datatable consumes these keys inside its external crate through the translator installed by GPUI; the dependency, installer, and behavior test are required below",
     ),
@@ -2308,6 +2316,11 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
 /// `(file, enclosing fn, justification)`. Every entry must still match an
 /// unresolved call site, so the list only shrinks.
 const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
+    (
+        "src/oracle_enterprise_studio.rs",
+        "render",
+        "tab and view names are brace-free oracle_studio.tabs.* / oracle_studio.views.* keys from sqlly-services' i18n_key(), read through text()",
+    ),
     (
         "src/connection_management/lance_cloud_summary.rs",
         "failure_explanation",

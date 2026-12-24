@@ -685,6 +685,12 @@ fn fill_from_parsed(
         let value = serde_json::to_value(settings).map_err(|e| format!("url: {e}"))?;
         object.insert("warehouse".to_string(), value);
     }
+    if let Some(options) = &parsed.oracle_options
+        && !object.contains_key("oracle_options")
+    {
+        let value = serde_json::to_value(options).map_err(|e| format!("url: {e}"))?;
+        object.insert("oracle_options".to_string(), value);
+    }
     if let Some(sentinel) = &parsed.redis_sentinel
         && !object.contains_key("redis_sentinel")
     {

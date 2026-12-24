@@ -154,6 +154,7 @@ pub enum AdminToolLink {
     RedisClusterTopology,
     ClickHouseHealthDoctor,
     ClickHouseStorageStudio,
+    OracleEnterpriseStudio,
 }
 
 /// One result set from an admin query, with its column metadata (unlike the

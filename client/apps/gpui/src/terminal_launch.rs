@@ -778,13 +778,44 @@ pub fn build_launch(
             argv.push(path);
         }
         NativeTool::Sqlplus | NativeTool::Sqlcl => {
-            let user = username
-                .ok_or_else(|| deferred_text("shell.terminal_launch.oracle_username_missing"))?;
-            let service = database.unwrap_or_default();
-            let port = if port_num == 0 { 1521 } else { port_num };
+            let external = profile
+                .oracle_options
+                .as_ref()
+                .is_some_and(|options| options.external_auth);
+            let user = username.unwrap_or_default();
+            if user.trim().is_empty() && !external {
+                return Err(deferred_text(
+                    "shell.terminal_launch.oracle_username_missing",
+                ));
+            }
+            // The driver's own reading of the profile, so the terminal gets
+            // the same alias, wallet, proxy user and role. It never needs the
+            // password.
+            let mut without_password = profile.clone();
+            without_password.authentication = AuthenticationType::SqlLogin {
+                username: user,
+                secret_ref: sqlly_core::SecretRef::empty_in_memory(),
+            };
+            let (params, _) = sqlly_engines::oracle::connect_params_at(
+                &without_password,
+                tunneled.then_some((host, port_num)),
+            )
+            .map_err(|error| error.message())?;
             // No env route exists: SQL*Plus and SQLcl prompt for the password
             // inside the terminal, which is exactly where a secret belongs.
-            argv.push(format!("{user}@//{host}:{port}/{service}"));
+            // A trailing slash is their spelling of an external sign-in.
+            argv.push(format!(
+                "{}{}@{}",
+                params.login_name(),
+                if params.external_auth { "/" } else { "" },
+                params.connect_string
+            ));
+            if params.role != sqlly_core::OracleSessionRole::Normal {
+                argv.extend(["AS".to_string(), params.role.label().to_string()]);
+            }
+            if let Some(edition) = &params.edition {
+                argv.push(format!("EDITION={edition}"));
+            }
             if tool == NativeTool::Sqlplus {
                 argv.insert(0, "-L".into());
             }
@@ -2265,6 +2296,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(launch.argv, vec!["app_user@//h:1521/ORCLPDB1"]);
+    }
+
+    #[test]
+    fn oracle_terminal_uses_the_connection_options() {
+        use sqlly_core::{OracleConnectionOptions, OracleSessionRole};
+        let mut profile = profile_for(DatabaseType::Oracle);
+        profile.database = Some("S".into());
+        profile.server = "db".into();
+        profile.port = 1521;
+        profile.oracle_options = Some(OracleConnectionOptions {
+            session_role: OracleSessionRole::Sysdba,
+            proxy_user: Some("hr".into()),
+            edition: Some("E2".into()),
+            ..Default::default()
+        });
+        let launch = |profile: &ConnectionProfile| {
+            build_launch(
+                profile,
+                NativeTool::Sqlplus,
+                Path::new("/sqlplus"),
+                ("db", 1521),
+                &no_host(),
+            )
+            .unwrap()
+            .argv
+        };
+        assert_eq!(
+            launch(&profile),
+            vec![
+                "-L",
+                "app_user[hr]@//db:1521/S",
+                "AS",
+                "SYSDBA",
+                "EDITION=E2"
+            ]
+        );
+        profile.oracle_options = Some(OracleConnectionOptions {
+            external_auth: true,
+            ..Default::default()
+        });
+        assert_eq!(launch(&profile), vec!["-L", "/@//db:1521/S"]);
     }
 
     #[test]

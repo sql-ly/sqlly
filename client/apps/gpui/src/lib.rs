@@ -83,6 +83,7 @@ mod config_version;
 mod connect_picker;
 mod connection;
 mod connection_editor;
+mod connection_editor_oracle;
 mod connection_editor_warehouse;
 #[cfg(not(target_arch = "wasm32"))]
 mod credential_export;
@@ -150,6 +151,7 @@ mod default_picks;
 #[cfg(not(target_arch = "wasm32"))]
 mod deploy_cart;
 mod designer;
+mod oracle_enterprise_studio;
 mod recent_filters;
 mod redis_key_filters;
 #[cfg(not(target_arch = "wasm32"))]
@@ -369,6 +371,7 @@ mod object_editor;
 mod object_editor_model;
 mod open_in_spreadsheet;
 mod open_source;
+mod oracle_scripts;
 mod order_by_actions;
 mod pane_divider;
 #[cfg(not(target_arch = "wasm32"))]
@@ -659,7 +662,12 @@ pub fn run_native() {
     // multi-threaded tokio runtime and enter it on the main thread so
     // cx.spawn (foreground) tasks have a tokio reactor. Background tasks
     // retrieve the handle via tokio_handle() and call handle.enter().
+    let worker_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6);
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
         .thread_stack_size(TOKIO_WORKER_STACK)
         .enable_all()
         .build()
@@ -716,15 +724,6 @@ pub fn run_native() {
 
     crate::app::install_ssh_host_key_decider();
     preferences::KubectlPreferences::load().apply_override();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        rt.spawn(async {
-            preferences::refresh_native_tool_locations().await;
-        });
-        // Explorer custom actions read the user template catalog on every
-        // context-menu open; load it and watch it off the UI thread.
-        template_explorer::start_user_template_cache();
-    }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -753,9 +752,28 @@ pub fn run_native() {
             *pending = Some(startup_links);
         }
 
-        if let Err(error) = crate::platform_registration::ensure_url_scheme_registered() {
-            tracing::warn!(%error, "could not register sqlly:// URL handler");
-        }
+        // Defer non-critical startup probes so they never block `open_window`
+        // or compete with first paint:
+        // - URL scheme / SQLite OpenWith registration (11 HKCU calls on Windows)
+        // - User template catalog watcher thread (lazy-loads on demand if opened earlier)
+        // - Native CLI tool discovery (`pg_dump`, `mysqldump`, `sqlcmd`, etc.)
+        let rt_handle = rt.handle().clone();
+        rt.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let _ = rt_handle
+                .spawn_blocking(|| {
+                    if let Err(error) = crate::platform_registration::ensure_url_scheme_registered()
+                    {
+                        tracing::warn!(%error, "could not register sqlly:// URL handler");
+                    }
+                    template_explorer::start_user_template_cache();
+                })
+                .await;
+        });
+        rt.spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            preferences::refresh_native_tool_locations().await;
+        });
     }
 
     // gpui-component icons (chevrons, check marks, clear buttons, eye toggles)
@@ -887,7 +905,22 @@ pub fn init_ui(services: Services, cx: &mut App) {
     // migrate settings (a no-op when native already ran it).
     config_version::migrate_settings_files();
     {
-        register_fonts(cx);
+        // Apply persisted theme and font preferences before font registration
+        // and the initial component-theme sync so we only register the active
+        // bundled editor font eagerly and sync the real theme once.
+        let appearance_prefs = preferences::AppearancePreferences::load();
+        appearance_prefs.apply_theme();
+        crate::theme::Theme::set_font_prefs(
+            &appearance_prefs.interface_font,
+            appearance_prefs.interface_font_size,
+            &appearance_prefs.editor_font,
+            appearance_prefs.editor_font_size,
+        );
+        crate::theme::Theme::set_results_font_prefs(
+            &appearance_prefs.results_font,
+            appearance_prefs.results_font_size,
+        );
+        register_fonts(cx, &appearance_prefs);
 
         // Initialize gpui-component (theme global, input/menu/select/dialog
         // keybindings and layers) before any window opens, then push the app
@@ -923,8 +956,9 @@ pub fn init_ui(services: Services, cx: &mut App) {
         sqlly_services::set_spill_row_threshold(perf.spill_row_threshold());
         sqlly_services::set_result_memory_budget_bytes(perf.result_memory_budget_bytes());
 
-        // Native menu bar. Starts in the disconnected layout (Tools ▸ Connect);
-        // the workbench reinstalls it with Disconnect once a connection is live.
+        // Native menu bar. Only macOS renders GPUI's native application menu;
+        // Windows and Linux draw their own in-window `WindowMenuBar`.
+        #[cfg(target_os = "macos")]
         cx.set_menus(menu_bar::build_menus(false));
 
         // Profile and per-command overrides are resolved from the persisted
@@ -1059,18 +1093,76 @@ pub fn init_ui(services: Services, cx: &mut App) {
 /// Family name of the bundled default editor font (see [`register_fonts`]).
 pub const DEFAULT_EDITOR_FONT: &str = "JetBrains Mono";
 
-/// Registers the embedded monospace faces and the Inter interface face, so the default editor font ships
-/// in the binary and never depends on what the machine has installed.
-/// JetBrains Mono is the default; Fira Code (the previous default) stays
-/// bundled so anyone who picks it again still gets it.
-fn register_fonts(cx: &mut App) {
-    if let Err(e) = cx.text_system().add_fonts(bundled_fonts()) {
-        tracing::warn!("Failed to register bundled editor fonts: {e}");
+/// Bundled font faces deferred past startup so DirectWrite / CoreText does not
+/// parse unused monospace families (such as the 1.2 MB Fira Code set) before
+/// first paint.
+struct PendingDeferredFonts(Option<Vec<Cow<'static, [u8]>>>);
+
+impl gpui::Global for PendingDeferredFonts {}
+
+/// Ensure every bundled font family (including any family deferred past
+/// startup) is registered with GPUI's text system. Idempotent and cheap once
+/// all faces are loaded.
+pub(crate) fn ensure_all_bundled_fonts_registered(cx: &mut App) {
+    if !cx.has_global::<PendingDeferredFonts>() {
+        return;
+    }
+    let pending = cx.global_mut::<PendingDeferredFonts>().0.take();
+    if let Some(fonts) = pending
+        && let Err(e) = cx.text_system().add_fonts(fonts)
+    {
+        tracing::warn!("Failed to register deferred bundled editor fonts: {e}");
     }
 }
 
-/// The font faces compiled into the binary by [`register_fonts`].
-fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+/// Registers Inter plus the active bundled monospace face eagerly, and defers
+/// any unused bundled monospace family (e.g. Fira Code when JetBrains Mono is
+/// selected) until after startup or until Preferences opens.
+fn register_fonts(cx: &mut App, appearance: &preferences::AppearancePreferences) {
+    let uses_fira_code = appearance.editor_font.eq_ignore_ascii_case("Fira Code")
+        || appearance.interface_font.eq_ignore_ascii_case("Fira Code")
+        || appearance.results_font.eq_ignore_ascii_case("Fira Code");
+    let uses_jetbrains = !uses_fira_code
+        || appearance
+            .editor_font
+            .eq_ignore_ascii_case(DEFAULT_EDITOR_FONT)
+        || appearance
+            .interface_font
+            .eq_ignore_ascii_case(DEFAULT_EDITOR_FONT)
+        || appearance
+            .results_font
+            .eq_ignore_ascii_case(DEFAULT_EDITOR_FONT);
+
+    let mut eager = inter_fonts();
+    let mut deferred = Vec::new();
+    if uses_jetbrains {
+        eager.extend(jetbrains_mono_fonts());
+    } else {
+        deferred.extend(jetbrains_mono_fonts());
+    }
+    if uses_fira_code {
+        eager.extend(fira_code_fonts());
+    } else {
+        deferred.extend(fira_code_fonts());
+    }
+
+    if let Err(e) = cx.text_system().add_fonts(eager) {
+        tracing::warn!("Failed to register bundled editor fonts: {e}");
+    }
+
+    if !deferred.is_empty() {
+        cx.set_global(PendingDeferredFonts(Some(deferred)));
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            cx.update(ensure_all_bundled_fonts_registered);
+        })
+        .detach();
+    }
+}
+
+fn jetbrains_mono_fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
         Cow::Borrowed(include_bytes!(
             "../resources/fonts/JetBrainsMono-Regular.ttf"
@@ -1088,18 +1180,37 @@ fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
         Cow::Borrowed(include_bytes!(
             "../resources/fonts/JetBrainsMono-BoldItalic.ttf"
         )),
+    ]
+}
+
+fn fira_code_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/FiraCode-SemiBold.ttf")),
-        // Inter is the "System" interface font on Windows and Linux (see
-        // theme::resolved_interface_font_family); macOS keeps San Francisco
-        // but can still pick Inter by name.
+    ]
+}
+
+fn inter_fonts() -> Vec<Cow<'static, [u8]>> {
+    // Inter is the "System" interface font on Windows and Linux (see
+    // theme::resolved_interface_font_family); macOS keeps San Francisco
+    // but can still pick Inter by name.
+    vec![
         Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/Inter-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../resources/fonts/Inter-Bold.ttf")),
     ]
+}
+
+/// Every font face compiled into the binary (verified by unit tests).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    let mut all = jetbrains_mono_fonts();
+    all.extend(fira_code_fonts());
+    all.extend(inter_fonts());
+    all
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

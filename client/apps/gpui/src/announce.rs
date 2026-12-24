@@ -20,10 +20,9 @@ use std::collections::HashMap;
 /// reach. Blank text is ignored. Call it on the UI thread.
 pub fn announce(text: &str) {
     let text = text.trim();
-    if text.is_empty() {
-        return;
+    if !text.is_empty() {
+        speak(text);
     }
-    speak(text);
 }
 
 #[cfg(test)]
@@ -36,7 +35,7 @@ fn speak(text: &str) {
     macos::announce(text);
 }
 
-#[cfg(not(any(test, target_os = "macos")))]
+#[cfg(all(not(target_os = "macos"), not(test)))]
 fn speak(_text: &str) {}
 
 /// Remembers which status each slot last announced, so a status rendered on

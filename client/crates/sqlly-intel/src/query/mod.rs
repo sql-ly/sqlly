@@ -12,6 +12,7 @@ pub mod column_provenance;
 pub mod completion;
 pub mod group_by;
 pub mod history;
+pub mod oracle_plsql;
 pub mod parameters;
 pub mod tokenizer;
 
